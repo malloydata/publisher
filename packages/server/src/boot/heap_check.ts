@@ -4,6 +4,7 @@
 import { publisherMeter } from "../telemetry";
 import * as v8 from "v8";
 
+import { heapUsedBytes } from "../heap_used";
 import { logger } from "../logger";
 import { assertTestSeam } from "../test_seam";
 
@@ -14,33 +15,40 @@ interface HeapCheckLogger {
 }
 
 /**
- * Heap gauges, read live on every scrape, so dashboards can show the
- * configured ceiling beside `PackageMemoryGovernor`'s RSS series. Installed
- * from `checkHeapConfiguration`, after the OTel SDK is up: instruments
- * created earlier bind to a NoOp meter.
+ * Heap gauges, so dashboards can show the configured ceiling beside
+ * `PackageMemoryGovernor`'s RSS series. Installed from
+ * `checkHeapConfiguration`, after the OTel SDK is up: instruments created
+ * earlier bind to a NoOp meter.
+ *
+ * A scrape never calls `v8.getHeapStatistics()`: under Bun it counts every
+ * live object on the main thread, about 0.6 s at a 1.3 GiB heap, stalling
+ * every request for the length of the scrape. The ceiling is fixed for the
+ * life of the process, so it is read once, here; the heap in use comes from
+ * {@link heapUsedBytes}, which costs the same at any heap size under both
+ * runtimes.
  */
 let heapGaugesInstalled = false;
-function installHeapGauges(): void {
+function installHeapGauges(heapSizeLimitBytes: number): void {
    if (heapGaugesInstalled) return;
    heapGaugesInstalled = true;
    const meter = publisherMeter();
    meter
       .createObservableGauge("publisher_heap_size_limit_bytes", {
          description:
-            "V8 heap_size_limit (--max-old-space-size). Compare with PUBLISHER_MEMORY_MAX_BYTES.",
+            "V8 heap_size_limit (--max-old-space-size), read once at startup. Compare with PUBLISHER_MEMORY_MAX_BYTES.",
          unit: "By",
       })
       .addCallback((observation) => {
-         observation.observe(v8.getHeapStatistics().heap_size_limit);
+         observation.observe(heapSizeLimitBytes);
       });
    meter
       .createObservableGauge("publisher_heap_used_bytes", {
          description:
-            "Current V8 used_heap_size in bytes. Watch this alongside publisher_process_rss_bytes; the two diverge under native-allocator pressure (DuckDB, etc.).",
+            "Current JS heap in use in bytes. Watch this alongside publisher_process_rss_bytes; the two diverge under native-allocator pressure (DuckDB, etc.).",
          unit: "By",
       })
       .addCallback((observation) => {
-         observation.observe(v8.getHeapStatistics().used_heap_size);
+         observation.observe(heapUsedBytes());
       });
 }
 
@@ -72,11 +80,11 @@ export function checkHeapConfiguration(options: CheckHeapOptions = {}): {
    heapSizeLimitBytes: number;
    warned: boolean;
 } {
-   installHeapGauges();
    const getStats = options.getHeapStatistics ?? v8.getHeapStatistics;
    const log = options.log ?? logger;
    const stats = getStats();
    const heapSizeLimitBytes = stats.heap_size_limit;
+   installHeapGauges(heapSizeLimitBytes);
    const limitMiB = Math.round(heapSizeLimitBytes / (1024 * 1024));
    const recommendedMiB = Math.round(
       MIN_RECOMMENDED_HEAP_BYTES / (1024 * 1024),
