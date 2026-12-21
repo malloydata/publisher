@@ -73,8 +73,10 @@ export function isDuckDBReadOnlyCryptoRefusal(message: string): boolean {
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
  *
  * `ENOTFOUND` is left out: a host name that does not resolve is almost always
- * a wrong host in the connection's config, which a retry will not fix.
- * `EAI_AGAIN` is the transient DNS failure, and is in.
+ * a wrong host in the connection's config, which a retry will not fix. A
+ * caller that waits out an outage instead of retrying one statement counts it
+ * ({@link ConnectionFailureOptions.unresolvedHost}). `EAI_AGAIN` is the
+ * transient DNS failure, and is in.
  */
 const NODE_CONNECTION_CODES = new Set([
    "ECONNREFUSED",
@@ -86,6 +88,12 @@ const NODE_CONNECTION_CODES = new Set([
    "EHOSTUNREACH",
    "ENETUNREACH",
 ]);
+
+/** Node's code for a host name that does not resolve. */
+const UNRESOLVED_HOST_CODE = "ENOTFOUND";
+
+/** {@link UNRESOLVED_HOST_CODE} as a driver words it with the code dropped. */
+const UNRESOLVED_HOST_MESSAGE = /^(Error: )?getaddrinfo ENOTFOUND\b/;
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
@@ -233,8 +241,16 @@ function causeChainHasTlsVerificationFailure(error: Error): boolean {
  * code ({@link MYSQL_CONFIG_CODES}). Message text is the last resort, for
  * drivers that raise one with no code, and is matched whole so a value quoted
  * inside a longer message cannot match.
+ *
+ * The one classifier for a connection failure: the query path, a build's
+ * retry answer and the store's readiness all read it, and differ only in
+ * {@link ConnectionFailureOptions}.
  */
-export function isConnectionFailure(error: unknown): boolean {
+export function isConnectionFailure(
+   error: unknown,
+   options: ConnectionFailureOptions = {},
+): boolean {
+   const unresolvedHost = options.unresolvedHost ?? false;
    for (const current of causeChain(error)) {
       const { code, fatal } = current as Error & {
          code?: unknown;
@@ -242,6 +258,7 @@ export function isConnectionFailure(error: unknown): boolean {
       };
       if (typeof code === "string") {
          if (NODE_CONNECTION_CODES.has(code)) return true;
+         if (unresolvedHost && code === UNRESOLVED_HOST_CODE) return true;
          if (POSTGRES_CONNECTION_SQLSTATE.test(code)) return true;
          if (
             SQLSERVER_CONNECTION_CODES.has(code) ||
@@ -264,8 +281,20 @@ export function isConnectionFailure(error: unknown): boolean {
       if (CODELESS_CONNECTION_MESSAGES.some((re) => re.test(message))) {
          return true;
       }
+      if (unresolvedHost && UNRESOLVED_HOST_MESSAGE.test(message)) return true;
    }
    return false;
+}
+
+/** How {@link isConnectionFailure} reads a failure for its caller. */
+export interface ConnectionFailureOptions {
+   /**
+    * Whether a host name that does not resolve (`ENOTFOUND`) counts. False
+    * (the default) on the query path and a build's retry answer, where it is
+    * a wrong host a retry will not fix; true for the store's readiness, which
+    * waits out any outage of its database.
+    */
+   unresolvedHost?: boolean;
 }
 
 /**
