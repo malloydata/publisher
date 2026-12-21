@@ -25,6 +25,7 @@ import {
    pgConninfoPair,
 } from "./postgres_conninfo";
 import { installSettings } from "../../test_helpers/settings_env";
+import { allowedFilesForLockdown } from "../duckdb/duckdb_lockdown";
 
 /** A real in-memory DuckDB connection with runSQL stubbed to capture SQL. */
 function stubbedConnection(): { conn: DuckDBConnection; sql: string[] } {
@@ -118,6 +119,34 @@ describe("federateSourceForPassthrough", () => {
          `ATTACH 'project=sa-project' AS "${result.handle}" (TYPE bigquery, ` +
             `SECRET secret_bigquery_src_bq);`,
       );
+   });
+
+   it("bigquery: points the extension at the host's CA bundle before the attach, and allows that one file through the lockdown", async () => {
+      const bundle = join(mkdtempSync(join(tmpdir(), "bq-ca-")), "ca.pem");
+      writeFileSync(bundle, "");
+      const prev = process.env.SSL_CERT_FILE;
+      process.env.SSL_CERT_FILE = bundle;
+      try {
+         const { conn, sql } = stubbedConnection();
+         await federateSourceForPassthrough(conn, "bigquery", {
+            name: "src_bq",
+            bigqueryConnection: {
+               defaultProjectId: "cfg-project",
+               serviceAccountKeyJson: SERVICE_ACCOUNT,
+            } as components["schemas"]["BigqueryConnection"],
+         });
+         // Set before the ATTACH, which keeps the HTTP settings it was made
+         // with; under the lockdown the extension does not look for one.
+         const set = sql.findIndex((s) =>
+            s.startsWith("SET bq_curl_ca_bundle_path"),
+         );
+         expect(sql[set]).toBe(`SET bq_curl_ca_bundle_path = '${bundle}'`);
+         expect(set).toBeLessThan(sql.findIndex((s) => s.startsWith("ATTACH")));
+         expect(allowedFilesForLockdown(conn)).toEqual([bundle]);
+      } finally {
+         if (prev === undefined) delete process.env.SSL_CERT_FILE;
+         else process.env.SSL_CERT_FILE = prev;
+      }
    });
 
    it("snowflake: creates a SECRET and returns the secret name as handle (no ATTACH)", async () => {

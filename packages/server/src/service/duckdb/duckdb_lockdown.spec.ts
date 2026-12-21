@@ -23,6 +23,7 @@ import { isSessionSetupFailure } from "../../errors";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { instanceKeyOf } from "./duckdb_instance_sharing";
 import {
+   allowFileForLockdown,
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
@@ -1232,6 +1233,42 @@ describe("a networked instance with a DuckLake catalog: setup, then lock", () =>
 
    it("is idempotent on a locked instance", async () => {
       await lockDownDuckDBSession(connection);
+   });
+});
+
+describe("a single file its setup records", () => {
+   it("reads that file after the lock, and nothing beside it", async () => {
+      const dir = fs.mkdtempSync(path.join(root, "one-file-"));
+      const recorded = path.join(dir, "ca.csv");
+      const beside = path.join(dir, "other.csv");
+      fs.writeFileSync(recorded, "a\n1\n");
+      fs.writeFileSync(beside, "a\n2\n");
+      const connection = new DuckDBConnection({
+         name: "one_file_conn",
+         databasePath: ":memory:",
+         ...networkedDuckDBOptions("attached", "spec-one-file"),
+      });
+      try {
+         allowFileForLockdown(connection, recorded);
+         await lockDownDuckDBSession(connection);
+         expect(
+            rowsOf(
+               await connection.runSQL(`SELECT * FROM read_csv('${recorded}')`),
+            ),
+         ).toEqual([{ a: "1" }]);
+         await refused(connection, `SELECT * FROM read_csv('${beside}')`);
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("is a local absolute path, never a relative one or a URL", () => {
+      expect(() => allowFileForLockdown({}, "ca.pem")).toThrow(
+         "Not an absolute local file path",
+      );
+      expect(() => allowFileForLockdown({}, "s3://bucket/ca.pem")).toThrow(
+         "Not an absolute local file path",
+      );
    });
 });
 
