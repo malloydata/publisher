@@ -15,6 +15,9 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-21: no release window; one patch-release rule (Kyle).
+- 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
+  markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).
 - 2026-12-20: the factory gate's own files are security paths (24-hour default).
 - 2026-12-20: New nightly automation paused; the nightly cross-platform run ships off behind
   NIGHTLY_CROSS_PLATFORM.

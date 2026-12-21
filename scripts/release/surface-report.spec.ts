@@ -15,7 +15,7 @@ import {
 } from "./surface-report.mjs";
 
 // A small repository: a release tag, then a release branch's first-parent
-// line of two PR squashes and one forward merge, as release/<minor> has.
+// line of two PR squashes and one sync merge, as release/<minor> has.
 
 const SRC = "packages/server/src/";
 const api = (extraPath = "") =>
@@ -75,7 +75,7 @@ describe("surfaceReport", () => {
       "--no-ff",
       "main",
       "-m",
-      "Merge pull request #13 from forward/1.1",
+      "Merge pull request #13 from sync/1.1-a1b2c3d4e5",
     );
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -104,7 +104,7 @@ describe("surfaceReport", () => {
       `- \`${SRC}service/governance/given.ts\` (+2 −1)`,
     );
     expect(markdown).toContain(
-      "### Merge pull request #13 from forward/1.1 (merge ",
+      "### Merge pull request #13 from sync/1.1-a1b2c3d4e5 (merge ",
     );
     expect(markdown).toContain("- `.github/workflows/ci.yml` (+1 −0)");
     expect(markdown).not.toContain("README.md");

@@ -1,6 +1,6 @@
 ---
 name: patch-triage
-description: Triage new Publisher issues and community PRs daily (label from the scheme in docs/release-process.md; remove duplicates; reproduce on the reported version and on main; ask once; close after 14 days without a reply), and fix reproduced issues as patch releases (patch plan, test-first fix, one PR per issue, patch gates, merge, announce with a hold window, hand to the rollout agent). Use when asked to triage issues, look at new bug reports or community PRs, or ship a patch fix. Not for running a minor release (release-run).
+description: Triage new Publisher issues and community PRs daily (label from the scheme in docs/release-process.md; remove duplicates; reproduce on the reported version and on main; ask once; close after 14 days without a reply), and fix reproduced issues as patch releases (patch plan, test-first fix, one PR per issue, patch gates, merge, announce, then an admin dispatches the release, hand to the rollout agent). Use when asked to triage issues, look at new bug reports or community PRs, or ship a patch fix. Not for running a minor release (release-run).
 ---
 
 <!--
@@ -108,13 +108,14 @@ acceptance belongs to the community usher, a separate agent, not to you.
    changeset is a patch. This is the one exception to "never merge to `main`". Merge one PR at a
    time. If a minor's release branch is open, `main` is merged forward into it after the patch
    releases.
-5. **Announce, then release.** Once the gates pass on `main`, set `hold-release` on the "Next
-   release" issue and post there that the patch, with its fixes, releases when the hold window ends
-   unless someone holds it. The window's length is in the process doc's
-   [patch flow](../../../docs/release-process.md#the-patch-flow). When the window ends with no
-   objection, or the maintainer lifts the hold early, remove the hold; the next scheduled run
-   releases the newest marked commit, which is the patch. Set the hold again if a minor's release
-   branch is landing or another patch is queued. If someone objects, leave the hold on and stop.
+5. **Announce, then release.** A patch releases when its gates are green on the pinned commit, the
+   maintainer read is recorded, and the release is announced on #2227. Then a repository admin
+   dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window.
+   `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the
+   hold is lifted. The hold goes back on as soon as the release is confirmed. Record the pinned
+   commit's sha as the `outputs.commit` of the ledger's `gates-on-main` step ([patch
+   flow](../../../docs/release-process.md#the-patch-flow)). If someone objects before the dispatch, do
+   not release, and stop.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.

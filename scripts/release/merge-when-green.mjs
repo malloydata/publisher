@@ -46,7 +46,7 @@
 //        more characters of it), not hidden. The newest marker of a kind naming the head
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. And the branch is not red: a
-//        red branch (branch-watch.mjs) holds every PR but a forward merge or
+//        red branch (branch-watch.mjs) holds every PR but a sync merge or
 //        one labelled FIX_LABEL, until it is green again;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
@@ -56,9 +56,13 @@
 //        exception in docs/process-decisions.md on main, the maintainer's
 //        approval at the head with the independent review marker;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
-//      `--squash` for a PR, `--merge` for a forward merge (`main` or a
-//      `forward/*` branch into `release/<minor>`) and LANDING_METHOD for the
-//      landing.
+//      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
+//      branch whose head is a pure merge of that main commit into
+//      `release/<minor>`: isSyncMerge, realSyncMerge) and
+//      LANDING_METHOD for the landing.
+//
+// With PUBLISHER_AGENT_IDENTITY=apps, a review marker counts only from the
+// reviewer App's bot or a maintainer by user id (identities.mjs).
 //
 // A head that moved since pinning is refused, never merged, and a PR found
 // merged at another head than the pin is reported as a failure. A GitHub outage
@@ -86,6 +90,16 @@ import {
   deriveChecks,
   gitRepo,
 } from "./review-tier.mjs";
+import { appsOn, prComments } from "./identities.mjs";
+import {
+  exceptionLogged,
+  maintainerSaid,
+  markerAtHead,
+  MEMBERS,
+  newestMarker,
+  releaseMinor,
+  syncBranch,
+} from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
@@ -111,8 +125,6 @@ export const LANDING_METHOD = "merge";
 /** The log of process exceptions the landing check reads, on main. */
 export const PROCESS_DECISIONS = "docs/process-decisions.md";
 
-/** Comment and review authors whose markers and approvals count. */
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 /** GitHub lists at most this many commits, and this many files, of a pull request. */
 const PR_COMMIT_LIMIT = 250;
@@ -230,12 +242,11 @@ const login = (s) => String(s ?? "").replace(/^@/, "").toLowerCase();
  * "Maintainer review (YYYY-MM-DD): approved at head <first ten of the head>".
  * Team owners (`@org/team`) cannot be checked here and never count.
  */
-export function approvedAtHead({ owners, head, reviews, comments }) {
+export function approvedAtHead({ owners, head, reviews, comments, env = process.env }) {
   if (!owners.length) return null;
   const people = new Set(
     owners.filter((o) => !o.includes("/")).map(login),
   );
-  const short = head.slice(0, 10);
   // Each person's latest decisive review counts: a later CHANGES_REQUESTED voids an earlier approval.
   const latest = new Map();
   for (const r of reviews ?? []) {
@@ -246,63 +257,12 @@ export function approvedAtHead({ owners, head, reviews, comments }) {
     ([who, r]) => people.has(who) && r.state === "APPROVED" && r.commit?.oid === head,
   );
   if (review) return "review";
-  const exact = new RegExp(`^Maintainer review \\(\\d{4}-\\d{2}-\\d{2}\\): approved at head ${short}$`);
-  const comment = (comments ?? []).some(
-    (c) =>
-      people.has(login(c.author?.login)) &&
-      exact.test(String(c.body ?? "").split(/\r?\n/)[0].trim()),
-  );
+  // The comment grammar, and who may post it with the agent Apps on, are markers.mjs's.
+  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, kind: "review", head, people, env }));
   return comment ? "comment" : null;
 }
 
-/**
- * Whether the newest `<!-- <kind>: pass|fail @<sha> -->` marker that names
- * `head` (10 or more characters of it), in a comment by a repository member,
- * says pass.
- */
-export function markerAtHead({ kind, head, comments, canWrite = () => true }) {
-  return newestMarker({ kind, head, comments, canWrite })?.verdict === "pass";
-}
-
-/**
- * The newest `<!-- <kind>: pass|fail @<sha>[ tier: <t>][ checks: a=pass,b=pass,...] -->`
- * marker naming `head`, by a member with write access, not hidden:
- * `{ verdict, tier?, checks, results }`, or null.
- */
-export function newestMarker({ kind, head, comments, canWrite = () => true }) {
-  // Any marker of this kind naming the head counts, whatever follows the sha;
-  // one that is not exactly a pass (an unexpected word, a stray note, a bad
-  // check list) reads as a fail, so a malformed fail never leaves an earlier
-  // pass standing.
-  const re = new RegExp(`<!--\\s*${kind}:\\s*([a-z]+)\\s*@([0-9a-f]{10,40})(?![0-9a-f])([\\s\\S]*?)-->`, "gi");
-  const item = "[^\\s,=]+=[a-z]+";
-  const checksRe = new RegExp(
-    `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?$`,
-  );
-  let found = null;
-  for (const c of comments ?? []) {
-    if (!MEMBERS.has(c.authorAssociation) || c.isMinimized) continue;
-    if (!canWrite(login(c.author?.login))) continue;
-    for (const m of String(c.body ?? "").matchAll(re)) {
-      if (!head.startsWith(m[2].toLowerCase())) continue;
-      const rest = m[3].match(checksRe);
-      const verdict = m[1] === "pass" && rest ? "pass" : "fail";
-      const results = Object.fromEntries(
-        (rest?.[2] ?? "").split(",").map((x) => x.trim()).filter(Boolean).map((x) => {
-          const at = x.lastIndexOf("=");
-          return [x.slice(0, at), x.slice(at + 1)];
-        }),
-      );
-      found = {
-        verdict,
-        ...(rest?.[1] ? { tier: rest[1] } : {}),
-        checks: Object.keys(results),
-        results,
-      };
-    }
-  }
-  return found;
-}
+export { exceptionLogged, markerAtHead, newestMarker };
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
@@ -358,31 +318,45 @@ export function nonAuthorApprovers({ head, reviews, authors, canWrite = () => tr
     .map(([who]) => who);
 }
 
+const isReleaseBranch = (ref) => releaseMinor(ref) !== null;
+
 /**
- * Whether the "Exceptions log" section of docs/process-decisions.md has a
- * line naming pull request `pr` (`#<pr>`).
+ * A sync of main into a release branch, by its name: this repository's
+ * `sync/<minor>-<main sha10>` (markers.mjs, SYNC_BRANCH) into
+ * `release/<minor>`, the same minor. The name alone exempts nothing:
+ * realSyncMerge checks the head.
  */
-export function exceptionLogged(text, pr) {
-  const lines = String(text ?? "").split(/\r?\n/);
-  const start = lines.findIndex((l) => /^##\s+Exceptions log\b/i.test(l));
-  if (start < 0) return false;
-  const named = new RegExp(`#${pr}(?!\\d)`);
-  for (const line of lines.slice(start + 1)) {
-    if (/^##\s/.test(line)) break;
-    if (named.test(line)) return true;
-  }
-  return false;
+export function isSyncMerge({ baseRefName, headRefName, isCrossRepository }) {
+  const sync = syncBranch(headRefName);
+  return isCrossRepository === false && sync !== null && sync.minor === releaseMinor(baseRefName);
 }
 
-const isReleaseBranch = (ref) => /^release\/\d+\.\d+$/.test(String(ref ?? ""));
-
-/** A forward merge: `main`, or a `forward/*` branch carrying it, of this repository, into a release branch. */
-export function isForwardMerge({ baseRefName, headRefName, isCrossRepository }) {
-  return isCrossRepository === false && isReleaseBranch(baseRefName) &&
-    (headRefName === "main" || String(headRefName ?? "").startsWith("forward/"));
+/**
+ * Whether a sync PR (isSyncMerge) is a pure merge of main: its head is a
+ * merge commit with exactly two parents, the first on the release branch and
+ * the second the main commit its name carries, on `main`. An extra commit on
+ * top, or any other shape, is reviewed at its tier like any PR and squashed.
+ */
+export function realSyncMerge(gh, { baseRefName, headRefName, headRefOid }) {
+  const sync = syncBranch(headRefName);
+  if (!sync) return false;
+  const parents = ghCall(gh, [
+    "api", `repos/{owner}/{repo}/commits/${headRefOid}`, "--jq", "[.parents[].sha] | join(\" \")",
+  ]);
+  if (parents.status !== 0) return false;
+  const [first, second, ...more] = parents.stdout.trim().split(/\s+/).filter(Boolean);
+  if (!first || !second || more.length || !second.startsWith(sync.sha)) return false;
+  // `compare/<sha>...<branch>` is "ahead" or "identical" when the sha is on the branch.
+  const on = (sha, branch) => {
+    const r = ghCall(gh, [
+      "api", `repos/{owner}/{repo}/compare/${sha}...${encodeURIComponent(branch)}`, "--jq", ".status",
+    ]);
+    return r.status === 0 && ["ahead", "identical"].includes(r.stdout.trim());
+  };
+  return on(first, baseRefName) && on(second, "main");
 }
 
-/** The landing: this repository's `release/<major>.<minor>` into `main`. */
+/** The landing: this repository's `release/<minor>` into `main`. */
 export function isLanding({ baseRefName, headRefName, isCrossRepository }) {
   return isCrossRepository === false && baseRefName === "main" && isReleaseBranch(headRefName);
 }
@@ -445,6 +419,16 @@ function writeAccess(gh) {
     }
     return cache.get(who);
   };
+}
+
+/**
+ * The comments a PR's markers are read from. With the agent Apps on
+ * (PUBLISHER_AGENT_IDENTITY=apps), read with the author types and ids that
+ * markers.mjs's author check needs.
+ */
+function markerSource(gh, pr, env) {
+  if (!appsOn(env)) return view(gh, pr, "comments").comments;
+  return prComments((args) => ghCall(gh, args), pr);
 }
 
 // ---- gh --------------------------------------------------------------------
@@ -517,7 +501,7 @@ const names = (runs) => [...new Set(runs.map((r) => r.name))].join("; ");
 export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
-  branchState = defaultBranchState(gh), repoAt = defaultRepoAt,
+  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -590,16 +574,17 @@ export function decide({
   const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt });
+    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
-    const { reviews, comments } = view(gh, pr, "reviews,comments");
+    const { reviews } = view(gh, pr, "reviews,comments");
+    const comments = markerSource(gh, pr, env);
     // Each owned file needs one of its own owners.
     const unapproved = owned.filter(
-      (o) => !approvedAtHead({ owners: o.owners, head: pinned, reviews, comments }),
+      (o) => !approvedAtHead({ owners: o.owners, head: pinned, reviews, comments, env }),
     );
     if (unapproved.length) {
       const shown = unapproved.slice(0, 3).map((o) => o.file).join(", ");
@@ -632,17 +617,17 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env }) {
   const short = pinned.slice(0, 10);
-  const { comments } = view(gh, pr, "reviews,comments");
+  const comments = markerSource(gh, pr, env);
   const canWrite = writeAccess(gh);
   const missing = [];
-  const forward = isForwardMerge(now);
-  // The review depth the diff needs (review-tier.mjs). A forward merge's
+  const sync = isSyncMerge(now) && realSyncMerge(gh, now);
+  // The review depth the diff needs (review-tier.mjs). A sync merge's
   // review covers its conflict resolutions only, so it carries no tier.
   let tier = null;
   let wanted = LOCAL_CHECKS;
-  if (!forward) {
+  if (!sync) {
     const listed = ghCall(gh, [
       "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
       "--jq", ".[] | {file: .filename, status, patch, previous: .previous_filename} | tojson",
@@ -660,8 +645,8 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     tier = computeTier(parsed);
     wanted = deriveChecks(parsed, repoAt(pinned));
   }
-  // TODO(#2933): once identities.mjs lands, the block must come from the reviewer identity (`trustedMarkerAuthor`).
-  const review = newestMarker({ kind: "review", head: pinned, comments, canWrite });
+  // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
+  const review = newestMarker({ kind: "review", head: pinned, comments, canWrite, env });
   const want =
     `"<!-- review: pass @${short}${tier ? ` tier: ${tier.tier}` : ""} checks: ${wanted.map((c) => `${c}=pass`).join(",")} -->"` +
     ` (review-tier.mjs --run's result block${tier?.tier === "low" ? "; no agent review" : ""})`;
@@ -684,7 +669,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   }
   const secure = securityFiles(files);
   const high = tier?.tier === "high" || (review?.tier === "high");
-  if ((secure.length || high) && !markerAtHead({ kind: "security-review", head: pinned, comments, canWrite })) {
+  if ((secure.length || high) && !markerAtHead({ kind: "security-review", head: pinned, comments, canWrite, env })) {
     const shown = secure.length
       ? `security paths: ${secure.slice(0, 3).join(", ")}${secure.length > 3 ? ", ..." : ""}`
       : "a high-tier change";
@@ -696,7 +681,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
       why: `into ${now.baseRefName}: needs ${missing.join(" and ")} from a member with write access; not merged`,
     };
   }
-  if (!forward) {
+  if (!sync) {
     const b = branchState(now.baseRefName, clock);
     if (b.state === "red") {
       const { labels } = view(gh, pr, "labels");
@@ -706,15 +691,15 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
           why:
             `${now.baseRefName} is red since ${b.redAt ?? b.redSince} (broken by ` +
             `${b.culprit ? (b.culprit.pr ? `#${b.culprit.pr}` : String(b.culprit.sha).slice(0, 10)) : "a merge still being bisected"}): merges held until it is green, ` +
-            `except a forward merge or a PR labelled ${FIX_LABEL}`,
+            `except a sync merge or a PR labelled ${FIX_LABEL}`,
         };
       }
     }
   }
   return {
     action: "merge",
-    method: forward ? "merge" : "squash",
-    why: `required checks (${DCO_CHECK}) pass; ${forward ? "forward merge " : `${tier.tier} tier, `}reviewed with a clean local run at this head` +
+    method: sync ? "merge" : "squash",
+    why: `required checks (${DCO_CHECK}) pass; ${sync ? "sync merge " : `${tier.tier} tier, `}reviewed with a clean local run at this head` +
       (secure.length ? "; security review passed" : ""),
   };
 }
@@ -740,7 +725,7 @@ export function tipVerdict(checks) {
  * commit on the branch, or the maintainer's approval with the independent
  * review marker, logged as an exception in docs/process-decisions.md on main.
  */
-function decideLanding({ gh, rules, pr, pinned, now }) {
+function decideLanding({ gh, rules, pr, pinned, now, env }) {
   const short = pinned.slice(0, 10);
   const all = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
@@ -801,13 +786,14 @@ function decideLanding({ gh, rules, pr, pinned, now }) {
   const approvers = unattributed ? [] : nonAuthorApprovers({ head: pinned, reviews, authors, canWrite });
   if (approvers.length) {
     return {
-      action: "merge", method: LANDING_METHOD,
+      action: "merge", method: LANDING_METHOD, landing: true,
       why: `required checks pass, ${now.headRefName} green at its tip; landing approved at ${short} by ${approvers.join(", ")}, who wrote no commit on ${now.headRefName}`,
     };
   }
   const maintainers = ownersOf(rules, ".github/CODEOWNERS") ?? [];
-  const maintainer = approvedAtHead({ owners: maintainers, head: pinned, reviews, comments });
-  const reviewed = markerAtHead({ kind: "review", head: pinned, comments, canWrite });
+  const marks = markerSource(gh, pr, env);
+  const maintainer = approvedAtHead({ owners: maintainers, head: pinned, reviews, comments: marks, env });
+  const reviewed = markerAtHead({ kind: "review", head: pinned, comments: marks, canWrite, env });
   let logged = false;
   if (maintainer && reviewed) {
     const doc = ghCall(gh, [
@@ -818,7 +804,7 @@ function decideLanding({ gh, rules, pr, pinned, now }) {
   }
   if (maintainer && reviewed && logged) {
     return {
-      action: "merge", method: LANDING_METHOD,
+      action: "merge", method: LANDING_METHOD, landing: true,
       why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${PROCESS_DECISIONS}`,
     };
   }
@@ -831,6 +817,16 @@ function decideLanding({ gh, rules, pr, pinned, now }) {
       `"<!-- review: pass @${short} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
       ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
   };
+}
+
+/**
+ * Why a decision's merge method is refused, or null: into `main`, only a
+ * release-branch landing is a merge commit; every other PR is a squash.
+ */
+export function methodRefused(base, d) {
+  if (base !== "main" || (d.method ?? "squash") === "squash") return null;
+  if (d.landing) return null;
+  return `a --${d.method} into main is only for a release branch's landing; refused`;
 }
 
 /** A release branch: `release/<minor>`. */
@@ -893,7 +889,7 @@ export async function mergeWhenGreen({
   prs, dryRun = false, gh = ghRun, rules, log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
-  branchState = defaultBranchState(gh), repoAt = defaultRepoAt,
+  branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env,
 }) {
   const retry = { log, sleep, interval };
   // Into release/* the rules require DCO only; the reviewer's markers do the rest.
@@ -921,7 +917,7 @@ export async function mergeWhenGreen({
       let d;
       try {
         d = decide({
-          gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt,
+          gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
         });
       } catch (e) {
         if (e instanceof TransientError) {
@@ -932,6 +928,8 @@ export async function mergeWhenGreen({
         }
         d = { action: "skip", why: `error: ${e.message}` };
       }
+      const refused = d.action === "merge" ? methodRefused(base, d) : null;
+      if (refused) d = { action: "skip", why: refused };
       if (d.action === "merged") {
         log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
         result.merged.push(pr);

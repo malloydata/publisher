@@ -47,6 +47,7 @@ import {
   parseCodeowners,
   patternToRegex,
 } from "./merge-when-green.mjs";
+import { formatMarker } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 
 export const TIERS = ["low", "medium", "high"];
@@ -274,7 +275,13 @@ export function commandOf(check) {
 /** The result block: the marker the reviewer posts. */
 export function resultBlock({ sha, tier, results }) {
   const pass = results.every((r) => r.result === "pass");
-  return `<!-- review: ${pass ? "pass" : "fail"} @${sha} tier: ${tier} checks: ${results.map((r) => `${r.check}=${r.result}`).join(",")} -->`;
+  return formatMarker({
+    kind: "review",
+    verdict: pass ? "pass" : "fail",
+    sha,
+    tier,
+    checks: results.map((r) => `${r.check}=${r.result}`),
+  });
 }
 
 /** Runs each check; `{ check, result }` each, `pass` or `fail`. */

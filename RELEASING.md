@@ -25,9 +25,9 @@ The short version:
   release note. Without one, the change is listed by its PR title.
 - **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, the
   main-thread check and the upgrade test), one run at a time on the newest commit, and mark each commit they test with
-  the result. On its schedule, today once a day, the release takes the newest commit since the last
-  release whose marks pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
-  that fails a gate is passed over; nothing on the merge path waits for a gate.
+  the result. A commit that fails a gate is never released; nothing on the merge path waits for a gate.
+- **A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227.** Then a repository admin dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the release is confirmed.
+  The release tags that commit and publishes `latest`, the Docker image and the GitHub Release from it.
 - **The "Next release" issue** shows what a release would publish now and what still waits on the
   gates, rewritten on every push, after every gate run and after every release.
   A `hold-release` label on it holds the release.
@@ -76,7 +76,7 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 | Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
 |---|---|---|---|---|---|
 | Canary | `canary` | `canary`, plus the exact version | No | On demand, by a maintainer, from `main`'s newest commit | `0.19.5-canary.20261215183012.g3f2a9c1` |
-| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | On the release schedule, from the newest commit whose release gates passed | `0.19.4` |
+| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | When a repository admin dispatches it, from the pinned commit whose release gates passed | `0.19.4` |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
@@ -275,10 +275,8 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
-3. **On its schedule, the release takes the newest commit since the last release that carries all
-   three marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
-   off the hour, since GitHub delays scheduled runs most at the top of the hour.
-   Nothing else depends on it, so releasing more often is a change to that one line. It lists every
+3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window. `hold-release` stays on between releases, so the daily scheduled run releases nothing unless the hold is lifted. The hold goes back on as soon as the release is confirmed.
+   It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
    PR without one is listed by its title, at the level its title implies, for the packages its paths
    touch. A line with nothing shipped since its last release is not released, and with nothing to
