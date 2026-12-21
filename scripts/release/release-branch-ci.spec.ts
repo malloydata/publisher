@@ -46,8 +46,23 @@ const BRANCH_RUNS = [
   "image-scan.yml",
 ];
 // The path-filtered suites that run on a release branch's push in place of its PRs.
-// The watcher reads exactly these (branch-watch.mjs, PATH_FILTERED_WORKFLOWS).
-const PATH_FILTERED_BRANCH_RUNS = PATH_FILTERED_WORKFLOWS;
+// The path-filtered suites that moved from release-branch PRs to its push.
+const PATH_FILTERED_BRANCH_RUNS = [
+  "connection-integration-tests.yml",
+  "main-thread-regression.yml",
+  "skills-npm.yml",
+  "store-migrations.yml",
+];
+
+/** Whether a branch glob (`release/**`, `release/[0-9]*`) matches `branch`. */
+const globMatches = (glob: string, branch: string) =>
+  new RegExp(
+    `^${glob
+      .replace(/[.+^${}()|\\]/g, "\\$&")
+      .replace(/\*\*/g, "\u0000")
+      .replace(/\*/g, "[^/]*")
+      .replace(/\u0000/g, ".*")}$`,
+  ).test(branch);
 const doc = (file: string) =>
   Bun.YAML.parse(readFileSync(path.join(WORKFLOWS, file), "utf8")) as {
     concurrency?: { group: string; "cancel-in-progress": string | boolean };
@@ -96,6 +111,34 @@ describe("release branch CI", () => {
       expect("workflow_dispatch" in o).toBe(true);
     },
   );
+
+  // A workflow on a release branch's push that runs on only some merges
+  // (`paths` or `paths-ignore`) can leave a red behind newer merges that never
+  // ran it, so the branch watcher must read its runs: it is in
+  // PATH_FILTERED_WORKFLOWS.
+  it("watches every path-filtered workflow on a release branch's push", () => {
+    const filtered = readdirSync(WORKFLOWS)
+      .filter((f) => /\.ya?ml$/.test(f))
+      .filter((f) => {
+        const push = on(f)?.push as
+          | { branches?: string[]; paths?: string[]; "paths-ignore"?: string[] }
+          | null
+          | undefined;
+        if (!push) return false;
+        const branches = push.branches ?? ["**"];
+        return (
+          branches.some((b) => globMatches(b, "release/0.29")) &&
+          !!(push.paths ?? push["paths-ignore"])
+        );
+      });
+    expect(filtered).toContain("upgrade-test.yml");
+    expect(filtered).toContain("image-scan.yml");
+    expect(filtered.filter((f) => !PATH_FILTERED_WORKFLOWS.includes(f))).toEqual([]);
+    // Each one watched can be dispatched, to bisect it or to clear a hold.
+    for (const f of PATH_FILTERED_WORKFLOWS) {
+      expect([f, "workflow_dispatch" in on(f)]).toEqual([f, true]);
+    }
+  });
 
   it("runs warehouse conformance on no release-branch push or PR", () => {
     const o = on("warehouse-conformance.yml");

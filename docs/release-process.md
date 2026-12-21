@@ -447,11 +447,18 @@ path-filtered suites (`connection-integration-tests.yml`, `main-thread-regressio
 `store-migrations.yml`, `skills-npm.yml`) run on the branch's push instead, on the same paths and
 coalesced the same way, so the branch watcher reads them and their red holds the branch like
 `build`'s. A red one of them left behind newer merges that never ran it is still held: the watcher
-carries the failed check onto those merges until the suite reports again, and keeps the red while
-a re-run of it is in progress (`stickyFailures` in `scripts/release/branch-watch.mjs`). It reads each
-suite's runs on its own, page by page, and reaches 100 merges back for a red one; a verdict or a red
-commit out of reach reads as pending with `held`, which holds merges like a red until a person
-looks. `warehouse-conformance.yml` runs on neither; the release
+carries the failed check onto those merges until the suite reports again (`stickyFailures` in
+`scripts/release/branch-watch.mjs`). It does this for every workflow that runs on only some of a
+release branch's pushes (`PATH_FILTERED_WORKFLOWS`: these four, `upgrade-test.yml` and
+`image-scan.yml`, which take `paths-ignore`, and `cross-platform-nightly.yml`, whose suite runs only on
+a path- or OS-sensitive merge); `release-branch-ci.spec.ts` fails when a path-filtered one is left
+out. It reads each suite's runs on its own, page by page. A re-run in progress of a red run keeps the
+red; a re-run of a green or cancelled run is no verdict until it finishes. It reaches 100 merges back
+for a red one. A verdict out of reach, a red commit past that, or a re-run going reads as pending with
+`held`: merges wait, a `branch-fix` PR included (telling whether one fixes the held suite is not
+worth the machinery). The watcher prints each held suite, the commit it waits on and the command
+that clears it (`gh workflow run <file> --ref <branch>`), and after 60 minutes held it opens an issue
+for the branch with those lines, commenting when they change. `warehouse-conformance.yml` runs on neither; the release
 gates cover it. `cross-platform-nightly.yml` dispatches itself nightly on each open
 release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
 off while new nightly automation is paused. The landing does not wait on it: it needs the release

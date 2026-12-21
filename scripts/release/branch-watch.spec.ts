@@ -17,6 +17,7 @@ import {
   defaultGh,
   defaultGit,
   FIX_WINDOW_MINUTES,
+  HELD_POST_MINUTES,
   newMemo,
   nextBisect,
   openRevert,
@@ -351,8 +352,8 @@ describe("branchState", () => {
       "c.yml": [done("c0", 3, "timed_out")],
     });
     expect(a.failed).toEqual([
-      { sha: "c1", run: "7" },
-      { sha: "c0", run: "3" },
+      { workflow: "a.yml", sha: "c1", run: "7" },
+      { workflow: "c.yml", sha: "c0", run: "3" },
     ]);
     expect(a.calls).toEqual(
       ["a.yml", "b.yml", "c.yml"].map(
@@ -362,7 +363,7 @@ describe("branchState", () => {
     );
     // A verdict past the first page is read from the next one.
     const paged = read({ "a.yml": [...filler(100), done("c1", 7, "failure")] });
-    expect(paged.failed).toEqual([{ sha: "c1", run: "7" }]);
+    expect(paged.failed).toEqual([{ workflow: "a.yml", sha: "c1", run: "7" }]);
     expect(paged.calls.length).toBe(2);
     // None within the pages read, with more pages left: out of reach.
     expect(read({ "a.yml": filler(300) }).failed).toEqual([
@@ -370,7 +371,9 @@ describe("branchState", () => {
     ]);
     // A workflow that never ran on the branch holds nothing.
     expect(read({ "a.yml": filler(5) }).failed).toEqual([]);
-    // A re-run of a red run in progress holds the red; of a green one, it does not.
+    // A re-run in progress stands for its run: a red one stays red; a green or
+    // cancelled one is no verdict until it finishes, never an older red, and
+    // never read as red.
     const rerun = (prev: string) =>
       read(
         {
@@ -382,13 +385,27 @@ describe("branchState", () => {
               status: "in_progress",
               conclusion: null,
             },
-            done("c0", 6, "success"),
+            done("c0", 6, "failure"),
           ],
         },
         { "7/1": prev },
       ).failed;
-    expect(rerun("failure")).toEqual([{ sha: "c1", run: "7" }]);
-    expect(rerun("success")).toEqual([]);
+    expect(rerun("failure")).toEqual([{ workflow: "a.yml", sha: "c1", run: "7" }]);
+    for (const prev of ["success", "cancelled"]) {
+      expect(rerun(prev)).toEqual([
+        { workflow: "a.yml", sha: "c1", run: "7", rerunning: true },
+      ]);
+    }
+    // A fresh run in progress says nothing: the verdict before it stands.
+    expect(
+      read({
+        "a.yml": [
+          { sha: "c2", run: 8, status: "in_progress", conclusion: null },
+          done("c1", 7, "cancelled"),
+          done("c0", 6, "success"),
+        ],
+      }).failed,
+    ).toEqual([]);
   });
   it("holds when a suite's verdict or its red commit is out of reach", () => {
     const C = "Connection Integration Tests";
@@ -411,14 +428,20 @@ describe("branchState", () => {
     const far = api(rows);
     const s = branchState({
       branch: "release/0.29",
-      api: { ...far, failedRuns: () => [{ sha: rows[105][0], run: "77" }] },
+      api: {
+        ...far,
+        failedRuns: () => [{ workflow: "c.yml", sha: rows[105][0], run: "77" }],
+      },
       now: NOW,
     });
     expect(s).toMatchObject({
       state: "pending",
-      held: [expect.stringContaining("past 100 commits")],
+      held: [
+        `c.yml: red at ${rows[105][0]}, past 100 commits; clear it with: gh workflow run c.yml --ref release/0.29`,
+      ],
     });
     expect(report("release/0.29", s)).toContain("merges held");
+    expect(report("release/0.29", s)).toContain("gh workflow run c.yml --ref release/0.29");
     // Within reach, though past the default depth of 20: red (no older pass of
     // the suite in reach, so nothing is reverted).
     const near = rows.slice(60);
@@ -448,7 +471,25 @@ describe("branchState", () => {
       }),
     ).toMatchObject({
       state: "pending",
-      held: ["a.yml: no verdict within reach"],
+      held: [
+        "a.yml: no verdict within reach; clear it with: gh workflow run a.yml --ref release/0.29",
+      ],
+    });
+    // A re-run in progress holds, naming the run it waits for.
+    expect(
+      branchState({
+        branch: "release/0.29",
+        api: {
+          ...api(rows.slice(0, 3)),
+          failedRuns: () => [
+            { workflow: "a.yml", sha: "c9", run: "5", rerunning: true },
+          ],
+        },
+        now: NOW,
+      }),
+    ).toMatchObject({
+      state: "pending",
+      held: ["a.yml: waiting for the re-run of run 5 at c9 to finish"],
     });
   });
   it("is pending with no finished run in reach", () => {
@@ -815,6 +856,46 @@ describe("acting on a red branch", () => {
     expect(
       parseArgs(["release/0.29", "--act", "--worktree", "/w", "--state", "/s"]),
     ).toMatchObject({ act: true, worktree: "/w", stateFile: "/s" });
+  });
+});
+
+describe("merges held on an out-of-reach verdict", () => {
+  it("waits, then opens the branch's issue once, and comments when the hold changes", () => {
+    const calls: string[][] = [];
+    const gh = (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "issue" && args[1] === "list") return "[]";
+      if (args[0] === "issue" && args[1] === "create") return "https://x/issues/5";
+      return "";
+    };
+    const memo = newMemo() as ReturnType<typeof newMemo> & { held?: unknown };
+    const held = (line: string) => ({ state: "pending", tip: "c9", held: [line] });
+    const step = (line: string, minutes: number) =>
+      actStep({
+        s: held(line),
+        branch: "release/0.29",
+        gh,
+        git: null as never,
+        memo,
+        now: NOW + minutes * 6e4,
+      });
+    const a = "a.yml: no verdict within reach; clear it with: gh workflow run a.yml --ref release/0.29";
+    expect(step(a, 0)).toBe("held");
+    expect(step(a, HELD_POST_MINUTES - 1)).toBe("held");
+    expect(calls).toEqual([]);
+    expect(step(a, HELD_POST_MINUTES)).toBe("held");
+    const created = calls.filter((c) => c[1] === "create");
+    expect(created).toHaveLength(1);
+    expect(created[0].join(" ")).toContain("gh workflow run a.yml --ref release/0.29");
+    step(a, HELD_POST_MINUTES + 5);
+    expect(calls.filter((c) => c[1] === "create" || c[1] === "comment")).toHaveLength(1);
+    step("b.yml: waiting for the re-run of run 5 at c9 to finish", HELD_POST_MINUTES + 10);
+    const comments = calls.filter((c) => c[1] === "comment");
+    expect(comments).toHaveLength(1);
+    expect(comments[0][2]).toBe("https://x/issues/5");
+    // Cleared once the branch is no longer held.
+    actStep({ s: { state: "green", tip: "c9" }, branch: "release/0.29", gh, git: null as never, memo, now: NOW });
+    expect(memo.held).toBeUndefined();
   });
 });
 

@@ -996,9 +996,24 @@ describe("mergeWhenGreen into a release branch", () => {
     const held = await run({ ...into, files: ["README.md"], comments: [reviewed], branch }, { dryRun: true });
     expect(held.merges).toEqual([]);
     expect(held.lines).toContain("store-migrations.yml: no verdict within reach");
+    expect(held.lines).toContain("merges held");
     // A plain pending (no finished run yet) holds nothing.
     const plain = await run({ ...into, files: ["README.md"], comments: [reviewed], branch: { state: "pending", tip: "c9" } });
     expect(plain.result.merged).toEqual([7]);
+  });
+  it("reads the branch's state once a round, not once per PR", async () => {
+    const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
+    const fx = { ...into, files: ["README.md"], comments: [reviewed] };
+    const { gh } = fakeGh(fx);
+    const reads: number[] = [];
+    let round = 0;
+    await mergeWhenGreen({
+      prs: [7, 8, 9], gh, rules, base: "release/0.29", log: () => {}, interval: 0,
+      sleep: async () => { round++; },
+      branchState: () => { reads.push(round); return round ? { state: "green" } : red; },
+      repoAt: () => fakeRepo(),
+    });
+    expect(reads.filter((r) => r === 0)).toHaveLength(1);
   });
   it("merges a branch-fix PR or a sync merge into a red branch", async () => {
     const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
