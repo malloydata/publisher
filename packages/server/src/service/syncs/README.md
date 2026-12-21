@@ -21,7 +21,8 @@ Nothing here runs a sync. It does not own the store's sync table
 ## Interface
 
 Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`sync_service.ts`](./sync_service.ts) and [`sync_schemas.ts`](./sync_schemas.ts).
+[`sync_service.ts`](./sync_service.ts), [`sync_schemas.ts`](./sync_schemas.ts) and
+[`sync_names.ts`](./sync_names.ts).
 
 - [`sync_service.ts`](./sync_service.ts):
    - `SyncService` (`get`, `list`, `names`, `plan`, `apply`): built once by
@@ -37,8 +38,8 @@ Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
   `createSyncSchemas`. Called by `service/environment/environment.ts`:
   `landSyncs` creates the schemas, and `syncSchemasIn` names the schemas an
   admin write must refuse because a sync owns them.
-- [`sync_names.ts`](./sync_names.ts): `SYNC_NAME` and
-  `SYNC_SOURCE_BUILTIN`, the name and `source` patterns.
+- [`sync_names.ts`](./sync_names.ts): `SYNC_NAME`, `SYNC_SOURCE_BUILTIN` and
+  `SYNC_SOURCE_FILE`, the name and `source` patterns. `ingest/work_dir.ts` reads them.
 
 ## Domain model
 

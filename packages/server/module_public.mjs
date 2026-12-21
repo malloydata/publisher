@@ -66,7 +66,7 @@ export const MODULE_PUBLIC = {
       "duckdb_instance_sharing",
    ],
    "service/sessions": ["broker", "scope", "package_load_deadline"],
-   "service/syncs": ["sync_service", "sync_schemas"],
+   "service/syncs": ["sync_service", "sync_schemas", "sync_names"],
    "service/model": "open",
    "service/governance": "open",
    "service/reports": "open",
