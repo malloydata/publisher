@@ -55,6 +55,8 @@ interface World {
   graphqlComments?: unknown[];
   /** A release branch's gate run record (gate-reuse.mjs); default: every gate passed on the tip's tree. */
   gateRecord?: { tree: string; marks: unknown[] } | null;
+  /** The runs of release-gates.yml on the tip; default: the listed runs named "Release gates". */
+  gateRuns?: { workflowName?: string; [k: string]: unknown }[];
 }
 
 const CODEOWNERS = `# owned
@@ -152,6 +154,17 @@ function io(world: World) {
         if (args[0] === "pr" && args[1] === "list") {
           return JSON.stringify(
             (world.listed ?? world.prs).map((number) => ({ number })),
+          );
+        }
+        if (args[0] === "run" && args.includes("--workflow")) {
+          if (args[args.indexOf("--workflow") + 1] !== "release-gates.yml") {
+            throw new Error(`gate runs not listed by file: ${args.join(" ")}`);
+          }
+          const runs: { workflowName?: string }[] =
+            world.runs ?? fixture("runs-green.json");
+          return JSON.stringify(
+            world.gateRuns ??
+              runs.filter((r) => r.workflowName === "Release gates"),
           );
         }
         if (args[0] === "run") {
@@ -957,6 +970,45 @@ describe("landing-report", () => {
       expect(other.code).toBe(1);
       expect(other.err).toContain("gate mark publisher/upgrade is missing");
     }
+  });
+
+  it("lists the gate run by its workflow file, so another workflow's name never stands in", () => {
+    const world = () =>
+      release(syncPr("**clean merge, no review needed.**"), { statuses: [] });
+    // A run named "Release gates" that release-gates.yml did not start is not read.
+    const w = io({ ...world(), gateRuns: [] });
+    const r = run(["0.30"], w.io);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("gate mark publisher/upgrade is missing");
+    expect(w.calls.some((c) => c[0] === "gateRecord")).toBe(false);
+  });
+
+  it("lets the newest gate run settle the marks even when it failed, and says so", () => {
+    const gateRun = (id: number, conclusion: string, at: string) => ({
+      databaseId: id,
+      workflowName: "Release gates",
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion,
+      url: `https://example.test/run/${id}`,
+      createdAt: at,
+    });
+    const w = io(
+      release(syncPr("**clean merge, no review needed.**"), {
+        statuses: [],
+        gateRuns: [
+          gateRun(4, "success", "2026-12-20T12:00:00Z"),
+          gateRun(9, "cancelled", "2026-12-20T13:00:00Z"),
+        ],
+      }),
+    );
+    const r = run(["0.30"], w.io);
+    expect(r.code).toBe(1);
+    expect(w.calls).toContainEqual(["gateRecord", "9"]);
+    expect(w.calls).not.toContainEqual(["gateRecord", "4"]);
+    expect(r.err).toContain(
+      "the newest gate run on the tip concluded cancelled (https://example.test/run/9)",
+    );
   });
 
   it("refuses a malformed command line (exit 2)", () => {

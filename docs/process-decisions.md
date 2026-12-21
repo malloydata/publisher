@@ -17,6 +17,21 @@ larger ones.
 
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
+- 2026-12-21: only the maintainer's main session posts review markers and approvals, everywhere the
+  docs describe it; no agent or App posts one. Adding a reviewer App as a poster is one reviewed
+  decision that changes the docs and the gate's trusted-author check together (Kyle).
+- 2026-12-21: a delta review round counts toward the two-delta limit unless every changed line is
+  docs, comments or specs, or the reviewer names each code change and why it only narrows behavior
+  (fails closed); a change to a gate's decision (what passes, holds or merges) always counts. Every
+  round still gets a delta review, and every delta summary says `Round counts: yes|no (<why>)`, a
+  `no` listing the code changes it relies on. Security-path and gate-loosening PRs still go to the
+  maintainer at the end (retro, Kyle).
+- 2026-12-21: posting a review marker on a release-branch PR also marks the PR ready
+  (`gh pr ready`), in the same step, so a marked PR is never left as a draft (retro, Kyle).
+- 2026-12-21: [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
+  review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
+  When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
+  and any finding becomes a follow-up PR (retro, Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the

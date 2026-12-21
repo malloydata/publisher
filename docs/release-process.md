@@ -241,15 +241,22 @@ release (section 3).
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
-   `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`, posted by whoever started it.
+   `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+   Only the maintainer's main session posts it, as it alone posts approvals; the reviewer puts the
+   block in its report.
+   Posting it also marks the PR ready (`gh pr ready <pr>`), in the same step, so a marked PR is
+   never left as a draft.
    The merge check derives the list again at the pinned sha and refuses a marker whose checks differ
    from it or whose results are not all `pass`. The block is the reviewer's run, from its own
-   scratch worktree, and only the reviewer (or whoever started it) posts it; an author never posts
-   one for its own PR, so a low-tier PR, which merges on the block alone, still merges on someone
-   else's run. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes the
-   block and every other marker only from the reviewer App's bot or a maintainer by user id
-   (`trustedMarkerAuthor`, [docs/agents/github-apps.md](agents/github-apps.md)); off, from any
-   member with write access. A file GitHub shows no diff for (large or binary) makes the PR high tier. How deep the review goes is set by the diff ([Review depth](#review-depth)).
+   scratch worktree, never the author's, so a low-tier PR, which merges on the block alone, still
+   merges on someone else's run. No agent posts a marker: not the author, the reviewer or the
+   coordinator. With the agent Apps on (`PUBLISHER_AGENT_IDENTITY=apps`), the merge check takes a
+   marker only from a maintainer by user id or the reviewer App's bot (`trustedMarkerAuthor`,
+   [docs/agents/github-apps.md](agents/github-apps.md)), and the reviewer App posts none; off, from
+   any member with write access.
+   Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+   gate's trusted-author check together. A file GitHub shows no diff for (large or binary) makes the
+   PR high tier. How deep the review goes is set by the diff ([Review depth](#review-depth)).
    A PR touching a [security path](#security-paths) also gets the agent security review
    (`security-review`).
 3. **Merge it.** `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it into the release branch once `DCO` passed
@@ -644,8 +651,10 @@ rather than every diff. Then come the PRs (security-path, then surface, then the
 review marker's verdict, tier and checks), reverts, fix-forwards and sync merges, migrations with
 their final numbers, changesets and upgrade rows, and the CI runs and gate marks on the tip (a
 patch reads the commit statuses the gates post on `main`; off `main` the gates post none, so a
-release branch reads the `gate-marks` record of the newest gate run on its tip, trusted only when
-it names the tip's tree). It reads
+release branch reads the `gate-marks` record of the newest completed run of `release-gates.yml`,
+listed by that file and not by its name, on its tip, trusted only when it names the tip's tree. That
+run settles the marks even when it failed or was cancelled, and the report says so; an older
+passing run never stands in for it, so re-run the gates). It reads
 the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a passing
 `<!-- review: … -->` marker naming its merged head, and a security-path PR a passing
 `<!-- security-review: … -->` one. A sync merge is recognised by its `sync/<minor>-<main sha10>` name
@@ -822,10 +831,15 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
    (`git diff <merge-tree> HEAD`). On a conflict the script stops (exit 4) and leaves the
    conflicted merge in the working tree; the agent resolves and stages it and runs the script again
    with `--finish`, which refuses unless `MERGE_HEAD` is still the main commit the sync started
-   from, and that PR also lists the conflicted files. The script keeps its state until the PR is
+   from (or the merge was already committed outside the script, with that commit as its second
+   parent), and that PR also lists the conflicted files. A refusal names the branch and the state
+   file to delete before starting again. The script keeps its state until the PR is
    open, so a failure at any later step (the renumber, the commit, a check, the push, the PR) is
    resumed with `--finish`; a new start is refused while one is in progress, and a start for a main
-   commit whose sync PR is open reports that PR. The
+   commit whose sync PR is open reports that PR. A start is refused while the sync branch is left
+   locally, or on `origin` from a sync PR closed unmerged, and the refusal names the command that
+   deletes it. If a renumber stops part way, it names the files it created, which `git restore`
+   leaves behind, to delete after the restore. The
    step is done with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`). The script
    refuses to start while the repository's `allow_merge_commit` setting is off, and its branch has
    no upstream. A fix to a sync goes in the merge commit itself, amended before the first push
@@ -959,6 +973,16 @@ options and a recommendation, answerable with "all recommended" or by number. Th
 (`release-run`) posts it and applies the defaults. Before kickoff, planning decisions go into the
 plan PR's own daily digest instead ([Review before kickoff](#review-before-kickoff)).
 
+### Factory PRs
+
+A factory PR changes only the factory the agents run on, never the product: CI workflows
+(`.github/workflows/`), `scripts/`, the release and process docs (this file, `RELEASING.md`,
+`REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
+in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
+`patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
+`fix-scan-finding`). A PR that also touches anything else is not one. Factory PRs into `main` do not
+wait for CodeRabbit ([Costs](#costs)).
+
 ### Standing reviews
 
 The weekly standing review rotates by area, one area a week: governance; materialization and
@@ -982,8 +1006,8 @@ The agent finishes everything it can before it asks anything.
   at the head, and the security review on a security path), and sync merges of `main` into a
   release branch the same way. No human approval is needed for either.
 - **Never:** admin actions, cloud permissions, repository settings, merges to `main`, a release
-  branch's landing without the approval section 3 requires, posting a review marker for a review it
-  did not receive from a fresh reviewer, approving its own PR, anything published in a person's
+  branch's landing without the approval section 3 requires, posting a review marker or an approval
+  (only the maintainer's main session posts either), anything published in a person's
   name. Patch fixes are the one exception to merging to `main` (section 4).
 - **How it asks:** a question blocks only its own PR. Open questions go into the daily digest
   ([Decisions](#decisions)), each with its options and a recommendation; a reversible one takes its
@@ -1062,9 +1086,16 @@ Most of the cost was in waiting and in re-running work nobody needed.
   backstop, not the plan. The fix PR runs `flake.mjs release <issue>`
   ([Flake quarantine](../.github/workflows/CONTEXT.md#flake-quarantine)).
 - **AI tokens.** Agents never wait on CI; a shell watcher resumes them on a failure. Each PR gets one
-  full review, then delta reviews of its fixes. After two delta reviews of a PR, a third goes to the
-  maintainer instead of another agent round (`pr-review`). CodeRabbit is requested once and never
-  waited for.
+  full review, then delta reviews of its fixes. After two counted delta reviews of a PR, a third
+  goes to the maintainer instead of another agent round (`pr-review`). A round counts unless every
+  changed line is docs, comments or specs, or the reviewer names each code change and why it only
+  narrows behavior (fails closed); a change to a gate's decision (what passes, holds or merges)
+  always counts. Every round still gets a delta review, and each delta summary says
+  `Round counts: yes|no (<why>)`, a `no` listing the code changes it relies on. Security-path and
+  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is requested once and never
+  waited for. A [factory PR](#factory-prs) into `main` whose reviews passed merges once CI is green and every
+  CodeRabbit thread is answered; when CodeRabbit did not review it, `@coderabbitai review` is posted
+  after the merge and any finding becomes a follow-up.
 - **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
   with no model run the watchers, gate checks and merges.
 
@@ -1086,8 +1117,10 @@ code or design judgement to the tier that row names.
 ### Agent identities
 
 Agents act through two GitHub Apps of their own, not the maintainer's account: an author App that
-pushes branches and opens pull requests, and a reviewer App that posts review markers and merges
-into `release/*`, never `main`. The scripts use them only when `PUBLISHER_AGENT_IDENTITY=apps` is
-set; with it on, a review marker counts only from the reviewer App or a maintainer. Setup,
+pushes branches and opens pull requests, and a reviewer App that merges into `release/*`, never
+`main`. The scripts use them only when `PUBLISHER_AGENT_IDENTITY=apps` is set. Neither App posts a
+review marker or an approval: only the maintainer's main session does.
+Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+gate's trusted-author check together. Setup,
 permissions, the ruleset changes and how DCO sign-off works with an App pushing are in
 [agents/github-apps.md](agents/github-apps.md).

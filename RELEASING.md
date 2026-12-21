@@ -571,8 +571,11 @@ nobody move or delete one:
 | `main`                                | —                      | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody         |
 | Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never                                                                                                                                                                  | Never          |
 
-- **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
-  reviewer is never the identity that opened the PR.
+- **Every PR into `main` needs one approving review, and a PR into a release branch a passing review
+  marker.** Only the maintainer's main session posts either. A reviewing agent puts its verdict and
+  marker block in its report and never approves or posts one
+  ([pr-review](.claude/skills/pr-review/SKILL.md)); the approver is never the identity that opened
+  the PR.
 - **Tags never move, and only the release App creates them.** A release tag is the release: it names
   the commit that was published and is where the next release counts from. Each release's pinned
   example URLs and its record point at it, so a tag that moved would make them wrong.

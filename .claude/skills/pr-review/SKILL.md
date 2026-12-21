@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review a Publisher pull request as the independent reviewer of the release process - one full review of the whole change against REVIEW.md's checklist, then delta reviews of the fixes only; after two delta reviews a third goes to the maintainer. Use when a draft PR's own work is complete and it needs its independent review, or when fixes to an earlier review need checking. Not for CodeRabbit's review, for merging, or for reviewing a release plan (plan-dry-run).
+description: Review a Publisher pull request as the independent reviewer of the release process - one full review of the whole change against REVIEW.md's checklist, then delta reviews of the fixes only; after two counted delta rounds (a round of only docs, comments, specs or named fail-closed narrowing does not count; a gate-decision change always does) a third goes to the maintainer. Use when a draft PR's own work is complete and it needs its independent review, or when fixes to an earlier review need checking. Not for CodeRabbit's review, for merging, or for reviewing a release plan (plan-dry-run).
 model: claude-opus-5-5
 ---
 
@@ -66,9 +66,14 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    (REVIEW.md item 5, "Rollback safety").
 3. **A delta review** reads only the commits since the head you last reviewed. It checks each
    earlier finding against the code now, and comments only on changed lines, with no nits.
-4. **The cap.** A PR gets at most two delta reviews. If fixes need a third, stop and hand the PR to
-   the maintainer with the open findings: a third round means the change or the review went wrong,
-   which a person decides.
+4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
+   PR to the maintainer with the open findings: a third round means the change or the review went
+   wrong, which a person decides. A round counts unless every changed line is docs, comments or
+   specs, or you name each code change and why it only narrows behavior (it fails closed). A change
+   to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
+   delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;
+   a `no` lists the code changes it relies on. A security-path PR and a PR that loosens a gate still
+   go to the maintainer at the end, however their rounds count.
 
 ## Report
 
@@ -87,8 +92,13 @@ list from the diff (drift, typecheck and lint; the specs the diff touches; each 
 own spec; the specs importing a changed module, one hop out) and prints the result block,
 `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
 The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
-remains. Whoever started you posts it on the PR as the end of your verdict's comment: the one marker
-`merge-when-green.mjs` needs to merge it, with no human approval. The merge check derives the list
+remains. Only the maintainer's main session posts it on the PR, as the end of your verdict's
+comment, as it alone posts approvals; you never post it, and neither does the agent that started
+you. It is the one marker `merge-when-green.mjs` needs to merge it, with no human approval. On a
+release-branch PR, posting the marker and marking the PR ready (`gh pr ready <pr>`) are one step,
+so a marked PR is never left as a draft.
+Adding a reviewer App as a poster later is one reviewed decision that changes these docs and the
+gate's trusted-author check together. The merge check derives the list
 again at the pinned sha, so a block with a check missing, added or not passed holds the PR. A PR that
 touches a security path needs the `security-review` skill's marker as well, from a different agent
 ([Security paths](../../../docs/release-process.md#security-paths)).
