@@ -12,6 +12,7 @@ name: Pull request opened
 
 on:
   pull_request:
+    branches: [main]
     types: [opened, reopened]
 
 permissions: {}

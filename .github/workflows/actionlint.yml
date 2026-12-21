@@ -28,7 +28,8 @@ permissions:
 
 concurrency:
   group: actionlint-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces a PR's run; a queue entry's run is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   actionlint:
