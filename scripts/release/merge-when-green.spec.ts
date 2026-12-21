@@ -149,6 +149,8 @@ describe("checksVerdict", () => {
 });
 
 type Fixture = {
+  /** The target branch's own security paths (branchPaths). */
+  branchPaths?: string[];
   state?: string;
   head?: string;
   base?: string;
@@ -357,6 +359,7 @@ async function run(
     interval: 1,
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
+    branchPaths: () => fx.branchPaths ?? [],
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
     env: opts.env ?? {},
   });
@@ -950,7 +953,7 @@ describe("mergeWhenGreen into a release branch", () => {
     const lines: string[] = [];
     const result = await mergeWhenGreen({
       prs: [7], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), sleep: async () => { states.shift(); }, interval: 0,
-      branchState: () => states[0], repoAt: () => fakeRepo(),
+      branchState: () => states[0], repoAt: () => fakeRepo(), branchPaths: () => [],
     });
     expect(result.merged).toEqual([7]);
     expect(merges).toHaveLength(1);
@@ -1097,6 +1100,34 @@ describe("a review marker records the version of the scripts that derived it", (
     });
     expect(differs.merges).toEqual([]);
     expect(differs.lines).toContain("lists spec:x.spec.ts, which the diff does not derive");
+  });
+});
+
+describe("the target branch's own security paths count beside main's", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco] };
+  // A gate file main renamed after the branch was cut keeps its old name on the branch.
+  const files = ["scripts/release/old-gate.mjs"];
+  it("needs the security review for a path only the branch lists", async () => {
+    const held = await run({ ...into, files, comments: [reviewed], branchPaths: ["/scripts/release/old-gate.mjs"] });
+    expect(held.merges).toEqual([]);
+    expect(held.lines).toContain("the diff needs high");
+    const ok = await run({
+      ...into, files, comments: [reviewedAt("high"), secReviewed], branchPaths: ["/scripts/release/old-gate.mjs"],
+    });
+    expect(ok.result.merged).toEqual([7]);
+    const notListed = await run({ ...into, files, comments: [reviewed] });
+    expect(notListed.result.merged).toEqual([7]);
+  });
+  it("refuses when the branch's list cannot be read", async () => {
+    const { gh, merges } = fakeGh({ ...into, files, comments: [reviewed] });
+    const lines: string[] = [];
+    await mergeWhenGreen({
+      prs: [7], gh, rules, base: "release/0.29", dryRun: true, log: (l: string) => lines.push(l), sleep: async () => {}, interval: 0,
+      branchState: () => ({ state: "green" }), repoAt: () => fakeRepo(), env: {},
+      branchPaths: () => { throw new Error("could not fetch release/0.29 to read its security paths (x); refused"); },
+    });
+    expect(merges).toEqual([]);
+    expect(lines.join("\n")).toContain("could not fetch release/0.29 to read its security paths");
   });
 });
 

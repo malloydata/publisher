@@ -357,15 +357,21 @@ deriving scripts (`DERIVING_SCRIPTS` in `review-tier.mjs`: itself, `codeowners.m
 `security-paths.mjs`), so a commit to `main` that leaves them alone keeps every marker valid.
 `merge-when-green.mjs --base release/<minor>`, run from the same checkout, refuses a block from
 another version in one line naming both versions and the command to rerun; it prints no check-list
-diff, since the lists of two versions are expected to differ. A block with no `scripts:`, written
-before 2026-12-21, still counts while its checks match exactly the list derived at the pinned sha.
+diff, since the lists of two versions are expected to differ. The match is strict even when the two
+lists agree: the scripts also decide how a check passes (its timeout, its runner), so a block from
+other scripts is rerun. A block with no `scripts:` counts while its checks match exactly the list
+derived at the pinned sha; that allowance lasts until a follow-up removes it, once no open PR
+carries a block from before 2026-12-21.
 
-The rules the scripts read beside the diff are main's too, from the checkout they run from, never
-the target branch's: the [security paths](#security-paths), `.github/CODEOWNERS` and the agent
-identities, as the Exceptions log is already read from `main`. A release branch is cut from `main`
-and changes only by reviewed PRs, so main's rules are the newest confirmed ones, and a PR into a
-release branch cannot weaken the rules it is judged by. Only the head's own tree is read from the
-branch: the specs the derivation finds.
+The rules the scripts read beside the diff are main's too, from the checkout they run from: the
+[security paths](#security-paths), `.github/CODEOWNERS` and the agent identities, as the Exceptions
+log is already read from `main`. A release branch is cut from `main` and changes only by reviewed
+PRs, so main's rules are the newest confirmed ones, and a PR into a release branch cannot weaken
+the rules it is judged by. One addition: the target branch's own security paths, read from its tip
+with git and parsed, never run, are added to main's, so a file main renamed or removed after the
+branch was cut stays a security path on that branch under its old name. Otherwise only the head's
+own tree is read from the branch: the specs the derivation finds, and the spec timeouts in its
+package scripts.
 
 ### Security paths
 
