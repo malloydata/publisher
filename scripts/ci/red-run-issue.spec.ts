@@ -722,9 +722,15 @@ describe("agent-ok at creation", () => {
       { event: "push", head_branch: "release/0.29-hotfix" },
       { event: "push", head_branch: "release/next" },
       { event: "push", head_branch: "sync/0.29-0123456789" },
+      { event: "push", conclusion: "startup_failure" },
+      { event: "push", conclusion: "success" },
+      { event: "push", conclusion: "cancelled" },
+      { event: "push", name: "Security Scan" },
+      { event: "workflow_dispatch", name: "Image Scan" },
     ]) {
-      expect(admitsAgent(run(5, "failure", over), R)).toBe(false);
-      expect(labelsFor(run(5, "failure", over), R)).toEqual(LABELS);
+      const r = run(5, "failure");
+      expect(admitsAgent({ ...r, ...over }, R)).toBe(false);
+      expect(labelsFor({ ...r, ...over }, R)).toEqual(LABELS);
     }
   });
 
@@ -762,28 +768,19 @@ describe("agent-ok at creation", () => {
     expect(gh.issues[0].labels.map((l) => l.name)).toEqual([LABEL, AGENT_OK]);
   });
 
-  it("labels a startup issue only when its newest run is a main push", async () => {
-    const sf = (n: number, event: string, over = {}) =>
-      run(n, "startup_failure", { workflow_id: 9, event, ...over });
-    useGitHub([], {}, [sf(9, "push"), sf(9, "pull_request")], {
-      "9/push": [sf(9, "push"), sf(8, "push"), sf(7, "push")],
-      "9/pull_request": [
-        sf(9, "pull_request", fork),
-        sf(9, "pull_request", { head_branch: "feature" }),
-        sf(8, "pull_request", { head_branch: "feature" }),
-        sf(7, "pull_request", { head_branch: "feature" }),
-      ],
-    });
+  it("does not label the issue a main push that failed at startup opens", async () => {
+    const red = run(5, "startup_failure", { event: "push" });
+    useGitHub([red, run(4, "success")]);
+    expect((await report(red)).action).toBe("open");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+  });
+
+  it("never labels a startup-sweep issue, even from a main push", async () => {
+    const sf = (n: number) =>
+      run(n, "startup_failure", { workflow_id: 9, event: "push" });
+    useGitHub([], {}, [sf(9)], { "9/push": [sf(9), sf(8), sf(7)] });
     await sweepStartupFailures(new Date("2026-12-21T12:00:00Z"), () => true);
-    const labels = (event: string) =>
-      gh.issues
-        .find(
-          (i) =>
-            i.title === startupTitle(".github/workflows/nightly.yml", event),
-        )!
-        .labels.map((l) => l.name);
-    expect(labels("push")).toEqual([...LABELS, AGENT_OK]);
-    expect(labels("pull_request")).toEqual(LABELS);
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
   });
 });
 

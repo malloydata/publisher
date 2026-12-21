@@ -46,9 +46,10 @@ larger ones.
   a row starts when it is ready to start (scope, design, reservations) and lands when it is ready to
   land (consumers, rollout, monitoring); an unparsable plan fails closed (Kyle).
 - 2026-12-21: `agent-ok` is set when an issue is created, by source: an agent proposes it when it
-  reports an issue it filed and the maintainer answers; a maintainer adds it when filing; our own
-  `ci:flake` and `ci:red-run` issues carry it from a push or dispatched run on `main` or a release
-  branch of this repository; outside issues are unchanged (maintainer; the CI rule is a
+  reports an issue it filed and the maintainer answers; a maintainer adds it when filing; a
+  `ci:flake` issue carries it from a failed push or dispatched run on `main` or a release branch of
+  this repository, and a `ci:red-run` issue from a failed push to `main` (not a scheduled run or a
+  startup failure); outside issues are unchanged (maintainer; the CI rule is a
   security-path change).
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).

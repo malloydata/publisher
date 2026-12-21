@@ -6,7 +6,8 @@
 # ONE issue for that workflow, titled "CI: <workflow file> is red on main" and
 # labelled `ci:red-run`, `triage`, `internal` and `area:ci`, naming the failing
 # jobs, the first red run, how many in a row, and the last green run (and
-# `agent-ok` too when that run is a push); the next
+# `agent-ok` too when the issue is created from a push run that ran and
+# failed, never a scheduled run or a startup failure); the next
 # green run closes it, and a later red run reopens it. scripts/ci/red-run-issue.mjs decides, and its spec covers each case.
 #
 # Watched: every workflow with a schedule, and `build` (red-run-issue.spec.ts
