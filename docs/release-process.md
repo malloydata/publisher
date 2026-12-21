@@ -447,8 +447,11 @@ path-filtered suites (`connection-integration-tests.yml`, `main-thread-regressio
 `store-migrations.yml`, `skills-npm.yml`) run on the branch's push instead, on the same paths and
 coalesced the same way, so the branch watcher reads them and their red holds the branch like
 `build`'s. A red one of them left behind newer merges that never ran it is still held: the watcher
-carries the failed check onto those merges until the suite reports again (`stickyFailures` in
-`scripts/release/branch-watch.mjs`). `warehouse-conformance.yml` runs on neither; the release
+carries the failed check onto those merges until the suite reports again, and keeps the red while
+a re-run of it is in progress (`stickyFailures` in `scripts/release/branch-watch.mjs`). It reads each
+suite's runs on its own, page by page, and reaches 100 merges back for a red one; a verdict or a red
+commit out of reach reads as pending with `held`, which holds merges like a red until a person
+looks. `warehouse-conformance.yml` runs on neither; the release
 gates cover it. `cross-platform-nightly.yml` dispatches itself nightly on each open
 release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
 off while new nightly automation is paused. The landing does not wait on it: it needs the release

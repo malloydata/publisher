@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { PATH_FILTERED_WORKFLOWS } from "./branch-watch.mjs";
 
 // CI for release branches (docs/release-process.md, "What runs where"): a PR
 // into release/<minor> runs no CI (its independent reviewer's clean local run
@@ -45,12 +46,8 @@ const BRANCH_RUNS = [
   "image-scan.yml",
 ];
 // The path-filtered suites that run on a release branch's push in place of its PRs.
-const PATH_FILTERED_BRANCH_RUNS = [
-  "connection-integration-tests.yml",
-  "main-thread-regression.yml",
-  "skills-npm.yml",
-  "store-migrations.yml",
-];
+// The watcher reads exactly these (branch-watch.mjs, PATH_FILTERED_WORKFLOWS).
+const PATH_FILTERED_BRANCH_RUNS = PATH_FILTERED_WORKFLOWS;
 const doc = (file: string) =>
   Bun.YAML.parse(readFileSync(path.join(WORKFLOWS, file), "utf8")) as {
     concurrency?: { group: string; "cancel-in-progress": string | boolean };

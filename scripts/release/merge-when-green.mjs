@@ -947,6 +947,12 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   }
   if (!cleanSync) {
     const b = branchState(now.baseRefName, clock);
+    if (b.state === "pending" && b.held) {
+      return {
+        action: "wait",
+        why: `${now.baseRefName}: ${b.held.join("; ")}: merges held until a person reads it`,
+      };
+    }
     if (b.state === "red") {
       const { labels } = view(gh, pr, "labels");
       if (!(labels ?? []).some((l) => l.name === FIX_LABEL)) {

@@ -291,77 +291,165 @@ describe("branchState", () => {
       ).map((e: { checks: Check[] }) => e.checks.map((c) => c.state)),
     ).toEqual([[], ["pass"], ["fail"]]);
   });
-  it("reads each workflow's newest finished push or dispatch run on the branch", () => {
-    const runs = [
-      {
-        workflow: 1,
-        sha: "c3",
-        run: 9,
-        event: "push",
-        status: "in_progress",
-        conclusion: null,
-      },
-      {
-        workflow: 1,
-        sha: "c2",
-        run: 8,
-        event: "push",
-        status: "completed",
-        conclusion: "cancelled",
-      },
-      {
-        workflow: 1,
-        sha: "c1",
-        run: 7,
-        event: "push",
-        status: "completed",
-        conclusion: "failure",
-      },
-      {
-        workflow: 2,
-        sha: "c3",
-        run: 6,
-        event: "pull_request",
-        status: "completed",
-        conclusion: "failure",
-      },
-      {
-        workflow: 2,
-        sha: "c2",
-        run: 5,
-        event: "workflow_dispatch",
-        status: "completed",
-        conclusion: "success",
-      },
-      {
-        workflow: 2,
-        sha: "c1",
-        run: 4,
-        event: "push",
-        status: "completed",
-        conclusion: "failure",
-      },
-      {
-        workflow: 3,
-        sha: "c0",
-        run: 3,
-        event: "push",
-        status: "completed",
-        conclusion: "timed_out",
-      },
-    ];
-    const calls: string[] = [];
-    const failed = branchApi((args: string[]) => {
-      calls.push(args[1]);
-      return runs.map((r) => JSON.stringify(r)).join("\n");
-    }).failedRuns("release/0.29");
-    expect(failed).toEqual([
+  it("reads each watched workflow's verdict from its own runs, page by page", () => {
+    type Run = {
+      sha: string;
+      run: number;
+      attempt?: number;
+      event?: string;
+      status?: string;
+      conclusion?: string | null;
+    };
+    const done = (sha: string, run: number, conclusion: string): Run => ({
+      sha,
+      run,
+      conclusion,
+    });
+    const filler = (n: number, conclusion = "cancelled") =>
+      Array.from({ length: n }, (_, k) => done("cx", 1000 + k, conclusion));
+    const read = (
+      byWorkflow: Record<string, Run[]>,
+      attempts: Record<string, string> = {},
+    ) => {
+      const calls: string[] = [];
+      const gh = (args: string[]) => {
+        calls.push(args[1]);
+        const att = args[1].match(/runs\/(\d+)\/attempts\/(\d+)/);
+        if (att) return attempts[`${att[1]}/${att[2]}`] ?? "";
+        const m = args[1].match(/workflows\/([^/]+)\/runs\?.*&page=(\d+)/)!;
+        const page = Number(m[2]);
+        return (byWorkflow[m[1]] ?? [])
+          .slice((page - 1) * 100, page * 100)
+          .map((r) =>
+            JSON.stringify({
+              attempt: 1,
+              event: "push",
+              status: "completed",
+              ...r,
+            }),
+          )
+          .join("\n");
+      };
+      return {
+        calls,
+        failed: branchApi(gh).failedRuns(
+          "release/0.29",
+          Object.keys(byWorkflow),
+          3,
+        ),
+      };
+    };
+    // Newest verdict per workflow: a cancelled run and a PR run are no verdict,
+    // a dispatch is; a timed-out run is red; a green one holds nothing.
+    const a = read({
+      "a.yml": [done("c3", 9, "cancelled"), done("c1", 7, "failure")],
+      "b.yml": [
+        { ...done("c3", 6, "failure"), event: "pull_request" },
+        { ...done("c2", 5, "success"), event: "workflow_dispatch" },
+        done("c1", 4, "failure"),
+      ],
+      "c.yml": [done("c0", 3, "timed_out")],
+    });
+    expect(a.failed).toEqual([
       { sha: "c1", run: "7" },
       { sha: "c0", run: "3" },
     ]);
-    expect(calls).toEqual([
-      "repos/{owner}/{repo}/actions/runs?branch=release%2F0.29&per_page=100",
+    expect(a.calls).toEqual(
+      ["a.yml", "b.yml", "c.yml"].map(
+        (w) =>
+          `repos/{owner}/{repo}/actions/workflows/${w}/runs?branch=release%2F0.29&per_page=100&page=1`,
+      ),
+    );
+    // A verdict past the first page is read from the next one.
+    const paged = read({ "a.yml": [...filler(100), done("c1", 7, "failure")] });
+    expect(paged.failed).toEqual([{ sha: "c1", run: "7" }]);
+    expect(paged.calls.length).toBe(2);
+    // None within the pages read, with more pages left: out of reach.
+    expect(read({ "a.yml": filler(300) }).failed).toEqual([
+      { workflow: "a.yml", unreachable: true },
     ]);
+    // A workflow that never ran on the branch holds nothing.
+    expect(read({ "a.yml": filler(5) }).failed).toEqual([]);
+    // A re-run of a red run in progress holds the red; of a green one, it does not.
+    const rerun = (prev: string) =>
+      read(
+        {
+          "a.yml": [
+            {
+              sha: "c1",
+              run: 7,
+              attempt: 2,
+              status: "in_progress",
+              conclusion: null,
+            },
+            done("c0", 6, "success"),
+          ],
+        },
+        { "7/1": prev },
+      ).failed;
+    expect(rerun("failure")).toEqual([{ sha: "c1", run: "7" }]);
+    expect(rerun("success")).toEqual([]);
+  });
+  it("holds when a suite's verdict or its red commit is out of reach", () => {
+    const C = "Connection Integration Tests";
+    const rows: [string, string, Check[]][] = Array.from(
+      { length: 120 },
+      (_, k): [string, string, Check[]] => [
+        `c${120 - k}`,
+        `x (#${120 - k})`,
+        [ok()],
+      ],
+    );
+    rows[105][2] = [
+      ok(),
+      {
+        ...bad("2026-12-20T01:00:00Z", C),
+        url: "https://github.com/o/r/actions/runs/77/job/1",
+      },
+    ];
+    // A red 105 merges back, past HELD_REACH: held, not dropped.
+    const far = api(rows);
+    const s = branchState({
+      branch: "release/0.29",
+      api: { ...far, failedRuns: () => [{ sha: rows[105][0], run: "77" }] },
+      now: NOW,
+    });
+    expect(s).toMatchObject({
+      state: "pending",
+      held: [expect.stringContaining("past 100 commits")],
+    });
+    expect(report("release/0.29", s)).toContain("merges held");
+    // Within reach, though past the default depth of 20: red (no older pass of
+    // the suite in reach, so nothing is reverted).
+    const near = rows.slice(60);
+    const t = branchState({
+      branch: "release/0.29",
+      api: {
+        ...api(near),
+        failedRuns: () => [{ sha: rows[105][0], run: "77" }],
+      },
+      now: NOW,
+    });
+    expect(t).toMatchObject({
+      state: "red",
+      checks: [C],
+      failingAt: near[0][0],
+      bounded: false,
+    });
+    // A suite with no verdict within reach holds too.
+    expect(
+      branchState({
+        branch: "release/0.29",
+        api: {
+          ...api(rows.slice(0, 3)),
+          failedRuns: () => [{ workflow: "a.yml", unreachable: true }],
+        },
+        now: NOW,
+      }),
+    ).toMatchObject({
+      state: "pending",
+      held: ["a.yml: no verdict within reach"],
+    });
   });
   it("is pending with no finished run in reach", () => {
     expect(
