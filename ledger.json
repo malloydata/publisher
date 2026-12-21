@@ -653,7 +653,7 @@
         "row": "26",
         "feature": "retire the other dead #2851 columns",
         "pr": 2901,
-        "issue": 2851,
+        "issue": null,
         "base": "release/0.29",
         "blockedBy": [
           "plan-check cannot parse Part 4 (no Domains/Size/Design/Reservations/Consumers/Rollout/Monitoring columns), so no row is ready to start until step plan-part4-template merges"
@@ -667,7 +667,11 @@
       "outputs": {
         "pr": 2901
       },
-      "evidence": []
+      "evidence": [
+        {
+          "note": "2026-12-21: hand-set issue #2851 cleared: shared with pr-15; plan fix in #2995 gives row 26 its own issue"
+        }
+      ]
     },
     {
       "id": "pr-27",
