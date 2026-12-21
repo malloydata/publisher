@@ -16,6 +16,8 @@
 //   exceptionLogged                        a named exception in docs/process-decisions.md's Exceptions log
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
 //   markerAuthorTrusted                    whose comment counts
+//   PLATFORM_LABEL, PLATFORM_CHECK         cross-platform; Cross Platform Tests / Platform: (macOS, Windows)
+//   platformAtHead                         that check on one commit: pass, fail, pending or none
 //
 // Who counts: with the agent Apps on (PUBLISHER_AGENT_IDENTITY=apps), the
 // reviewer App's bot or a maintainer by user id (identities.mjs,
@@ -24,6 +26,7 @@
 // the quarantine line).
 
 import { appsOn, isMaintainer, trustedMarkerAuthor } from "./identities.mjs";
+import { checksVerdict } from "./required-checks.mjs";
 
 // ---- Branches --------------------------------------------------------------
 
@@ -249,4 +252,43 @@ export const approvesQuarantine = (body) =>
 export function quarantineReviewerTrusted(user, reviewers, env = process.env) {
   if (appsOn(env)) return trustedMarkerAuthor(user);
   return reviewers.includes(user?.login);
+}
+
+// ---- The macOS and Windows suite -------------------------------------------
+
+/**
+ * The label that asks for the macOS and Windows suite on a PR into main:
+ * cross-platform-nightly.yml's matcher adds it (scripts/ci/cross-platform-rules.json),
+ * or a person does. merge-when-green.mjs runs the suite once, at the pinned head.
+ */
+export const PLATFORM_LABEL = "cross-platform";
+
+/** The macOS and Windows roll-up check, on a flagged PR's head or a release branch's tip. */
+export const PLATFORM_CHECK = "Cross Platform Tests / Platform: (macOS, Windows)";
+
+/** Whether a PR's labels (`[{ name }]`) include `name`. */
+export const hasLabel = (labels, name) => (labels ?? []).some((l) => l?.name === name);
+
+/** A check run's REST status and conclusion as the `gh pr checks` bucket checksVerdict reads. */
+function bucketOf({ status, conclusion }) {
+  if (status !== "completed") return "pending";
+  if (conclusion === "success") return "pass";
+  if (["failure", "cancelled", "timed_out", "action_required"].includes(conclusion)) return "fail";
+  return null; // skipped, neutral, stale: no verdict on this commit
+}
+
+/**
+ * PLATFORM_CHECK on ONE commit, from its check runs (`{ id, status,
+ * conclusion, startedAt }`, REST's), through the shared status logic
+ * (checksVerdict: the newest run decides): "pass", "fail", "pending", or
+ * "none" when no run gave a verdict. A skipped or neutral run is never a pass,
+ * and nothing read here comes from another commit, so a pass at an older head
+ * never counts.
+ */
+export function platformAtHead(runs) {
+  const checks = (runs ?? [])
+    .map((r) => ({ name: PLATFORM_CHECK, bucket: bucketOf(r), startedAt: r.startedAt ?? "" }))
+    .filter((c) => c.bucket !== null);
+  if (!checks.length) return "none";
+  return checksVerdict(checks, [PLATFORM_CHECK]).state;
 }

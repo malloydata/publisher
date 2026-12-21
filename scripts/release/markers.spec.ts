@@ -22,6 +22,10 @@ import {
   SHORT_SHA,
   syncBranch,
   syncBranchName,
+  PLATFORM_CHECK,
+  PLATFORM_LABEL,
+  hasLabel,
+  platformAtHead,
 } from "./markers.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 
@@ -170,6 +174,29 @@ describe("named exceptions and the quarantine line", () => {
   });
 });
 
+describe("the macOS and Windows suite at one head", () => {
+  const run = (status: string, conclusion: string, startedAt = "2026-12-21T10:00:00Z") => ({ status, conclusion, startedAt });
+  it("passes, fails and waits through the shared status logic", () => {
+    expect(platformAtHead([run("completed", "success")])).toBe("pass");
+    expect(platformAtHead([run("completed", "failure")])).toBe("fail");
+    expect(platformAtHead([run("in_progress", "")])).toBe("pending");
+  });
+  it("the newest run decides: a rerun's pass replaces a failure, a cancelled rerun fails", () => {
+    expect(platformAtHead([run("completed", "failure", "2026-12-21T09:00:00Z"), run("completed", "success")])).toBe("pass");
+    expect(platformAtHead([run("completed", "success", "2026-12-21T09:00:00Z"), run("completed", "cancelled")])).toBe("fail");
+  });
+  it("has no verdict from nothing, or from a skipped or neutral run", () => {
+    expect(platformAtHead([])).toBe("none");
+    expect(platformAtHead([run("completed", "skipped"), run("completed", "neutral")])).toBe("none");
+  });
+  it("names the label and the check once", () => {
+    expect(PLATFORM_LABEL).toBe("cross-platform");
+    expect(PLATFORM_CHECK).toBe("Cross Platform Tests / Platform: (macOS, Windows)");
+    expect(hasLabel([{ name: "bug" }, { name: PLATFORM_LABEL }], PLATFORM_LABEL)).toBe(true);
+    expect(hasLabel(undefined, PLATFORM_LABEL)).toBe(false);
+  });
+});
+
 // ---- Drift ------------------------------------------------------------------
 
 const SCRIPTS = path.resolve(import.meta.dir, "..");
@@ -201,6 +228,9 @@ export function ownDefinitions(text: string): string[] {
   if (/Maintainer (review|read) \\\\?\(/.test(text)) found.push("a maintainer-statement regex");
   if (/["']Security-review: approved["']/.test(text)) found.push("the quarantine approval line");
   if (/Exceptions log\\b/.test(text)) found.push("an exceptions-log reader");
+  // Quoted only: a backticked name in a comment is prose.
+  if (/["']Cross Platform Tests \/ Platform: \(macOS, Windows\)["']/.test(text)) found.push("the platform check name");
+  if (/["']cross-platform["']/.test(text)) found.push("the platform label");
   // A string or regex holding the prefix; a backticked name in a comment is prose.
   if (/["']sync\/|`sync\/\$\{|sync\\\/|["']forward\/|`forward\/\$\{|forward\\\//.test(text)) found.push("a sync-branch prefix");
   return found;
@@ -216,6 +246,8 @@ describe("one definition (drift)", () => {
     expect(ownDefinitions("new RegExp(`^Maintainer review \\\\(`)")).toEqual(["a maintainer-statement regex"]);
     expect(ownDefinitions('const L = "Security-review: approved";')).toEqual(["the quarantine approval line"]);
     expect(ownDefinitions('const b = "sync/0.29";')).toEqual(["a sync-branch prefix"]);
+    expect(ownDefinitions('const C = "Cross Platform Tests / Platform: (macOS, Windows)";')).toEqual(["the platform check name"]);
+    expect(ownDefinitions('const L = "cross-platform";')).toEqual(["the platform label"]);
     expect(ownDefinitions("const re = /^forward\\//;")).toEqual(["a sync-branch prefix"]);
     expect(ownDefinitions("const b = `sync/${minor}-${sha}`;")).toEqual(["a sync-branch prefix"]);
     expect(ownDefinitions('log(`needs "Maintainer review (YYYY-MM-DD): approved at head x"`)')).toEqual([]);

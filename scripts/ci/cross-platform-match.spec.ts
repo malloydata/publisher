@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   fromPullRequestFiles,
+  gitDiff,
   globToRegExp,
   loadRules,
   match,
@@ -304,25 +305,20 @@ describe("cross-platform-nightly.yml (the select job)", () => {
     expect(cond).toContain(
       "!contains(github.event.pull_request.labels.*.name, 'cross-platform')",
     );
-    expect(wf.on.pull_request.types).toEqual(
-      expect.arrayContaining([
-        "opened",
-        "synchronize",
-        "reopened",
-        "ready_for_review",
-        "labeled",
-      ]),
-    );
+    expect(wf.on.pull_request.types).toEqual([
+      "opened",
+      "synchronize",
+      "reopened",
+      "ready_for_review",
+    ]);
   });
 
-  it("runs the matcher, and the suite when it matched", () => {
+  it("runs the matcher and labels; the suite waits for the merge", () => {
     expect(script).toContain(
       "node scripts/ci/cross-platform-match.mjs --pr-files",
     );
-    expect(wf.jobs.cross_platform_test.needs).toContain("select");
-    expect(wf.jobs.cross_platform_test.if).toContain(
-      "needs.select.outputs.run == 'true'",
-    );
+    expect(wf.jobs.select.outputs).toBeUndefined();
+    expect(wf.jobs.cross_platform_test.needs).toBe("push_select");
     expect(wf.jobs.cross_platform_test.with).toEqual({
       linux: false,
       macos_windows: true,
@@ -333,5 +329,61 @@ describe("cross-platform-nightly.yml (the select job)", () => {
     expect(script).not.toMatch(/DELETE|remove-label|--remove-label/);
     expect(script).toContain('.event == "unlabeled"');
     expect(script).toContain('.actor.type != "Bot"');
+  });
+});
+
+describe("a release-branch push", () => {
+  /** A fake git that answers one diff for base..head. */
+  const git =
+    (diff: string, base = "aaaaaaaaaa", head = "bbbbbbbbbb") =>
+    (args: string[]) => {
+      if (args[2] !== base || args[3] !== head) throw new Error("bad revision");
+      return diff;
+    };
+  const diffOf = (path: string, line: string) =>
+    [
+      `diff --git a/${path} b/${path}`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      "@@ -1 +1 @@",
+      `+${line}`,
+    ].join("\n");
+
+  it("matches the merges since the last push run by the same rule as a PR", () => {
+    // Two coalesced merges: one plain, one that spawns a process.
+    const diff = [
+      diffOf("packages/server/src/a.ts", "const p = path.join(root, name);"),
+      diffOf("scripts/release/x.mjs", 'spawnSync("git", ["log"]);'),
+    ].join("\n");
+    const text = gitDiff("aaaaaaaaaa", "bbbbbbbbbb", git(diff));
+    expect(text).toBe(diff);
+    const result = match(parseUnifiedDiff(text!));
+    expect(result.match).toBe(true);
+    expect(result.reasons.map((r) => r.file)).toEqual([
+      "scripts/release/x.mjs",
+    ]);
+  });
+
+  it("does not match a push whose merges are not platform-sensitive", () => {
+    const diff = diffOf(
+      "packages/server/src/a.ts",
+      "const p = path.join(root, name);",
+    );
+    expect(
+      match(parseUnifiedDiff(gitDiff("aaaaaaaaaa", "bbbbbbbbbb", git(diff))!))
+        .match,
+    ).toBe(false);
+  });
+
+  it("reads no diff from a missing, all-zero or unreadable base, which the CLI counts as a match", () => {
+    expect(gitDiff("", "bbbbbbbbbb", git(""))).toBeNull();
+    expect(
+      gitDiff(
+        "0000000000000000000000000000000000000000",
+        "bbbbbbbbbb",
+        git(""),
+      ),
+    ).toBeNull();
+    expect(gitDiff("cccccccccc", "bbbbbbbbbb", git(""))).toBeNull();
   });
 });

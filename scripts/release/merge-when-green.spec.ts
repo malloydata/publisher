@@ -202,12 +202,15 @@ type Fixture = {
   behindBy?: number;
   /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
   lackedFiles?: string[] | null;
+  /** PLATFORM_CHECK runs by commit sha: [id, status, conclusion]. */
+  platform?: Record<string, [string, string, string][]>;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
 function fakeGh(fx: Fixture, headSequence?: string[]) {
   const merges: string[][] = [];
   const calls: string[][] = [];
+  const dispatches: string[][] = [];
   let views = 0;
   const gh = (args: string[]) => {
     calls.push(args);
@@ -233,6 +236,14 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     }
     if (args[0] === "api" && args[2]?.includes("/rules/branches/")) {
       return tsv((fx.required ?? (args[2].includes("release") ? ["DCO"] : ["ci"])).map((n) => [n]));
+    }
+    if (args[0] === "workflow" && args[1] === "run") {
+      dispatches.push(args);
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
+      const sha = args[1].split("/commits/")[1].split("/")[0];
+      return tsv(fx.platform?.[sha] ?? []);
     }
     if (args[0] === "api" && args[2]?.includes("/check-runs")) return tsv(fx.checkRuns ?? []);
     if (args[0] === "api" && args[2]?.includes("/actions/runs")) {
@@ -307,7 +318,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (fields === "labels") return out({ labels: (fx.labels ?? []).map((name) => ({ name })) });
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
-  return { gh, merges, calls };
+  return { gh, merges, calls, dispatches };
 }
 
 const pass = [{ name: "ci", bucket: "pass", startedAt: "2026-12-20T10:00:00Z" }];
@@ -342,7 +353,7 @@ async function run(
     mergeExtra?: () => unknown;
   } = {},
 ) {
-  const { gh, merges, calls } = fakeGh(fx, opts.heads);
+  const { gh, merges, calls, dispatches } = fakeGh(fx, opts.heads);
   const lines: string[] = [];
   const sleeps: number[] = [];
   let clock = T0;
@@ -363,7 +374,7 @@ async function run(
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
     env: opts.env ?? {},
   });
-  return { result, merges, calls, sleeps, lines: lines.join("\n") };
+  return { result, merges, calls, dispatches, sleeps, lines: lines.join("\n") };
 }
 
 describe("mergeWhenGreen", () => {
@@ -1451,5 +1462,75 @@ describe("a sync merge into release/* must sit on the branch's tip", () => {
   });
   it("merges a sync merge at the tip", async () => {
     expect((await run({ ...into, ...pureSync(), behindBy: 0 })).merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("a PR into main labelled cross-platform", () => {
+  const labelled = { checks: pass, files: ["scripts/a.mjs"], labels: ["cross-platform"], headRef: "fix/x" };
+  const passed: [string, string, string] = ["2", "completed", "success"];
+
+  it("merges once the platform suite passed at the pinned head", async () => {
+    const r = await run({ ...labelled, platform: { [HEAD]: [passed] } });
+    expect(r.dispatches).toEqual([]);
+    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    expect(r.calls.some((c) => c[1]?.includes(`commits/${HEAD}/check-runs?check_name=`))).toBe(true);
+  });
+
+  it("dispatches the suite once on the PR's branch when there is no run, waits, then merges on its pass", async () => {
+    let rounds = 0;
+    const r = await run({ ...labelled }, {
+      afterSleep: (fx) => {
+        rounds++;
+        if (rounds === 1) fx.platform = { [HEAD]: [["5", "in_progress", ""]] };
+        if (rounds === 3) fx.platform = { [HEAD]: [["5", "completed", "success"]] };
+      },
+    });
+    expect(r.dispatches).toEqual([["workflow", "run", "cross-platform-nightly.yml", "--ref", "fix/x"]]);
+    expect(r.result.merged).toEqual([7]);
+  });
+
+  it("refuses the merge when the suite failed at the pinned head", async () => {
+    const r = await run({ ...labelled, platform: { [HEAD]: [passed, ["3", "completed", "failure"]] } });
+    expect(r.merges).toEqual([]);
+    expect(r.dispatches).toEqual([]);
+    expect(r.lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("does not count a pass at an older head", async () => {
+    const r = await run({ ...labelled, platform: { [OLD]: [passed] } }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain(`no Cross Platform Tests / Platform: (macOS, Windows) at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("does not count a skipped or cancelled run as a pass", async () => {
+    for (const conclusion of ["skipped", "cancelled", "neutral"]) {
+      const r = await run({ ...labelled, platform: { [HEAD]: [["4", "completed", conclusion]] } }, { dryRun: true });
+      expect(r.merges).toEqual([]);
+    }
+  });
+
+  it("dispatches nothing on a dry run", async () => {
+    const r = await run({ ...labelled }, { dryRun: true });
+    expect(r.dispatches).toEqual([]);
+    expect(r.lines).toContain("would wait");
+  });
+
+  it("refuses a fork's PR it cannot dispatch on", async () => {
+    const r = await run({ ...labelled, cross: true });
+    expect(r.dispatches).toEqual([]);
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("a fork's branch cannot be dispatched");
+  });
+
+  it("times out when no pass arrives", async () => {
+    const r = await run({ ...labelled }, { afterSleep: () => {}, waitTimeout: 60 });
+    expect(r.dispatches).toHaveLength(1);
+    expect(r.result.timedOut).toEqual([7]);
+  });
+
+  it("leaves an unlabelled PR alone", async () => {
+    const r = await run({ checks: pass, files: ["scripts/a.mjs"] });
+    expect(r.dispatches).toEqual([]);
+    expect(r.result.merged).toEqual([7]);
   });
 });

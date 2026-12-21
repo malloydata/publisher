@@ -2,9 +2,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Whether a pull request touches platform-sensitive code, so it should run the
-// suite on macOS and Windows before it merges (cross-platform-nightly.yml
-// labels it `cross-platform`). The rule is data, in cross-platform-rules.json:
+// Whether a change touches platform-sensitive code, so it should run the suite
+// on macOS and Windows: a pull request into main (cross-platform-nightly.yml
+// labels it `cross-platform`, and merge-when-green.mjs runs the suite once on
+// the head that merges), and the merges a release-branch push run covers. One
+// rule for both lanes, as data, in cross-platform-rules.json:
 // a changed file that matches a path glob, or a changed line (added or
 // removed) of a code file that matches a content pattern. Each rule says which
 // release-gate failures it comes from.
@@ -13,7 +15,9 @@
 //       the GitHub "list pull request files" response (an array, or the
 //       arrays `gh api --paginate --slurp` writes)
 //   node scripts/ci/cross-platform-match.mjs --git <base> <head>
-//       the diff between two commits of the current repository
+//       the diff between two commits of the current repository (a
+//       release-branch push: the last push run's commit to the new tip). A
+//       base git cannot read (none, all zeros, not fetched) matches.
 //
 // Prints `match=true|false` and one `reason:` line per rule that matched (at
 // most one file each), and appends `match=` to $GITHUB_OUTPUT when it is set.
@@ -144,20 +148,47 @@ function main(argv) {
   let files;
   if (argv[0] === "--pr-files" && argv[1])
     files = fromPullRequestFiles(JSON.parse(readFileSync(argv[1], "utf8")));
-  else if (argv[0] === "--git" && argv[1] && argv[2])
-    files = parseUnifiedDiff(
-      execFileSync("git", ["diff", "--no-color", argv[1], argv[2]], {
-        encoding: "utf8",
-        maxBuffer: 1 << 30,
-      }),
-    );
-  else {
+  else if (argv[0] === "--git" && argv[2]) {
+    const diff = gitDiff(argv[1], argv[2]);
+    if (diff === null) {
+      report({
+        match: true,
+        reasons: [
+          { rule: "unreadable base", file: String(argv[1] || "(none)") },
+        ],
+      });
+      return;
+    }
+    files = parseUnifiedDiff(diff);
+  } else {
     console.error(
       "usage: cross-platform-match.mjs --pr-files <files.json> | --git <base> <head>",
     );
     process.exit(2);
   }
-  const result = match(files);
+  report(match(files));
+}
+
+/** `git diff base head`, or null when the base is missing or git cannot read it. */
+export function gitDiff(
+  base,
+  head,
+  git = (args) =>
+    execFileSync("git", args, {
+      encoding: "utf8",
+      maxBuffer: 1 << 30,
+      stdio: ["ignore", "pipe", "ignore"],
+    }),
+) {
+  if (!base || /^0+$/.test(base)) return null;
+  try {
+    return git(["diff", "--no-color", base, head]);
+  } catch {
+    return null;
+  }
+}
+
+function report(result) {
   console.log(`match=${result.match}`);
   for (const reason of result.reasons)
     console.log(
