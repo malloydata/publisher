@@ -75,6 +75,12 @@ if (loaded.get("check")) {
    // Check mode: load and compile every package the config names into a
    // temporary root, print what is wrong, and exit; nothing binds,
    // so which APIs the config serves does not matter. See check.ts.
+   // With --check-tests, the same load runs the packages' tests too
+   // (boot/check_tests.ts).
+   if (loaded.get("checkTests")) {
+      const { runCheckWithTests } = await import("./check_tests");
+      process.exit(await runCheckWithTests(loaded));
+   }
    const { runCheck } = await import("./check");
    process.exit(await runCheck(loaded));
 }

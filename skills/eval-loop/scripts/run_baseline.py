@@ -124,7 +124,7 @@ PUBLISHER_MCP_TOOLS = ("compile_model", "execute_query", "get_context",
                        "get_skill", "get_skill_set", "get_status",
                        "get_workflow", "list_packages", "list_reports",
                        "reload_package",
-                       "report_api", "search_database_schema",
+                       "report_api", "run_tests", "search_database_schema",
                        "search_malloy_docs", "show_report")
 # The platform target: a hosted MCP server exposing the same two operations
 # under its own names. The CLI addresses a tool as `mcp__<server>__<tool>`, so

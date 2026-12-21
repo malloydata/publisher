@@ -268,6 +268,12 @@ import {
    routeGroup,
 } from "../core/annotations/annotation_reader";
 import { isTooLargeToSerialize } from "../query/model_limits";
+import { withoutTestRunFindings } from "../testing/test_files";
+import { authoredNotes } from "../model/annotation_near_miss";
+import {
+   modelTestInventory,
+   type ModelTestInventory,
+} from "../testing/model_tests";
 export { QueryPrivileges } from "../query/model_query_request";
 export type { QueryRequest } from "../query/model_query_request";
 
@@ -1284,6 +1290,7 @@ export class Model {
          | undefined;
       model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
       model.physicalReads = data.physicalTableReads;
+      model.testInventoryMemo = data.testInventory;
       return model;
    }
 
@@ -1530,7 +1537,11 @@ export class Model {
                     notebook: this.isNotebook(),
                  })
                : []);
-         this.nearMissFindings = findings.map((finding) =>
+         // A model under the package's tests/ is the test run's to report,
+         // as a `*.test.malloy` file is (annotation_near_miss.ts): a malformed
+         // `#(test)` note in it must not fail the load its other tests run in.
+         const own = withoutTestRunFindings(this.modelPath, findings);
+         this.nearMissFindings = own.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
          );
       }
@@ -1544,6 +1555,24 @@ export class Model {
    public authorSqlInventory(): AuthorSqlInventory {
       this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
       return this.authorSql;
+   }
+
+   /** {@link testInventory}'s memo, or `SerializedModel.testInventory`: the worker's read of this IR, which never changes. */
+   private testInventoryMemo: ModelTestInventory | undefined;
+
+   /**
+    * The model's tests and what a run reads about them (model_tests.ts):
+    * the worker's, or read here once for a model loaded without it.
+    * Undefined when the model did not compile.
+    */
+   public testInventory(): ModelTestInventory | undefined {
+      if (this.testInventoryMemo === undefined && this.modelDef) {
+         this.testInventoryMemo = modelTestInventory(
+            this.modelDef,
+            authoredNotes(this.modelDef),
+         );
+      }
+      return this.testInventoryMemo;
    }
 
    /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */

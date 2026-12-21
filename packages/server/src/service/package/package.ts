@@ -3,6 +3,8 @@
 
 import { gitHubTreeRef } from "../package_sources/github_url";
 import type { FetchedManifest } from "../materialization";
+import { testResults } from "../testing/results_store";
+import { testWarningMessage, withholdCounts } from "../testing/results";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
 import { recordInputCheckIncomplete } from "../inputs/inputs_metrics";
@@ -354,6 +356,7 @@ import {
    MALLOYNB_CELL_REFUSED,
    MALLOYNB_CELLS_LISTED,
 } from "../deprecated/malloynb";
+import { isUnderTestsDirectory } from "../testing/test_files";
 import {
    EXPLORES_IMPORTER,
    exploresSurfaceFiles,
@@ -4019,6 +4022,32 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
+    * The latest data run's `test-failed` and `test-not-run` results for this
+    * version, as package warnings, every audience (D5): a map lookup, cheap
+    * on the `/status` poll. A result recorded on other content is not one.
+    * A warning has no reader to judge, so a gated source's counts are left
+    * out of every one (D6).
+    */
+   private testResultWarnings(): ApiPackageWarning[] {
+      return testResults
+         .latest(
+            this.environmentName,
+            this.packageName,
+            this.getVersionId(),
+            this.sourceContentSha,
+         )
+         .filter((r) => r.status === "failed" || r.status === "not_run")
+         .map(({ gate, ...r }) => (gate ? withholdCounts(r) : r))
+         .map(
+            (r): ApiPackageWarning => ({
+               code: r.code ?? "test-failed",
+               ...(r.model !== undefined ? { model: r.model } : {}),
+               subject: r.subject,
+               message: testWarningMessage(r),
+               severity: r.severity,
+            }),
+         );
+   }
    /** {@link classificationWarnings}, memoized: it runs on every `/status` poll. */
    private classificationWarningsMemoized(): ApiPackageWarning[] {
       const memo = this.currentClassificationMemo();
@@ -4098,6 +4127,8 @@ export class Package implements LoadGatedPackage {
          ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
          ...this.definitionReplanWarnings(),
+         // The latest data run's failures (D1: a signal, never a refusal).
+         ...this.testResultWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
@@ -7504,6 +7535,9 @@ export class Package implements LoadGatedPackage {
             if (path.basename(modelPath).startsWith("~$")) {
                return false;
             }
+            // A fixture or an expected result is a test's, not data
+            // (the skip rule, service/testing/test_files.ts).
+            if (isUnderTestsDirectory(modelPath)) return false;
             return (
                modelPath.endsWith(".parquet") ||
                modelPath.endsWith(".csv") ||

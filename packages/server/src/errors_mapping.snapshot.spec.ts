@@ -80,6 +80,8 @@ import {
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
+   TestRunNotFoundError,
+   TestRunActiveError,
    ModelCompilationError,
    ModelNotFoundError,
    NotQueryableError,
@@ -755,6 +757,11 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationNotFoundError",
       () => new MaterializationNotFoundError("No materialization m1"),
+   ],
+   ["TestRunNotFoundError", () => new TestRunNotFoundError("No test run r1")],
+   [
+      "TestRunActiveError",
+      () => new TestRunActiveError("A test run of p is in progress"),
    ],
    [
       "MaterializationConflictError",

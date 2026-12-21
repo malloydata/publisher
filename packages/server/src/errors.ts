@@ -270,6 +270,8 @@ export type ErrorReason =
    // materialization scope differs from the package's (SD-K-D5);
    // `packageScope` and `requestedScope` name the two.
    | "PACKAGE_SCOPE_CONFLICT"
+   // 409: a test run of the package version is in progress; one at a time.
+   | "TEST_RUN_ACTIVE"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -2944,6 +2946,37 @@ export class OffSurfaceError extends NotQueryableError {
    }
 }
 
+/** A test run (`GET …/test-runs/{runId}`) this server does not hold. */
+export class TestRunNotFoundError extends Error {
+   get kind(): "test_run_not_found" {
+      return "test_run_not_found";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "TestRunNotFoundError";
+   }
+}
+
+/**
+ * A test run refused because another run of the same package version is in
+ * progress: one at a time per version (409 `TEST_RUN_ACTIVE`).
+ */
+export class TestRunActiveError extends Error {
+   get kind(): "test_run_active" {
+      return "test_run_active";
+   }
+
+   constructor(
+      message: string,
+      /** The run in progress, for the caller that started it. */
+      readonly activeRunId?: string,
+   ) {
+      super(message);
+      this.name = "TestRunActiveError";
+   }
+}
+
 export class MaterializationNotFoundError extends Error {
    get kind(): "materialization_not_found" {
       return "materialization_not_found";
@@ -4251,6 +4284,8 @@ interface ErrorByKind {
    not_queryable: NotQueryableError;
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
+   test_run_not_found: TestRunNotFoundError;
+   test_run_active: TestRunActiveError;
    materialization_conflict: MaterializationConflictError;
    package_scope_conflict: PackageScopeConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
@@ -4392,6 +4427,8 @@ const ERROR_CLASSES: {
    not_queryable: NotQueryableError,
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
+   test_run_not_found: TestRunNotFoundError,
+   test_run_active: TestRunActiveError,
    materialization_conflict: MaterializationConflictError,
    package_scope_conflict: PackageScopeConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
@@ -5473,6 +5510,33 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
+         ],
+      },
+   },
+   test_run_not_found: {
+      status: 404,
+      // Test runs are kept in this copy's memory, and none across a restart.
+      retry: "none",
+      scope: "copy",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The run is gone: this server keeps its last 100 test runs in memory and none across a restart. Start a new run with run_tests and no runId.",
+            "The latest result of each test is kept: GET …/test-results reads it.",
+         ],
+      },
+   },
+   test_run_active: {
+      status: 409,
+      reason: "TEST_RUN_ACTIVE",
+      // One run at a time per version on this copy: once it ends, a retry runs.
+      retry: "same_target",
+      scope: "copy",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Another test run of this package version is in progress, and one runs at a time. Wait for it to end, then call run_tests again.",
+            "A run you started yourself answers with its id: call run_tests with that runId to read it.",
          ],
       },
    },

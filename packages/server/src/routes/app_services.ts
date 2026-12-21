@@ -18,6 +18,7 @@ import type { EnvironmentStore } from "../service/server_root/environment_store"
 import type { ThemeStore } from "../service/server_root/theme_store";
 import type { QueryUseCase } from "../usecases/query";
 import type { QuerySlots } from "../service/query/query_concurrency";
+import type { TestRunService } from "../service/testing/run/test_runs";
 
 /**
  * The application services the composition root (main_server.ts) builds once
@@ -45,6 +46,8 @@ export interface AppServices {
    compileController: CompileController;
    materializationController: MaterializationController;
    versionController: VersionController;
+   /** Data runs of a package's `#(test)` notes (T2): REST and MCP share it. */
+   testRunService: TestRunService;
    /**
     * The one query-slot pool per process: every gated REST route, the MCP
     * tools that take a slot, the query use case and retrieval share it.
@@ -65,4 +68,5 @@ export type McpServices = Pick<
    | "reportController"
    | "queryController"
    | "themeStore"
+   | "testRunService"
 >;

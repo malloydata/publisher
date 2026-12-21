@@ -12,6 +12,7 @@ import { RetrievalService } from "../retrieval/service";
 import type { EnvironmentStore } from "../service/server_root/environment_store";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { QueryUseCase } from "../usecases/query";
+import { TestRunService } from "../service/testing/run/test_runs";
 
 /**
  * The services initializeMcpServer takes, as the composition root builds them
@@ -40,5 +41,6 @@ export function mcpServicesFor(store: unknown): McpServices {
       compileController: new CompileController(environmentStore),
       packageController: new PackageController(environmentStore, retrieval),
       connectionController: new ConnectionController(environmentStore),
+      testRunService: new TestRunService(environmentStore, queryUseCase),
    };
 }

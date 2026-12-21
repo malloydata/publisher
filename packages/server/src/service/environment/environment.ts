@@ -876,6 +876,11 @@ export interface VersionRowHooks {
    ): Promise<void>;
    /** Where a standalone server keeps its versions' input contracts. */
    contracts?: VersionContractStore;
+   /**
+    * False when what this environment loads is not the warehouse (a test
+    * run's fixtures): no load captures an inferred contract.
+    */
+   captureContracts?: boolean;
 }
 
 export class Environment {
@@ -5074,6 +5079,7 @@ export class Environment {
       this.boundEnvironmentId = environmentId;
       this.contractStore = hooks.contracts;
       this.versionHooks = hooks;
+      this.capturesContracts = hooks.captureContracts !== false;
       if (this.versionService) {
          this.versionService.rebindRow(environmentId);
          return this.versionService;
@@ -5388,6 +5394,23 @@ export class Environment {
    private versionHooks: VersionRowHooks | undefined;
    /** Where this server keeps its versions' input contracts; none without a store. */
    private contractStore: VersionContractStore | undefined;
+   /**
+    * Whether a load here may capture a version's inferred contract. Off for
+    * a test run's fixture load, whose tables stand in for the warehouse, so
+    * a contract read from them would describe the fixtures.
+    */
+   private capturesContracts = true;
+
+   /** `inputs` as this environment loads them: no capture where it captures none. */
+   private capturePolicy(
+      inputs: PackageLoadInputs | undefined,
+   ): PackageLoadInputs | undefined {
+      if (this.capturesContracts || inputs?.contract !== undefined) {
+         return inputs;
+      }
+      return { ...inputs, capture: false };
+   }
+
    // Each version's verdicts, binding records and re-checks are fields of
    // its slot (VersionSlotInputs, §1.5): what its last load reached, kept
    // past an eviction for the same content; the binding record it last
@@ -7146,6 +7169,7 @@ export class Environment {
             version,
             contractLocation,
          );
+         inputs.load = this.capturePolicy(inputs.load) ?? inputs.load;
          // Read the manifest while the version compiles, and compile it
          // once: its models hydrate over the database entries, so the bind
          // below binds them without the reload a bind after a plain load
@@ -9111,6 +9135,7 @@ export class Environment {
          inputs?: PackageLoadInputs;
       },
    ): Promise<Package> {
+      const inputs = this.capturePolicy(options.inputs);
       const pkg = await Package.create(
          this.environmentName,
          packageName,
@@ -9129,7 +9154,7 @@ export class Environment {
             // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
-            ...(options.inputs ? { inputs: options.inputs } : {}),
+            ...(inputs ? { inputs } : {}),
          },
       ).catch(async (error: unknown) => {
          if (error instanceof PackageNotFoundError) {

@@ -11,6 +11,8 @@
 // settings, builds every service once and the REST, MCP and admin apps over
 // them; `listen()` on what it returns binds the ports. `startMainServer` does
 // both and installs the SIGTERM handler, which is what server.ts runs.
+import { testResults } from "../service/testing/results_store";
+import { TestRunService } from "../service/testing/run/test_runs";
 import type express from "express";
 import * as fs from "fs";
 import * as http from "http";
@@ -511,6 +513,10 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // execute_query, so the two transports run one sequence.
    const queryUseCase = new QueryUseCase(environmentStore, querySlots);
    const queryController = new QueryController(queryUseCase);
+   // The latest result of every test, per package version, kept under the
+   // server root so a restart keeps it (docs/testing.md, "Results").
+   testResults.configure(path.join(SERVER_ROOT, "test-results"));
+   const testRunService = new TestRunService(environmentStore, queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
    // A standalone run a crash or a shutdown interrupted resumes, once, when
@@ -696,6 +702,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       compileController,
       materializationController,
       versionController,
+      testRunService,
       querySlots,
    };
 

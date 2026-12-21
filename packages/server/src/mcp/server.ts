@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { registerRunTestsTool } from "./tools/run_tests_tool";
 import {
    McpServer,
    ProtocolError,
@@ -121,6 +122,7 @@ export function initializeMcpServer(
       reportController,
       queryController,
       themeStore,
+      testRunService,
    } = services;
    const mcpServer = new McpServer(MCP_SERVER_INFO, {
       instructions: scope ? PACKAGE_URL_MCP_INSTRUCTIONS : MCP_INSTRUCTIONS,
@@ -138,6 +140,7 @@ export function initializeMcpServer(
    registerDocsSearchTool(mcpServer, environmentStore);
    registerCompileTool(mcpServer, compileController, querySlots);
    registerReloadPackageTool(mcpServer, packageController);
+   registerRunTestsTool(mcpServer, testRunService);
    registerSearchDatabaseSchemaTool(
       mcpServer,
       environmentStore,

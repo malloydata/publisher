@@ -848,6 +848,8 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    "service/materialization/serve/served_copy_pairs.ts#pairGatesRead.reads": 1,
    "service/materialization/simulated_build.ts#declaredFields": 1,
    "service/model/probe_compiler.ts#compileProbe": 1,
+   // The fixture connection's own ATTACH setup, an option DuckDBConnection takes.
+   "service/testing/run/runner.ts#discoverOnFixtures": 1,
 };
 
 /** `actual` against its pinned counts, both ways. */
