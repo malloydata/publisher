@@ -1029,3 +1029,200 @@ describe("a release/* PR still requires DCO, re-read each round", () => {
     expect(r.lines).toContain("required check failed: DCO");
   });
 });
+
+describe("main through the merge queue, as the reviewer App", () => {
+  const APPS = { PUBLISHER_AGENT_IDENTITY: "apps", PUBLISHER_AGENT_MAIN_MERGE: "queue" };
+  const app = (body: string) => ({
+    author: { __typename: "Bot", login: "publisher-agent-reviewer", databaseId: 1 }, authorAssociation: "CONTRIBUTOR", body,
+  });
+  const kyle = (body: string) => ({
+    author: { __typename: "User", login: "kylenesbit", databaseId: 148360916 }, authorAssociation: "OWNER", body,
+  });
+  type Q = {
+    comments?: unknown[];
+    approve?: number;
+    enqueue?: { status: number; stderr?: string };
+    /** The queue's answers to each state read, in order; the last repeats. */
+    states?: { state: string; headRefOid?: string; isInMergeQueue: boolean }[];
+    enqueueOutage?: boolean;
+  };
+  async function runQueue(fx: Fixture, q: Q = {}, opts: { dryRun?: boolean; env?: Record<string, string>; waitTimeout?: number } = {}) {
+    const inner = fakeGh(fx);
+    const envs: unknown[] = [];
+    const approvals: string[][] = [];
+    const enqueues: string[][] = [];
+    let reads = 0;
+    const gh = (args: string[], o?: { env?: unknown }) => {
+      const ok = (stdout: string) => ({ status: 0, stdout, stderr: "" });
+      if (args[0] === "api" && args[1] === "graphql" && args.some((a) => a.includes("comments(first"))) {
+        return ok((q.comments ?? []).map((c) => JSON.stringify(c)).join("\n"));
+      }
+      if (args[0] === "api" && args.includes("POST")) {
+        envs.push(o?.env);
+        approvals.push(args);
+        return { status: q.approve ?? 0, stdout: "", stderr: q.approve ? "HTTP 422: Unprocessable" : "" };
+      }
+      if (args[0] === "pr" && args[1] === "view" && args.includes("id")) return ok("PR_node\n");
+      if (args[0] === "pr" && args[1] === "merge") envs.push(o?.env);
+      if (args[0] === "api" && args[1] === "graphql" && args.some((a) => a.includes("enqueuePullRequest"))) {
+        envs.push(o?.env);
+        enqueues.push(args);
+        if (q.enqueueOutage) {
+          q.enqueueOutage = false;
+          return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway (https://api.github.com/graphql)" };
+        }
+        return q.enqueue ? { stdout: "", stderr: "", ...q.enqueue } : ok("QUEUED\n");
+      }
+      if (args[0] === "api" && args[1] === "graphql" && args.some((a) => a.includes("isInMergeQueue"))) {
+        const states = q.states ?? [{ state: "MERGED", isInMergeQueue: false }];
+        const s = states[Math.min(reads++, states.length - 1)];
+        return ok(JSON.stringify({ headRefOid: HEAD, ...s }));
+      }
+      return inner.gh(args);
+    };
+    const lines: string[] = [];
+    let clock = T0;
+    const result = await mergeWhenGreen({
+      prs: [7], gh, rules, dryRun: opts.dryRun, log: (l: string) => lines.push(l),
+      base: fx.base ?? "main", now: () => clock, waitTimeout: opts.waitTimeout, interval: 1,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      branchState: () => ({ state: "green" }), repoAt: () => fakeRepo(),
+      env: opts.env ?? APPS,
+      asMerger: (into: string) => ({ GH_TOKEN: `reviewer-for-${into}` }),
+    });
+    return { result, merges: inner.merges, approvals, enqueues, envs, lines: lines.join("\n") };
+  }
+  const passMarker = app(`<!-- review: pass @${SHORT} tier: medium -->`);
+
+  it("approves the pinned head as the reviewer App and enqueues it, never --admin", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [passMarker] });
+    expect(r.merges).toEqual([]);
+    expect(r.approvals).toHaveLength(1);
+    expect(r.approvals[0]).toContain(`commit_id=${HEAD}`);
+    expect(r.approvals[0]).toContain("event=APPROVE");
+    expect(r.enqueues[0]).toContain(`oid=${HEAD}`);
+    expect(r.envs).toEqual([{ GH_TOKEN: "reviewer-for-main" }, { GH_TOKEN: "reviewer-for-main" }]);
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toContain("7 QUEUED at");
+  });
+  it("waits while the PR is in the queue, then reports the merge", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, {
+      comments: [passMarker],
+      states: [{ state: "OPEN", isInMergeQueue: true }, { state: "OPEN", isInMergeQueue: true }, { state: "MERGED", isInMergeQueue: false }],
+    });
+    expect(r.lines).toContain("in the merge queue");
+    expect(r.result.merged).toEqual([7]);
+  });
+  it("holds a PR the queue dropped", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, {
+      comments: [passMarker], states: [{ state: "OPEN", isInMergeQueue: false }],
+    });
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("left the merge queue unmerged");
+  });
+  it("times out a PR stuck in the queue", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, {
+      comments: [passMarker], states: [{ state: "OPEN", isInMergeQueue: true }],
+    }, { waitTimeout: 60 });
+    expect(r.result.timedOut).toEqual([7]);
+  });
+  it("approves nothing without the independent review marker at the head", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [] });
+    expect(r.approvals).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("needs the independent review marker");
+  });
+  it("counts no marker from a person who is not a maintainer, or from Kyle's login without his id", async () => {
+    const stranger = {
+      author: { __typename: "User", login: "someone", databaseId: 5 }, authorAssociation: "MEMBER",
+      body: `<!-- review: pass @${SHORT} tier: medium -->`,
+    };
+    const squatter = {
+      author: { __typename: "User", login: "publisher-agent-reviewer", databaseId: 6 }, authorAssociation: "NONE",
+      body: `<!-- review: pass @${SHORT} tier: medium -->`,
+    };
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [stranger, squatter] });
+    expect(r.approvals).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+  });
+  it("takes a maintainer's marker by user id", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [kyle(`<!-- review: pass @${SHORT} tier: low -->`)] });
+    expect(r.result.merged).toEqual([7]);
+  });
+  it("a later fail marker voids the pass", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, {
+      comments: [passMarker, app(`<!-- review: fail @${SHORT} tier: medium -->`)],
+    });
+    expect(r.approvals).toEqual([]);
+  });
+  it("needs the security review on a security path", async () => {
+    const files = ["scripts/release/merge-when-green.mjs"];
+    const r = await runQueue({ checks: pass, files }, { comments: [app(`<!-- review: pass @${SHORT} tier: high -->`)] });
+    expect(r.approvals).toEqual([]);
+    expect(r.lines).toContain("security-review: pass");
+    const ok = await runQueue({ checks: pass, files }, {
+      comments: [app(`<!-- review: pass @${SHORT} tier: high -->`), app(`<!-- security-review: pass @${SHORT} -->`)],
+    });
+    expect(ok.result.merged).toEqual([7]);
+  });
+  it("needs the code owner's GitHub review on an owned file; the comment form does not meet the ruleset", async () => {
+    const files = ["packages/server/src/mcp/tools/x.ts"];
+    const comment = kyle(`Maintainer review (2026-12-21): approved at head ${SHORT}`);
+    const high = [app(`<!-- review: pass @${SHORT} tier: high -->`), app(`<!-- security-review: pass @${SHORT} -->`)];
+    const r = await runQueue({ checks: pass, files, comments: [comment] }, { comments: high });
+    expect(r.approvals).toEqual([]);
+    expect(r.lines).toContain("a review is needed");
+    const reviews = [{ author: { login: "kylenesbit" }, state: "APPROVED", commit: { oid: HEAD } }];
+    const ok = await runQueue({ checks: pass, files, reviews }, { comments: high });
+    expect(ok.result.merged).toEqual([7]);
+  });
+  it("leaves the landing to the maintainer", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"], headRef: "release/0.29" }, { comments: [passMarker] });
+    expect(r.approvals).toEqual([]);
+    expect(r.lines).toContain("the maintainer lands it");
+  });
+  it("holds a PR whose approval or entry GitHub refuses", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, {
+      comments: [passMarker], enqueue: { status: 1, stderr: "GraphQL: Pull request is not mergeable" },
+    });
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("merge queue refused: GraphQL: Pull request is not mergeable");
+    const a = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [passMarker], approve: 1 });
+    expect(a.enqueues).toEqual([]);
+    expect(a.result.held).toEqual([7]);
+  });
+  it("after an unanswered enqueue, reads the queue rather than enqueueing again", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [passMarker], enqueueOutage: true });
+    expect(r.enqueues).toHaveLength(1);
+    expect(r.result.merged).toEqual([7]);
+  });
+  it("--dry-run says what it would do and approves nothing", async () => {
+    const r = await runQueue({ checks: pass, files: ["README.md"] }, { comments: [passMarker] }, { dryRun: true });
+    expect(r.approvals).toEqual([]);
+    expect(r.lines).toContain("would approve");
+  });
+  it("with the switch off, main merges as today, with the maintainer's login and --admin", async () => {
+    for (const env of [{}, { PUBLISHER_AGENT_IDENTITY: "apps" }]) {
+      const r = await runQueue({ checks: pass, files: ["README.md"] }, {}, { env });
+      expect(r.approvals).toEqual([]);
+      expect(r.envs).toEqual([env]);
+      expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    }
+  });
+  it("refuses to start with the queue asked for but the Apps off, or a misspelt value", async () => {
+    await expect(runQueue({ checks: pass, files: ["README.md"] }, {}, { env: { PUBLISHER_AGENT_MAIN_MERGE: "queue" } }))
+      .rejects.toThrow("needs PUBLISHER_AGENT_IDENTITY=apps");
+    await expect(runQueue({ checks: pass, files: ["README.md"] }, {}, { env: { ...APPS, PUBLISHER_AGENT_MAIN_MERGE: "yes" } }))
+      .rejects.toThrow('takes "queue" or nothing');
+  });
+  it("with the Apps on, merges into release/* as the reviewer App", async () => {
+    const r = await runQueue(
+      { checks: [dco], files: ["README.md"], base: "release/0.29", comments: [member(`<!-- review: pass @${SHORT} tier: low checks: ${ALWAYS_PASS} -->`)] },
+      {}, { env: { PUBLISHER_AGENT_IDENTITY: "apps" } },
+    );
+    expect(r.merges).toHaveLength(1);
+    expect(r.envs).toEqual([{ GH_TOKEN: "reviewer-for-release/0.29" }]);
+  });
+});
