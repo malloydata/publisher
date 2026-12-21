@@ -27,10 +27,13 @@ What the files export:
 - [`child_protocol.ts`](./child_protocol.ts): `CHILD_PROTOCOL`, `RunInput`,
   `RunRequest`, `RunEvent`, `parseRunEvent`, `secretVariables`, the message
   tables, and the `ChildProtocolViolation` errors.
-- [`child_transport.ts`](./child_transport.ts): `runChild`, `ChildRuns`,
-  `killChildren`, `assertSyncConfig`.
+- [`child_transport.ts`](./child_transport.ts): `runChild(input, dirs,
+  options)`, `ChildOutcome`, `RunChildOptions`, `ChildRuns`, `killChildren`,
+  `reopenChildRunsForTests`, `assertSyncConfig`, `CANCEL_GRACE_MS`.
 - [`work_dir.ts`](./work_dir.ts): `prepareWorkDir`, `createRunDirs`,
-  `removeRunDirs`, `claimStagedObject`.
+  `emptyStaging`, `removeRunDirs`, `claimStagedObject`, `stagedBytes`,
+  `directoryBytes`, `assertWorkDirOpen`, `chmodDirectory`, `RunDirs`,
+  `WorkDirUnsafeError`, `StagedObjectError`, `StagingTreeTooLargeError`.
 - [`dlt_relay.ts`](./dlt_relay.ts): a standalone script, built to
   `dist/dlt_relay.mjs`, never imported.
 
@@ -46,11 +49,16 @@ protocol version, fails the run.
 and an event field that holds one is refused.
 
 **One child at a time.** `ChildRuns` holds the process-wide gate (the
-`syncChild` lock): a child, the handling of its events and its leave finish
-before the next starts. `killChildren` closes it at shutdown.
+`syncChild` lock): a child, the handling of its events and the emptying of its
+run's staging finish before the next starts, and `runChild` refuses a run, with
+no child, while a failed cleanup has closed the work directory. `killChildren`
+closes it at shutdown.
 
 **Directories.** Each run has a staging directory the child writes and a host
-directory it cannot reach, both under `sync.workDir`. A staged object is claimed by the host before it is read.
+directory it cannot reach, both under `sync.workDir`, named
+`<run>-<sync>-<pid>-<random>`. A staged object is claimed by the host before it
+is read; a claim stops at the size it measured. The startup sweep leaves the
+directories of a process that is still running.
 
 ## Architecture
 
@@ -66,7 +74,8 @@ directory it cannot reach, both under `sync.workDir`. A staged object is claimed
 shared state.
 
 **Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,
-`test_seam`, `service/locks/`, `service/syncs/sync_names.ts`.
+`test_seam`, `service/core/bounded_file_copy.ts`, `service/locks/`,
+`service/syncs/sync_names.ts`.
 
 ## Where to start reading
 

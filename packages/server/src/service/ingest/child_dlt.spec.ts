@@ -28,6 +28,7 @@ import {
    runChild,
    type ChildOutcome,
 } from "./child_transport";
+import { createRunDirs } from "./work_dir";
 
 const SCRIPT = path.resolve(
    __dirname,
@@ -99,10 +100,6 @@ let restore: () => void = () => undefined;
 
 beforeAll(() => {
    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-dlt-"));
-   // The host makes the run's two directories: what the child stages, and dlt's own files.
-   fs.mkdirSync(path.join(scratch, "staging"));
-   fs.mkdirSync(path.join(scratch, "staging", "out"));
-   fs.mkdirSync(path.join(scratch, "staging", "dlt"));
    installShop(path.join(scratch, "site"));
 });
 // Shutdown in another spec file latches the process-wide gate closed.
@@ -148,15 +145,22 @@ function inputFor(overrides: Partial<RunRequest> = {}): RunRequest {
       source: "builtin:shop",
       settings: {},
       secrets: {},
-      staging: { dir: path.join(scratch, "staging"), maxBytes: 1 << 30 },
+      staging: { dir: "", maxBytes: 1 << 30 },
       streams: [orders(), products()],
       ...overrides,
    };
 }
 
+/** What the host saw of a staged object while the child's event was handled: the run's staging is emptied once the run is over. */
+interface Staged {
+   path: string;
+   bytes: number;
+   dir: string;
+}
+
 async function run(
    input: RunRequest,
-): Promise<{ outcome: ChildOutcome; events: RunEvent[] }> {
+): Promise<{ outcome: ChildOutcome; events: RunEvent[]; staged: Staged[] }> {
    restore = installSettings({
       // The child finds the source through its own `PYTHONPATH`, which Publisher's environment allowlist never carries.
       argv: syncFlags({
@@ -168,16 +172,32 @@ async function run(
             SCRIPT,
             "sync",
          ],
+         workDir: path.join(scratch, "work"),
       }),
    }).restore;
+   // The host makes the run's directories, as it does for a real run.
+   const [dirs] = await createRunDirs("run-1", ["shop"]);
    const events: RunEvent[] = [];
-   const outcome = await runChild(input, {
-      signal: new AbortController().signal,
-      onEvent: async (event) => {
-         events.push(event);
+   const staged: Staged[] = [];
+   const outcome = await runChild(
+      { ...input, staging: { ...input.staging, dir: dirs.staging } },
+      dirs,
+      {
+         signal: new AbortController().signal,
+         onEvent: async (event) => {
+            events.push(event);
+            if (event.type !== "range_complete") return;
+            for (const object of event.objects) {
+               staged.push({
+                  path: object.path,
+                  bytes: fs.statSync(object.path).size,
+                  dir: dirs.out,
+               });
+            }
+         },
       },
-   });
-   return { outcome, events };
+   );
+   return { outcome, events, staged };
 }
 
 describe.skipIf(!childAvailable())("the host against the dlt child", () => {
@@ -206,12 +226,10 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
          cursor: null,
          key: null,
       });
-      expect(fs.readdirSync(path.join(scratch, "staging", "out"))).toEqual([]);
    });
 
    it("agrees on a pull: each range's objects are absolute files in staging/out with the bytes the child reported", async () => {
-      const staging = path.join(scratch, "staging", "out");
-      const { outcome, events } = await run(inputFor());
+      const { outcome, events, staged } = await run(inputFor());
       expect(outcome).toEqual({ kind: "done" });
       const completes = events.filter(
          (event): event is Extract<RunEvent, { type: "range_complete" }> =>
@@ -220,10 +238,13 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
       expect(completes.filter((c) => c.stream === "orders")).toHaveLength(8);
       const objects = completes.flatMap((complete) => complete.objects);
       expect(objects.length).toBeGreaterThan(0);
-      for (const object of objects) {
+      expect(staged.map((seen) => seen.path)).toEqual(
+         objects.map((object) => object.path),
+      );
+      for (const [index, object] of objects.entries()) {
          expect(path.isAbsolute(object.path)).toBe(true);
-         expect(path.dirname(object.path)).toBe(staging);
-         expect(fs.statSync(object.path).size).toBe(object.bytes);
+         expect(path.dirname(object.path)).toBe(staged[index].dir);
+         expect(staged[index].bytes).toBe(object.bytes);
       }
       const rows = (name: string) =>
          completes
@@ -232,9 +253,12 @@ describe.skipIf(!childAvailable())("the host against the dlt child", () => {
             .reduce((sum, object) => sum + object.rows, 0);
       expect(rows("orders")).toBe(12);
       expect(rows("products")).toBe(3);
-      for (const file of fs.readdirSync(staging)) {
-         fs.rmSync(path.join(staging, file));
-      }
+      // The run is over: its staging is emptied for the next child.
+      expect(fs.readdirSync(path.dirname(staged[0].dir)).sort()).toEqual([
+         "dlt",
+         "out",
+      ]);
+      expect(fs.readdirSync(staged[0].dir)).toEqual([]);
    });
 
    it("maps the child's codes to the host's: an unknown stream, a source the runner lacks, and a source that is not a built-in", async () => {

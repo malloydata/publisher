@@ -75,7 +75,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { Lock } from "../locks";
+import { Lock, releaseUnlessAborted } from "../locks";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DuckDBStreamStalledError, QueryCancelledError } from "../../errors";
 import { logger } from "../../logger";
@@ -297,24 +297,7 @@ async function acquireUnlessAborted(
          };
       });
    if (!signal) return acquired;
-   let onAbort!: () => void;
-   const aborted = new Promise<undefined>((resolve) => {
-      onAbort = () => resolve(undefined);
-      signal.addEventListener("abort", onAbort, { once: true });
-   });
-   try {
-      const release = await Promise.race([acquired, aborted]);
-      if (!release) {
-         ticket.abandoned();
-         void acquired.then(
-            (handOn) => handOn(),
-            () => {},
-         );
-      }
-      return release;
-   } finally {
-      signal.removeEventListener("abort", onAbort);
-   }
+   return releaseUnlessAborted(acquired, signal, () => ticket.abandoned());
 }
 
 /**

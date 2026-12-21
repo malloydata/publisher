@@ -32,6 +32,12 @@ import {
    runChild,
    type ChildOutcome,
 } from "./child_transport";
+import {
+   createRunDirs,
+   prepareWorkDir,
+   WorkDirUnsafeError,
+   type RunDirs,
+} from "./work_dir";
 
 const TESTDATA = path.join(__dirname, "testdata");
 const fixture = (name: string) => path.join(TESTDATA, `${name}.ts`);
@@ -54,9 +60,25 @@ afterAll(() => {
    fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-/** Installs `sync.command`, one flag per element. */
+const workDir = () => path.join(scratch, "work");
+
+/** Installs `sync.command`, one flag per element, and a work directory under the scratch one. */
 function useCommand(...argv: string[]): void {
-   restore = installSettings({ argv: syncFlags({ command: argv }) }).restore;
+   restore = installSettings({
+      argv: syncFlags({ command: argv, workDir: workDir() }),
+   }).restore;
+}
+
+/** Installs a work directory and no command. */
+function useNoCommand(): void {
+   restore = installSettings({
+      argv: syncFlags({ workDir: workDir() }),
+   }).restore;
+}
+
+/** A real run's directories, as the caller of runChild makes them. */
+async function dirsFor(): Promise<RunDirs> {
+   return (await createRunDirs("run-1", ["stripe"]))[0];
 }
 /** Runs `source` as the child's script, from a file: a flag splits its value on commas. */
 let inlineScripts = 0;
@@ -106,7 +128,7 @@ async function run(
 ): Promise<Run> {
    const events: RunEvent[] = [];
    const started = Date.now();
-   const outcome = await runChild(input, {
+   const outcome = await runChild(input, await dirsFor(), {
       signal: options.signal ?? new AbortController().signal,
       graceMs: options.graceMs,
       onEvent: async (event) => {
@@ -167,7 +189,7 @@ describe("runChild over a command", () => {
    });
 
    it("fails ingest-child-not-configured when no sync.command is set", async () => {
-      restore = installSettings({}).restore;
+      useNoCommand();
       expect((await run()).outcome).toEqual({
          kind: "failed",
          code: "ingest-child-not-configured",
@@ -417,7 +439,7 @@ describe("runChild over a command", () => {
    it("keeps the lines a child sent before it exited however long onEvent takes", async () => {
       useFixture("child_paced");
       const events: string[] = [];
-      const outcome = await runChild(inputFor(), {
+      const outcome = await runChild(inputFor(), await dirsFor(), {
          signal: new AbortController().signal,
          graceMs: 500,
          onEvent: async (event) => {
@@ -700,7 +722,7 @@ describe("cancel", () => {
       useFixture("child_good");
       const failure = new Error("the handler broke");
       await expect(
-         runChild(inputFor(), {
+         runChild(inputFor(), await dirsFor(), {
             signal: new AbortController().signal,
             graceMs: 400,
             onEvent: async () => {
@@ -728,8 +750,8 @@ describe("one child at a time", () => {
       const trace = scratchFile("claims.trace");
       useFixture("child_good", `--trace=${trace}`);
       const log: string[] = [];
-      const claimsSlowly = (name: string) =>
-         runChild(inputFor(), {
+      const claimsSlowly = async (name: string) =>
+         runChild(inputFor(), await dirsFor(), {
             signal: new AbortController().signal,
             onEvent: async (event) => {
                log.push(`${name} ${event.type}`);
@@ -759,56 +781,76 @@ describe("one child at a time", () => {
       ).toEqual(["1", "2"]);
    });
 
-   it("empties the run's staging in the gate: leave finishes before the next child starts", async () => {
-      const trace = scratchFile("leave.trace");
-      useFixture("child_good", `--trace=${trace}`);
-      const log: string[] = [];
-      const run1 = (name: string) =>
-         runChild(inputFor(), {
-            signal: new AbortController().signal,
-            onEvent: async () => undefined,
-            leave: async () => {
-               await Bun.sleep(150);
-               log.push(
-                  `${name} left, children started: ${
-                     fs
-                        .readFileSync(trace, "utf8")
-                        .split("\n")
-                        .filter((l) => l.startsWith("start")).length
-                  }`,
-               );
-            },
-         });
-      await Promise.all([run1("a"), run1("b")]);
-      expect(log).toEqual([
-         "a left, children started: 1",
-         "b left, children started: 2",
-      ]);
-   });
-
-   it("refuses a run whose enter throws, in the gate and with no child, and frees the gate", async () => {
-      const trace = scratchFile("enter.trace");
-      useFixture("child_good", `--trace=${trace}`, "--delay=200");
-      const refusal = new Error("the work directory is closed");
-      const closed = { value: false };
-      const first = run();
-      // Waiting on the gate while the first runs, it is judged when it gets in, not when it was asked.
-      const second = runChild(inputFor(), {
+   it("empties the run's staging once the child is gone and its events are handled, and makes dlt/ and out/ again", async () => {
+      useFixture("child_good");
+      const dirs = await dirsFor();
+      let during: string[] = [];
+      const outcome = await runChild(inputFor(), dirs, {
          signal: new AbortController().signal,
-         onEvent: async () => undefined,
-         enter: () => {
-            if (closed.value) throw refusal;
+         onEvent: async (event) => {
+            if (event.type !== "planned") return;
+            fs.writeFileSync(path.join(dirs.out, "a.parquet"), "x");
+            fs.writeFileSync(path.join(dirs.staging, "stray"), "y");
+            during = fs.readdirSync(dirs.out);
          },
       });
-      closed.value = true;
-      await first;
-      await expect(second).rejects.toBe(refusal);
+      expect(outcome).toEqual({ kind: "done" });
+      expect(during).toEqual(["a.parquet"]);
+      expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
+      expect(fs.readdirSync(dirs.out)).toEqual([]);
+   });
+
+   it("has emptied a run's staging before the next child's first event: the emptying is in the gate", async () => {
+      useFixture("child_good", "--delay=100");
+      const first = await dirsFor();
+      let seen: string[] | undefined;
+      const [a, b] = await Promise.all([
+         runChild(inputFor(), first, {
+            signal: new AbortController().signal,
+            onEvent: async (event) => {
+               if (event.type === "finished") {
+                  fs.writeFileSync(path.join(first.out, "left.parquet"), "x");
+               }
+            },
+         }),
+         runChild(inputFor(), await dirsFor(), {
+            signal: new AbortController().signal,
+            onEvent: async () => {
+               seen ??= fs.readdirSync(first.out);
+            },
+         }),
+      ]);
+      expect([a.kind, b.kind]).toEqual(["done", "done"]);
+      expect(seen).toEqual([]);
+   });
+
+   it("refuses a run while a failed cleanup has closed the work directory, in the gate and with no child, and frees the gate", async () => {
+      const trace = scratchFile("closed.trace");
+      useFixture("child_good", `--trace=${trace}`);
+      const gone = await dirsFor();
+      const next = await dirsFor(); // made while the work directory is still open
+      fs.rmSync(gone.staging, { recursive: true });
+      // Its staging cannot be emptied: the run fails and the work directory closes.
+      await expect(
+         runChild(inputFor(), gone, {
+            signal: new AbortController().signal,
+            onEvent: async () => undefined,
+         }),
+      ).rejects.toBeInstanceOf(WorkDirUnsafeError);
+      await expect(
+         runChild(inputFor(), next, {
+            signal: new AbortController().signal,
+            onEvent: async () => undefined,
+         }),
+      ).rejects.toBeInstanceOf(WorkDirUnsafeError);
       expect(
          fs
             .readFileSync(trace, "utf8")
             .split("\n")
             .filter((l) => l.startsWith("start")),
       ).toHaveLength(1);
+      // A startup that sweeps clean opens it again, and the gate was never held.
+      await prepareWorkDir();
       expect((await run()).outcome).toEqual({ kind: "done" });
    });
 
@@ -826,24 +868,27 @@ describe("one child at a time", () => {
       expect((await run()).outcome).toEqual({ kind: "done" });
    });
 
-   it("leaves the run's directories when no command is set, and when the child cannot start", async () => {
-      const left: string[] = [];
-      const leave = async () => {
-         left.push("left");
-      };
+   it("empties the run's staging when no command is set, and when the child cannot start", async () => {
       const options = {
          signal: new AbortController().signal,
          onEvent: async () => undefined,
-         leave,
       };
-      restore = installSettings({}).restore;
-      expect((await runChild(inputFor(), options)).kind).toBe("failed");
+      const emptied = async () => {
+         const dirs = await dirsFor();
+         fs.writeFileSync(path.join(dirs.out, "left.parquet"), "x");
+         return dirs;
+      };
+      useNoCommand();
+      const none = await emptied();
+      expect((await runChild(inputFor(), none, options)).kind).toBe("failed");
+      expect(fs.readdirSync(none.out)).toEqual([]);
       restore();
       useCommand(path.join(scratch, "no-such-program"));
-      expect(await runChild(inputFor(), options)).toEqual({
+      const missing = await emptied();
+      expect(await runChild(inputFor(), missing, options)).toEqual({
          kind: "unavailable",
       });
-      expect(left).toEqual(["left", "left"]);
+      expect(fs.readdirSync(missing.out)).toEqual([]);
    });
 
    describe("killChildren", () => {
@@ -866,33 +911,6 @@ describe("one child at a time", () => {
                .split("\n")
                .filter((l) => l.startsWith("start")),
          ).toHaveLength(1);
-      });
-
-      it("starts no child for a run that holds the gate while its enter is pending when the server closes", async () => {
-         const trace = scratchFile("enter-closed.trace");
-         useFixture("child_good", `--trace=${trace}`);
-         let entered!: () => void;
-         const inEnter = new Promise<void>((resolve) => (entered = resolve));
-         let unblock!: () => void;
-         const blocked = new Promise<void>((resolve) => (unblock = resolve));
-         const left: string[] = [];
-         const running = runChild(inputFor(), {
-            signal: new AbortController().signal,
-            onEvent: async () => undefined,
-            enter: async () => {
-               entered();
-               await blocked;
-            },
-            leave: async () => {
-               left.push("left");
-            },
-         });
-         await inEnter;
-         killChildren();
-         unblock();
-         expect(await running).toEqual({ kind: "unavailable" });
-         expect(fs.existsSync(trace)).toBe(false);
-         expect(left).toEqual(["left"]);
       });
 
       it("admits runs again once reopened", async () => {
