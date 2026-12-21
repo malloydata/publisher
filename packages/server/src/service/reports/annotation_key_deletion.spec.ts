@@ -146,6 +146,8 @@ describe("one -key policy on every route", () => {
             "[materialize-unknown-key]",
             "[persist-retired]",
             "[index-unknown-key]",
+            // D1: `deleted`'s second note, which only deletes, is refused.
+            "[materialize-multi-declaration]",
          ]);
          // Under a package default window the regrouped source's 2h agrees
          // with every other source's, so the package loads.
@@ -153,6 +155,7 @@ describe("one -key policy on every route", () => {
             `${HEADER}${fixture
                .replace("#(index) -bogus", "")
                .replace("#(materialize) -bogus", "")
+               .replace("#(materialize) -storage", "")
                .replace(/#@ persist\r?\n/, "")}`,
             { freshness: { window: "2h" } },
          );
@@ -160,7 +163,7 @@ describe("one -key policy on every route", () => {
             (loads.getPackageMetadata().warnings ?? []).map(
                (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
             ),
-         ).toEqual(["warn annotation-deleted-key-reset line 18"]);
+         ).toEqual(["warn annotation-deleted-key-reset line 16"]);
       },
       { timeout: 60000 },
    );
@@ -168,9 +171,16 @@ describe("one -key policy on every route", () => {
    it(
       "#(materialize) -storage deletes the key: the source plans without it",
       async () => {
+         // D1: one note is the whole declaration, so a deletion is written in
+         // it; a second note that only deletes is refused.
+         expect(
+            await failure(
+               materialized('#(materialize) name="t"\n#(materialize) -storage'),
+            ),
+         ).toContain("[materialize-multi-declaration]");
          for (const notes of [
-            '#(materialize) name="t"\n#(materialize) -storage',
-            '#(materialize) name="t" storage="lake"\n#(materialize) -storage',
+            '#(materialize) name="t" -storage',
+            '#(materialize) name="t" storage="lake" -storage',
          ]) {
             const pkg = await load(materialized(notes));
             expect([notes, codes(pkg)]).toEqual([notes, []]);
@@ -189,10 +199,17 @@ describe("one -key policy on every route", () => {
    it(
       "a deleted key inside a group, or on a view, is not written",
       async () => {
+         expect(
+            await failure(
+               materialized(
+                  '#(materialize) freshness.window="1h"\n#(materialize) -freshness.window',
+               ),
+            ),
+         ).toContain("[materialize-multi-declaration]");
          for (const notes of [
-            '#(materialize) freshness.window="1h" freshness.fallback="live"\n#(materialize) -freshness.window',
-            '#(materialize) freshness.window="1h"\n#(materialize) -freshness.window',
-            '#(materialize) query_metadata.team="a" query_metadata.tier="b"\n#(materialize) -query_metadata.team',
+            '#(materialize) freshness.window="1h" freshness.fallback="live" -freshness.window',
+            '#(materialize) freshness.window="1h" -freshness.window',
+            '#(materialize) query_metadata.team="a" query_metadata.tier="b" -query_metadata.team',
          ]) {
             const pkg = await load(materialized(notes));
             expect([notes, codes(pkg)]).toEqual([notes, []]);
@@ -202,7 +219,7 @@ describe("one -key policy on every route", () => {
             ]);
          }
          const view = await load(
-            `${HEADER}source: orders is ${ROWS} extend {\n  measure: total is amount.sum()\n  #(materialize) name="t"\n  #(materialize) -storage\n  view: by_category is { group_by: category; aggregate: total }\n}\n`,
+            `${HEADER}source: orders is ${ROWS} extend {\n  measure: total is amount.sum()\n  #(materialize) name="t" -storage\n  view: by_category is { group_by: category; aggregate: total }\n}\n`,
          );
          expect(codes(view)).toEqual([]);
       },
@@ -213,7 +230,18 @@ describe("one -key policy on every route", () => {
       "a key written into a deleted group is read by its full path, in either form",
       async () => {
          for (const op of ["=", ":="]) {
-            const notes = `#(materialize) freshness.window="1h"\n#(materialize) -freshness\n#(materialize) freshness.window${op}"2h"`;
+            // D1: across notes, or as a key written twice in one, it is
+            // refused; a deleted group written into in one note is read.
+            for (const refused of [
+               `#(materialize) freshness.window="1h"\n#(materialize) -freshness\n#(materialize) freshness.window${op}"2h"`,
+               `#(materialize) freshness.window="1h" -freshness freshness.window${op}"2h"`,
+            ]) {
+               expect([refused, await failure(materialized(refused))]).toEqual([
+                  refused,
+                  expect.stringContaining("[materialize-multi-declaration]"),
+               ]);
+            }
+            const notes = `#(materialize) freshness.fallback="live" -freshness freshness.window${op}"2h"`;
             const pkg = await load(materialized(notes));
             expect([notes, codes(pkg)]).toEqual([notes, []]);
             expect([notes, planned(pkg)]).toEqual([
@@ -227,7 +255,7 @@ describe("one -key policy on every route", () => {
                   },
                ],
             ]);
-            const metadata = `#(materialize) query_metadata.a="x"\n#(materialize) -query_metadata\n#(materialize) query_metadata.b${op}"y"`;
+            const metadata = `#(materialize) query_metadata.a="x" -query_metadata query_metadata.b${op}"y"`;
             const tagged = await load(materialized(metadata));
             expect([metadata, codes(tagged)]).toEqual([metadata, []]);
             expect([
@@ -289,9 +317,7 @@ describe("one -key policy on every route", () => {
    it(
       "#(materialize) with a key set, then deleted, plans without it",
       async () => {
-         const pkg = await load(
-            materialized('#(materialize) name="t"\n#(materialize) -name'),
-         );
+         const pkg = await load(materialized('#(materialize) name="t" -name'));
          expect(codes(pkg)).toEqual([]);
          // Built under its default name, the source's.
          expect(planned(pkg)).toEqual([
@@ -305,14 +331,8 @@ describe("one -key policy on every route", () => {
       "#(materialize) set, deleted, then set with key= stays deleted, as the compiler reads it, and warns",
       async () => {
          for (const [notes, fields] of [
-            [
-               '#(materialize) name="t"\n#(materialize) -name\n#(materialize) name="u"',
-               { name: "orders" },
-            ],
-            [
-               '#(materialize) storage="lake"\n#(materialize) -storage\n#(materialize) storage="lake"',
-               { name: "orders" },
-            ],
+            ['#(materialize) -name name="u"', { name: "orders" }],
+            ['#(materialize) -storage storage="lake"', { name: "orders" }],
          ] as const) {
             const pkg = await load(materialized(notes));
             expect([notes, codes(pkg)]).toEqual([
@@ -325,15 +345,18 @@ describe("one -key policy on every route", () => {
             ]);
          }
          const message = ((
-            await load(
+            await load(materialized('#(materialize) -name name="u"'))
+         ).getPackageMetadata().warnings ?? [])[0]?.message;
+         expect(message).toContain("line 3");
+         expect(message).toContain("name:=");
+         // D1: set in one note and set again in another is refused.
+         expect(
+            await failure(
                materialized(
                   '#(materialize) name="t"\n#(materialize) -name\n#(materialize) name="u"',
                ),
-            )
-         ).getPackageMetadata().warnings ?? [])[0]?.message;
-         expect(message).toContain("line 4");
-         expect(message).toContain("line 5");
-         expect(message).toContain("name:=");
+            ),
+         ).toContain("[materialize-multi-declaration]");
       },
       { timeout: 60000 },
    );
@@ -341,11 +364,7 @@ describe("one -key policy on every route", () => {
    it(
       "key:= sets a deleted key again, with no warning",
       async () => {
-         const pkg = await load(
-            materialized(
-               '#(materialize) name="t"\n#(materialize) -name\n#(materialize) name:="u"',
-            ),
-         );
+         const pkg = await load(materialized('#(materialize) -name name:="u"'));
          expect(codes(pkg)).toEqual([]);
          expect(planned(pkg)).toEqual([
             { name: "orders", fields: { name: "u" }, grain: undefined },
