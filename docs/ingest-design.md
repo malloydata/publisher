@@ -75,9 +75,10 @@ destination over the same catalog, and `credentials`:
 }
 ```
 
-**Cost.** One release (`feat(server)!`): the route goes from reserved to read, v0's `sql` leaves `required`, and
-`syncs` goes. Accepted costs: reclaim is snapshot expiry, never a dropped table; a table's columns are the union of what
-its readers declare, and a column is NULL in every row pulled before it was declared, until a reload (§10, item 11).
+**Cost.** One release (`feat(server)!`): the route goes from reserved to read, v0's `sql` leaves `required`, and `syncs`
+goes. Accepted costs: reclaim is snapshot expiry, never a dropped table; a table's columns are the union of what its
+readers declare, and a column is NULL in every row pulled by a version that didn't declare it, until a reload (§10, item
+11).
 
 **Decided:** Appendix A's rows, but those marked proposed. **For the maintainers' review:** §10.
 
@@ -314,19 +315,20 @@ sequenceDiagram
   §6](inputs.md#6-drift-and-recovery)).
 - **Retention is expiry by list.** A version with older settings, or a schema's old owner, stays pinned to an old
   snapshot for as long as it serves, so the admin snapshot delete takes an explicit list: age says nothing about use.
-  **No path expires a table's newest pipeline snapshot,** since a pull that changes nothing names it (§4). That aside, a
-  `role: admin` Publisher expires what the host lists; any other listener returns tagged and pipeline snapshots in
-  `kept`. Standalone, Publisher expires on its cleanup trigger those no version is bound to or would be restored to.
+  **No path expires a live table's newest pipeline snapshot,** since a pull that changes nothing names it (§4). That
+  aside, a `role: admin` Publisher expires what the host lists; any other listener returns tagged and pipeline snapshots
+  in `kept`. Standalone, Publisher expires on its cleanup trigger those no version is bound to or would be restored to.
   - Every cut-off path (the catalog file cleanup, `olderThan`) spares them, one function recognising an
     extract's tag or a pipeline record for both paths. DuckLake itself protects neither. Other snapshots may expire,
     since it keeps every file a remaining snapshot references.
   - The host alone decides what is in use, and its list must not race a publish, a bind, or a run whose manifest it has
-    not stored yet; a snapshot a running build reads stays off it too. A replica may still read the snapshot an entry
-    has just left, and a snapshot's age is its commit's, so the host keeps that one off the list for as long as a
-    replica may read it.
+    not stored yet; a snapshot that a running build's input manifest names stays off it too. A replica may still read
+    the snapshot an entry has just left, and a snapshot's age is its commit's, so the host keeps that one off the list
+    for as long as a replica may read it.
   - The snapshot list pages with `before=<snapshot id>` (proposed), so the host reaches every snapshot and not only the
-    newest 1,000. A pipeline's snapshot carries `pipeline {schema, table}` (proposed), read from its load record, so
-    the host can tell which table's next snapshot replaced it.
+    newest 1,000. A listed snapshot that a load wrote carries its load record's `table` (proposed), so the host can tell
+    which table's next snapshot replaced it from one read of the catalog. A table's own load list would take a call per
+    table, and can't say whose snapshot an unknown one is.
 - **No reclaim drops a pipeline table,** unlike an extract generation (`table_ledger.ts`), since its data cannot be
   rebuilt. Deleting the owning package or its last version leaves the table and its mark, for the schema's next owner
   (§3).
@@ -386,7 +388,7 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 | Surface | Does |
 |---|---|
 | `credentials` | an environment field, in config and the environment push: `name`, `hosts`, `headers`, write-only `secrets`, held in the `secrets` table, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)). A list, not a connection type, because a connection is what model text reads through. A write is gated as a connection's is: omitting `secrets` keeps them, a key replaces that one, `null` clears. Removing a credential is accepted: a loaded package keeps serving, its next pull fails `ingest-credential-missing` and its next load `pipeline-credential-invalid` |
-| `POST …/packages/{p}/materializations` | the run request's existing `reseed` reloads a pipeline in full, and only one that `sourceNames` names, since a full re-pull could quietly drop history; naming one without `reseed` is an ordinary pull. With no `sourceNames`, a run's `reseed` leaves every pipeline's rows alone. A new `sources` field, `{<key>: {maxDroppedRows}}`, allows a run to drop more rows, and never selects. A run with `buildInstructions` says both on the source's own instruction, and there the run's own `reseed` never reaches a pipeline (Appendix D) |
+| `POST …/packages/{p}/materializations` | in a run without `buildInstructions`, the request's existing `reseed` reloads a pipeline in full, and only one that `sourceNames` names, since a full re-pull could quietly drop history; naming one without `reseed` is an ordinary pull. With no `sourceNames`, a run's `reseed` leaves every pipeline's rows alone. A new `sources` field, `{<key>: {maxDroppedRows}}`, allows a run to drop more rows, and never selects. A run with `buildInstructions` says both on the source's own instruction, and there the run's own `reseed` never reaches a pipeline (Appendix D) |
 | `GET /api/v0/status`, `GET …/packages/{p}/status` | the ingest's `extracts[]` and `serveVerdicts` rows (Appendix D) |
 | `GET …/versions/{v}/inputs` | the handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
 
@@ -547,10 +549,10 @@ for a build.
   table, so each still excludes the other.
 - **A build process holds no admin login,** and `role: build` still refuses to start with one set.
 - **The fence ends only what its login may end.** A leftover connection of a build ends as an admin load's does today.
-  One left under another role cannot be ended, in either direction: a build that meets an admin
-  write's fails its entry `ingest-table-busy`, and an admin load or compaction that meets a build's answers 503
-  `LOAD_BUSY`, cause `predecessor`, until that connection is gone. An operator who wants admin writes to clear it makes
-  the admin login a member of the destination's.
+  One left under another role cannot be ended, in either direction: a build that meets an admin write's fails its entry
+  `ingest-table-busy`, and an admin load or compaction that meets a build's answers 503 `LOAD_BUSY`, cause
+  `predecessor`, until that connection is gone (409 `LOAD_IN_PROGRESS` for a keyed request, as today). An operator who
+  wants admin writes to clear it makes the admin login a member of the destination's.
 - **What the destination's login needs:** the write rights a build has, on PostgreSQL 14 or later, through a
   session-mode connection, as [the admin API's lock](ducklake.md#managing-ducklake-catalogs-the-admin-api) does. That
   those rights are enough is read from the code and not yet run (§9).
@@ -663,7 +665,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a refused credential | `ingest-credential-rejected` | false |
 | the source answers 403 or 404: the credential may not read it, or it is not there (proposed) | `ingest-source-inaccessible` | false |
 | an unknown stream; a stream too large to stage | `ingest-stream-unknown`; `ingest-stream-too-large` | false |
-| a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null`, `missing_column` or `no_columns` (all-NULL staged columns), or, defensively since the package load catches them, `reserved_name` or `case_collision` | `ingest-type-mismatch` | false |
+| a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. Recovery is a builder action through `reseed`: on a table in that state it restores from `lastGoodSnapshotId`, or creates the table fresh when there is none, with no admin exemption and no new route | false |
 | a staged value doesn't fit its column (`OBJECT_UNREADABLE`) | `ingest-type-mismatch` | false |
@@ -759,7 +761,7 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another address, which binds nothing; a version published with an unrelated edit, which binds the landed rows with no pull, and one with a retype, or that moves the table to another landing connection, each of which waits for its own pull; a takeover by a package with the same settings, whose version binds the rows already landed; an instructed first build of a version that is not the latest, which runs; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; two addresses on one snapshot: a version that drops a column pulls nothing new, binds the snapshot the older version's pull committed, and both versions read it, a restart included; the same pull by a version that retypes a column, which fails `ingest-type-mismatch` and leaves both versions' entries as they were; a commit by a `role: build` process with only the destination's login, which excludes a compaction of the table and ends its own login's leftover connection; under two roles, a build that meets an admin write's leftover connection fails `ingest-table-busy`, and a compaction that meets a build's answers `LOAD_BUSY`; a publish that records no owner; a publish into a schema another live package declares, which succeeds with a `pipeline-owned-elsewhere` warning naming it, and whose first pull then fails that entry alone; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; a table's newest pipeline snapshot survives that cleanup when the only version bound to it is deleted, and the older version's next pull, which changes nothing, names it; the snapshot list names each pipeline snapshot's table; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed`; a run's `reseed` with no `sourceNames`, or beside instructions that do not say it, reloads no pipeline |
+| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another address, which binds nothing; a version published with an unrelated edit, which binds the landed rows with no pull, and one with a retype, or that moves the table to another landing connection, each of which waits for its own pull; a takeover by a package with the same settings, whose version binds the rows already landed; an instructed first build of a version that is not the latest, which runs; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; a column declared again after a version dropped it, NULL in the rows pulled without it until a `reseed` fills them; two addresses on one snapshot: a version that drops a column pulls nothing new, binds the snapshot the older version's pull committed, and both versions read it, a restart included; the same pull by a version that retypes a column, which fails `ingest-type-mismatch` and leaves both versions' entries as they were; a commit by a `role: build` process with only the destination's login, which excludes a compaction of the table and ends its own login's leftover connection; under two roles, a build that meets an admin write's leftover connection fails `ingest-table-busy`, and a compaction that meets a build's answers `LOAD_BUSY`; a publish that records no owner; a publish into a schema another live package declares, which succeeds with a `pipeline-owned-elsewhere` warning naming it, and whose first pull then fails that entry alone; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; a table's newest pipeline snapshot survives that cleanup when the only version bound to it is deleted, and the older version's next pull, which changes nothing, names it; the snapshot list names each pipeline snapshot's table; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed`; a run's `reseed` with no `sourceNames`, or beside instructions that do not say it, reloads no pipeline |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
@@ -842,7 +844,7 @@ Pending the maintainer's sign-off, in one list:
 - **The wire:** the `dlt` block's fields, `source`, `stream`, `settings`, `credential`, `digest`, `landing` and
   `previousOwner` included; `maxDroppedRows` and the run route's `sources` field; the load record's `pipeline` member;
   the address's scheme tag; the manifest entry's top-level `snapshot`; the snapshot delete's list and its `kept`; a
-  listed snapshot's `pipeline {schema, table}`.
+  listed snapshot's `table`.
 - **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
 - **The child:** its event types (`planned`, `range_complete`, `stream_failed`), its request fields (`sources.dir`,
   `staging`, `streams[]`, `network`) and its kebab-case codes, `source-address-refused` and `source-inaccessible`
