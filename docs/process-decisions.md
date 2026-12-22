@@ -34,7 +34,8 @@ node scripts/release/process-decisions.mjs
 ## Adding an entry
 
 Add a new file; never edit another PR's entry. The fields are front matter, one
-`key: value` line each; a decision's text follows the front matter as Markdown. Links are relative
+`key: value` line each; a decision's text follows the front matter as Markdown. An entry for a decision
+of the maintainer's quotes their own words and says what would reopen it. Links are relative
 to the entry's own file (`../../release-process.md`). The slug is lowercase words joined by `-`.
 
 ```markdown

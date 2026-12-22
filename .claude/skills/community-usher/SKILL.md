@@ -17,8 +17,8 @@ Keep those promises; this card adds nothing to them.
 **One job:** after a maintainer accepts a contribution, add what the process needs so it can ship,
 and keep its author told.
 
-**Model:** per [Models](../../../docs/release-process.md#models): Sonnet 5.5 for the changeset, the upgrade row, doc moves and comments; Opus
-5.5 when you write tests or change code, as a fix agent does.
+**Model:** per [Models](../../../docs/release-process.md#models): Sonnet for the changeset, the upgrade row, doc moves and comments; Opus
+when you write tests or change code, as a fix agent does.
 
 ## Trigger
 
@@ -36,7 +36,7 @@ workflow runs.
 
 1. List what the change still needs: a changeset, an upgrade-guide entry (from 0.30, its own
    file under `docs/upgrading/<minor>/`), tests, docs. A store migration keeps the next number it saw; the merging agent
-   renumbers it on merge ([the train](../../../docs/release-process.md#2-build-the-release-branch)). Check it against the reviewer's
+   renumbers it on merge ([the release branch](../../../docs/release-process.md#2-build-the-release-branch)). Check it against the reviewer's
    acceptance comment.
 2. Add them, on the contributor's branch when allowed, otherwise in a follow-up PR that credits the
    author and links theirs. That PR gets its own review (`pr-review`) like any other.
