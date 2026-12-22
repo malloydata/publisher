@@ -275,6 +275,15 @@ attached as.
 | `--check-tests-junit <path>` | also write JUnit XML |
 | `--check-tests-json <path>` | also write the CLI's own result document ([Result records](#result-records)) |
 
+**Plain `--check` reads test files too.** Without `--check-tests`, check mode
+still parses the `#(test)` notes in each local package's test files, and runs
+nothing: a misspelled route (`test-near-miss`), a note that does not parse
+(`test-unparseable`) or a key no placement reads (`test-unknown-key`) fails the
+check with its code, at its file and line. What needs the compiled model, a key
+at the wrong placement or a value of the wrong type, is the test run's to
+report. The load still skips test files, so a test file that does not compile
+fails only the test run.
+
 Tests run in a shuffled order, and every run prints its seed: a test that
 passes only after another one is an order dependence, and it is a bug.
 

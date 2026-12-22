@@ -124,6 +124,10 @@ const KEPT: Record<string, number> = {
    // text shows it (a line note, and a block note's opening), and the
    // registry still decides its route.
    "service/testing/run/runner.ts": 2,
+   // Plain check mode's parse of a test file, which nothing compiles: a
+   // `#` line and a block note's opening and close mark where each note's
+   // text runs, and the registry still decides its route.
+   "service/testing/run/test_file_check.ts": 2,
    // Fixture coverage reads each statement's `conn.table()` handles before
    // anything compiles (interim, while fixtures swap connections): a note
    // line, a block note's opening and a `#(test)` note mark where a

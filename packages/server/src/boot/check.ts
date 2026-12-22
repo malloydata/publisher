@@ -36,6 +36,7 @@ import { redactSecrets } from "../redaction";
 import { externalEnv, Settings } from "../settings";
 import type { EnvironmentStore } from "../service/server_root/environment_store";
 import type { MaterializationSummary } from "../service/materialization";
+import { testFileParseFindings } from "../service/testing/run/test_file_check";
 
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
@@ -436,6 +437,13 @@ export async function collectCheckReport(
    cwd: string,
    /** The config read, to name in a message. */
    configName?: string,
+   options: {
+      /**
+       * Parse each local package's test files' `#(test)` notes too, which
+       * the load skips: plain check mode, where no test run reads them.
+       */
+      testFileNotes?: boolean;
+   } = {},
 ): Promise<CheckReport> {
    await store.finishedInitialization;
    const findings: CheckFinding[] = [];
@@ -448,6 +456,39 @@ export async function collectCheckReport(
    for (const loadError of loadErrors) {
       findings.push(...(await failedPackageFindings(store, loadError, cwd)));
    }
+   // Each configured local package's test files, read once, loaded or not.
+   const testFilesRead = new Set<string>();
+   const testFileNotes = async (
+      environmentName: string,
+      packageName: string | undefined,
+   ) => {
+      if (!options.testFileNotes || packageName === undefined) return;
+      const packageDir = await store.configuredLocalSource(
+         environmentName,
+         packageName,
+      );
+      if (!packageDir || testFilesRead.has(packageDir)) return;
+      testFilesRead.add(packageDir);
+      findings.push(
+         ...testFileParseFindings(packageDir).map(
+            (f): CheckFinding => ({
+               severity: "error",
+               environment: environmentName,
+               package: packageName,
+               file: displayPath(cwd, path.join(packageDir, f.file)),
+               line: f.line,
+               column: f.column,
+               message: f.message,
+               code: f.code,
+            }),
+         ),
+      );
+   };
+   for (const loadError of loadErrors) {
+      if (loadError.environment !== undefined && !loadError.stale) {
+         await testFileNotes(loadError.environment, loadError.package);
+      }
+   }
    let packages = 0;
    for (const { name } of status.environments) {
       if (name === undefined) continue;
@@ -455,6 +496,7 @@ export async function collectCheckReport(
       if (!environment) continue;
       packages += environment.getServingPackageCount();
       for (const pkg of await environment.listPackages()) {
+         await testFileNotes(name, pkg.name);
          if ((pkg.warnings ?? []).length === 0) continue;
          const packageDir =
             pkg.name === undefined
@@ -602,7 +644,9 @@ export async function runCheck(loaded: Settings): Promise<CheckExitCode> {
          CHECK_MODE,
          async (store) =>
             printCheckReport(
-               await collectCheckReport(store, process.cwd(), config.path),
+               await collectCheckReport(store, process.cwd(), config.path, {
+                  testFileNotes: true,
+               }),
                options,
             ),
       );

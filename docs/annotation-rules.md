@@ -64,7 +64,7 @@ one line in its registry entry.
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(test)` anywhere but a source, a named query, a dimension or a measure; a key written at a placement that does not take it; two expectations on one note; a bare `skip`; two tests with one name | `test-invalid` | fails the load |
 | A `#(test)` note that does not parse, or sets a key the route does not read | `test-unparseable`, `test-unknown-key` | fails the load |
-| A `#(test)` note in a test file (`*.test.malloy`, or a file under `tests/`), which the load does not read | none at load: the test run reports it, as a problem or an `invalid` result | fails the run, not the load |
+| A `#(test)` note in a test file (`*.test.malloy`, or a file under `tests/`), which the load does not read | none at load. Plain `publisher --check` parses the note, with no compile, and reports `test-near-miss`, `test-unparseable` and `test-unknown-key`; the test run reports every code, as a problem or an `invalid` result | fails the check and the run, not the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
@@ -229,7 +229,9 @@ fails the run at `severity="error"` ([testing.md](testing.md#codes)).
 **The test-file exception.** A test file (`*.test.malloy`, or a file under a package's `tests/`) is
 never loaded, so a `#(test)` note in one cannot fail the load. Its load-failing codes keep their
 names there (`test-invalid`, `test-unparseable`, `test-unknown-key`, `test-near-miss`), and fail the
-test run instead of the load. This is the one place a code with a load-failing suffix fails something
+test run instead of the load. Plain `publisher --check` parses a test file's notes without
+compiling it, so the three that need no placement (`test-near-miss`, `test-unparseable`,
+`test-unknown-key`) fail the check too. This is the one place a code with a load-failing suffix fails something
 other than the load. A test run's own setup problems are spelled `test-fixture-<problem>`
 (`test-fixture-set-invalid`, `test-fixture-set-incomplete` and the others in
 [testing.md](testing.md#codes)): they come only from a run, and fail it, never the load.

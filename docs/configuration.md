@@ -1636,6 +1636,12 @@ PUBLISHER_CHECK_FAILED environments=1 packages=1 load_errors=1 errors=2 warnings
   model there and reports each error at its position. A package fetched from git, GCS or S3, or one
   that failed for a reason other than a compile error (an unusable `publisher.json`, an invalid
   `#@ persist`), is reported by its load error, on one line led by `<environment>/<package>:`.
+- **A test file's `#(test)` notes, parsed.** The load skips a package's test files (`*.test.malloy`,
+  and models under `tests/`), so check mode parses their `#(test)` notes itself, when the package's
+  `location` is a local directory. It compiles and runs nothing: a misspelled route, a note that does
+  not parse and a key no placement reads are errors (`test-near-miss`, `test-unparseable`,
+  `test-unknown-key`) at the note's position. `--check-tests` runs the tests, and reports every
+  `#(test)` code ([testing.md](testing.md#running)).
 - **Warnings** are the `warnings` of each package that loaded (render tags the renderer cannot apply, a
   refused `#@ persist`, a report that does not resolve, and the rest the `Package` schema lists). One
   with severity `error` fails the check; one with severity `warn` is printed as `warning:` and fails it

@@ -136,3 +136,87 @@ describe("publisher --check --check-tests (e2e)", () => {
       expect(run.stdout).toContain("(test-import-invalid)");
    }, 120000);
 });
+
+// Plain `publisher --check`, with no --check-tests: a test file's notes are
+// parsed, never run, and the load still skips the file.
+async function plainCheck(config: string) {
+   const proc = Bun.spawn(
+      [process.execPath, "src/boot/server.ts", "--check", "--config", config],
+      { cwd: SERVER_DIR, stdout: "pipe", stderr: "pipe" },
+   );
+   const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+   ]);
+   return { stdout, stderr, exitCode };
+}
+
+/** A DuckDB package with `testFile` beside its model, and its config. */
+function packageWithTestFile(testFile: string): string {
+   const root = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-check-e2e-"));
+   temps.push(root);
+   const dir = path.join(root, "pkg");
+   fs.mkdirSync(dir);
+   fs.writeFileSync(
+      path.join(dir, "publisher.json"),
+      JSON.stringify({ name: "pkg", version: "1.0.0", description: "fixture" }),
+   );
+   fs.writeFileSync(
+      path.join(dir, "model.malloy"),
+      `source: t is duckdb.sql("SELECT 1 AS id")\n`,
+   );
+   fs.writeFileSync(path.join(dir, "t.test.malloy"), testFile);
+   const config = path.join(root, "publisher.config.json");
+   fs.writeFileSync(
+      config,
+      JSON.stringify({
+         environments: [
+            { name: "env", packages: [{ name: "pkg", location: dir }] },
+         ],
+      }),
+   );
+   return config;
+}
+
+describe("publisher --check on a package's test files (e2e)", () => {
+   it("fails on a malformed #(test) note in a test file, with its code, and runs nothing", async () => {
+      const run = await plainCheck(
+         packageWithTestFile(
+            [
+               'import "model.malloy"',
+               "#(tests) expect.empty",
+               "query: q1 is t -> { select: id }",
+               "#(test) expect.rowz=[]",
+               "query: q2 is t -> { select: id }",
+               "#(test) expect.rows=[{ id=1 }",
+               "query: q3 is t -> { select: id }",
+            ].join("\n"),
+         ),
+      );
+      expect(run.exitCode).toBe(1);
+      expect(run.stdout).toContain("t.test.malloy:2:1");
+      expect(run.stdout).toContain("(test-near-miss)");
+      expect(run.stdout).toContain("t.test.malloy:4:1");
+      expect(run.stdout).toContain("(test-unknown-key)");
+      expect(run.stdout).toContain("t.test.malloy:6:1");
+      expect(run.stdout).toContain("(test-unparseable)");
+      expect(run.stderr).toContain("PUBLISHER_CHECK_FAILED");
+      expect(run.stderr).not.toContain("PUBLISHER_TESTS");
+   }, 120000);
+
+   it("passes a well-formed test file, even one that would not compile: the load still skips it", async () => {
+      const run = await plainCheck(
+         packageWithTestFile(
+            [
+               'import "model.malloy"',
+               "#(test) expect.empty",
+               "query: q1 is no_such_source -> { select: id }",
+            ].join("\n"),
+         ),
+      );
+      if (run.exitCode !== 0) console.error(run.stdout, run.stderr);
+      expect(run.exitCode).toBe(0);
+      expect(run.stderr).toContain("PUBLISHER_CHECK_OK");
+   }, 120000);
+});

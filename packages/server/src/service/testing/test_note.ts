@@ -284,6 +284,68 @@ function firstLine(text: string): string {
    return line.length > 80 ? `${line.slice(0, 77)}...` : line;
 }
 
+/** A `#(test)` note's finding, quoting its first line. */
+function noteFinding(
+   text: string,
+   subject: string,
+   at: DocumentLocation | undefined,
+   code: string,
+   message: string,
+   rewrite?: string,
+): AnnotationFinding {
+   return {
+      route: "test",
+      outcome: "malformed",
+      code,
+      message: `\`${firstLine(text)}\` on ${subject}: ${message}`,
+      ...(rewrite ? { rewrite } : {}),
+      subject,
+      ...(at ? { at } : {}),
+   };
+}
+
+/**
+ * Parse one `#(test)` note, wherever it is: its tag, and the findings that
+ * need no placement, `test-unparseable` and `test-unknown-key` (a key no
+ * placement reads). Plain check mode reads a test file's notes this way, with
+ * no compile; {@link readTestNote} starts here.
+ */
+export function parseTestNote(
+   text: string,
+   subject: string,
+   at?: DocumentLocation,
+): { tag?: Tag; findings: AnnotationFinding[] } {
+   const findings: AnnotationFinding[] = [];
+   const finding = (code: string, message: string, rewrite?: string) =>
+      findings.push(noteFinding(text, subject, at, code, message, rewrite));
+   const [payload] = payloadsOnRoute([text.trimStart()], "test");
+   if (payload === undefined) return { findings };
+   const { tag, messages } = parseBounded([`# ${payload}`]);
+   if (!tag || messages.length > 0) {
+      const commas = /\bcases\s*=/.test(payload)
+         ? "; the elements of a `cases=[…]` list are separated by commas"
+         : "";
+      finding(
+         TEST_UNPARSEABLE_CODE,
+         `does not parse (${messages[0] ?? "unreadable"}), so the test it declares cannot be read${commas}`,
+         "fix the note's syntax: `key=value` pairs, rows written `{ col=1 }`, list elements separated by commas",
+      );
+      return { findings };
+   }
+   for (const { path, near, group } of unreadRouteKeys(tag, "test", {
+      keys: ROUTE_KEYS,
+   })) {
+      finding(
+         TEST_UNKNOWN_KEY_CODE,
+         `\`${path}=\` is not a key \`#(test)\` reads, so it checks nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+         group
+            ? `write one of ${[...ROUTE_GROUPS[group]].map((k) => `\`${group}.${k}\``).join(", ")}`
+            : 'remove it, or name a custom check with `use="<view>"`',
+      );
+   }
+   return { tag, findings };
+}
+
 /**
  * Read one `#(test)` note on `subject` at `placement`. A note at a placement
  * the route does not attach to is the registry's `test-invalid`
@@ -296,49 +358,18 @@ export function readTestNote(
    at?: DocumentLocation,
 ): TestNoteReading {
    const findings: AnnotationFinding[] = [];
-   const written = firstLine(text);
-   const finding = (code: string, message: string, rewrite?: string) => {
-      findings.push({
-         route: "test",
-         outcome: "malformed",
-         code,
-         message: `\`${written}\` on ${subject}: ${message}`,
-         ...(rewrite ? { rewrite } : {}),
-         subject,
-         ...(at ? { at } : {}),
-      });
-   };
    const invalid = (message: string, rewrite?: string) =>
-      finding(TEST_INVALID_CODE, message, rewrite);
-
-   const [payload] = payloadsOnRoute([text.trimStart()], "test");
-   if (payload === undefined) return { tests: [], findings };
-   const { tag, messages } = parseBounded([`# ${payload}`]);
-   if (!tag || messages.length > 0) {
-      const commas = /\bcases\s*=/.test(payload)
-         ? "; the elements of a `cases=[…]` list are separated by commas"
-         : "";
-      finding(
-         TEST_UNPARSEABLE_CODE,
-         `does not parse (${messages[0] ?? "unreadable"}), so the test it declares cannot be read${commas}`,
-         "fix the note's syntax: `key=value` pairs, rows written `{ col=1 }`, list elements separated by commas",
+      findings.push(
+         noteFinding(text, subject, at, TEST_INVALID_CODE, message, rewrite),
       );
-      return { tests: [], findings };
-   }
 
-   // Keys no placement reads, then keys this placement does not read.
+   // The parse and the keys no placement reads, then keys this placement
+   // does not read.
+   const parsed = parseTestNote(text, subject, at);
+   findings.push(...parsed.findings);
+   const tag = parsed.tag;
+   if (!tag) return { tests: [], findings };
    const here = keysAt(placement);
-   for (const { path, near, group } of unreadRouteKeys(tag, "test", {
-      keys: ROUTE_KEYS,
-   })) {
-      finding(
-         TEST_UNKNOWN_KEY_CODE,
-         `\`${path}=\` is not a key \`#(test)\` reads, so it checks nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
-         group
-            ? `write one of ${[...ROUTE_GROUPS[group]].map((k) => `\`${group}.${k}\``).join(", ")}`
-            : 'remove it, or name a custom check with `use="<view>"`',
-      );
-   }
    const value = tagValue(tag) as Record<string, unknown>;
    for (const key of Object.keys(value)) {
       if (!ROUTE_KEYS.has(key) || here.has(key)) continue;
