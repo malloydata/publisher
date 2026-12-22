@@ -292,11 +292,11 @@ committed range's end when partial.
 
 **A pull that changes nothing,** once the table has its first commit, commits nothing, as main's no-op load does
 (`LoadNoOp`). The check is made under the table lock, at the snapshot that load read (`readAt`): the table's column
-types there against the types this version declares. A mismatch fails the entry, `ingest-type-mismatch`, `retryable:
-false`, and the version keeps the entry it has. A match gives an entry filed under this version's own address, whose
+types there against the types this version declares. A retype that loses data fails the entry, `ingest-type-mismatch`,
+`retryable: false`, and the version keeps the entry it has. A match gives an entry filed under this version's own address, whose
 `generation` and `snapshot` are both **the table's newest snapshot with a pipeline record at or below it, whichever
 address's pull committed it**, and whose `dataAsOf` is this run's `asOf`. So two addresses can name one snapshot. A
-column the type adds is a commit.
+column the type adds or widens without loss is a commit.
 
 ```mermaid
 sequenceDiagram
@@ -317,7 +317,8 @@ sequenceDiagram
 - **The stop signal is `retryable: false`** (G2), kind-neutral: on any failure, or as `dlt.retryable` beside
   `dlt.failureCode` on a partially committed entry. Main's scheduler has no such stop, so it is a
   proposal (§10). The scheduler leaves a stopped source out of its runs, naming the others in
-  `sourceNames` (D12).
+  `sourceNames` (D12), and lists each on `materializationSchedule.stoppedSources` as `{source, runId}`: a later run
+  succeeds without it, and the failure's code stays on the run named.
 - **Cadence** follows freshness's modes like any table ([freshness
   §3.3](freshness.md#33-triggers-windows-or-a-schedule-never-both)). Publishing starts no pull. Behind a host, the host
   starts every run, the first included, and reads the window. Standalone, a run someone asks for starts a pull, or each
@@ -624,12 +625,13 @@ in `withheldFields` by reading their values, so a secret under a key this releas
 1. The boundary is the table's `max(cursor)` (§4), none on a first build or a reseed, and never past the run's clock.
 2. The interval runs from the boundary less the lag (the incremental's `lag`, days for a `date` cursor, else an hour),
    to `asOf`, half-open: 8 equal ranges when the boundary is over 7 days old, else 1. With no boundary the ranges are cut
-   from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent), so no older row
-   is dropped. A source that can't be asked for an end is always 1 range.
+   from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent, though dlt
+   itself needs a lowest value to start from), so no older row is dropped. The last sends no end parameter either, and the child drops rows at or past `asOf` itself, so item 4 sees
+   what the source holds. A source that can't be asked for an end is always 1 range.
 3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type.
-4. With no boundary, a pull whose source returned rows, every one of them after `asOf`, fails `type-mismatch`: the
-   cursor is not in unix seconds. Otherwise it would commit an empty table as built. With a boundary, a pull whose rows
-   all fall outside its range is one that found nothing new.
+4. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after
+   `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
+   as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
 
 A `cursor` stream needs a key, since only the keyed merge absorbs the lag's overlap; without one it is
 `ingest-plan-rejected` before any source call.
@@ -645,7 +647,6 @@ Windows refuses startup; one child runs at a time per Publisher process.
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
 | `source`, `settings`, `secrets` | `builtin:<dlt=>`; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
-
 | `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
@@ -694,7 +695,6 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
 | a load's files are lost from storage (`LOAD_FILES_LOST`) | `ingest-files-lost`. A `reseed` recreates the table from a full pull and, since the old rows can't be read, skips the row allowance. Rows the source no longer has are not in it: export them first from the snapshot the error names, outside Publisher ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)) | false |
-
 | a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault, since the type check has already read every value | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
@@ -870,7 +870,8 @@ Pending the maintainer's sign-off, in one list:
 - **Launch:** `dlt.command`, `dlt.workDir`, `dlt.stagingMaxBytes`; the `-dlt` image; `DLT_SECRET_<n>`.
 - **The wire:** the `dlt` block's fields, `source`, `stream`, `settings`, `credential`, `digest` and
   `landing` included; `maxDroppedRows` and the run route's `sources` field; the load record's `pipeline` member;
-  the address's scheme tag; the manifest entry's top-level `snapshot`; `snapshot-expirations`' list and its `kept`; a
+  the address's scheme tag; the manifest entry's top-level `snapshot`; `materializationSchedule.stoppedSources`;
+  `snapshot-expirations`' list and its `kept`; a
   listed snapshot's `table`.
 - **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
 - **The child:** its event types (`planned`, `range_complete`, `stream_failed`), its request fields
