@@ -15,7 +15,7 @@ import { installDuckDBStatementGate } from "../service/duckdb/duckdb_statement_g
 // takes a heap snapshot, which crashes Bun on a heap the size of a test
 // shard's, so it only ever runs as this file's main, never in a test process.
 
-export type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
+type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
 
 /** A wrapper whose class name only the drop uses, so a heap snapshot finds it. */
 class DroppedStreamWrapper extends DuckDBConnection {}
