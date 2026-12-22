@@ -50,6 +50,7 @@
 
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { cp } from "fs/promises";
+import { createRequire } from "module";
 import os from "os";
 import path from "path";
 import { writeConfig } from "../lib/config";
@@ -461,8 +462,12 @@ async function main(): Promise<void> {
       const catalog = {
          postgresConnection: { ...pgConn, databaseName: "up_catalog" },
       };
+      // By the released server's own DuckDB: a newer engine would make a catalog
+      // of a newer DuckLake format, which the released server cannot attach.
       {
-         const { DuckDBInstance } = await import("@duckdb/node-api");
+         const { DuckDBInstance } = createRequire(releasedEntry)(
+            "@duckdb/node-api",
+         ) as typeof import("@duckdb/node-api");
          const instance = await DuckDBInstance.create(":memory:");
          const w = await instance.connect();
          await w.run(
