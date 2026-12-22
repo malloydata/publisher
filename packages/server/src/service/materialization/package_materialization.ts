@@ -936,6 +936,9 @@ export class PackageMaterialization {
       return latest === versionId ? undefined : "not_latest";
    }
 
+   /** The addresses built since this copy loaded: a target warning on one is over. */
+   private readonly builtSinceLoad = new Set<string>();
+
    /**
     * Record a run's outcome for the summary: the addresses it built clear
     * any failure or skip recorded for them, and its failures and skips are
@@ -949,6 +952,7 @@ export class PackageMaterialization {
       const next = { ...this.buildFailures };
       const skips = { ...this.skippedRefreshes, ...skipped };
       for (const sourceEntityId of built) {
+         this.builtSinceLoad.add(sourceEntityId);
          delete next[sourceEntityId];
          delete skips[sourceEntityId];
          this.extractFailureGenerations.delete(sourceEntityId);
@@ -1373,7 +1377,15 @@ export class PackageMaterialization {
    }
 
    annotationFindingWarnings(): ApiPackageWarning[] {
-      return warnings.annotationFindingWarnings(this.plan.annotationFindings);
+      const sources = this.plan.buildPlan?.sources ?? {};
+      return warnings.annotationFindingWarnings(
+         this.plan.annotationFindings.filter(({ plannedSourceID }) => {
+            const address = plannedSourceID
+               ? sources[plannedSourceID]?.sourceEntityId
+               : undefined;
+            return !address || !this.builtSinceLoad.has(address);
+         }),
+      );
    }
 
    /**

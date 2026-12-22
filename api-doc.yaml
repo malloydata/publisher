@@ -9593,7 +9593,10 @@ components:
             (a `#(rollup)` rollup; `subject`
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
-            bounded reason.
+            bounded reason. For a published version, one whose `reason` is
+            `container_not_found` or `cross_connection_location` is found
+            when the version is published and has no refusal record: the
+            source is planned, and a run that builds it fails.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no
@@ -16437,7 +16440,10 @@ components:
             a mismatch, and says to create it or change `name=`. A read that
             fails refuses nothing, and a build checks again before it writes
             anything. Planned again once a reload, or a plan refresh, finds
-            the container).
+            the container. A published version is never refused for it, nor
+            for `cross_connection_location`: its publish warns under the
+            same `*-not-built` code and `reason`, the source stays in
+            `sources`, and the build checks before it writes).
             `cross_connection_location` (a BigQuery build whose
             reads span two dataset locations, which no one query can read:
             each distinct dataset its build reads is read once per connection

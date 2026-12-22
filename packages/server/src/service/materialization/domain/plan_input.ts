@@ -173,7 +173,8 @@ export interface BuildPlanPackage {
    /**
     * Whether each of `containers` (the datasets and schemas its database
     * tables' `name=` place them in) exists, each read once, so the plan
-    * refuses a table whose container does not (`container_not_found`).
+    * refuses a table whose container does not (`container_not_found`). A
+    * published version's plan only warns of it, when it is published.
     * Absent (a spec's package), none is read and none is refused for it.
     */
    readTargetContainers?(

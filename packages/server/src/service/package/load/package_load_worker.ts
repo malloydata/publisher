@@ -3073,6 +3073,7 @@ async function finishWorkerBuildPlan(
       | "overlay"
       | "replacement"
       | "inputs"
+      | "publishedVersion"
    >,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
@@ -3120,19 +3121,27 @@ async function finishWorkerBuildPlan(
                         })
                      ).readings,
                ),
-            // Read on the main thread too, each container once.
-            readTargetContainers: async (containers) =>
-               (
-                  await callMain<TargetContainersResponse>((requestId) => {
-                     const req: TargetContainersRequest = {
-                        type: "target-containers",
-                        requestId,
-                        jobId,
-                        containers,
-                     };
-                     port.postMessage(req);
-                  })
-               ).readings,
+            // Read on the main thread too, each container once. A version
+            // that holds its contract was checked when it was published.
+            warnOfTargets: job.publishedVersion === true,
+            ...(job.inputs?.contract
+               ? {}
+               : {
+                    readTargetContainers: async (containers) =>
+                       (
+                          await callMain<TargetContainersResponse>(
+                             (requestId) => {
+                                const req: TargetContainersRequest = {
+                                   type: "target-containers",
+                                   requestId,
+                                   jobId,
+                                   containers,
+                                };
+                                port.postMessage(req);
+                             },
+                          )
+                       ).readings,
+                 }),
          }),
       );
       return {

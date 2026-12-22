@@ -5199,10 +5199,14 @@ export class Package implements LoadGatedPackage {
       return this.mz.binding.manifestRebindUnchanged(key);
    }
 
-   /** See {@link BuildPlanPackage.readTargetContainers}. */
-   public readTargetContainers(
+   /**
+    * See {@link BuildPlanPackage.readTargetContainers}. None is read for a
+    * version loaded with its contract: they were read when it was published.
+    */
+   public async readTargetContainers(
       containers: TargetContainer[],
    ): Promise<TargetContainerReadings> {
+      if (this.getInputContract() && !this.capturedContract) return {};
       return readTargetContainers({
          containers,
          connection: (name) =>
