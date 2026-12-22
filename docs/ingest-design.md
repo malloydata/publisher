@@ -364,9 +364,10 @@ the child.
   finding that a type lacks the key or cursor. The child stages every field the source sends, up to 1,000 rows, asking
   for the last seven days when the tag has a `cursor`. The command reads the columns and their types from that file,
   deletes it, and prints each stream's `type:` block, tag and source line, ready to paste, with a nested field as a
-  comment to map with `columns`. It prints row values only with `--rows`, since they would put source data in a
-  terminal, a log or an agent's context; a column name can itself be data, so treat the output like the data it came
-  from. Its network defaults to `any`, which keeps the machine's proxy variables; `public` drops them.
+  comment to map with `columns`. A field that holds a secret is left out and named with the reason, where a pull that
+  declares it fails (§7). It prints row values only with `--rows`, since they would put source data in a terminal, a log
+  or an agent's context; a column name can itself be data, so treat the output like the data it came from. Its network
+  defaults to `any`, which keeps the machine's proxy variables; `public` drops them.
 - **There is no preview API,** only the command.
 - **Diagnosis.** A table from each code in Appendix G to its fix, over the plan, run and status reads that exist.
 - **Moving an existing table into an ingest,** and local setup from the shipped lock file (Appendix B).
@@ -706,13 +707,13 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
-| `preview` | absent in a pull; `true` from `dlt preview`: stage one range of at most 1,000 rows, with every field the source sends and not only the declared ones (§6) |
+| `preview` | absent in a pull; `true` from `dlt preview`: stage one range of at most 1,000 rows, with every field the source sends and not only the declared ones, less any that holds a secret, which it names (§6) |
 
 | Event `type` (names pending, [Decision 3](external-pipelines.md#7-open-decisions)) | Fields | Meaning |
 |---|---|---|
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch` |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
-| `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
+| `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
 | `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused` and `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, which is `source-error`) and `secret-in-rows` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
@@ -846,7 +847,7 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 | Tier | Owns |
 |---|---|
 | Skill | every Appendix G code has a fix, and every command it names exists |
-| Child, in `packages/server/dlt/` | `dlt sources` and `dlt preview`: `dlt preview`'s output, from a type with one field, publishes as pasted, it prints a row value only with `--rows`, and its default network keeps the proxy variables; a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its empty list is empty, and one with `data: null` fails; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
+| Child, in `packages/server/dlt/` | `dlt sources` and `dlt preview`: `dlt preview`'s output, from a type with one field, publishes as pasted, it prints a row value only with `--rows`, and its default network keeps the proxy variables; a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, where one with `data: null` still fails; `dlt preview` leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, on the prepared request's URL and not the one asked for, a redirect, a next link, another port and `https://evil.com\@api.acme.com/` included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding, `pipeline-column-added` on a table that lacks a declared column included; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; a published version whose credential was removed or narrowed, which loads and serves; binding and pinning; a stored reader's refusal |
@@ -883,8 +884,9 @@ Ingest-only behavior beyond §3 to §5, each with its reason.
 ## Appendix L. The `rest_api` source
 
 A shipped module over dlt 1.33.0's `rest_api_resources` (proposed). One tag is one resource. Its keys are dlt's, so
-dlt's documentation describes them, but for five of Publisher's own: `cursor`, `cursor_param`, `cursor_end_param`,
-`cursor_format` and `columns`. It covers what dlt can say as data for one resource that reads, less the list at the end.
+dlt's documentation describes them, but for six of Publisher's own: `cursor`, `cursor_param`, `cursor_end_param`,
+`cursor_format`, `columns` and `missing_is_empty`. It covers what dlt can say as data for one resource that reads, less
+the list at the end.
 
 ```malloy
 type: IssueT is { id :: string, title :: string, updated_at :: timestamptz }
@@ -915,7 +917,8 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `params.<name>` | strings, a number or a boolean among them written as text. Not `_method`, which some APIs read as the method |
 | `headers.<name>` | strings. Not `Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-*`, one that overrides the method (`X-HTTP-Method-Override` and its variants), or the header the credential's `auth` sends |
 | `json { … }` | with `POST` only: the body, as nested tag values. A number is a number, `@true` and `@false` are booleans, and a bare `true` is refused, since the parser reads it as text |
-| `data_selector` | required; a JSONPath to the rows, `$` for the whole body. dlt guesses without one. A page that holds the selector's parent but not its last key is empty, since some APIs leave out an empty list. One with no parent, or `null` there, fails the range `source-error`, since an API can answer `200` with only `errors` |
+| `data_selector` | required; a JSONPath to the rows, `$` for the whole body. dlt guesses without one. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only an error |
+| `missing_is_empty` | `@true` for an API that leaves out an empty list: a page that holds the selector's parent but not its last key is then empty. Default false, since such an API's error can look the same |
 | `columns.<column>` | a JSONPath in the row, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch` |
 | `primary_key` | a column or a list. With `cursor` it is the merge key; alone it keys the replace |
 | `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds |
@@ -989,8 +992,8 @@ What guards a sync's schema today is rekeyed to the owner, not deleted: `refuseS
 Pending the maintainer's sign-off, in one list:
 
 - **The tag:** `dlt=` as a source name; `stream`; `credential`; the reserved `refresh`, `tests` and `cadence`;
-  `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format` and `columns`, the rest being dlt's;
-  `url`'s optional `format` and its `params`.
+  `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format`, `columns` and `missing_is_empty`, the rest
+  being dlt's; `url`'s optional `format` and its `params`.
 - **The environment and the store:** `credentials` (`name`, `hosts`, `methods`, `auth` and its fields, `secrets` and its
   keys); the schema-ownership table; the code of a refused credential write and its `details {credential, field}`.
 - **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and
