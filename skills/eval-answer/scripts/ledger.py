@@ -386,9 +386,21 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "minDeltaMs", "materialization", "touched", "baselineRun", "rewritten"} | RUN_RECOMMENDED
 
 
+# The hashes a set read back from storage names its stored rows by. They say where a row is, not what it holds.
+STAMP_FIELDS = ("caseSha", "goldenSha")
+# What a case field left out means, so writing it out changes nothing. A golden with no status is `provisional`.
+DEFAULTS = {"state": "selected", "caseRevision": 1, "goldenRevision": 1}
+
+
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
-    held-out goldens read back in (`cases_bytes`).
+    held-out goldens read back in.
+
+    Of the content, not the file: the order of the lines and fields, and the
+    stamps a set read back from storage carries (STAMP_FIELDS), and a default
+    written out (DEFAULTS), are left out. A set written again by another script or on
+    another machine is the same set, and a run resumed there must not record a
+    second version of it.
 
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
@@ -399,14 +411,17 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     score event has to be able to say WHICH key it compared against in a form a
     person can talk about.
     """
-    h = hashlib.sha256()
-    for name in ("set.json", "cases.jsonl"):
-        f = set_dir / name
-        h.update(name.encode())
-        h.update(b"\0")
-        h.update(cases_bytes(set_dir) if name == "cases.jsonl" else f.read_bytes() if f.exists() else b"")
-        h.update(b"\0")
-    return h.hexdigest()
+    f = set_dir / "set.json"
+    meta = json.loads(f.read_text()) if f.exists() else None
+    cases = []
+    for c in read_cases(set_dir):
+        case = {k: v for k, v in c.items() if k not in STAMP_FIELDS and v is not None and v != DEFAULTS.get(k)}
+        if isinstance(case.get("golden"), dict) and case["golden"].get("status") == "provisional":
+            case["golden"] = {k: v for k, v in case["golden"].items() if k != "status"}
+        cases.append(case)
+    cases.sort(key=lambda c: str(c.get("qid")))
+    text = json.dumps([meta, cases], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def now() -> str:
@@ -562,28 +577,6 @@ def unsealed_line(line: str, c: dict[str, Any], sealed: dict[str, dict[str, Any]
     if isinstance(key.get("line"), str) and key.get("sealedSha") == line_sha(line):
         return key["line"]
     return json.dumps(unseal(c, sealed), ensure_ascii=False) + "\n"
-
-
-def cases_bytes(set_dir: pathlib.Path) -> bytes:
-    """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
-    with every sealed golden back in place. Sealing does not change a set's
-    version, whatever the layout of its lines, and a held-out golden repair
-    does. A set sealed before the sealed record kept each original line
-    hashes as it did then."""
-    f = set_dir / "cases.jsonl"
-    if not f.is_file():
-        return b""
-    sealed = sealed_keys(set_dir)
-    if not sealed:
-        return f.read_bytes()
-    out = []
-    for line in f.read_text().splitlines(keepends=True):
-        c = json.loads(line) if line.strip() else None
-        if isinstance(c, dict) and c.get("keySealed"):
-            out.append(unsealed_line(line, c, sealed))
-        else:
-            out.append(line)
-    return "".join(out).encode()
 
 
 # The line that keeps git from printing the sealed folder's text, in the set's own .gitattributes.

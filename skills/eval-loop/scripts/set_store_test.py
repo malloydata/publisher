@@ -116,7 +116,11 @@ class RoundTrip(unittest.TestCase):
         self.assertNotIn("keySealed", back["t-gap"])
         self.assertEqual(set_store.ledger.gold_record(b, "t-gap"), b / "held-out" / "gold" / "t-gap.json")
         unsealed = "".join(set_store.ledger.json.dumps(c, ensure_ascii=False) + "\n" for c in set_store.read_cases(b))
-        self.assertEqual(set_store.ledger.cases_bytes(b), unsealed.encode())
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        (plain / "cases.jsonl").write_text(unsealed)
+        shutil.copy(b / "set.json", plain / "set.json")
+        self.assertEqual(set_store.ledger.dataset_sha(b), set_store.ledger.dataset_sha(plain))
         # Sealing again changes nothing.
         before = (b / "cases.jsonl").read_bytes()
         self.assertEqual(set_store.ledger.seal_set(b), 0)
@@ -134,7 +138,6 @@ class RoundTrip(unittest.TestCase):
         before = led.dataset_sha(d)
         self.assertGreater(led.seal_set(d), 0)
         self.assertNotIn('"value": 2', (d / "cases.jsonl").read_text())
-        self.assertEqual(led.cases_bytes(d), text.encode())
         self.assertEqual(led.dataset_sha(d), before)
         self.assertEqual(led.seal_set(d), 0)
         self.assertEqual(led.dataset_sha(d), before)

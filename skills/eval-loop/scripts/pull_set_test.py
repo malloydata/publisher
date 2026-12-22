@@ -208,6 +208,19 @@ class PullTest(unittest.TestCase):
             self.assertEqual((counts["routes"], counts["edited_in_base"]), (0, ["t-scalar"]))
             self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 5})
 
+    def test_a_set_read_back_is_the_same_version(self):
+        """A run resumed on a new machine recorded a second version of the set it had started: the version
+        hashed the file, and a set read back from storage orders and stamps its lines its own way."""
+        with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(self.stored)):
+            self.main("--target", "t", "--out", str(self.tmp / "set"), "--publisher", "u", "--environment", "e",
+                      "--local", str(self.tmp / "none"))
+        sha = lambda d: set_store.ledger.dataset_sha(self.tmp / d)  # noqa: E731
+        self.assertNotEqual((self.tmp / "src/cases.jsonl").read_bytes(), (self.tmp / "set/cases.jsonl").read_bytes())
+        self.assertEqual(sha("src"), sha("set"))
+        f = self.tmp / "set" / "cases.jsonl"
+        f.write_text(f.read_text().replace('"n": 3', '"n": 4'))
+        self.assertNotEqual(sha("src"), sha("set"))
+
     def test_a_name_that_could_break_the_query_is_refused(self):
         with self.assertRaises(SystemExit):
             pull_set.from_model(FakeModel({}), "t' or 1=1 --")
