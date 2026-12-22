@@ -1267,6 +1267,8 @@ export async function mergeWhenGreen({
   platformMatch = defaultPlatformMatch,
   poller = null,
 }) {
+  // A dry run decides each PR once, from GitHub: it never waits, so it never waits on the poller.
+  if (dryRun) poller = null;
   const since = now();
   // An outage is waited out, but no longer than --wait-timeout.
   const retry = { log, sleep, interval, expired: () => now() - since >= waitTimeout * 1000 };

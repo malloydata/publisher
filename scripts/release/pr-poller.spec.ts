@@ -505,6 +505,23 @@ describe("merge-when-green --poller", () => {
     expect(r2.result.merged).toEqual([7]);
     expect(r2.lines).toMatch(/7: could not unregister from the poller \(.*EACCES/);
   });
+  it("does not wait on the poller in a dry run: it says it would wait, once", async () => {
+    const dir = tmp();
+    putState(dir, entry("pending"), T0);
+    const { gh } = directGh({ checks: pendingCheck });
+    const lines: string[] = [];
+    const result = await mergeWhenGreen({
+      prs: [7], gh, rules, dryRun: true, log: (l: string) => lines.push(l), interval: 60, now: () => T0,
+      sleep: async () => { throw new Error("a dry run never sleeps"); },
+      branchState: () => ({ state: "green" }), env: {},
+      platformMatch: () => ({ match: false, reasons: [] }),
+      poller: { dir },
+    });
+    expect(result.held).toEqual([7]);
+    expect(lines.join("\n")).toContain("7 would wait: required checks pending: ci");
+    expect(lines.join("\n")).not.toContain("(poller)");
+    expect(existsSync(join(dir, "watch"))).toBe(false);
+  });
   it("is chosen by --poller or --poller-dir", () => {
     expect(mwgArgs(["7"]).poller).toBeNull();
     expect(mwgArgs(["--poller", "7"], { PUBLISHER_PR_POLLER_DIR: "/p" }).poller).toEqual({ dir: "/p" });
