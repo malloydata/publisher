@@ -249,7 +249,10 @@ When the plan PR merges (it merges once, at kickoff, on the maintainer's review)
    existing `ledger.json` is not a valid ledger, or an issue the ledger or plan names is not your
    own open issue; fix it (a plan edit is reviewed).
 3. After any later plan edit, run the same two commands: new rows are added, and a `blocked` row the
-   edit made ready becomes `pending` (its issue gets the new brief), and an unstarted step whose
+   edit made ready becomes `pending` (its issue gets the new brief, only ever between
+   `<!-- plan-brief: <release> <order> begin/end -->` markers, appended once and replaced in place
+   later; text outside them is never touched, and markers that are not one begin before one end
+   stop the run with exit 1 until you fix them by hand), and an unstarted step whose
    row the edit deferred becomes `deferred`. No step is removed, and a started one is never reset.
    Each row's issue carries `<!-- plan-row: <release> <order> -->`, so a re-run reuses it rather
    than opening another: an issue the ledger or the plan names is read back first and must be an

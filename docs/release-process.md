@@ -232,8 +232,13 @@ The draft, the dry run and the three design reviews are design review, so they r
    and the ledger is written after each, so a re-run reuses issues rather than duplicating them: an issue the ledger or the plan names is read
    back first and must be an open issue, not a PR, that the same account opened; if it is not, or
    is gone, the run stops (exit 2) naming the issue and row, with nothing edited or created for it.
-   The search then takes only such issues with the marker. It
-   prints the commit command; it never pushes.
+   The search then takes only such issues with the marker. Apply never overwrites an issue body:
+   it owns only the brief's section between `<!-- plan-brief: <release> <order> begin -->` and
+   `… end -->` markers, in every issue. A new issue starts as that section alone; an existing one
+   gets it appended once and replaced in place after that, and every byte outside the markers is
+   kept. Markers that are not exactly one begin before one end (doubled, a second pair, one
+   alone) are refused: the issue is not edited, the row stays blocked and the run exits 1 naming
+   it, to fix by hand. It prints the commit command; it never pushes.
 
 **Kickoff is gated per PR row, not per plan.** `plan-check.mjs` reports each row of part 4:
 
