@@ -18,3 +18,5 @@ Fixes from running the loop on a large package:
 - An old `claude` CLI is refused before anything is paid for, and a run records the model that answered.
 - `simulate.py` leaves out stored tables that Publisher refuses because of an access gate, and gives no dollar figure for a warehouse it does not know.
 - `workload_from_logs.py --given NAME=VALUE` supplies a value the logs do not hold.
+- `simulate.py` recognizes a lookup measure (a stored figure read only when one row is in scope) and proposes a rollup over its full key, after checking that the key is unique. Row counts send the workload's givens, and an unknown row count prints "cannot tell", not "no gain".
+- A replay prints the fastest time the connection allows beside the target, and names queries whose timings are too noisy to use.
