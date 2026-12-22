@@ -711,7 +711,7 @@ export async function runGrainJoinKeyCheck(
 export function uncontestedAutoRun<
    R extends {
       status: string;
-      metadata?: Record<string, unknown> | null;
+      mode?: string | null;
       createdAt?: Date | string | null;
       startedAt?: Date | string | null;
       completedAt?: Date | string | null;
@@ -724,10 +724,7 @@ export function uncontestedAutoRun<
    const previous = runs.reduce((a, b) =>
       at(b.createdAt) > at(a.createdAt) ? b : a,
    );
-   if (
-      previous.status !== "MANIFEST_FILE_READY" ||
-      previous.metadata?.mode !== "auto"
-   ) {
+   if (previous.status !== "MANIFEST_FILE_READY" || previous.mode !== "auto") {
       return undefined;
    }
    const began = at(previous.startedAt ?? previous.createdAt);

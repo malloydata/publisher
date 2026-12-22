@@ -566,6 +566,17 @@ export interface Materialization {
    metadata: Record<string, unknown> | null;
    /** The package version the run built; null for a package with none. */
    version: string | null;
+   /**
+    * What started the run (`materializations.trigger`): `on_demand`,
+    * `scheduler`, and so on. The run's control fields are read from their
+    * columns; `metadata` still carries a copy for the release before, which
+    * reads it there (#2852). Null on a run that recorded none.
+    */
+   trigger: string | null;
+   /** `auto` (its own tables) or `orchestrated` (a host's instructions). */
+   mode: string | null;
+   /** `version` or `package`: whose tables a version's run builds. */
+   scope: string | null;
    createdAt: Date;
    updatedAt: Date;
    /**

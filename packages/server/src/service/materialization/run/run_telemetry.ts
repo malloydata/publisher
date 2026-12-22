@@ -766,7 +766,7 @@ function builtThisRun(
 export function recordSweptRuns(runs: readonly Materialization[]): void {
    for (const run of runs) {
       const mode: MaterializationMode =
-         run.metadata?.mode === "orchestrated" ? "orchestrated" : "auto";
+         run.mode === "orchestrated" ? "orchestrated" : "auto";
       const durationMs = Math.max(
          0,
          (run.completedAt ?? new Date()).getTime() - run.createdAt.getTime(),

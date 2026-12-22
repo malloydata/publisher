@@ -23,6 +23,11 @@ import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
 
+/** Whether a `versions.owner` code names a host (decodeOwner's reading). */
+function isHostOwnerCode(code: string | null): boolean {
+   return code !== null && code !== "" && code !== "standalone";
+}
+
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
 /**
@@ -30,13 +35,13 @@ const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
  * as SQL over a `materializations` row.
  */
 const VERSION_OWNED_RUN =
-   "version IS NOT NULL AND coalesce(scope, metadata->>'scope', '') = 'version'";
+   "version IS NOT NULL AND coalesce(scope, '') = 'version'";
 
 /**
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadata->>'mode', '') = 'auto'`;
+export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes
@@ -521,14 +526,12 @@ export class VersionRepository {
       versionId: string,
       manifestPath: string | null,
    ): Promise<Version> {
-      // The mark is set only by a bind that bound (markHostOwned). A row the
-      // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads). Its owner is
-      // filled the same way when the release before wrote the row (NULL),
-      // and is made a host's when that release adopted it (`host_owned`
-      // set beside `standalone`).
+      // The owner is left as it is: only a bind that bound marks a host's
+      // (markHostOwned). `host_owned` is still written for the release
+      // before, which reads it (#2852): a row the backfill never reached
+      // takes the owner's reading.
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), owner = CASE WHEN coalesce(host_owned, manifest_path IS NOT NULL) AND (owner IS NULL OR owner NOT LIKE 'host:%') THEN 'host:legacy' WHEN owner IS NULL THEN 'standalone' ELSE owner END, updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -682,16 +685,12 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // `host_owned` set is a host's whatever the owner says: 0.26.x, rolled
-      // back to, adopts by setting it alone, and v0 never clears it, nor
-      // does this release write `standalone` beside it. Otherwise the owner
-      // when the row has one; else, on a row the backfill could not reach
-      // (NULL), host-owned when it names a manifest.
-      hostOwned:
-         row.host_owned === true ||
-         (row.owner != null
-            ? String(row.owner).startsWith("host:")
-            : row.host_owned == null && row.manifest_path != null),
+      // Read from the owner alone (#2852): `host_owned` is still written,
+      // for the release before, but no longer read. Migration owner_and_run_columns settled
+      // every row a release before 0.27.0 left without an owner, or with a
+      // mark its owner did not say. Any code but `standalone` (or none) is a
+      // host's, as decodeOwner in service/versions/version_owner reads it.
+      hostOwned: isHostOwnerCode(text(row.owner)),
       owner: text(row.owner),
       fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,

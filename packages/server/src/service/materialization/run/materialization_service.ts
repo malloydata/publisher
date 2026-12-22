@@ -3290,7 +3290,7 @@ export class MaterializationService {
          for (const m of runs) {
             if (
                !isActiveRun(m.status) ||
-               m.metadata?.mode !== "auto" ||
+               m.mode !== "auto" ||
                m.version === null ||
                m.version === latest ||
                isVersionOwnedRun(m)
