@@ -124,6 +124,17 @@ async function measure(dir: string, repeats: number, tmp: string) {
          loadMs.push(performance.now() - start);
          sizes.push(serialize(outcome).length);
       }
+      // A model that did not compile is saved small, which would read as good news.
+      const failed = (
+         outcome as {
+            models?: { modelPath: string; compilationError?: unknown }[];
+         }
+      ).models?.filter((m) => m.compilationError);
+      if (failed?.length) {
+         throw new Error(
+            `${dir}: ${failed.map((m) => m.modelPath).join(", ")} did not compile`,
+         );
+      }
       const encoded = timed(repeats, () => serialize(outcome));
       const bytes = encoded.value;
       const decoded = timed(repeats, () => deserialize(bytes) as unknown);

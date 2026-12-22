@@ -1295,7 +1295,7 @@ async function m0Probe(
             {
                name: env,
                packages: [{ name: pkg, location: v.dirs[0] }],
-               connections: [],
+               connections: v.connections,
             },
          ],
       }),
@@ -1309,19 +1309,16 @@ async function m0Probe(
    const probePort = Math.max(o.port, o.mcpPort) + 1;
    const probed = o.server.kind === "local";
    const start = (init: boolean, log: string): Promise<Server> =>
-      r.start(
-         root,
-         configPath,
-         init,
-         log,
-         probed
+      r.start(root, configPath, init, log, {
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         ...(probed
             ? {
                  // `bun run` reads a preload given as a separate word as its script.
                  BUN_OPTIONS: `--preload=${HEAP_PROBE}`,
                  M0_PROBE_PORT: String(probePort),
               }
-            : {},
-      );
+            : {}),
+      });
    let server!: Server;
    const pkgUrl = () =>
       `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}`;
@@ -1472,7 +1469,7 @@ async function m0Probe(
       const point = { versions: next - 1, loadMs, ...(await sample()) };
       points.push(point);
       console.log(
-         `[fleet]   ${point.versions} version(s) asked, ${point.loaded} loaded: RSS ${mib(point.rssBytes)} MiB, heap ${mib(point.heapBytes)} MiB (load workers ${mib(point.loadWorkerHeapBytes)}), retained heap ${mib(point.retained?.heapBytes)} MiB, footprint ${mib(point.retained?.footprintBytes)} MiB, ${point.loadMs} ms`,
+         `[fleet]   ${point.versions} version(s) asked, ${point.loaded} loaded: RSS ${mib(point.rssBytes)} MiB, heap ${mib(point.heapBytes)} MiB (load workers ${mib(point.loadWorkerHeapBytes)}), retained heap ${mib(point.retained?.heapBytes)} MiB, ${point.loadMs} ms`,
       );
       if (stopped) {
          console.log(`[fleet]   stopped: ${stopped}`);
@@ -1509,6 +1506,9 @@ async function m0Probe(
    for (const id of loadedIds.slice(0, -1)) {
       await send(`delete ${id}`, `${pkgUrl()}/versions/${id}`, "DELETE");
    }
+   // An unloaded version's connections drain for 30 s before they close
+   // (RETIRED_CONNECTION_DRAIN_MS), and what holds them holds the version.
+   await sleep(40_000);
    const freed = await sample();
    await r.stop();
    // The warm start is a point too: it holds what it loaded at boot.
@@ -1529,8 +1529,6 @@ async function m0Probe(
          external: per((p) => p.externalBytes),
          retainedHeap: per((p) => p.retained?.heapBytes),
          retainedExternal: per((p) => p.retained?.externalBytes),
-         retainedRss: per((p) => p.retained?.rssBytes),
-         retainedFootprint: per((p) => p.retained?.footprintBytes),
       },
       queried,
       freed,

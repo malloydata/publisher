@@ -563,7 +563,7 @@ function m0Section(run: LoadedRun): string[] {
    const out = [
       "### M0: memory per loaded version",
       "",
-      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports). The retained columns are the main thread's after a full garbage collection: its heap, and the process's physical footprint. The loaded count is what `/status` reports; a warm start may already hold the `latest` version. The last two rows are the same server once every loaded version has answered eight more queries, and once every version but one is deleted.",
+      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports). The retained columns are the main thread's after a full garbage collection: its heap, and the part of it that is memory outside the heap its objects own. The loaded count is what `/status` reports; a warm start may already hold the `latest` version. The last two rows are the same server once every loaded version has answered eight more queries, and once every version but one is deleted.",
       "",
    ];
    for (const m of run.m0) {
@@ -579,7 +579,7 @@ function m0Section(run: LoadedRun): string[] {
                "load workers' heap MiB",
                "external MiB",
                "retained heap MiB",
-               "retained footprint MiB",
+               "of it, external MiB",
                "load ms",
             ],
             (
@@ -604,7 +604,7 @@ function m0Section(run: LoadedRun): string[] {
                           mibOf(p.loadWorkerHeapBytes),
                           mibOf(p.externalBytes),
                           mibOf(p.retained?.heapBytes),
-                          mibOf(p.retained?.footprintBytes),
+                          mibOf(p.retained?.externalBytes),
                           loadMs,
                        ],
                     ]
@@ -624,7 +624,6 @@ function m0Section(run: LoadedRun): string[] {
             "heap MiB/version",
             "external MiB/version",
             "retained heap MiB/version",
-            "retained footprint MiB/version",
             ...BUDGETS.map((b) => `versions in ${b / 2 ** 20} MiB`),
          ],
          run.m0.map((m) => [
@@ -633,7 +632,6 @@ function m0Section(run: LoadedRun): string[] {
             mibOf(m.perVersion.heap),
             mibOf(m.perVersion.external),
             mibOf(m.perVersion.retainedHeap),
-            mibOf(m.perVersion.retainedFootprint),
             ...BUDGETS.map((b) =>
                String(versionsWithin(b, m.perVersion.rss) ?? "–"),
             ),

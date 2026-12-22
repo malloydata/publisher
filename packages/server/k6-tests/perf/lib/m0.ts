@@ -38,70 +38,91 @@ export interface M0Versions {
    sources: string[];
    /** The rollups' tables, for a manifest to name; only `unbound` and `bound` have them. */
    tables: RollupTable[];
+   /** The environment connections the versions read. */
+   connections: object[];
 }
 
 /** A materialized rollup and the table a manifest binds it to. */
 export interface RollupTable {
    source: string;
-   /** Relative to the version's folder: DuckDB reads a quoted file path as a table. */
-   file: string;
+   /** As the connection names it. */
+   table: string;
    columns: { name: string; type: string }[];
 }
 
-/** Grouping keys of the rollups, one over the first source of each of the first four models. */
+/** Grouping keys of the rollups. */
 const ROLLUP_KEYS = ["status", "channel", "quantity", "store_id"];
 
-/** Write mat.malloy and one parquet file per rollup into a generated package. */
+/**
+ * The connection the rollups and their tables are on, shared by every version
+ * as a warehouse is. Its setup creates the tables in memory: a bind reads
+ * their collations from the catalog, so a parquet path would not bind, and the
+ * server's connections may not open a database file outside a package.
+ */
+const ROLLUP_SETUP = [
+   "ATTACH IF NOT EXISTS ':memory:' AS m0_db",
+   `CREATE TABLE IF NOT EXISTS m0_db.main.fact AS
+ SELECT ['new', 'paid', 'shipped', 'returned'][1 + i % 4] AS status,
+        ['web', 'store', 'phone'][1 + i % 3] AS channel,
+        (1 + i % 9)::INTEGER AS quantity, (i % 20)::INTEGER AS store_id
+ FROM range(1000) t(i)`,
+   ...ROLLUP_KEYS.map(
+      (key) => `CREATE TABLE IF NOT EXISTS m0_db.main.rollup_by_${key} AS
+ SELECT ${key}, count(*) AS order_count, sum(quantity) AS units
+ FROM m0_db.main.fact GROUP BY ALL`,
+   ),
+];
+
+const ROLLUP_CONNECTION = {
+   name: "m0_wh",
+   type: "duckdb",
+   duckdbConnection: { setupSQL: ROLLUP_SETUP.join(";\n") + ";" },
+};
+
+/** Write mat.malloy into a generated package, and describe its rollups' tables. */
 async function addRollups(dir: string): Promise<RollupTable[]> {
-   const models = ROLLUP_KEYS.map((key, i) => ({
+   const rollups = ROLLUP_KEYS.map((key) => ({
       key,
       name: `rollup_by_${key}`,
-      over: `sales_${i + 1}_1`,
-      file: `model_${String(i + 1).padStart(2, "0")}.malloy`,
-   })).filter((r) => existsSync(path.join(dir, r.file)));
+   }));
    writeFileSync(
       path.join(dir, "mat.malloy"),
-      models.map((r) => `import { ${r.over} } from "${r.file}"\n`).join("") +
-         models
-            .map(
-               (r) => `
+      rollups
+         .map(
+            (r) => `
 #(materialize) name="m0_${r.name}"
-source: ${r.name} is ${r.over} -> {
+source: ${r.name} is m0_wh.table('m0_db.main.fact') -> {
   group_by: ${r.key}
   aggregate:
     order_count is count()
     units is quantity.sum()
 }
 `,
-            )
-            .join(""),
+         )
+         .join(""),
    );
    // The published surface is index.malloy's, so it exports the rollups too.
+   const names = rollups.map((r) => r.name).join(", ");
    const index = path.join(dir, "index.malloy");
    writeFileSync(
       index,
       readFileSync(index, "utf8").replace(
          /^export \{ /m,
-         () =>
-            `import { ${models.map((r) => r.name).join(", ")} } from "mat.malloy"\n\nexport { ${models.map((r) => r.name).join(", ")}, `,
+         () => `import { ${names} } from "mat.malloy"\n\nexport { ${names}, `,
       ),
    );
    const db = await DuckDBInstance.create(":memory:");
    const c = await db.connect();
    const tables: RollupTable[] = [];
    try {
-      const fact = path.join(dir, "data", "fact.parquet");
-      for (const r of models) {
-         const file = `data/${r.name}.parquet`;
-         const out = path.join(dir, file);
-         await c.run(
-            `COPY (SELECT ${r.key}, count(*) AS order_count, sum(quantity) AS units
-             FROM '${fact}' GROUP BY ALL) TO '${out}' (FORMAT parquet)`,
+      for (const sql of ROLLUP_SETUP) await c.run(sql);
+      for (const r of rollups) {
+         const described = await c.runAndReadAll(
+            `DESCRIBE m0_db.main.${r.name}`,
          );
-         const described = await c.runAndReadAll(`DESCRIBE FROM '${out}'`);
          tables.push({
             source: r.name,
-            file,
+            table: `m0_db.main.${r.name}`,
             columns: described.getRowObjects().map((d) => ({
                name: String(d.column_name),
                type: String(d.column_type),
@@ -132,8 +153,8 @@ export function m0Manifest(
       entries[src.sourceEntityId] = {
          sourceEntityId: src.sourceEntityId,
          sourceName: table.source,
-         physicalTableName: table.file,
-         connectionName: "duckdb",
+         physicalTableName: table.table,
+         connectionName: "m0_wh",
          nativeSchema: table.columns,
          contract: {
             v: 1,
@@ -214,7 +235,14 @@ export async function m0Versions(
          );
       }
    }
-   return { preset, shape, dirs, source, ...made };
+   return {
+      preset,
+      shape,
+      dirs,
+      source,
+      ...made,
+      connections: rollups ? [ROLLUP_CONNECTION] : [],
+   };
 }
 
 export interface M0Point {
@@ -249,8 +277,6 @@ export interface M0Result {
       /** Over the retained figures. */
       retainedHeap?: number;
       retainedExternal?: number;
-      retainedRss?: number;
-      retainedFootprint?: number;
    };
    /** With every loaded version queried on eight more of its sources. */
    queried?: Omit<M0Point, "versions" | "loadMs">;

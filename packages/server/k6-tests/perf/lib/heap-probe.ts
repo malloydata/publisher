@@ -7,13 +7,16 @@
 // answers what is left: what the loaded versions retain, without the garbage a
 // load leaves behind, which the server's own gauges cannot tell apart.
 
-import { heapStats, memoryUsage } from "bun:jsc";
+import { heapStats } from "bun:jsc";
 import { isMainThread } from "worker_threads";
 
 export interface HeapProbe {
+   /**
+    * RSS as the server's own gauges and memory governor read it. On macOS Bun
+    * answers the process's footprint, which can be below the live heap; the
+    * report uses `ps` instead.
+    */
    rssBytes: number;
-   /** The process's physical footprint; on macOS it counts compressed pages, which RSS does not. */
-   footprintBytes: number;
    /** The main thread's heap after a full collection, `externalBytes` included. */
    heapBytes: number;
    /** Memory outside the heap its objects own (buffers, strings' text), as the engine is told of it. */
@@ -41,7 +44,6 @@ if (isMainThread && port > 0) {
          const stats = heapStats();
          const probe: HeapProbe = {
             rssBytes: process.memoryUsage.rss(),
-            footprintBytes: memoryUsage().current,
             heapBytes: stats.heapSize,
             externalBytes: stats.extraMemorySize,
             objects: stats.objectCount,
