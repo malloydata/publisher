@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 > [the plan's decision register](publisher-v1.md#6-decisions).
 > The plan that builds this API, moves every client to it and retires v0 in Publisher 1.0.0 is [publisher-v1.md](publisher-v1.md).
 > The whole API is reviewed and simplified [before any of it is built](publisher-v1.md#before-any-code-the-api-review),
-> so what follows may get smaller. Its routes then ship as 0.31.x patches, marked preview until all of v1 is served.
+> so what follows may get smaller. Its routes ship as 0.31.x patches at the earliest, marked preview until all of v1 is served.
 
 ## Two surfaces
 
