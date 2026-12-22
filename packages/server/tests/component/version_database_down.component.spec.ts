@@ -64,7 +64,7 @@ for (const refuseOnDrift of [true, false]) {
       let repo: ResourceRepository;
       let env: Environment;
       let restore: () => void;
-      let published: Record<string, string | undefined>;
+      let published: Record<string, string>;
 
       /** The connection copies its table from the upstream file as it is set up. */
       const start = async () => {
