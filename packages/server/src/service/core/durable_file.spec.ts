@@ -13,7 +13,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { failFlushOf, recordFlushes } from "../../test_helpers/flushes";
-import { flushDirectory, flushTree } from "./durable_file";
+import {
+   flushDirectory,
+   flushTree,
+   makeDirectoryDurably,
+} from "./durable_file";
 
 const WINDOWS = process.platform === "win32";
 
@@ -133,13 +137,33 @@ describe("flushTree", () => {
    });
 });
 
+describe("makeDirectoryDurably", () => {
+   it("makes each missing folder, and flushes them with the one they are in", async () => {
+      const flushed: string[] = [];
+      spied = recordFlushes((p) => flushed.push(p));
+      const dir = path.join(root, "a", "b");
+
+      await makeDirectoryDurably(dir);
+
+      expect(fs.statSync(dir).isDirectory()).toBe(true);
+      expect(relative(flushed)).toEqual(WINDOWS ? [] : ["a/b", "a", ""]);
+   });
+
+   it("flushes nothing when the folder is there", async () => {
+      const flushed: string[] = [];
+      spied = recordFlushes((p) => flushed.push(p));
+      await makeDirectoryDurably(root);
+      expect(flushed).toEqual([]);
+   });
+});
+
 describe.skipIf(WINDOWS)("flushDirectory", () => {
    it("fails on a disk error", async () => {
       spied = failFlushOf(() => true, "EIO");
       await expect(flushDirectory(root)).rejects.toMatchObject({ code: "EIO" });
    });
 
-   it.each(["EINVAL", "EBADF", "EISDIR", "ENOTSUP"])(
+   it.each(["EINVAL", "EBADF", "EISDIR", "ENOTSUP", "EACCES"])(
       "goes on where a folder cannot be flushed (%s)",
       async (code) => {
          spied = failFlushOf(() => true, code);

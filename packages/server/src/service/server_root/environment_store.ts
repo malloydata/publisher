@@ -143,7 +143,11 @@ import {
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
-import { syncDirectory, writeFileDurably } from "../core/durable_file";
+import {
+   makeDirectoryDurably,
+   syncDirectory,
+   writeFileDurably,
+} from "../core/durable_file";
 import {
    keptTablesResolverFor,
    runStoreBindingResolverFor,
@@ -3212,7 +3216,7 @@ export class EnvironmentStore
 
       // mkdir rather than stat: Bun on Windows resolves fs.promises.stat to
       // undefined instead of throwing.
-      await fs.promises.mkdir(this.serverRootPath, { recursive: true });
+      await makeDirectoryDurably(this.serverRootPath);
 
       if (reInit) {
          const uploadDocsPath = path.join(
@@ -3241,7 +3245,9 @@ export class EnvironmentStore
       }
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
-      await fs.promises.mkdir(uploadDocsPath, { recursive: true });
+      // On disk in the server root: with a catalog on Postgres, a power loss
+      // would otherwise keep the rows and could lose the whole folder.
+      await makeDirectoryDurably(uploadDocsPath);
    }
 
    public async listEnvironments(

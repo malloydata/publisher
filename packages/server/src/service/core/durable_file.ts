@@ -15,9 +15,9 @@ import fs from "fs";
 import path from "path";
 
 /**
- * What a file system that flushes files but not folders answers for a folder.
- * Every other failure (EIO, ENOSPC, EDQUOT) means the entries may not be on
- * disk.
+ * What a file system that flushes files but not folders answers for a folder,
+ * and EACCES for one this process may write in but not open. Every other
+ * failure (EIO, ENOSPC, EDQUOT) means the entries may not be on disk.
  */
 const NO_FOLDER_FLUSH = new Set([
    "EINVAL",
@@ -26,14 +26,17 @@ const NO_FOLDER_FLUSH = new Set([
    "ENOTSUP",
    "EOPNOTSUPP",
    "ENOSYS",
+   "EACCES",
 ]);
 
 const WINDOWS = process.platform === "win32";
 
 /**
- * How many files {@link flushTree} flushes at once: one fewer than the four
- * threads Node does all file work on, since a flush of a large file on a slow
- * disk holds its thread, and the rest of the server reads files meanwhile.
+ * How many files one {@link flushTree} flushes at once: one fewer than the
+ * four threads Node does all file work on, since a flush of a large file on a
+ * slow disk holds its thread, and the rest of the server reads files
+ * meanwhile. Per call: two publishes at once can hold all four, and other file
+ * work then waits its turn between flushes.
  */
 const FLUSHES_AT_ONCE = 3;
 
@@ -74,6 +77,22 @@ export async function flushDirectory(dir: string): Promise<void> {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === undefined || !NO_FOLDER_FLUSH.has(code)) throw error;
    }
+}
+
+/**
+ * Make `dir` and each missing folder above it, and flush every folder made
+ * with the one that holds it. Does nothing when `dir` is there.
+ */
+export async function makeDirectoryDurably(dir: string): Promise<void> {
+   const first = await fs.promises.mkdir(dir, { recursive: true });
+   if (first === undefined) return;
+   const holder = path.dirname(path.resolve(first));
+   let folder = path.resolve(dir);
+   while (folder !== holder && folder !== path.dirname(folder)) {
+      await flushDirectory(folder);
+      folder = path.dirname(folder);
+   }
+   await flushDirectory(holder);
 }
 
 /** {@link flushDirectory}, best-effort: a failure is ignored. */
