@@ -14760,8 +14760,8 @@ components:
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
             mode that makes no materialization write. It refuses a
             materialization create, stop or delete, a materialized table
-            drop, a storage destination's table drop, the admin API's
-            snapshot expiration (`POST …/snapshot-expirations`), a
+            drop, a storage destination's table drop, every admin catalog
+            write, a
             version delete or archive, the delete of an environment or of a
             package that has versions or run records, a publish of a version whose id a deleted version left run
             records under, a watch-mode change, and a manifest binding

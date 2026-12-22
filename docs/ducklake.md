@@ -579,7 +579,7 @@ than the cut-off, and says nothing of the tagged ones it spares. The reasons:
 - `SERVING_LISTENER`: a tagged snapshot, asked of a process that serves environments. It stays one there, so
   use an admin-only server.
 - `EXTRACT_GENERATION`: on an admin-only server, a live generation table's newest tagged snapshot. It can stop
-  applying once that table has a newer generation commit.
+  applying once that table has a newer generation commit or is dropped.
 
 Reasons may be added; treat one you do not know as kept. `notFound` names the listed ids the catalog has no
 snapshot for.

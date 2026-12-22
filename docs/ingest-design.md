@@ -221,8 +221,8 @@ sequenceDiagram
 - **New data arrived.** An ingest is a plan entry of its package's run, so that run emits one batch at its end ([inputs
   §6](inputs.md#6-drift-and-recovery)).
 - **Retention, three rules.** Pipeline snapshots leave only through an explicit expiry list: the host's, naming the ones
-  no bound version reads, through an extension of the admin snapshot delete; or, standalone, Publisher's own, on its
-  cleanup trigger. Every cutoff path (the catalog file cleanup, the snapshot delete's `olderThan`) spares them
+  no bound version reads, through `POST …/snapshot-expirations`; or, standalone, Publisher's own, on its
+  cleanup trigger. Every cutoff (`olderThan`, by that route or its deprecated `DELETE …/snapshots` alias) spares them
   whatever the cutoff; intermediate snapshots without a `pipeline` record may still expire, which is safe because DuckLake keeps every
   file a remaining snapshot references. A table's newest pipeline snapshot never expires. The `pipeline` record alone protects nothing in DuckLake:
   `ducklake_expire_snapshots` removes such a snapshot.

@@ -1988,7 +1988,8 @@ components:
             which the admin API of a process that serves environments never
             expires by id; use an admin-only server. `EXTRACT_GENERATION`: on an
             admin-only server, a live generation table's newest tagged snapshot;
-            it can stop applying once that table has a newer generation commit.
+            it can stop applying once that table has a newer generation commit
+            or is dropped.
 
     WatchMode:
       type: object
