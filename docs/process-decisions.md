@@ -32,6 +32,8 @@ larger ones.
   review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
   When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
   and any finding becomes a follow-up PR (retro, Kyle).
+- 2026-12-21: one cross-platform matcher (rules file) for both lanes; suite runs once per flagged PR
+  on its final reviewed head (Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the

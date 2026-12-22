@@ -101,19 +101,29 @@ describe("release branch CI", () => {
     );
   });
 
-  it("runs the platform suites on a release-branch push only when its diff is path- or OS-sensitive", () => {
+  it("runs the platform suites on a release-branch push only when the shared rule matches its diff", () => {
     expect(reaches(on("cross-platform-nightly.yml").push, "release/**")).toBe(
       true,
     );
     const jobs = doc("cross-platform-nightly.yml").jobs;
-    const script = jobs.os_sensitive.steps!.map((s) => s.run ?? "").join("\n");
-    expect(script).toContain("scripts/ci/os-sensitive.mjs");
+    const script = jobs.push_select.steps!.map((s) => s.run ?? "").join("\n");
+    // One matcher for both lanes (docs/process-decisions.md, 2026-12-21).
+    expect(script).toContain('node scripts/ci/cross-platform-match.mjs --git "${BASE:-$BEFORE}" "$HEAD_SHA"');
     // Coalesced runs: the diff starts at the last push run that was not dropped.
     expect(script).toContain('select(.databaseId != $RUN_ID and .conclusion != \\"cancelled\\")');
-    expect(script).toContain('"${BASE:-$BEFORE}"');
     expect(jobs.cross_platform_test.if).toContain(
-      "github.event_name == 'push' && needs.os_sensitive.outputs.sensitive == 'true'",
+      "github.event_name == 'push' && needs.push_select.outputs.match == 'true'",
     );
+  });
+
+  it("never runs the platform suites on a pull request's push, labelled or not", () => {
+    const wf = doc("cross-platform-nightly.yml");
+    expect(on("cross-platform-nightly.yml").pull_request.types).not.toContain("labeled");
+    const cond = String(wf.jobs.cross_platform_test.if).replace(/\s+/g, " ");
+    expect(cond).not.toContain("pull_request");
+    expect(cond).not.toContain("labels");
+    // The label is display only: a person's removal opts nothing out.
+    expect(JSON.stringify(wf.jobs.select.steps)).not.toContain("unlabeled");
   });
 
   it("dispatches the nightly platform suites on each open release branch", () => {

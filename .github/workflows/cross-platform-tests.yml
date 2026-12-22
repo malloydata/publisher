@@ -9,9 +9,10 @@
 #   needs every one of them and is the single required status check for the
 #   lot, so splitting or rebalancing the groups never touches branch
 #   protection.
-# - `macos_windows` (cross-platform-nightly.yml on a PR labelled
-#   `cross-platform` and on dispatch; release-gates.yml's gate on a release
-#   candidate, checked out by `ref`): the
+# - `macos_windows` (cross-platform-nightly.yml on dispatch, which is how a
+#   platform-sensitive PR runs it once on its reviewed head, on a
+#   platform-sensitive release-branch push;
+#   release-gates.yml's gate on a release candidate, checked out by `ref`): the
 #   whole suite on each OS, split the same way into eight jobs: the server
 #   suites in shards (four on Windows, three on macOS) and the client suites in
 #   a job of their own on Windows and in the last server shard on macOS. The
@@ -399,8 +400,9 @@ jobs:
   # them. In one job per OS the server suites alone took 40 (Windows) to 51
   # (macOS) minutes. Not on
   # every PR: it runs on main as it moves, as a release gate
-  # (release-gates.yml), and on a PR labelled `cross-platform` or on dispatch
-  # (cross-platform-nightly.yml). Never on Credible's runners, which are Linux
+  # (release-gates.yml), and from cross-platform-nightly.yml on a
+  # platform-sensitive release-branch push or a dispatch (a flagged PR's
+  # reviewed head). Never on Credible's runners, which are Linux
   # x64 only.
   #
   # One matrix, eight jobs. Windows runs the client suites in a job of their

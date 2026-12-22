@@ -202,12 +202,21 @@ type Fixture = {
   behindBy?: number;
   /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
   lackedFiles?: string[] | null;
+  /** The PR's changed_files count (default: the files listed). */
+  changedFiles?: number;
+  /** The cross-platform matcher's file read exits with this status. */
+  matchStatus?: number;
+  /** PLATFORM_CHECK runs by commit sha: [id, status, conclusion]. */
+  platform?: Record<string, ([string, string, string] | [string, string, string, string])[]>;
+  /** `gh workflow run` fails with a server error every time. */
+  dispatchDown?: boolean;
 };
 
 /** A fake gh answering from recorded JSON; records every call and the merge calls. */
 function fakeGh(fx: Fixture, headSequence?: string[]) {
   const merges: string[][] = [];
   const calls: string[][] = [];
+  const dispatches: string[][] = [];
   let views = 0;
   const gh = (args: string[]) => {
     calls.push(args);
@@ -233,6 +242,15 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     }
     if (args[0] === "api" && args[2]?.includes("/rules/branches/")) {
       return tsv((fx.required ?? (args[2].includes("release") ? ["DCO"] : ["ci"])).map((n) => [n]));
+    }
+    if (args[0] === "workflow" && args[1] === "run") {
+      dispatches.push(args);
+      if (fx.dispatchDown) return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "api" && args[1]?.includes("/check-runs?check_name=")) {
+      const sha = args[1].split("/commits/")[1].split("/")[0];
+      return tsv(fx.platform?.[sha] ?? []);
     }
     if (args[0] === "api" && args[2]?.includes("/check-runs")) return tsv(fx.checkRuns ?? []);
     if (args[0] === "api" && args[2]?.includes("/actions/runs")) {
@@ -276,6 +294,16 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
         ? { status: 1, stdout: "", stderr: "404" }
         : { status: 0, stdout: fx.decisions, stderr: "" };
     }
+    if (args[0] === "api" && args.some((a) => a.endsWith("/files")) && args.some((a) => a.includes("{filename"))) {
+      // The cross-platform matcher's read: GitHub's own field names.
+      if (fx.matchStatus) return { status: fx.matchStatus, stdout: "", stderr: "HTTP 406" };
+      const rows = (fx.files ?? []).map((f) => {
+        const [filename, previous] = f.split("<-");
+        const patch = fx.noPatch?.includes(filename) ? null : (fx.patches?.[filename] ?? "");
+        return JSON.stringify({ filename, previous_filename: previous ?? null, patch, changes: patch === "" ? 0 : 1 });
+      });
+      return { status: 0, stdout: rows.join("\n"), stderr: "" };
+    }
     if (args[0] === "api" && args.some((a) => a.endsWith("/files")) && args.some((a) => a.includes("tojson"))) {
       const rows = (fx.files ?? []).map((f) => {
         const [file, previous] = f.split("<-");
@@ -305,9 +333,10 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (fields === "reviews,comments") return out({ reviews: fx.reviews ?? [], comments: fx.comments ?? [] });
     if (fields === "comments") return out({ comments: fx.comments ?? [] });
     if (fields === "labels") return out({ labels: (fx.labels ?? []).map((name) => ({ name })) });
+    if (fields === "changedFiles") return out({ changedFiles: fx.changedFiles ?? (fx.files ?? []).length });
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
-  return { gh, merges, calls };
+  return { gh, merges, calls, dispatches };
 }
 
 const pass = [{ name: "ci", bucket: "pass", startedAt: "2026-12-20T10:00:00Z" }];
@@ -340,9 +369,10 @@ async function run(
     dryRun?: boolean; heads?: string[]; base?: string; afterSleep?: (fx: Fixture) => void; waitTimeout?: number;
     env?: Record<string, string>;
     mergeExtra?: () => unknown;
+    platformMatch?: () => unknown;
   } = {},
 ) {
-  const { gh, merges, calls } = fakeGh(fx, opts.heads);
+  const { gh, merges, calls, dispatches } = fakeGh(fx, opts.heads);
   const lines: string[] = [];
   const sleeps: number[] = [];
   let clock = T0;
@@ -361,9 +391,10 @@ async function run(
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
+    ...(opts.platformMatch ? { platformMatch: opts.platformMatch } : {}),
     env: opts.env ?? {},
   });
-  return { result, merges, calls, sleeps, lines: lines.join("\n") };
+  return { result, merges, calls, dispatches, sleeps, lines: lines.join("\n") };
 }
 
 describe("mergeWhenGreen", () => {
@@ -1451,5 +1482,231 @@ describe("a sync merge into release/* must sit on the branch's tip", () => {
   });
   it("merges a sync merge at the tip", async () => {
     expect((await run({ ...into, ...pureSync(), behindBy: 0 })).merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("a PR into main labelled cross-platform", () => {
+  const labelled = { checks: pass, files: ["scripts/a.mjs"], labels: ["cross-platform"], headRef: "fix/x" };
+  const passed: [string, string, string] = ["2", "completed", "success"];
+
+  it("merges once the platform suite passed at the pinned head", async () => {
+    const r = await run({ ...labelled, platform: { [HEAD]: [passed] } });
+    expect(r.dispatches).toEqual([]);
+    expect(r.merges).toEqual([["pr", "merge", "7", "--squash", "--admin", "--match-head-commit", HEAD]]);
+    expect(r.calls.some((c) => c[1]?.includes(`commits/${HEAD}/check-runs?check_name=`))).toBe(true);
+  });
+
+  it("dispatches the suite once on the PR's branch when there is no run, waits, then merges on its pass", async () => {
+    let rounds = 0;
+    const r = await run({ ...labelled }, {
+      afterSleep: (fx) => {
+        rounds++;
+        if (rounds === 1) fx.platform = { [HEAD]: [["5", "in_progress", ""]] };
+        if (rounds === 3) fx.platform = { [HEAD]: [["5", "completed", "success"]] };
+      },
+    });
+    expect(r.dispatches).toEqual([["workflow", "run", "cross-platform-nightly.yml", "--ref", "fix/x"]]);
+    expect(r.result.merged).toEqual([7]);
+  });
+
+  it("refuses the merge when the suite failed at the pinned head", async () => {
+    const r = await run({ ...labelled, platform: { [HEAD]: [passed, ["3", "completed", "failure"]] } });
+    expect(r.merges).toEqual([]);
+    expect(r.dispatches).toEqual([]);
+    expect(r.lines).toContain(`failed at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("does not count a pass at an older head", async () => {
+    const r = await run({ ...labelled, platform: { [OLD]: [passed] } }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain(`no Cross Platform Tests / Platform: (macOS, Windows) at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("does not count a skipped or cancelled run as a pass", async () => {
+    for (const conclusion of ["skipped", "cancelled", "neutral"]) {
+      const r = await run({ ...labelled, platform: { [HEAD]: [["4", "completed", conclusion]] } }, { dryRun: true });
+      expect(r.merges).toEqual([]);
+    }
+  });
+
+  it("dispatches nothing on a dry run", async () => {
+    const r = await run({ ...labelled }, { dryRun: true });
+    expect(r.dispatches).toEqual([]);
+    expect(r.lines).toContain("would wait");
+  });
+
+  it("refuses a fork's PR it cannot dispatch on", async () => {
+    const r = await run({ ...labelled, cross: true });
+    expect(r.dispatches).toEqual([]);
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("a fork's branch cannot be dispatched");
+  });
+
+  it("times out when no pass arrives", async () => {
+    const r = await run({ ...labelled }, { afterSleep: () => {}, waitTimeout: 60 });
+    expect(r.dispatches).toHaveLength(1);
+    expect(r.result.timedOut).toEqual([7]);
+  });
+
+  it("times out when every dispatch fails, counted from the first try", async () => {
+    const r = await run({ ...labelled, dispatchDown: true }, { afterSleep: () => {}, waitTimeout: 60 });
+    expect(r.dispatches.length).toBeGreaterThan(0);
+    expect(r.result.timedOut).toEqual([7]);
+  });
+
+  it("leaves an unlabelled PR alone", async () => {
+    const r = await run({ checks: pass, files: ["scripts/a.mjs"] });
+    expect(r.dispatches).toEqual([]);
+    expect(r.result.merged).toEqual([7]);
+  });
+
+  it("dispatches at the pin, beside the head's Linux CI, not after it, once the head is reviewed", async () => {
+    let rounds = 0;
+    const comments = [member(`<!-- review: pass @${HEAD} tier: medium checks: drift=pass -->`)];
+    const r = await run({ ...labelled, comments, checks: [{ name: "ci", bucket: "pending" }] }, {
+      afterSleep: (fx) => {
+        rounds++;
+        if (rounds === 2) fx.platform = { [HEAD]: [["5", "in_progress", ""]] };
+        if (rounds === 4) fx.checks = pass;
+        if (rounds === 6) fx.platform = { [HEAD]: [passed] };
+      },
+    });
+    expect(r.dispatches).toEqual([["workflow", "run", "cross-platform-nightly.yml", "--ref", "fix/x"]]);
+    expect(r.lines).toContain("7: dispatched cross-platform-nightly.yml on fix/x at the pin");
+    expect(r.lines.indexOf("at the pin")).toBeLessThan(r.lines.indexOf("required checks pending"));
+    expect(r.result.merged).toEqual([7]);
+  });
+
+  it("dispatches nothing at the pin without a passing review marker naming the full head", async () => {
+    for (const comments of [
+      [],
+      [member(`<!-- review: pass @${HEAD.slice(0, 10)} -->`)],
+      [member(`<!-- review: pass @${OLD} -->`)],
+      [member(`<!-- review: pass @${HEAD} -->`), member(`<!-- review: fail @${HEAD} -->`)],
+    ]) {
+      let rounds = 0;
+      const r = await run({ ...labelled, comments, checks: [{ name: "ci", bucket: "pending" }] }, {
+        afterSleep: (fx) => {
+          rounds++;
+          if (rounds === 2) fx.checks = pass;
+          if (rounds === 4) fx.platform = { [HEAD]: [passed] };
+        },
+      });
+      expect(r.lines).not.toContain("at the pin");
+      // The merge still needs the run: dispatched once Linux passed.
+      expect(r.dispatches).toHaveLength(1);
+      expect(r.lines.indexOf("dispatched")).toBeGreaterThan(r.lines.indexOf("required checks pending"));
+      expect(r.result.merged).toEqual([7]);
+    }
+  });
+
+  it("dispatches nothing at the pin when a run is already at the head, or the diff is unflagged", async () => {
+    const running = await run({ ...labelled, platform: { [HEAD]: [passed] } });
+    expect(running.dispatches).toEqual([]);
+    const plain = await run({ checks: pass, files: ["README.md"] });
+    expect(plain.dispatches).toEqual([]);
+  });
+
+  it("times out a platform run queued past the limit, counted from the dispatch", async () => {
+    let rounds = 0;
+    const r = await run({ ...labelled }, {
+      waitTimeout: 60,
+      afterSleep: (fx) => {
+        rounds++;
+        // Queued a minute before the dispatch: the later of the two counts.
+        if (rounds === 2) fx.platform = { [HEAD]: [["5", "queued", "", new Date(T0 - 60_000).toISOString()]] };
+      },
+    });
+    expect(r.dispatches).toHaveLength(1);
+    expect(r.result.timedOut).toEqual([7]);
+    expect(r.lines).toContain(`queued at ${HEAD.slice(0, 10)}, 1 minutes after it was queued`);
+    // Not before the limit, from the dispatch at T0.
+    expect(r.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThan(60_000);
+  });
+
+  it("times out a queued run it did not dispatch, counted from its queueing", async () => {
+    const r = await run(
+      { ...labelled, platform: { [HEAD]: [["5", "queued", "", new Date(T0).toISOString()]] } },
+      { waitTimeout: 60, afterSleep: () => {} },
+    );
+    expect(r.dispatches).toEqual([]);
+    expect(r.result.timedOut).toEqual([7]);
+  });
+
+  it("does not time out a platform run in progress", async () => {
+    let rounds = 0;
+    const r = await run({ ...labelled }, {
+      waitTimeout: 60,
+      afterSleep: (fx) => {
+        rounds++;
+        if (rounds === 5) fx.platform = { [HEAD]: [["5", "in_progress", ""]] };
+        if (rounds === 150) fx.platform = { [HEAD]: [passed] };
+      },
+    });
+    expect(r.result.timedOut).toEqual([]);
+    expect(r.result.merged).toEqual([7]);
+  });
+});
+
+describe("a PR into main whose diff the cross-platform rule matches", () => {
+  // A shell script matches a path rule (scripts/ci/cross-platform-rules.json).
+  const matching = { checks: pass, files: ["scripts/dev/x.sh"], headRef: "fix/x" };
+  const passed: [string, string, string] = ["2", "completed", "success"];
+
+  it("refuses the merge when the matcher cannot run", async () => {
+    const r = await run({ ...matching, labels: ["cross-platform"] }, {
+      platformMatch: () => { throw new Error("rules file unreadable"); },
+    });
+    expect(r.merges).toEqual([]);
+    expect(r.result.held).toEqual([7]);
+    expect(r.lines).toContain("could not run the cross-platform matcher on the PR's diff (rules file unreadable); refused");
+  });
+
+  it("counts a file list GitHub cut short as a match", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], changedFiles: 3500 }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("file list cut short in 1 of 3500 files listed");
+    expect(r.lines).toContain(`no Cross Platform Tests / Platform: (macOS, Windows) at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("refuses the merge when the diff cannot be read", async () => {
+    const r = await run({ checks: pass, files: ["README.md"], matchStatus: 1 });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("could not run the cross-platform matcher");
+  });
+
+  it("requires the platform run with no label", async () => {
+    const r = await run({ ...matching }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("the diff is platform-sensitive (**/*.{sh,ps1,cmd,bat} in scripts/dev/x.sh)");
+    expect(r.lines).toContain(`no Cross Platform Tests / Platform: (macOS, Windows) at ${HEAD.slice(0, 10)}`);
+  });
+
+  it("still requires the platform run after a person removes the label", async () => {
+    let rounds = 0;
+    const r = await run({ ...matching, labels: ["cross-platform"] }, {
+      afterSleep: (fx) => {
+        rounds++;
+        if (rounds === 1) fx.labels = [];
+        if (rounds === 3) fx.platform = { [HEAD]: [passed] };
+      },
+    });
+    expect(r.dispatches).toEqual([["workflow", "run", "cross-platform-nightly.yml", "--ref", "fix/x"]]);
+    expect(r.lines).toContain("the diff is platform-sensitive");
+    // Not merged until the platform pass, three rounds in.
+    expect(r.sleeps).toHaveLength(3);
+    expect(r.result.merged).toEqual([7]);
+  });
+
+  it("matches a code file whose diff GitHub left out", async () => {
+    const r = await run({ checks: pass, files: ["packages/server/src/huge.ts"], noPatch: ["packages/server/src/huge.ts"] }, { dryRun: true });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("(diff not shown) in packages/server/src/huge.ts");
+  });
+
+  it("merges an unmatched, unlabelled diff without the platform run", async () => {
+    const r = await run({ checks: pass, files: ["scripts/a.mjs"], patches: { "scripts/a.mjs": "@@ -1 +1 @@\n-a\n+b" } });
+    expect(r.calls.some((c) => c[1]?.includes("/check-runs?check_name="))).toBe(false);
+    expect(r.result.merged).toEqual([7]);
   });
 });
