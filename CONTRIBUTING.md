@@ -39,7 +39,8 @@ All submissions, including submissions by project members, require review. We
 use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests. [REVIEW.md](REVIEW.md) is what a review checks,
-for reviewers and for CodeRabbit, which reviews each pull request once it is ready.
+for reviewers and for CodeRabbit, which comments when it has capacity and is advisory
+([CLAUDE.md](CLAUDE.md#coderabbit)).
 
 A draft pull request runs a quick CI tier: typecheck, lint and formatting, the
 docs checks and the server unit tests. The component, integration, Playwright,

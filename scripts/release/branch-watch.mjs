@@ -13,8 +13,11 @@
 // last run, so a merge need not have a run of its own. The watcher walks the
 // branch's first-parent history from the tip (each PR's squash and each
 // sync merge is one commit there) and reads each commit's checks; a
-// cancelled or skipped check is no verdict. The newest commit whose checks
-// finished decides the state:
+// cancelled or skipped check is no verdict. A failed check of a workflow
+// whose newest run on the branch failed is held against each newer merge that
+// did not run it (a path-filtered suite: connection integration, main thread,
+// store migrations, skills), until it reports again. The newest commit whose
+// checks finished decides the state:
 //
 //   green    every check on it passed;
 //   red      one failed (a failed check being re-run still counts as failed).
@@ -30,7 +33,9 @@
 //            - no passing commit within reach (`bounded` false, as when the
 //              earlier commits never ran a platform suite): nothing is
 //              reverted; it posts for a person and stops.
-//   pending  no commit in reach has finished checks yet.
+//   pending  no commit in reach has finished checks yet; or (`held`) a
+//            path-filtered suite's verdict or red commit is out of reach,
+//            which holds merges like a red.
 //
 // While the branch is red, merge-when-green.mjs holds every PR into it except
 // a sync merge or one labelled FIX_LABEL (that state is the hold; there is
@@ -99,6 +104,45 @@ export const IGNORED = [/coderabbit/i, /\(not required\)/i];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
 const NO_VERDICT = new Set(["cancelled", "skipped"]);
+
+/** Workflow-run conclusions that are not a failure. */
+const PASSED_RUN = new Set(["success", "neutral"]);
+
+/** Whether a finished run's conclusion is red: neither a pass nor no verdict. */
+const isRed = (conclusion) =>
+  !!conclusion && !PASSED_RUN.has(conclusion) && !NO_VERDICT.has(conclusion);
+
+/**
+ * The workflows that run on a release branch's push but not on every merge:
+ * each with `paths` or `paths-ignore` on that push, and cross-platform-nightly,
+ * whose suite runs only on a merge scripts/ci/cross-platform-rules.json
+ * matches. So the watcher reads
+ * each one's verdict from its runs as well as from the commits
+ * (stickyFailures). scripts/release/release-branch-ci.spec.ts derives the
+ * path-filtered ones from the workflow files and fails on one missing here.
+ */
+export const PATH_FILTERED_WORKFLOWS = [
+  "connection-integration-tests.yml",
+  "cross-platform-nightly.yml",
+  "image-scan.yml",
+  "main-thread-regression.yml",
+  "skills-npm.yml",
+  "store-migrations.yml",
+  "upgrade-test.yml",
+];
+
+/**
+ * The suite job of a watched workflow that runs it only on some pushes. A run
+ * that passed with that job skipped (cross-platform-nightly on a merge that is
+ * not sensitive) says nothing about the suite: no verdict.
+ */
+const SUITE_JOB = { "cross-platform-nightly.yml": "Cross Platform Tests" };
+
+/** Minutes merges stay held (`held`) before the watcher opens an issue. */
+export const HELD_POST_MINUTES = 60;
+
+/** How far back the walk reaches for a held red before it holds without one. */
+export const HELD_REACH = 100;
 
 export const EXIT = { green: 0, red: 1, pending: 2, error: 3 };
 
@@ -226,6 +270,82 @@ export function branchApi(gh = defaultGh) {
           )
           .map((s) => ({ ...fromStatus(s), done: s.updated_at ?? "" })),
       ];
+    },
+    // Each watched workflow whose verdict on the branch is not green:
+    //   `{ workflow, sha, run }`             its newest finished push or
+    //       dispatch run there failed (a cancelled or skipped run is no
+    //       verdict), or a re-run of a failed run is in progress;
+    //   `{ workflow, sha, run, rerunning }`  a re-run of a run that passed or
+    //       was cancelled is in progress: no verdict until it finishes;
+    //   `{ workflow, unreachable }`          no verdict within `maxPages` pages
+    //       of runs that may still hold one.
+    // branchState holds on the last two rather than read the branch as green.
+    // Each workflow is read on its own, page by page, so a busy one cannot push
+    // another's runs off a page. A path-filtered workflow runs only on the
+    // merges that touch its paths, so its red can sit behind newer merges that
+    // never ran it (stickyFailures).
+    failedRuns(branch, workflows = PATH_FILTERED_WORKFLOWS, maxPages = 10) {
+      const out = [];
+      // The conclusion of the attempt before a re-run in progress.
+      const previous = (r) =>
+        String(
+          gh([
+            "api",
+            `repos/{owner}/{repo}/actions/runs/${r.run}/attempts/${r.attempt - 1}`,
+            "--jq",
+            ".conclusion",
+          ]),
+        ).trim();
+      // Whether a run's suite job (and the jobs it calls) all skipped.
+      const suiteSkipped = (r, job) =>
+        lines(
+          gh([
+            "api",
+            `repos/{owner}/{repo}/actions/runs/${r.run}/jobs?per_page=100`,
+            "--jq",
+            `.jobs[] | select(.name == ${JSON.stringify(job)} or (.name | startswith(${JSON.stringify(`${job} / `)}))) | .conclusion | tojson`,
+          ]),
+        ).every((c) => c === "skipped");
+      for (const workflow of workflows) {
+        let verdict = null;
+        let full = true;
+        for (let page = 1; page <= maxPages && !verdict && full; page++) {
+          const rows = lines(
+            gh([
+              "api",
+              `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
+              "--jq",
+              ".workflow_runs[] | {sha: .head_sha, run: .id, attempt: .run_attempt, event, status, conclusion} | tojson",
+            ]),
+          );
+          full = rows.length === 100;
+          for (const r of rows) {
+            if (!["push", "workflow_dispatch"].includes(r.event)) continue;
+            if (r.status !== "completed") {
+              // A fresh run says nothing yet: read past it. A re-run stands
+              // for its run: red while a red one re-runs, no verdict while a
+              // green or cancelled one does.
+              if (r.attempt > 1) {
+                const before = previous(r);
+                verdict = { ...r, conclusion: isRed(before) ? "failure" : null };
+                break;
+              }
+              continue;
+            }
+            if (NO_VERDICT.has(r.conclusion)) continue;
+            const job = SUITE_JOB[workflow];
+            if (job && !isRed(r.conclusion) && suiteSkipped(r, job)) continue;
+            verdict = r;
+            break;
+          }
+        }
+        if (verdict) {
+          const at = { workflow, sha: verdict.sha, run: String(verdict.run) };
+          if (verdict.conclusion === null) out.push({ ...at, rerunning: true });
+          else if (isRed(verdict.conclusion)) out.push(at);
+        } else if (full) out.push({ workflow, unreachable: true });
+      }
+      return out;
     },
     // Workflow runs not finished for a commit, including one queued behind a
     // coalesced run, which has no check run yet.
@@ -391,6 +511,44 @@ function settled(history) {
   return s.state === "green" || (s.state === "red" && s.bounded);
 }
 
+/**
+ * Holds a failed check of a path-filtered workflow against the newer merges
+ * that never ran it. `sticky` is each workflow whose newest finished run on the
+ * branch failed (`branchApi().failedRuns`): its failed checks on that run's
+ * commit are copied, marked `carried`, onto every newer commit that has checks
+ * of its own and no check of the same name, so a merge green on `build` alone
+ * does not read as green while connection integration, say, is still red at
+ * its tip. A newer finished report of the name ends the carry; a pending one
+ * does not. Pure.
+ */
+export function stickyFailures(history, sticky) {
+  const runs = new Set(sticky.map((r) => String(r.run)));
+  if (!runs.size) return history;
+  const out = history.slice();
+  let held = [];
+  for (let j = out.length - 1; j >= 0; j--) {
+    const e = out[j];
+    const own = kept(e);
+    const names = new Set(own.map((c) => c.name));
+    if (own.length && held.length) {
+      const add = held
+        .filter((c) => !names.has(c.name))
+        .map((c) => ({ ...c, carried: true }));
+      if (add.length) out[j] = { ...e, checks: [...(e.checks ?? []), ...add] };
+    }
+    const done = new Set(
+      own.filter((c) => stateOfCheck(c) !== "pending").map((c) => c.name),
+    );
+    held = held.filter((c) => !done.has(c.name));
+    held.push(
+      ...own.filter(
+        (c) => runs.has(runOf(c.url) ?? "") && stateOfCheck(c) === "fail",
+      ),
+    );
+  }
+  return out;
+}
+
 /** Reads and assesses `branch` now. */
 export function branchState({
   branch,
@@ -398,12 +556,35 @@ export function branchState({
   depth = 20,
   now = Date.now(),
 }) {
-  const history = [];
-  for (const c of api.firstParents(branch, depth)) {
+  const runs = api.failedRuns?.(branch) ?? [];
+  const sticky = runs.filter((r) => !r.unreachable && !r.rerunning);
+  const unseen = new Set(sticky.map((r) => r.sha));
+  let history = [];
+  // A held red reaches past `depth`, as far as HELD_REACH.
+  const reach = unseen.size ? Math.max(depth, HELD_REACH) : depth;
+  for (const c of api.firstParents(branch, reach)) {
     history.push({ ...c, checks: api.checks(c.sha) });
-    // Past the bound nothing older can be the culprit.
-    if (settled(history)) break;
+    unseen.delete(c.sha);
+    // Past the bound nothing older can be the culprit, once every red a
+    // newer merge may hide is in reach.
+    if (!unseen.size && settled(stickyFailures(history, sticky))) break;
   }
+  // A suite's verdict, or the commit of a red one, out of reach: hold rather
+  // than read the branch as green.
+  const clear = (w) => `clear it with: gh workflow run ${w} --ref ${branch}`;
+  const lost = [
+    ...runs
+      .filter((r) => r.unreachable)
+      .map((r) => `${r.workflow}: no verdict within reach; ${clear(r.workflow)}`),
+    ...runs
+      .filter((r) => r.rerunning)
+      .map((r) => `${r.workflow}: waiting for the re-run of run ${r.run} at ${short(r.sha)} to finish`),
+    ...sticky
+      .filter((r) => unseen.has(r.sha))
+      .map((r) => `${r.workflow ?? "a suite"}: red at ${short(r.sha)}, past ${reach} commits; ${clear(r.workflow ?? "<workflow>")}`),
+  ];
+  if (lost.length) return { state: "pending", tip: history[0]?.sha ?? null, held: lost };
+  history = stickyFailures(history, sticky);
   const s = assess(history, now);
   // A run queued behind a coalesced run has no check yet: read the commits
   // after the culprit's workflow runs, so a fix in one defers the revert.
@@ -420,7 +601,9 @@ export function report(branch, s) {
   if (s.state === "green")
     return `${branch} ${short(s.tip)}: green (last finished run at ${short(s.at)})`;
   if (s.state === "pending")
-    return `${branch} ${short(s.tip)}: pending (no finished run within reach)`;
+    return s.held
+      ? [`${branch} ${short(s.tip)}: pending, merges held:`, ...s.held.map((h) => `  ${h}`)].join("\n")
+      : `${branch} ${short(s.tip)}: pending (no finished run within reach)`;
   const c = s.culprit;
   const head =
     `${branch} ${short(s.tip)}: RED at ${short(s.failingAt)} since ${s.redAt}; merges held except sync merges and PRs labelled ${FIX_LABEL}` +
@@ -785,6 +968,30 @@ export function postForPerson({ gh, memo, branch, key, title, body }) {
   return (memo.posted[key] = String(url).trim());
 }
 
+/**
+ * Merges held on `held` (branchState): after HELD_POST_MINUTES it opens the
+ * branch's issue with the held lines (each says how to clear it), and comments
+ * on it when they change. Returns "held".
+ */
+export function heldStep({ s, branch, gh, memo, now }) {
+  memo.held ??= { since: now, text: "" };
+  if (now - memo.held.since < HELD_POST_MINUTES * 6e4) return "held";
+  const body = report(branch, s);
+  const url = postForPerson({
+    gh,
+    memo,
+    branch,
+    key: `held-${memo.held.since}`,
+    title: "merges held: a watched suite's verdict is out of reach",
+    body,
+  });
+  const text = s.held.join("\n");
+  if (memo.held.text && memo.held.text !== text)
+    gh(["issue", "comment", url, "--body", body]);
+  memo.held.text = text;
+  return "held";
+}
+
 /** A fresh memo: what the watcher has done, kept across restarts. */
 export const newMemo = () => ({
   flakes: {},
@@ -900,7 +1107,7 @@ function bisectStep({ s, branch, gh, api, memo, log, now }) {
  * "flake-rerun", "hold" (in the fix window), "bisect", "bisecting",
  * "await-fix-run" (a later push run still going at the window's end),
  * "revert", "await-revert", "close-revert", "reopen", "needs-person",
- * "backstop" or "none".
+ * "backstop", "held" (merges held on an out-of-reach verdict) or "none".
  */
 export function actStep({
   s,
@@ -912,6 +1119,8 @@ export function actStep({
   log = () => {},
   now = Date.now(),
 }) {
+  if (s.state === "pending" && s.held) return heldStep({ s, branch, gh, memo, now });
+  delete memo.held;
   if (s.state === "red") {
     if (s.paused) {
       postForPerson({

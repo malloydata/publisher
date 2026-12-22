@@ -17,13 +17,11 @@ Every agent runs on the model its kind of work names: Sonnet for mechanical work
 
 ## CodeRabbit
 
-CodeRabbit reviews a PR into `main` once, when it opens ready or is marked ready, and raises everything it finds in that review, nits included; then it pauses, and later pushes are not reviewed on their own ([.coderabbit.yaml](.coderabbit.yaml), [REVIEW.md](REVIEW.md#one-complete-review-then-checks-of-the-fixes)).
+CodeRabbit comments on a PR into `main` when it has capacity, and what it says is advisory. It is not a review this repository waits for and not a merge condition: the independent review, and the maintainer's approval where one is required, are the gates ([decision of 2026-12-22](docs/process-decisions.md#decision-log)).
 
-- **Answer every comment on its thread**, like any other reviewer's: fix it and say where (`Fixed in <sha>: …`), and CodeRabbit marks it with a reaction and resolves the thread.
-- **When you do not take a finding, always say so on its thread, with the reason**: `Not taking this: <why>`. The reason is what CodeRabbit learns from, so make it specific and true: the state no supported run mode reaches, the repository convention it would break, the decided behavior it mistakes for a bug. CodeRabbit reads replies under its own comments without a mention; if it pushes back, settle it there. A finding left without a reply teaches it nothing, and the same kind comes back on the next pull request.
-- **A learning that is wrong or out of date** (a rule this repository has since changed) is fixed by chat: comment `@coderabbitai` on the pull request asking it to show the learnings it used, or to delete one, naming it.
-- **Ask for another review only when it is worth one**, after the last fix is pushed, never on every commit: `@coderabbitai review` checks the commits since its last review, on the changed lines only. Asked with no new commit, it answers "Already reviewed the last commit". `@coderabbitai full review` reads the whole PR again and raises new findings on lines it already read, so keep it for a PR whose diff has mostly changed since the first review. `@coderabbitai resume` turns automatic reviews back on until the next pause; it is rarely what you want.
-- **An agent** may post these commands, and chat with CodeRabbit on its threads, only on a PR it opened for the person it works for. Never on someone else's PR, and never the commands that push commits (`fix comments`, `autofix`, `fix-ci`, `local commit`).
+- **Never wait for its review or its check.** Do not request reviews (`@coderabbitai review`, `@coderabbitai full review`). Answering its threads is not a step.
+- **A real defect it reports is fixed like any other finding.** When it is cheap, reply on the thread, `Fixed in <sha>: …` or `Not taking this: <why>`, because that is what it learns from. Never let a reply hold a merge.
+- **An agent** never posts the commands that push commits (`fix comments`, `autofix`, `fix-ci`, `local commit`), and never posts to CodeRabbit on someone else's PR.
 
 ## Adding or changing a setting
 

@@ -2864,6 +2864,14 @@ describe("a death returns the streams its holders left paused", () => {
       }
    }
 
+   /** Collect, then let the FinalizationRegistry's cleanup run, as a loaded runner can between a stream's pause and the death. */
+   async function collect() {
+      for (let i = 0; i < 5; i++) {
+         Bun.gc(true);
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+   }
+
    /** Kill the instance of `dir` from a wrapper of its own. */
    async function killFrom(dir: string) {
       const killer = await openIn(dir);
@@ -2926,12 +2934,15 @@ describe("a death returns the streams its holders left paused", () => {
          await pausedStream(plain);
          const read = plainFetches.fetches;
          disconnectsAtFetch.length = 0;
+         // The dropped stream is held through its wrapper, which the reads after the death keep reachable: a wrapper nothing holds is collected with its stream, and the death then disconnects an orphan with nothing to drain (#2956).
+         await collect();
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(plainDB))).toBe(true);
          expect(plainFetches.fetches).toBeGreaterThan(read);
          expect(disconnectsAtFetch.length).toBeGreaterThan(0);
          expect(disconnectsAtFetch.every((n) => n === 0)).toBe(true);
          expect(disconnects.disconnects).toBe(1);
+         expect(duckDBCallsInFlight(plain)).toBe(0);
       });
       await inTempDir(async (dir) => {
          const catalog = await openIn(dir);
@@ -2941,10 +2952,12 @@ describe("a death returns the streams its holders left paused", () => {
          const catalogFetches = spyOnHandle(catalog);
          await pausedStream(catalog);
          const read = catalogFetches.fetches;
+         await collect();
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(catalogDB))).toBe(true);
          expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
          expect(catalogFetches.fetches).toBe(read);
+         expect(duckDBCallsInFlight(catalog)).toBe(0);
       });
    });
 
