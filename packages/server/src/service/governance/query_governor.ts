@@ -2629,13 +2629,19 @@ export class QueryGovernor {
          // compiled struct is the model's whatever caller text can name.
          isModelSource: (name: string) =>
             this.allEntryPointGatesBySource.has(name),
-         modelSourceNameOf: (sourceID: string) => {
+         modelSourceNameOf: (sourceID: string, name: string) => {
             for (const entry of Object.values(this.modelDef?.contents ?? {})) {
                if (!isSourceDef(entry) || entry.sourceID !== sourceID) continue;
                // As `computeEntryPointGatesBySource` keys it.
                return (entry as { as?: string }).as ?? entry.name;
             }
-            return undefined;
+            // With no gate to misplace, another file's source of the same
+            // name stands in for it.
+            return !this.declaresAnyGate() &&
+               !this.hasAnyAuthorizeNote() &&
+               this.allEntryPointGatesBySource.has(name)
+               ? name
+               : undefined;
          },
          isCallerVisibleSource: (name: string) =>
             this.entryPointGatesBySource.has(name),
@@ -4383,7 +4389,10 @@ function carriesGateNote(
    return [...structs].some(
       (struct) =>
          gated(struct.annotations) ||
-         struct.fields.some((field) => gated(field.annotations)),
+         // A join field carries the joined source's own notes.
+         struct.fields.some(
+            (field) => !("join" in field) && gated(field.annotations),
+         ),
    );
 }
 

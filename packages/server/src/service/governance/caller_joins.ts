@@ -146,8 +146,8 @@ export interface PreparedQueryIr {
 interface CallerJoinContext {
    /** The on-disk model declares a source by this name. */
    isModelSource(name: string): boolean;
-   /** The name the on-disk model holds the source with this `sourceID` under. */
-   modelSourceNameOf(sourceID: string): string | undefined;
+   /** The name the on-disk model holds the source with this `sourceID` (declared as `name`) under. */
+   modelSourceNameOf(sourceID: string, name: string): string | undefined;
    /** The on-disk model declares a named query by this name. */
    isModelQuery(name: string): boolean;
    /** The model source a named query runs against; `undefined` for any other name or an import-hop query. */
@@ -599,11 +599,12 @@ export function resolveCallerJoin(
 
    // The name the model holds a source off the namespace under, by its
    // sourceID (`name@url`) in one of the model's own files. By the whole id:
-   // another file's source may have the same name and other gates.
+   // another file's source may have the same name and other gates. In a model
+   // that reaches no gate the name is enough.
    const heldModelSource = (sourceID: string): string | undefined => {
       const parsed = parseSourceID(sourceID);
       return parsed && context.authorUrls.has(parsed.url)
-         ? context.modelSourceNameOf(sourceID)
+         ? context.modelSourceNameOf(sourceID, parsed.name)
          : undefined;
    };
 

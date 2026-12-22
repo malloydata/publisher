@@ -30,7 +30,8 @@ query: headcount is people -> { group_by: id, hsecret }
 query: sales_by is sales -> { group_by: id, region }
 query: open_q is openp -> { group_by: id, region }
 source: pc is compose(people, openp)
-export { headcount, sales_by, open_q, pc }
+source: author_joined is openp extend { join_one: p is people on id = p.id }
+export { headcount, sales_by, open_q, pc, author_joined }
 `;
 const PLAIN = "source: plain is duckdb.table('t.csv')\n";
 
@@ -151,6 +152,32 @@ describe("the queried file declares no gate itself", () => {
    it("admits a join that reads no gated source", async () => {
       expect(
          await answer(pkg, "main.malloy", join("open_q", "region")),
+      ).toEqual(["US", "EU"]);
+   });
+
+   it("admits a join to a source whose author joined a gated one", async () => {
+      expect(
+         await answer(pkg, "main.malloy", join("author_joined", "name")),
+      ).toEqual(["a", "b"]);
+   });
+});
+
+describe("no file of the package declares a gate", () => {
+   it("admits a join over an unexported source whose name the queried file reuses", async () => {
+      const { pkg } = await loadFixture({
+         "t.csv": CSV,
+         "raw.malloy": "source: orders is duckdb.table('t.csv')\n",
+         "totals.malloy": `import "raw.malloy"
+query: totals is orders -> { group_by: id, region }
+export { totals }
+`,
+         "index.malloy": `import "totals.malloy"
+source: orders is duckdb.table('t.csv') extend { accept: id, name }
+${PLAIN}export { totals, orders, plain }
+`,
+      });
+      expect(
+         await answer(pkg, "index.malloy", join("totals", "region")),
       ).toEqual(["US", "EU"]);
    });
 });
