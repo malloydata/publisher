@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { PUBLISHER_DATA_DIR } from "../constants";
 import { logger } from "../logger";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
@@ -14,6 +15,7 @@ import {
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
 import {
+   type FreeSpaceDirectory,
    ROOT_FREE_BYTES_DESCRIPTION,
    RootDiskSampler,
    type RootDiskProbes,
@@ -48,7 +50,12 @@ describe("the gauges of the server root's disk", () => {
    };
    /** The fields of the `nth` warning; the spy is typed by the logger's object overload. */
    const warned = (nth: number) => (warn.mock.calls as unknown[][])[nth][1];
-   const free = () => harness.collectGauge(FREE);
+   const freeOf = async (directory: FreeSpaceDirectory) =>
+      (await harness.collectGaugePoints(FREE)).find(
+         (point) => point.attributes.directory === directory,
+      )?.value;
+   const free = () => freeOf("root");
+   const freeData = () => freeOf("publisher_data");
    const setAside = () => harness.collectGauge(SET_ASIDE);
 
    beforeEach(async () => {
@@ -77,6 +84,62 @@ describe("the gauges of the server root's disk", () => {
       expect(Math.abs(value! - s.bavail * s.bsize)).toBeLessThan(5 * GIB);
       expect(await setAside()).toBe(0);
       expect(warn).not.toHaveBeenCalled();
+   });
+
+   it("reports publisher_data/ apart from the root when it is a volume of its own", async () => {
+      const sampler = make(root, {
+         statfs: async (at) =>
+            statfsOf(at === path.join(root, PUBLISHER_DATA_DIR) ? 3 : 7),
+      });
+      await sampler.sample();
+      expect(await harness.collectGaugePoints(FREE)).toEqual([
+         { attributes: { directory: "root" }, value: 7 * 4096 },
+         { attributes: { directory: "publisher_data" }, value: 3 * 4096 },
+      ]);
+   });
+
+   it("reports both directories on one filesystem, before and after publisher_data/ exists", async () => {
+      const sampler = make(root);
+      for (const create of [false, true]) {
+         if (create) fs.mkdirSync(path.join(root, PUBLISHER_DATA_DIR));
+         await sampler.sample();
+         expect(await freeData()).toBeGreaterThan(0);
+         expect(Math.abs((await freeData())! - (await free())!)).toBeLessThan(
+            5 * GIB,
+         );
+      }
+      expect(warn).not.toHaveBeenCalled();
+   });
+
+   it.each([
+      ["ENOENT", () => Promise.reject(failure("ENOENT"))],
+      ["undefined, as Bun on Windows can", () => Promise.resolve(undefined)],
+   ])(
+      "reads the root's filesystem for a missing publisher_data/ answered with %s",
+      async (_, missing) => {
+         const sampler = make(root, {
+            statfs: (at) =>
+               at === root ? Promise.resolve(statfsOf(7)) : missing(),
+         });
+         await sampler.sample();
+         expect(await freeData()).toBe(7 * 4096);
+      },
+   );
+
+   it("a publisher_data/ that cannot be read is NaN, not the root's figure", async () => {
+      const sampler = make(root, {
+         statfs: async (at) => {
+            if (at === root) return statfsOf(7);
+            throw failure("EIO");
+         },
+      });
+      await sampler.sample();
+      expect(await free()).toBe(7 * 4096);
+      expect(await freeData()).toBeNaN();
+      await sampler.sample();
+      expect(warned(0)).toMatchObject({
+         path: path.join(root, PUBLISHER_DATA_DIR),
+      });
    });
 
    it("counts the set-aside folders, not the journal beside them", async () => {
@@ -172,8 +235,8 @@ describe("the gauges of the server root's disk", () => {
    it("warns once per outage, from the second failure in a row, naming the path", async () => {
       let fail = true;
       const sampler = make(root, {
-         statfs: async () => {
-            if (fail) throw failure("EIO");
+         statfs: async (at) => {
+            if (fail && at === root) throw failure("EIO");
             return statfsOf(1);
          },
       });
@@ -209,12 +272,12 @@ describe("the gauges of the server root's disk", () => {
          },
       });
       await sampler.sample();
-      expect(reads).toBe(2);
+      expect(reads).toBe(3);
       for (let i = 0; i < 5; i++) expect(await free()).toBe(7 * 4096);
-      expect(reads).toBe(2);
+      expect(reads).toBe(3);
    });
 
-   it("a disk that never answers holds one read of each kind, blocks no scrape, and its old reading expires", async () => {
+   it("a disk that never answers holds one read in all, blocks no scrape, and the old readings expire", async () => {
       let now = 0;
       let hang = false;
       let statfsCalls = 0;
@@ -229,9 +292,9 @@ describe("the gauges of the server root's disk", () => {
                answer = () => resolve(statfsOf(9));
             });
          },
-         readdir: () => {
+         readdir: async () => {
             readdirCalls++;
-            return hang ? new Promise(() => {}) : Promise.resolve([]);
+            return [];
          },
       });
       await sampler.sample();
@@ -245,11 +308,14 @@ describe("the gauges of the server root's disk", () => {
       now += SAMPLE_INTERVAL_MS;
       void sampler.sample();
       expect(await free()).toBeNaN();
+      expect(await freeData()).toBeNaN();
       expect(await setAside()).toBeNaN();
-      expect(statfsCalls).toBe(2);
-      expect(readdirCalls).toBe(2);
-      expect(warn).toHaveBeenCalledTimes(2);
+      // The first round's reads, then the one that hangs: no other joins it.
+      expect(statfsCalls).toBe(3);
+      expect(readdirCalls).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
       expect(warned(0)).toMatchObject({
+         path: root,
          error: expect.stringContaining("no answer"),
       });
 
@@ -257,6 +323,9 @@ describe("the gauges of the server root's disk", () => {
       answer!();
       await Bun.sleep(0);
       expect(await free()).toBe(9 * 4096);
+      // The round it held up goes on by itself.
+      expect(await freeData()).toBe(7 * 4096);
+      expect(await setAside()).toBe(0);
       await sampler.sample();
       expect(await free()).toBe(7 * 4096);
    });
@@ -303,7 +372,7 @@ describe("the gauges of the server root's disk", () => {
          [FREE, ROOT_FREE_BYTES_DESCRIPTION],
          [SET_ASIDE, SET_ASIDE_DESCRIPTION],
       ]) {
-         const row = doc.find((line) => line.startsWith(`| \`${name}\``));
+         const row = doc.find((line) => line.startsWith(`| \`${name}`));
          expect(row).toBeDefined();
          const cells = row!.split("|").map((cell) => cell.trim());
          expect(cells[2]).toBe("Gauge");

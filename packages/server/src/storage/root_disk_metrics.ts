@@ -3,6 +3,7 @@
 
 import fs from "fs";
 import path from "path";
+import { PUBLISHER_DATA_DIR } from "../constants";
 import { logger } from "../logger";
 import { lazyInstrument, publisherMeter } from "../telemetry";
 import { UNUSABLE_DIR } from "./unusable_store";
@@ -13,11 +14,14 @@ export const SAMPLE_INTERVAL_MS = 15_000;
 /** A reading older than this no longer stands for the disk, so it is not reported. */
 export const STALE_AFTER_MS = 60_000;
 
+/** The `directory` label of `publisher_root_free_bytes`. */
+export type FreeSpaceDirectory = "root" | "publisher_data";
+
 /** docs/configuration.md quotes both descriptions. */
 export const ROOT_FREE_BYTES_DESCRIPTION =
-   "Bytes the server can still write on the filesystem that holds the server root (`publisher.db`, `publisher_data/`), as that filesystem reports them. Read every 15s, not at the scrape. 0 means full. `NaN` while it is unknown: the root is missing, the filesystem reports no size, or it has not answered for 60s. An alert on a low value does not fire on `NaN`, so alert on that too.";
+   "Bytes the server can still write in `directory`, as its filesystem reports them: `root` is the server root (`publisher.db`), `publisher_data` is `publisher_data/` in it (packages), often a volume of its own. On one filesystem both read the same, so do not add them up; until `publisher_data/` exists its series reads the root's. 0 means full. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the filesystem reports no size, or there is no reading from the last 60s.";
 export const SET_ASIDE_DESCRIPTION =
-   "Stores set aside under `.unusable/` in the server root (`store.onUnusable=recreate`), each a whole copy of a store that takes disk space until it is deleted. Normally 0 or 1: a new one replaces the older ones, so more means a removal failed. Read every 15s. `NaN` while it is unknown: the root is missing, or the folder cannot be read or has not answered for 60s.";
+   "Stores set aside under `.unusable/` in the server root (`store.onUnusable=recreate`), each a whole copy of a store that takes disk space until it is deleted. Normally 0 or 1. It can read 2 while a boot replaces an older one; more than 1 for long means a removal failed. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the folder cannot be read, or there is no reading from the last 60s.";
 
 /** The fields read of `fs.StatsFs`; Bun and newer Node releases also report `frsize`. */
 interface FilesystemStats {
@@ -36,14 +40,9 @@ export interface RootDiskProbes {
    now?: () => number;
 }
 
-/**
- * The last answer of one asynchronous disk read. At most one read is in
- * flight: a disk that hangs (a network mount whose server is gone) holds one
- * thread of the runtime's I/O pool, not one more per tick.
- */
+/** One disk read and its last answer. */
 class DiskReading {
    private last: { value: number; at: number } | null = null;
-   private startedAt: number | null = null;
    private failures = 0;
    private warned = false;
 
@@ -67,14 +66,6 @@ class DiskReading {
    }
 
    async refresh(): Promise<void> {
-      if (this.startedAt !== null) {
-         const waited = this.now() - this.startedAt;
-         if (waited >= STALE_AFTER_MS) {
-            this.warnOnce(`no answer in ${Math.round(waited / 1000)}s`);
-         }
-         return;
-      }
-      this.startedAt = this.now();
       try {
          const value = await this.read();
          this.last = { value, at: this.now() };
@@ -85,24 +76,25 @@ class DiskReading {
          // The first read can come before the boot has created the root.
          if (++this.failures > 1) {
             this.warnOnce(
+               `${this.metric} is unknown and reads NaN: its disk read fails`,
                error instanceof Error ? error.message : String(error),
             );
          }
-      } finally {
-         this.startedAt = null;
       }
    }
 
-   private warnOnce(error: string): void {
+   /** The read has been out for `waitedMs`, and holds up those after it. */
+   stalled(waitedMs: number): void {
+      this.warnOnce(
+         "The server root's disk gauges are unknown and read NaN: a disk read does not return",
+         `no answer in ${Math.round(waitedMs / 1000)}s`,
+      );
+   }
+
+   private warnOnce(message: string, error: string): void {
       if (this.warned) return;
       this.warned = true;
-      logger.warn(
-         `${this.metric} is unknown and reads NaN: its disk read fails`,
-         {
-            path: this.path,
-            error,
-         },
-      );
+      logger.warn(message, { path: this.path, error });
    }
 }
 
@@ -111,9 +103,13 @@ const diskGauges = lazyInstrument(() => {
    const meter = publisherMeter();
    const free = meter.createObservableGauge("publisher_root_free_bytes", {
       description: ROOT_FREE_BYTES_DESCRIPTION,
+      unit: "By",
    });
    free.addCallback((result) => {
-      if (observed) result.observe(observed.freeBytes());
+      if (!observed) return;
+      for (const directory of ["root", "publisher_data"] as const) {
+         result.observe(observed.freeBytes(directory), { directory });
+      }
    });
    const setAside = meter.createObservableGauge("publisher_store_set_aside", {
       description: SET_ASIDE_DESCRIPTION,
@@ -129,10 +125,17 @@ const diskGauges = lazyInstrument(() => {
  * server root's disk asynchronously on its own unref'd timer and keeps the
  * answers, so a scrape only reads memory and a slow or hung disk delays
  * neither it nor the main thread. It creates nothing under the root.
+ *
+ * The reads go one after the other, never two at once: a disk that hangs (a
+ * network mount whose server is gone) holds one thread of the runtime's I/O
+ * pool, which has four under Node. The price is that a hang in one directory
+ * leaves every gauge unknown until it answers.
  */
 export class RootDiskSampler {
-   private readonly free: DiskReading;
+   private readonly free: Record<FreeSpaceDirectory, DiskReading>;
    private readonly setAside: DiskReading;
+   private readonly now: () => number;
+   private inFlight: { reading: DiskReading; since: number } | null = null;
    private timer: ReturnType<typeof setInterval> | null = null;
 
    constructor(root: string, probes: RootDiskProbes = {}) {
@@ -141,46 +144,68 @@ export class RootDiskSampler {
          probes.readdir ??
          ((p) => fs.promises.readdir(p, { withFileTypes: true }));
       const stat = probes.stat ?? ((p) => fs.promises.stat(p));
-      const now = probes.now ?? (() => performance.now());
+      const now = (this.now = probes.now ?? (() => performance.now()));
+      const data = path.join(root, PUBLISHER_DATA_DIR);
       const unusable = path.join(root, UNUSABLE_DIR);
-      this.free = new DiskReading(
-         "publisher_root_free_bytes",
-         root,
-         async () => freeBytes(await statfs(root)),
-         now,
-      );
+      this.free = {
+         root: new DiskReading(
+            "publisher_root_free_bytes",
+            root,
+            async () => freeBytes(await statfs(root)),
+            now,
+         ),
+         publisher_data: new DiskReading(
+            "publisher_root_free_bytes",
+            data,
+            // Until it exists, the root's filesystem is where it would be made.
+            async () =>
+               freeBytes(
+                  (await statfs(data).catch(undefinedIfMissing)) ??
+                     (await statfs(root)),
+               ),
+            now,
+         ),
+      };
       this.setAside = new DiskReading(
          "publisher_store_set_aside",
          unusable,
          async () => {
-            try {
-               // The journal of a move is a file beside the stores.
-               return (await readdir(unusable)).filter((entry) =>
-                  entry.isDirectory(),
-               ).length;
-            } catch (error) {
-               if ((error as { code?: unknown }).code !== "ENOENT") throw error;
-               // No folder is no store set aside, unless the root is gone too.
-               if (!(await stat(root))) throw error;
-               return 0;
-            }
+            const entries = await readdir(unusable).catch(undefinedIfMissing);
+            // The journal of a move is a file beside the stores.
+            if (entries) return entries.filter((e) => e.isDirectory()).length;
+            // No folder is no store set aside, unless the root is gone too.
+            if (!(await stat(root))) throw new Error(MISSING);
+            return 0;
          },
          now,
       );
       observeRootDisk(this);
    }
 
-   freeBytes(): number {
-      return this.free.current();
+   freeBytes(directory: FreeSpaceDirectory): number {
+      return this.free[directory].current();
    }
 
    storesSetAside(): number {
       return this.setAside.current();
    }
 
-   /** Reads both once; never rejects. */
+   /** Reads each once, in turn, unless a round is still out; never rejects. */
    async sample(): Promise<void> {
-      await Promise.all([this.free.refresh(), this.setAside.refresh()]);
+      if (this.inFlight) {
+         const waited = this.now() - this.inFlight.since;
+         if (waited >= STALE_AFTER_MS) this.inFlight.reading.stalled(waited);
+         return;
+      }
+      for (const reading of [
+         this.free.root,
+         this.free.publisher_data,
+         this.setAside,
+      ]) {
+         this.inFlight = { reading, since: this.now() };
+         await reading.refresh();
+      }
+      this.inFlight = null;
    }
 
    start(): void {
@@ -198,13 +223,21 @@ export class RootDiskSampler {
    }
 }
 
+const MISSING = "the path does not exist";
+
+/** For `.catch`: a missing path is `undefined`, as Bun on Windows can answer it; any other failure stands. */
+function undefinedIfMissing(error: unknown): undefined {
+   if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+   return undefined;
+}
+
 function observeRootDisk(sampler: RootDiskSampler): void {
    observed = sampler;
    diskGauges();
 }
 
 function freeBytes(stats: FilesystemStats | undefined): number {
-   if (!stats) throw new Error("the path does not exist");
+   if (!stats) throw new Error(MISSING);
    // A filesystem that cannot say answers zeros, which would read as full.
    if (!(stats.blocks > 0)) throw new Error("the filesystem reports no size");
    // The counts are in fragments, which some mounts size apart from a block.

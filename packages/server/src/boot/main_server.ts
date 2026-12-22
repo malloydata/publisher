@@ -487,9 +487,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    resourceSampler.start();
    onShutdownBegin(() => resourceSampler.stop());
    environmentStore.setResourceSampler(resourceSampler);
-   const rootDiskSampler = new RootDiskSampler(SERVER_ROOT);
-   rootDiskSampler.start();
-   onShutdownBegin(() => rootDiskSampler.stop());
+   // Not stopped when a shutdown begins: scrapes go on through the drain, and
+   // its unref'd timer holds no exit.
+   new RootDiskSampler(SERVER_ROOT).start();
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),
