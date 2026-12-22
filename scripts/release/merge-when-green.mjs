@@ -69,7 +69,7 @@
 //        (its push run, the security scans and the release gates' GATE_CHECKS
 //        among them), and an APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
-//        exception in docs/process-decisions.md on main, the maintainer's
+//        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
 //        approval at the head with the independent review marker;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
@@ -109,6 +109,7 @@ import {
 import { appsOn, prComments } from "./identities.mjs";
 import {
   exceptionLogged,
+  exceptionPath,
   hasLabel,
   maintainerSaid,
   PLATFORM_CHECK,
@@ -142,10 +143,6 @@ const MAX_BACKOFF = 900;
  * reaches it (docs/release-process.md, section 3).
  */
 export const LANDING_METHOD = "merge";
-
-/** The log of process exceptions the landing check reads, on main. */
-export const PROCESS_DECISIONS = "docs/process-decisions.md";
-
 
 /** GitHub lists at most this many commits, and this many files, of a pull request. */
 const PR_COMMIT_LIMIT = 250;
@@ -297,7 +294,7 @@ export function approvedAtHead({ owners, head, reviews, comments, env = process.
   return comment ? "comment" : null;
 }
 
-export { exceptionLogged, markerAtHead, newestMarker };
+export { exceptionLogged, exceptionPath, markerAtHead, newestMarker };
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
@@ -1030,7 +1027,7 @@ export function tipVerdict(checks) {
 /**
  * release/<minor> into main: approved at the head by a member who wrote no
  * commit on the branch, or the maintainer's approval with the independent
- * review marker, logged as an exception in docs/process-decisions.md on main.
+ * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
  */
 function decideLanding({ gh, rules, pr, pinned, now, env }) {
   const short = pinned.slice(0, 10);
@@ -1106,14 +1103,14 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
   if (maintainer && reviewed) {
     const doc = ghCall(gh, [
       "api", "-H", "Accept: application/vnd.github.raw",
-      `repos/{owner}/{repo}/contents/${PROCESS_DECISIONS}?ref=main`,
+      `repos/{owner}/{repo}/contents/${exceptionPath(pr)}?ref=main`,
     ]);
     logged = doc.status === 0 && exceptionLogged(doc.stdout, pr);
   }
   if (maintainer && reviewed && logged) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${PROCESS_DECISIONS}`,
+      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${exceptionPath(pr)}`,
     };
   }
   return {
@@ -1122,7 +1119,7 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${pinned} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
+      `"<!-- review: pass @${pinned} -->" and the exception ${exceptionPath(pr)} on main` +
       ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
   };
 }

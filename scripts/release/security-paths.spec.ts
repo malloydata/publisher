@@ -59,6 +59,7 @@ describe("SECURITY_PATHS", () => {
       ".github/workflows/build.yml",
       ".github/CODEOWNERS",
       "scripts/release/merge-when-green.mjs",
+      "scripts/release/process-decisions.mjs",
       "scripts/ci/test-gate.mjs",
       "packages/server/src/storage/migrations/0028_x.ts",
       "packages/server/src/mcp/package_scope.ts",

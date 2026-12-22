@@ -71,7 +71,7 @@ name the blocked step in your report.
   treat answering its threads as a step. A real defect it reports is fixed like any other finding;
   reply `Fixed in <sha>` or `Not taking this: <why>` on its thread only when that is cheap, and
   never let a reply hold a merge ([CLAUDE.md](../../../CLAUDE.md#coderabbit),
-  [decision of 2026-12-22](../../../docs/process-decisions.md)).
+  [decision of 2026-12-22](../../../docs/process-decisions/decisions/2026-12-22-coderabbit-is-advisory-nobody-waits.md)).
 
 ## Merging, where a merge is yours to make
 

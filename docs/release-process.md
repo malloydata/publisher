@@ -693,14 +693,15 @@ once, as the review of the PR that lands it on `main`.
    release branch. Agents push as the maintainer, so the maintainer approving is the author
    approving. The exception: when no other eligible engineer can, the maintainer may approve, only
    with the independent agent review's summary posted on the PR (with
-   `<!-- review: pass @<full head sha> -->`), and each such approval is logged in the exceptions log of
-   [process-decisions.md](process-decisions.md) before the landing. `merge-when-green.mjs` checks
-   both: a non-author's approving review at the head, or the maintainer's approval, the marker and
-   the PR's row in that log on `main`. An approver or marker counts only from someone with write
+   `<!-- review: pass @<full head sha> -->`), and each such approval is logged before the landing as
+   its own file, `docs/process-decisions/exceptions/<pr>.md`
+   ([how to add one](process-decisions.md#adding-an-entry)). `merge-when-green.mjs` checks both: a
+   non-author's approving review at the head, or the maintainer's approval, the marker and the PR's
+   exception file on `main`. An approver or marker counts only from someone with write
    access, and a commit's `Co-authored-by` trailers count as its authors. The exception path rests
    on trust: agents post as the maintainer, so nothing in the tooling can tell the maintainer's own
    approval from an agent's. That is why the log is code-owned and on the security paths, and why
-   each use is a row a person can audit.
+   each use is a file a person can audit.
 6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
    **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect
@@ -812,9 +813,14 @@ re-approval, a broken or bypassed check, a rule exception, or a step that had to
 agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
 to the maintainer as one decision with a recommendation. An accepted change lands in this document,
 the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
-not proposed again without new evidence. Both are recorded in
-[process-decisions.md](process-decisions.md), with the evidence that would reopen each, beside the
-log of exceptions to this process; its decision log lists every decision, newest first. Agents also propose a fix between releases when an
+not proposed again without new evidence. Both are recorded with the evidence that would reopen
+each, beside the log of exceptions to this process, as described in
+[process-decisions.md](process-decisions.md). Each entry is a new file under
+`docs/process-decisions/<log>/`, so PRs that record decisions in parallel do not conflict
+([adding an entry](process-decisions.md#adding-an-entry)). No table is generated or committed from
+them: `node scripts/release/process-decisions.mjs` prints the logs on demand, newest date first and,
+within one date, by file name (the slug, not the order the entries were written), and its `--check`
+validates every entry on every pull request. Agents also propose a fix between releases when an
 incident costs a release time, rather than waiting for the review.
 
 ### Review cases
@@ -1037,7 +1043,7 @@ parallel.
 
 **Reversible decisions take their default.** A reversible process decision takes its recommended
 default 24 hours after it is asked, if unanswered, and is logged in
-[process-decisions.md](process-decisions.md) as "default taken (<date>)". The maintainer can
+[the decision log](process-decisions.md#adding-an-entry) as "default taken (<date>)". The maintainer can
 overturn it at any time. Reversible means a change to repo scripts, CI thresholds, or review or
 process docs that a single revert undoes, and that touches no published package, API, annotation,
 stored state, secret or permission.
@@ -1054,7 +1060,7 @@ plan PR's own daily digest instead ([Review before kickoff](#review-before-kicko
 
 A factory PR changes only the factory the agents run on, never the product: CI workflows
 (`.github/workflows/`), `scripts/`, the release and process docs (this file, `RELEASING.md`,
-`REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
+`REVIEW.md`, `docs/process-decisions.md` and its entries under `docs/process-decisions/`, the release plans in `docs/plans/`) and the process skills
 in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
 `patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
 `fix-scan-finding`). A PR that also touches anything else is not one. No PR waits for CodeRabbit
