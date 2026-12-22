@@ -485,12 +485,15 @@ def judge_case_repeated(case: dict[str, Any], model: str,
 
 # --- reporting ---------------------------------------------------------------
 
-def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def summarise(rows: list[dict[str, Any]], partial: str | None = None) -> dict[str, Any]:
     """Coverage over the DECIDED cases, and a count per verdict.
 
     A case the checker could not decide is not evidence either way, so it is
     excluded from the percentage and reported on its own line. Folding it into
     the denominator would make a flaky judgement look like a model gap.
+
+    With `partial` (part of the model was not read) every gap is undecided while
+    a pass still counts, so the share would read 100%: no coverage is measured.
     """
     by: dict[str, int] = {}
     for r in rows:
@@ -501,7 +504,8 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {"cases": len(rows), "decided": decided, "ok": ok,
             # Calls that failed: undecided, and not a judgement at all.
             "errors": len(errors), "firstError": errors[0] if errors else None,
-            "coverage": (ok / decided) if decided else None,
+            "coverage": (ok / decided) if decided and not partial else None,
+            "notMeasured": partial,
             "by_verdict": by}
 
 
@@ -601,9 +605,14 @@ def report(rows: list[dict[str, Any]], s: dict[str, Any],
                    f"{(r['why'] or '')[:90]}")
     pct = "n/a" if s["coverage"] is None else f"{100 * s['coverage']:.0f}%"
     out.append("")
-    out.append(f"coverage {pct} ({s['ok']}/{s['decided']} decided"
-               + (f", {s['cases']} cases" if s["cases"] != s["decided"] else "")
-               + ")" + (f" at version {version}" if version else ""))
+    at = f" at version {version}" if version else ""
+    if s.get("notMeasured"):
+        out.append(f"coverage not measured{at}: {s['notMeasured']}, so what the judge did not find may be in the rest. "
+                   f"{s['ok']} of {s['cases']} are answered by the part that was read")
+    else:
+        out.append(f"coverage {pct} ({s['ok']}/{s['decided']} decided"
+                   + (f", {s['cases']} cases" if s["cases"] != s["decided"] else "")
+                   + ")" + at)
     out.append("  " + "  ".join(f"{k} {n}" for k, n in sorted(s["by_verdict"].items())))
     if s.get("errors"):
         out.append(f"! {s['errors']} of {s['cases']} judge calls failed, which says nothing about the model. "
@@ -849,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
             rows.append(r)
             print(f"  [{i}/{len(cases)}] {r['qid']} {r['verdict']}", flush=True)
 
-    s = summarise(rows)
+    s = summarise(rows, a.partial)
     print("\n" + report(rows, s, a.version))
     cmp = compare_labels(rows, cases) if a.compare_labels else None
     if cmp:

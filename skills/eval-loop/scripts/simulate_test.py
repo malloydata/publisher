@@ -2252,6 +2252,24 @@ source: from_joiner is joiner -> { select: org } extend { measure: n is count() 
         # An inherited lock and its own gate are kept on every read of a stored table.
         self.assertEqual(set(got["stored"]), {"from_filtered", "wide_filtered", "joiner", "from_joiner"})
 
+    def test_a_name_is_read_in_its_own_file_and_what_that_imports(self):
+        """Checked on a server: `orders` and `daily` build, `real` and `daily_a` are refused."""
+        gated = "#(access_filter) tenant in $T\nsource: {} is duckdb.table('c')\n"
+        for name, text in {
+                "c.malloy": gated.format("customers"),
+                "o.malloy": "source: orders is duckdb.table('o') extend {\n"
+                            "  join_one: customers is duckdb.table('c') on x = customers.id\n}\n",
+                "o2.malloy": 'import "c.malloy"\nsource: real is duckdb.table(\'o\') extend { join_one: customers with x }\n',
+                "a.malloy": gated.format("base") + "source: daily_a is base -> { group_by: x }\n",
+                "b.malloy": "source: base is duckdb.table('b')\nsource: daily is base -> { group_by: x }\n",
+                "r.malloy": 'import { open is customers } from "c.malloy"\nsource: renamed is open -> { group_by: x }\n',
+                "two.malloy": "source: first is duckdb.table('t')\nsource: totals is first -> { group_by: x }\n"
+                              "#(access_filter) tenant in $T\nsource:\n  last is duckdb.table('t')\n"}.items():
+            (self.repo / name).write_text(text)
+        (self.repo / "m.malloy").unlink()
+        self.assertEqual(set(sim.gate_refusals(self.repo)["stored"]), {"real", "daily_a", "renamed"})
+        self.assertEqual(set(sim.gated_sources(self.repo)), {"customers", "real", "daily_a", "renamed", "last"})
+
     def test_none_is_proposed_and_each_is_said_once(self):
         names = ("plain", "filtered", "from_filtered", "from_locked")
         rows = [row(f"{s}{i}", ["org"], ["n"], 9000, source=s) for s in names for i in (1, 2)]

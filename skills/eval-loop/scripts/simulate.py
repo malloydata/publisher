@@ -126,6 +126,7 @@ import itertools
 import json
 import math
 import pathlib
+import posixpath
 import re
 import shutil
 import sys
@@ -646,23 +647,85 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
     return out
 
 
-def own_gates(repo: pathlib.Path | None) -> dict[str, list[str]]:
-    """Each source with a gate written on it (`access_filter`, `authorize`), in the text's order."""
+GATED_NAME = re.compile(r"\s*(?:(?:public|internal|private)\s+)?source:\s*(\w+)\s+is\b")
+JOIN_TARGET = re.compile(r"\bjoin_(?:one|many|cross):\s*(\w+)(\s+is\b\s*\(?\s*(?:(\w+)(\s*\.)?)?)?")
+IMPORT = re.compile(r"""^\s*import\s+(?:\{([^}]*)\}\s*from\s+)?["']([^"']+)["']""", re.M)
+
+# A source as the files declare it: the file, and its name there. Two files may each declare one of the same name.
+Declared = tuple[str, str]
+
+
+def own_gates(raw: str) -> dict[str, list[str]]:
+    """Each source of one file's text with a gate written on it (`access_filter`, `authorize`), in its order."""
     own: dict[str, list[str]] = {}
-    for f in config.malloy_files(repo) if repo and repo.is_dir() else []:
-        raw = f.read_text()
-        lines = raw.splitlines()
-        for i, l in enumerate(lines):
-            g = GATE_TAG.match(l.strip())
-            if not g:
-                continue
-            # On the source the next code line declares, else the one it sits in.
-            nxt = next((x for x in lines[i + 1:] if x.strip() and not x.strip().startswith(("#", "//"))), "")
-            hit = SOURCE_DEF.search(nxt)
-            src = hit.group(1) if hit else source_at(raw, i + 1)
-            if src:
-                own.setdefault(src, []).append(g.group(1))
+    lines = raw.splitlines()
+    for i, l in enumerate(lines):
+        g = GATE_TAG.match(l.strip())
+        if not g:
+            continue
+        # On the source the code after it declares, else the one it sits in.
+        hit = GATED_NAME.match(rules.code_only("\n".join(lines[i + 1:])))
+        src = hit.group(1) if hit else source_at(raw, i + 1)
+        if src:
+            own.setdefault(src, []).append(g.group(1))
     return own
+
+
+def declared_sources(repo: pathlib.Path | None) -> dict[Declared, dict[str, Any]]:
+    """Every source of the package by file and name: its `parent` and the sources it `joins`, each as declared,
+    the `gates` written on it, and whether its own text `reads_given`. A name is read as Malloy reads it: in its own
+    file, then in the files that one imports. An inline table (`join_one: customers is conn.table('c')`) is
+    no source, whatever its alias. Read from the text, so an estimate."""
+    if not repo or not repo.is_dir():
+        return {}
+    out: dict[Declared, dict[str, Any]] = {}
+    imports: dict[str, list[tuple[str, dict[str, str] | None]]] = {}
+    for f in config.malloy_files(repo):
+        file, raw = f.relative_to(repo).as_posix(), f.read_text()
+        text = rules.code_only(raw)
+        gates = own_gates(raw)
+        imports[file] = []
+        for m in IMPORT.finditer(text):
+            named = None
+            if m.group(1) is not None:      # `import { a, b is c } from`: only these, by their names here
+                pairs = [n.split() for n in m.group(1).split(",") if n.strip()]
+                named = {p[0]: p[-1] for p in pairs}
+            imports[file].append((posixpath.normpath(posixpath.join(posixpath.dirname(file), m.group(2))), named))
+        heads = list(SOURCE_FROM.finditer(text))
+        for i, h in enumerate(heads):
+            seg = text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+            joins = [m.group(1) if not m.group(2) else m.group(3) for m in JOIN_TARGET.finditer(seg)
+                     if not m.group(4)]
+            out[(file, h.group(1))] = {"parent": None if h.group(3) else h.group(2), "joins": joins,
+                                       "gates": gates.get(h.group(1), []),
+                                       "reads_given": bool(READS_GIVEN.search(seg))}
+
+    def find(file: str, name: str | None, seen: frozenset[str] = frozenset()) -> Declared | None:
+        if not name or file in seen:
+            return None
+        if (file, name) in out:
+            return file, name
+        for to, named in imports.get(file, []):
+            there = name if named is None else named.get(name)
+            hit = find(to, there, seen | {file})
+            if hit:
+                return hit
+        return None
+
+    for (file, name), d in out.items():
+        up = find(file, d["parent"])
+        d["parent"] = up if up != (file, name) else None
+        d["joins"] = sorted({j for j in (find(file, x) for x in d["joins"]) if j and j != (file, name)})
+    return out
+
+
+def by_name(why: dict[Declared, str], sources: dict[Declared, dict[str, Any]]) -> dict[str, str]:
+    """`why` by the source's name alone, which is how a replay names it. Where files share a name, a reason
+    stands only when every source of that name has one: a table is never ruled out for another file's source."""
+    names: dict[str, list[str | None]] = {}
+    for s in sources:
+        names.setdefault(s[1], []).append(why.get(s))
+    return {n: got[0] for n, got in names.items() if all(got)}
 
 
 def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
@@ -676,46 +739,48 @@ def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
       from, or any gate on a source it or one of those joins (docs/materialization.md; server
       materialization_eligibility.ts). A lock it inherits and its own gate are kept on every read.
     """
-    own = own_gates(repo)
-    if not own:
-        return {"extract": {}, "stored": {}}
-    parents = {s: d.get("parent") for s, d in source_filters(repo).items()}
-    joins = model_joins(repo)
+    sources = declared_sources(repo)
 
-    def chain(s: str | None) -> list[str]:
-        out: list[str] = []
+    def gates(s: Declared) -> list[str]:
+        return sources[s]["gates"]
+
+    def chain(s: Declared | None) -> list[Declared]:
+        out: list[Declared] = []
         while s and s not in out:
             out.append(s)
-            s = parents.get(s)
+            s = sources[s]["parent"]
         return out
 
-    def joined(s: str, seen: frozenset[str] = frozenset()) -> str | None:
+    def joined(s: Declared, seen: frozenset[Declared] = frozenset()) -> Declared | None:
         """The first gated source reached through a join of `s` or of its chain, at any depth."""
         for up in chain(s):
-            for j in sorted(joins.get(up, set()) - seen - {s}):
-                hit = next((x for x in chain(j) if x in own), None) or joined(j, seen | {s, j})
+            for j in sources[up]["joins"]:
+                if j in seen or j == s:
+                    continue
+                hit = next((x for x in chain(j) if gates(x)), None) or joined(j, seen | {s, j})
                 if hit:
                     return hit
         return None
 
-    def said(gate: str) -> str:
-        return f"{gate}, which has #({own[gate][0]})"
+    def said(gate: Declared) -> str:
+        return f"{gate[1]}, which has #({gates(gate)[0]})"
 
-    extract, stored = {}, {}
-    for s in set(parents) | set(joins):
+    extract: dict[Declared, str] = {}
+    stored: dict[Declared, str] = {}
+    for s in sources:
         up = chain(s)[1:]
-        gate = next((x for x in up if x in own), None)
-        row_filter = next((x for x in up if "access_filter" in own.get(x, [])), None)
-        via = joined(s)
+        gate = next((x for x in up if gates(x)), None)
+        row_filter = next((x for x in up if "access_filter" in gates(x)), None)
+        via, above = joined(s), joined(up[0]) if up else None
         if gate:
             extract[s] = f"its query reads {said(gate)}"
-        elif up and joined(up[0]):
-            extract[s] = f"its query reads {up[0]}, which joins {said(joined(up[0]))}"
+        elif above:
+            extract[s] = f"its query reads {up[0][1]}, which joins {said(above)}"
         if row_filter:
-            stored[s] = f"it inherits the row filter of {row_filter}"
+            stored[s] = f"it inherits the row filter of {row_filter[1]}"
         elif via:
             stored[s] = f"it joins {said(via)}"
-    return {"extract": extract, "stored": stored}
+    return {"extract": by_name(extract, sources), "stored": by_name(stored, sources)}
 
 
 def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
@@ -725,33 +790,21 @@ def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
     such a source, and one that joins one (persisted_view_compile.ts: "a
     persisted query is never built over a gated source"). Read from the
     model's text, so an estimate."""
-    if not repo or not repo.is_dir():
-        return {}
-    own = {s: f"a row-level gate (#({tags[0]}))" for s, tags in own_gates(repo).items()}
-    for f in config.malloy_files(repo):
-        raw = f.read_text()
-        code = rules.code_only(raw)
-        heads = list(SOURCE_DEF.finditer(code))
-        for k, h in enumerate(heads):
-            seg = code[h.end():heads[k + 1].start() if k + 1 < len(heads) else len(code)]
-            if READS_GIVEN.search(seg):
-                own.setdefault(h.group(1), "a given it reads ($NAME)")
-    parents = {s: d.get("parent") for s, d in source_filters(repo).items()}
-    joins = model_joins(repo)
-    out = dict(own)
+    sources = declared_sources(repo)
+    out = {s: f"a row-level gate (#({d['gates'][0]}))" if d["gates"] else "a given it reads ($NAME)"
+           for s, d in sources.items() if d["gates"] or d["reads_given"]}
     changed = True
     while changed:
         changed = False
-        for s in set(parents) | set(joins):
+        for s, d in sources.items():
             if s in out:
                 continue
-            p = parents.get(s)
-            j = next((x for x in sorted(joins.get(s, set())) if x in out), None)
-            if p in out:
-                out[s], changed = f"it derives from {p}, which has {out[p]}", True
+            j = next((x for x in d["joins"] if x in out), None)
+            if d["parent"] in out:
+                out[s], changed = f"it derives from {d['parent'][1]}, which has {out[d['parent']]}", True
             elif j:
-                out[s], changed = f"it joins {j}, which has {out[j]}", True
-    return out
+                out[s], changed = f"it joins {j[1]}, which has {out[j]}", True
+    return by_name(out, sources)
 
 
 def model_text(repo: pathlib.Path | None) -> str:
@@ -775,7 +828,6 @@ def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
 # p -> {...}`: the source and the one it derives from (a connection's
 # `duckdb.table(...)` is not one).
 SOURCE_FROM = re.compile(r"\bsource:\s*(\w+)\s+is\s+\(?\s*(\w+)\b(\s*\.)?")
-IMPORT = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s+from\s+)?["']([^"']+)["']""", re.M)
 
 
 def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
@@ -823,9 +875,9 @@ def model_imports(repo: pathlib.Path | None, model_path: str | None) -> set[str]
     out = set()
     for m in IMPORT.finditer(text):
         try:
-            out.add((f.parent / m.group(1)).resolve().relative_to(repo.resolve()).as_posix())
+            out.add((f.parent / m.group(2)).resolve().relative_to(repo.resolve()).as_posix())
         except ValueError:
-            out.add(m.group(1))
+            out.add(m.group(2))
     return out
 
 

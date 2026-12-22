@@ -7548,7 +7548,8 @@ def declared_in_model(repo: pathlib.Path | None, name: str) -> bool | None:
     and "yes" says only that some file declares the name."""
     if repo is None:
         return None
-    files = [f for f in sorted(pathlib.Path(repo).rglob("*.malloy")) if "node_modules" not in f.parts]
+    import config
+    files = config.malloy_files(pathlib.Path(repo))
     if not files:
         return None
     pattern = re.compile(rf"(?<![\w.`]){re.escape(name)}`?\s+is\b")

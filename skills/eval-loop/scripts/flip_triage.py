@@ -132,10 +132,7 @@ def model_text(set_dir: pathlib.Path, run: pathlib.Path, cap: int = MODEL_CAP) -
     if root is not None and not root.is_absolute():
         root = (set_dir / root).resolve()
     if root is not None and root.is_dir():
-        for f in sorted(root.rglob("*.malloy")):
-            rel = f.relative_to(root)
-            if not any(part.startswith(".") or part == "node_modules" for part in rel.parts):
-                files.append((str(rel), f.read_text(errors="replace")))
+        files = [(str(f.relative_to(root)), f.read_text(errors="replace")) for f in config.malloy_files(root)]
     if not files and (run / "model.malloy").is_file():
         files.append(("model.malloy", (run / "model.malloy").read_text(errors="replace")))
     if not files:

@@ -65,6 +65,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 from boxes import diagnose_rules, score_rules, values  # noqa: E402
 
+import config  # noqa: E402
 import ledger  # noqa: E402
 
 INSTRUMENT = "model_reader"
@@ -142,13 +143,6 @@ def server_of(set_dir: pathlib.Path, publisher: str | None = None) -> Any:
     return golden_routes.Server(set_dir, publisher)
 
 
-def model_files(repo: pathlib.Path) -> list[pathlib.Path]:
-    """The package's model files, as golden_routes.request lays them down."""
-    return [f for f in sorted(repo.rglob("*.malloy"))
-            if not any(p in ("node_modules", "evals", "publisher_data") or p.startswith(".")
-                       for p in f.relative_to(repo).parts)]
-
-
 def request(set_dir: pathlib.Path, out_dir: pathlib.Path, skills_dir: str = "{skills_dir}") -> str:
     """Lay down the reader's working folder (the model text only) and return the request."""
     server = server_of(set_dir)
@@ -157,7 +151,7 @@ def request(set_dir: pathlib.Path, out_dir: pathlib.Path, skills_dir: str = "{sk
                          "Fix: set [model] repo to the package folder.")
     out_dir.mkdir(parents=True, exist_ok=True)
     files = []
-    for f in model_files(server.repo):
+    for f in config.malloy_files(server.repo):
         rel = f.relative_to(server.repo)
         (out_dir / "model" / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, out_dir / "model" / rel)
@@ -350,7 +344,7 @@ def lines(fs: list[values.Finding]) -> list[str]:
 
 def model_text(set_dir: pathlib.Path) -> str:
     repo = server_of(set_dir).repo
-    return "\n".join(f.read_text() for f in model_files(repo)) if repo and repo.is_dir() else ""
+    return "\n".join(f.read_text() for f in config.malloy_files(repo)) if repo and repo.is_dir() else ""
 
 
 def compiler(set_dir: pathlib.Path, publisher: str | None) -> Callable[[str], tuple]:

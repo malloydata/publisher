@@ -357,21 +357,11 @@ def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
                 f"and git in {server.repo}")
     other = {p for p, text in served.items() if text and git("show", f"{branch}:./{p}") != text}
     other |= {p for p in (changed + new).split("\0") if p}
-    other = sorted(p for p in other if is_model_file(server.repo, set_dir, p))
+    other = sorted(p for p in other if config.is_model_file(server.repo, p))
     if not other:
         return None
     return (f"the model served is not what {branch} holds ({', '.join(other[:3])}{', ...' if other[3:] else ''}). Fix: "
             f"commit it, merge it there and git fetch, or check out and serve {branch}")
-
-
-def is_model_file(repo: pathlib.Path, set_dir: pathlib.Path, path: str) -> bool:
-    """Whether a Malloy file under the model's folder is one of the model's own. The set's folder is not, nor are
-    an evals or a dot folder and another package's folder (a truth package): they hold what tests the model."""
-    p = pathlib.PurePath(path)
-    if any(x in ("node_modules", "evals", "publisher_data") or x.startswith(".") for x in p.parts):
-        return False
-    folders = [repo / d for d in p.parents if d.parts]
-    return not any((d / "publisher.json").is_file() or d.resolve() == set_dir.resolve() for d in folders)
 
 
 def awaits_merge(set_dir: pathlib.Path, golden: dict[str, Any] | None) -> bool:
@@ -1245,10 +1235,8 @@ def request(set_dir: pathlib.Path, server: Server, qids: list[str] | None, out_d
                          "read.\nFix: set [model] repo to the package folder.")
     out_dir.mkdir(parents=True, exist_ok=True)
     files = []
-    for f in sorted(server.repo.rglob("*.malloy")):
+    for f in config.malloy_files(server.repo):
         rel = f.relative_to(server.repo)
-        if not is_model_file(server.repo, set_dir, rel.as_posix()):
-            continue
         (out_dir / "model" / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, out_dir / "model" / rel)
         files.append(f"model/{rel.as_posix()}")

@@ -149,6 +149,17 @@ class Report(unittest.TestCase):
         self.assertIn("RULE_UNWRITTEN 1", text)
         self.assertIn("no denominator", text)
 
+    def test_part_of_a_model_measures_no_coverage(self):
+        """Every gap is undecided there, so the share of the rest read 100% where the whole model gives 30%."""
+        rows = [{"qid": f"q{i}", "verdict": "MODELLED" if i < 3 else None, "why": "", "entities": []}
+                for i in range(10)]
+        s = cc.summarise(rows, "only m.malloy was read (--model-path)")
+        self.assertIsNone(s["coverage"])
+        text = cc.report(rows, s, None)
+        self.assertIn("coverage not measured: only m.malloy was read (--model-path)", text)
+        self.assertIn("3 of 10 are answered by the part that was read", text)
+        self.assertNotIn("100%", text)
+
     def test_an_undecided_case_is_visible_not_hidden(self):
         rows = [{"qid": "q1", "verdict": None, "why": "no reply", "entities": []}]
         text = cc.report(rows, cc.summarise(rows), None)
@@ -618,6 +629,7 @@ class MainWiring(unittest.TestCase):
             partial="1 of the package's files could not be read (base.malloy)")
         self.assertEqual(out["by_verdict"], {"MODELLED": 1, "undecided": 1})
         self.assertIn("base.malloy", out["modelPartial"])
+        self.assertIsNone(out["coverage"])
         self.assertIn("only part of the model was read", err)
 
     def test_the_judge_is_shown_the_compiled_surface(self):
