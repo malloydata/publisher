@@ -219,7 +219,8 @@ Finish everything you can before you ask anything.
 
 **How to ask.** Collect every pending decision into one daily digest on the tracking issue:
 numbered, each with its options and a recommendation, answerable with "all recommended" or by
-number. Post it once a day, or when every lane is blocked. A reversible process decision (a change
+number. Post it once a day, or when every lane is blocked. In the evening, also
+send the pending approvals as one list ([Decisions](../../../docs/release-process.md#decisions)). A reversible process decision (a change
 to repo scripts, CI thresholds, or review or process docs that one revert undoes, touching no
 published package, API, annotation, stored state, secret or permission) unanswered 24 hours after
 it was asked takes its recommended default: apply it, and log it as "default taken (<date>)"; the
@@ -271,6 +272,10 @@ Keep work moving ([Throughput](../../../docs/release-process.md#throughput-keep-
 prepare the next PR (rebase, review tier, review) while the current one merges, and write the
 landing report and open the landing PR while the gates run on the final tip.
 
+- When the branch opens, group the rows that will share files. They merge as a batch, under the rules
+  in [Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files),
+  which also say when scope freezes, whose test runs come first and what to check after each merge.
+  Merging a batch with `--admin` is never yours: ask for the maintainer's yes, naming the batch.
 - A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
   major finding remains, posted with
   the result block of `review-tier.mjs <base>..<head> --run`,

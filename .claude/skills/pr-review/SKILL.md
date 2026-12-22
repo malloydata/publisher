@@ -66,6 +66,9 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    (REVIEW.md item 5, "Rollback safety").
 3. **A delta review** reads only the commits since the head you last reviewed. It checks each
    earlier finding against the code now, and comments only on changed lines, with no nits.
+   **A batch** of PRs that share files gets one review, of its range-diffs and conflict resolutions,
+   and one run of the checks
+   ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
    wrong, which a person decides. A round counts unless every changed line is docs, comments or

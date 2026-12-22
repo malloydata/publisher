@@ -284,7 +284,8 @@ of the wrong width or an order listed twice is never read as "nothing to check".
 ## 2. Build: the release branch
 
 Each minor has a release branch, `release/<major>.<minor>` (`release/0.29` for 0.29.0), cut from
-`main` at kickoff. The minor's PRs target it and merge into it one at a time as each is ready.
+`main` at kickoff. The minor's PRs target it and merge into it one at a time as each is ready, except PRs that share
+files, which merge [as a batch](#batches-of-prs-that-share-files).
 `main` stays releasable as a patch the whole time, and the release branch lands on `main` once, at
 release (section 3).
 
@@ -406,6 +407,40 @@ still run on the data); and the PR says so ([REVIEW.md](../REVIEW.md), item 5). 
 gains a downgrade step, in a separate PR: after the upgrade, it starts the previous release again on
 the data the new one wrote, and skips below a plan's declared rollback floor with the reason
 recorded.
+
+### Batches of PRs that share files
+
+PRs that share files (the API spec, `errors.ts`, the errors golden) and merge one at a time each make
+the others rebase, get a new review and run the local checks again. They merge as a batch instead
+([decision of 2026-12-22](process-decisions/accepted/2026-12-22-prs-that-share-files-merge-as-a-batch.md)).
+
+- **Plan the batches from the start.** When the release branch opens, the coordinator works out from
+  the plan's rows which PRs will share files, and groups them.
+- **Stack them** in merge order on the release branch's tip, one commit per PR.
+- **Review only what the stacking changed.** Each PR's head has already passed its review, so a fresh
+  reviewer reads the range-diff against that head and every conflict resolution. A PR on a
+  [security path](#security-paths) has that confirmed separately by its security review, as for any PR.
+- **Test once.** The reviewer runs the union of the PRs' derived checks once, on the last commit of
+  the stack, and records that commit's tree.
+- **Merge them separately,** in order, each as its own squash pinned to its head
+  (`--match-head-commit`). After the last merge the release branch's tree must equal the tested tree.
+  If it differs, stop: nothing more merges until the difference is explained and tested.
+- **The merge tool does not support this yet.** `merge-when-green.mjs` refuses a batch's later PRs,
+  because the ones before them touched files they share. Until it supports batches, merging one
+  directly with `--admin` needs the maintainer's yes for that named batch. A yes covers no other batch
+  and no other release.
+- **Scope freezes when the last batch starts.** A row that is not ready then moves to a later release.
+- **The release's test runs come first.** While a release is merging, its runs go ahead of others in
+  the [shared spec queue](../.claude/skills/factory-agent-rules/SKILL.md#pushing), and new patch or
+  planning work takes no slot from it.
+- **Check the branch after each merge,** batched or not. Before rebasing the next PRs onto it, run the
+  specs the merge could affect, or wait for the branch's own run to pass. A failure there is fixed
+  first. The PRs of one batch are not rebased between merges, so this applies after its last one.
+
+Follow-ups, neither built nor a rule yet: `merge-when-green.mjs` accepts a batch, and the landing report,
+which today needs a passing review marker at each PR's merged head, reads its record; and, after 0.29.0, a
+merge tool change so that the database suites GitHub already passed on a commit are not run again
+locally on that commit.
 
 ### Review depth
 
@@ -1108,8 +1143,8 @@ the final tip; and the landing PR opened and reviewed while those gates run; a s
 **Start as soon as the inputs are ready.** No fixed waits, and no polling loop where a notification
 or a watcher exists. When a step's inputs exist, the step starts.
 
-**Serial only where a rule says so:** merge order on a release branch, a green branch before a
-merge, the review and security-review markers, the hold on releases, and the maintainer's
+**Serial only where a rule says so:** merge order on a release branch ([batches](#batches-of-prs-that-share-files)
+included), a green branch before a merge, the review and security-review markers, the hold on releases, and the maintainer's
 decisions. No gate is skipped to go faster.
 
 **Batch to save rounds.** One push per review round, with its fixes batched; never rerun a commit
@@ -1137,7 +1172,9 @@ security, public posts, cost and credentials; product direction; and the maintai
 
 **One daily digest.** Every pending decision goes into one digest a day, numbered, each with its
 options and a recommendation, answerable with "all recommended" or by number. The coordinator
-(`release-run`) posts it and applies the defaults. Before kickoff, planning decisions go into the
+(`release-run`) posts it and applies the defaults. In the evening it also sends the maintainer every
+pending approval as one list (each PR, its head and what the approval covers), so that a ready PR
+does not wait overnight. Before kickoff, planning decisions go into the
 plan PR's own daily digest instead ([Review before kickoff](#review-before-kickoff)).
 
 ### Factory PRs
