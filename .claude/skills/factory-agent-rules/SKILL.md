@@ -36,7 +36,8 @@ name the blocked step in your report.
 - **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
   release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
   `release/<minor>`. Do not stack a draft on an unmerged release PR unless the code cannot compile
-  without it; then say so, with the PR number, in the body.
+  without it or the two are in one
+  [batch](../../../docs/release-process.md#batches-of-prs-that-share-files); then say so, with the PR number, in the body.
 
 ## Pushing
 
@@ -122,13 +123,16 @@ The repository is public.
 
   ```
   Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Co-Authored-By: Claude <model> <noreply@anthropic.com>
   ```
 
 - **PR bodies** end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 - **The maintainer owns two surfaces.** A change to the annotation surface or the API surface
   ([`.github/CODEOWNERS`](../../../.github/CODEOWNERS)), or to the release rules, needs the
-  maintainer's own review: start the PR body with `Needs maintainer review: <what>`.
+  maintainer's own review: start the PR body with `Needs maintainer review: <what>`. The exception is
+  a surface change into a release branch that matches a plan the maintainer approved: name the plan's
+  row in the body instead. Anything outside the plan goes to the maintainer first
+  ([the rule](../../../docs/release-process.md#annotation-and-api-changes)).
 - **Merges go through `node scripts/release/merge-when-green.mjs <pr>`**, which applies the merging
   rules above, including the code owner's approval at the head.
 - **You never merge and never approve.** Do not merge a PR, and do not post a "Maintainer review"

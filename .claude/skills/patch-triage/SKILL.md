@@ -15,8 +15,8 @@ issue states at its top, then sections 4 and 5. This
 skill has two roles: the daily triage agent, and the patch agent it hands reproduced issues to. A
 person can stop any patch, but does not have to start one.
 
-**Model:** per [Models](../../../docs/release-process.md#models): the triage's data gathering (labels, duplicates, CI-failure logs) on Sonnet 5.5;
-the reproduction's code, the patch agent's fix and every review of it on Opus 5.5. Watchers and gate
+**Model:** per [Models](../../../docs/release-process.md#models): the triage's data gathering (labels, duplicates, CI-failure logs) on Sonnet;
+the reproduction's code, the patch agent's fix and every review of it on Opus. Watchers and gate
 checks are scripts, with no model.
 
 ## The triage agent (daily)
@@ -146,27 +146,26 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    [Issues, labels and states](../../../docs/release-process.md#issues-labels-and-states) says: a
    fix outside it goes to a person.
 
-4. **Merge.** A patch is built on its own `release/<x.y.z>` branch, cut from `main`, and its fix PRs
-   merge there under the release-branch rules. With no patch planned, you may merge a fix PR to `main`
-   instead, only when its review passed, its CI is green, and its changeset is a patch; it ships in
-   the next release. This is the one exception to "never merge to `main`". PRs merge to `main` one at a time
+4. **Merge.** A patch is always built on its own `release/<x.y.z>` branch, cut from `main`, and its fix
+   PRs merge there one at a time under the release-branch rules, each with a patch changeset. A security
+   fix has its code review and its separate security review first. Only the fixes written for 0.28.8
+   merge to `main` instead, with no release cut for them
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, `main` is synced into it after the patch releases.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
-   ([section 3](../../../docs/release-process.md#3-release)). Dispatch the release gates on the
+   ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
+   only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z>` and close the
+   gaps if it exits 1. Put everything it flags (exit 3), security fixes included, at the top of the
+   request, with any fix already on `main` that the patch also ships. If any code changes after the
+   approval, ask again. Then dispatch the release gates on the
    candidate, that landing's merge commit on `main`: `gh workflow run release-gates.yml --ref main -f commit=<full sha>` (no push starts
-   them). A patch releases when its gates are green on that pinned commit, the maintainer read is
-   recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release`
+   them). A patch releases when its gates are green on that commit and the release is announced
+   on #2227, with no second approval or read. Then a repository admin lifts `hold-release`
    and dispatches `release.yml` with `task=release` and `commit=<that sha>`
    (`gh workflow run release.yml --ref main -f task=release -f commit=<sha>`), with no waiting
    window, and the hold goes back on as soon as the release is confirmed. `release.yml` has no
    schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while
    the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
-   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). Before the
-   maintainer's read, run
-   `node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<sha>` on that commit and
-   post its output on the "Next release" issue. Exit 1: close the gaps it lists first. Exit 3: the
-   read covers what it flags. Exit 0: nothing is flagged. Either way the read is recorded as the
-   maintainer's `Maintainer read (<date>): read at head <sha10>` naming that commit. If someone
+   `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
    objects before the dispatch, do not release, and stop.
 6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the

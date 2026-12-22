@@ -17,8 +17,8 @@ Keep those promises; this card adds nothing to them.
 **One job:** after a maintainer accepts a contribution, add what the process needs so it can ship,
 and keep its author told.
 
-**Model:** per [Models](../../../docs/release-process.md#models): Sonnet 5.5 for the changeset, the upgrade row, doc moves and comments; Opus
-5.5 when you write tests or change code, as a fix agent does.
+**Model:** per [Models](../../../docs/release-process.md#models): Sonnet for the changeset, the upgrade row, doc moves and comments; Opus
+when you write tests or change code, as a fix agent does.
 
 ## Trigger
 

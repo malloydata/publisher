@@ -25,11 +25,11 @@ The short version:
   release note. Without one, the change is listed by its PR title.
 - **The release gates run on release candidates** (the whole suite on macOS and Windows, the
   main-thread check and the upgrade test), not on every push: a release branch's tip and its
-  landing commit, for a minor or a patch, or a fix on `main` that becomes the candidate, each
+  landing commit, for a minor or a patch, each
   dispatched by the release's agent. They mark
   each commit they test with the result. A commit that fails a gate is never released; nothing on
   the merge path waits for a gate.
-- **A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227.** Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while the hold is on.
+- **A patch releases when its gates are green on its landing commit and the release is announced on #2227; the approval of that landing is the only one it needs.** Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while the hold is on.
   The release tags that commit and publishes `latest`, the Docker image and the GitHub Release from it.
 - **The "Next release" issue** shows what a release would publish now and what still waits on the
   gates, rewritten on every push, after every gate run and after every release.
@@ -242,7 +242,7 @@ changes nothing about what ships.
 ## How a release happens
 
 ```text
- your PR ──merge queue──▶ main ──┬──▶ status comment on every PR in the push: next release
+ your PR ─────merge─────▶ main ──┬──▶ status comment on every PR in the push: next release
   (title sets level,             ├──▶ "Next release" issue rewritten
    changeset optional)           ├──▶ on demand (task=canary) ──▶ npm @canary and Docker :canary,
                                  │       one version; mark publisher/canary; comment on its PRs
@@ -290,7 +290,7 @@ person uses the merge queue, which may land several PRs in one push. The jobs li
    never waits for a gate run, and gets none between candidates: a macOS, Windows or upgrade break
    that merges is found at the next candidate. A flagged patch PR runs macOS and Windows before it
    merges ([#2939](https://github.com/malloydata/publisher/pull/2939)).
-3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
+3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on its landing commit and the release is announced on #2227; the approval of that landing is the only one it needs. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
    It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
    PR without one is listed by its title, at the level its title implies, for the packages its paths
@@ -567,10 +567,10 @@ A push to `main` can publish, and a release tag decides what is published. Each 
 ruleset. Repository admins can bypass `main`'s; the tags' lets the release App create a tag and
 nobody move or delete one:
 
-| Ref                                   | Who creates it         | How it changes                                                                                                                                                         | Who deletes it |
-| ------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| Ref                                   | Who creates it         | How it changes                                                                                                                            | Who deletes it |
+| ------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
 | `main`                                | —                      | Squash-merged PRs with every required check green, including `Release`, and a release branch's landing as one merge commit; no force push | Nobody         |
-| Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never                                                                                                                                                                  | Never          |
+| Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never                                                                                                                                     | Never          |
 
 - **A PR into `main` that touches a [code-owned](.github/CODEOWNERS) path needs the maintainer's
   approval at its head, and a PR into a release branch a passing review marker.** The ruleset also asks
