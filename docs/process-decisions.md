@@ -89,7 +89,7 @@ larger ones.
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
-  lockfiles, security paths or high tier (Kyle).
+  lockfiles, security paths or high tier (Kyle; superseded 2026-12-22).
 - 2026-12-21: no release window; one patch-release rule (Kyle).
 - 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
   markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).

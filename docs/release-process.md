@@ -305,8 +305,8 @@ release (section 3).
    read, or one at GitHub's 300-file cap, is a refusal too. A lacked commit to another file in the
    same package, or a high-tier PR, merges behind: a red branch holds every merge but the fix until
    it lands ([decision of 2026-12-22](process-decisions.md)). A sync merge must sit on the branch's
-   tip. Conflicts are resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
-   it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
+   tip. Conflicts are resolved on the PR, while the change is fresh. Retargeting a PR to a release
+   branch means rebasing it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
    from its merge base with the branch, and warns when the head lacks the branch's tip. While the
    branch is red, only a
    `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).
