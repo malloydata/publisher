@@ -10,16 +10,12 @@
  * A report is a `.malloy` file in the package, outside `public/`, whose
  * model-level `## artifact` tag parses, does not set `kind=`, and lists its
  * tiles when it is linear, and which is not the package's root `index.malloy`.
- * A legacy `.malloynb` is also a report (linear, read-only). Where a file lives
- * carries no meaning: `dashboards/` and `notebooks/` are ordinary directories.
+ * Where a file lives carries no meaning: `dashboards/` and `notebooks/` are
+ * ordinary directories.
  */
 
 import { routeGroup } from "../core/annotations/annotation_reader";
-import {
-   INDEX_MODEL_NAME,
-   MODEL_FILE_SUFFIX,
-   NOTEBOOK_FILE_SUFFIX,
-} from "../../constants";
+import { INDEX_MODEL_NAME, MODEL_FILE_SUFFIX } from "../../constants";
 import { motlyTag, tagText } from "../core/annotations/motly";
 import type { LogMessage, ModelDef } from "@malloydata/malloy";
 import { ownModelNoteObjects } from "../core/annotations/annotations";
@@ -61,16 +57,12 @@ export function isRootIndexPath(modelPath: string): boolean {
 }
 
 /**
- * True for a package-relative path that CAN be a report: a `.malloy` or a
- * `.malloynb`, outside `public/`, and not the root `index.malloy`. Whether it
- * IS one depends on its tags.
+ * True for a package-relative path that CAN be a report: a `.malloy`, outside
+ * `public/`, and not the root `index.malloy`. Whether it IS one depends on its
+ * tags.
  */
 export function isReportEligiblePath(modelPath: string): boolean {
-   if (
-      !modelPath.endsWith(MODEL_FILE_SUFFIX) &&
-      !modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)
-   )
-      return false;
+   if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) return false;
    if (isUnderPublicDir(modelPath)) return false;
    return !isRootIndexPath(modelPath);
 }
@@ -94,10 +86,9 @@ export function reportWritePathProblem(modelPath: string): string | undefined {
 /** A report's display label: its basename without the extension. Never its identity. */
 export function reportName(modelPath: string): string {
    const basename = modelPath.slice(modelPath.lastIndexOf("/") + 1);
-   for (const suffix of [MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX]) {
-      if (basename.endsWith(suffix)) return basename.slice(0, -suffix.length);
-   }
-   return basename;
+   return basename.endsWith(MODEL_FILE_SUFFIX)
+      ? basename.slice(0, -MODEL_FILE_SUFFIX.length)
+      : basename;
 }
 
 /** A `layout=` value, or undefined for anything else. */

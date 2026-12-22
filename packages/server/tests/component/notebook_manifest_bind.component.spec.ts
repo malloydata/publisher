@@ -6,10 +6,10 @@
  * `PUT …/versions/{version}/manifest` path (VersionService.setManifest), on
  * DuckDB.
  *
- * - A package holding an empty and a markdown-only notebook binds: neither
- *   has a model definition, and reading the primary keys a bound entry's
- *   contract names once dereferenced it, so the whole bind failed and every
- *   query answered live (0.17.3).
+ * - A package holding an empty and a markdown-only notebook binds. Each was
+ *   once a model with no definition, and reading the primary keys a bound
+ *   entry's contract names dereferenced it, so the whole bind failed and
+ *   every query answered live (0.17.3). The load now ignores both.
  * - A bind that fails answers 500 `MANIFEST_UNAVAILABLE` and applies
  *   nothing: the version keeps its `manifestLocation`, its status and the
  *   tables it served before, even when the failure comes after the models
@@ -118,9 +118,9 @@ async function publishLive(): Promise<{ pkg: Package; id: string }> {
    const pkg = await env.getPackage(parsePackageName(PKG), false, {
       versionId: VersionRef.parse("1.0.0"),
    });
-   // Both notebooks loaded, with no model definition between them.
-   expect(pkg.getModel("empty.malloynb")?.getModelDef()).toBeUndefined();
-   expect(pkg.getModel("notes.malloynb")?.getModelDef()).toBeUndefined();
+   // Neither notebook is a model: the load ignores both.
+   expect(pkg.getModel("empty.malloynb")).toBeUndefined();
+   expect(pkg.getModel("notes.malloynb")).toBeUndefined();
    const id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]
       ?.sourceEntityId;
    expect(id).toBeString();

@@ -1601,7 +1601,7 @@ export class BindingLifecycle implements BoundTables {
       const packagePath = this.owner.packagePath();
       const bySourceID = new Map<string, KeyedSource>();
       for (const model of this.owner.models().values()) {
-         // An empty or markdown-only notebook has no model definition.
+         // A model that failed to compile has no definition.
          const contents: Record<string, unknown> =
             model.getModelDef()?.contents ?? {};
          for (const def of Object.values(contents)) {

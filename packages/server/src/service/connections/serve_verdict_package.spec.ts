@@ -30,6 +30,8 @@ import {
 import { MATERIALIZATION_UNREACHABLE_CODE } from "../materialization/serve/serve_verdict";
 import { recordConnectionsAsForTests } from "./connection_type";
 import { contractFor } from "../../test_helpers/contract_fixture";
+import { Model } from "../package/model";
+import { ModelPolicy } from "../model/model_policy";
 
 // The package sandbox stands in for a warehouse in these fixtures.
 let restoreConnectionTypes: () => void;
@@ -145,18 +147,20 @@ describe("a package's serve verdicts", () => {
    });
 
    it("leaves which entry points reach a source unknown past a model that failed to compile", async () => {
-      loaded = await loadTempPackage({
-         "orders.malloy": ORDERS,
-         "empty.malloynb": "",
-      });
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       const models = (loaded.pkg as unknown as { models: Map<string, object> })
          .models;
-      // A load refuses a model that does not compile, so stand one in: a
+      // A load refuses a model that does not compile, so stand one in: the
       // placeholder a failed reload leaves has no definition and names
-      // nothing, as an empty notebook does, but carries its error.
-      const placeholder = loaded.pkg.getModel("empty.malloynb")!;
-      const failed = spyOn(placeholder, "getCompilationError").mockReturnValue(
-         new Error("did not compile"),
+      // nothing, but carries its error.
+      models.set(
+         "broken.malloy",
+         Model.fromCompilationError(
+            "pkg",
+            "broken.malloy",
+            new Error("did not compile"),
+            { policy: ModelPolicy.standalone() },
+         ),
       );
       const verdicts = (
          loaded.pkg.materialization() as unknown as {
@@ -170,7 +174,7 @@ describe("a package's serve verdicts", () => {
          // unreachable on its account.
          expect(verdicts.buildEntryPointIndex(models)).toBeUndefined();
       } finally {
-         failed.mockRestore();
+         models.delete("broken.malloy");
       }
       expect(verdicts.buildEntryPointIndex(models)).toBeDefined();
    });

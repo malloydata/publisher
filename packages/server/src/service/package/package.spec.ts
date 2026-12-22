@@ -90,14 +90,6 @@ describe("service/package/package", () => {
                   getCompilationError: () => undefined,
                } as unknown as Model,
             ],
-            [
-               "model2.malloynb",
-               {
-                  getPath: () => "model2.malloynb",
-                  getGivens: () => [],
-                  getCompilationError: () => undefined,
-               } as unknown as Model,
-            ],
          ]),
       );
 
@@ -151,7 +143,6 @@ describe("service/package/package", () => {
          const placeholder = Model.fromCompilationError(
             "testPackage",
             "m.malloy",
-            "model",
             new Error("does not compile"),
             { policy: ModelPolicy.standalone() },
          );
@@ -500,25 +491,7 @@ describe("service/package/package", () => {
                      "model1.malloy",
                      {
                         getPath: () => "model1.malloy",
-                        getType: () => "model",
                         getModel: () => "foo",
-                        getGivens: () => [],
-                        getCompilationError: () => undefined,
-                     } as unknown as Model,
-                  ],
-                  [
-                     "model2.malloynb",
-                     {
-                        getPath: () => "model2.malloynb",
-                        getNotebookError: () => {
-                           return {
-                              message: "This is the error",
-                           };
-                        },
-                        // A notebook that failed to compile has no annotations
-                        // and no cells, so it resolves no title or description
-                        // and lists as its path.
-                        getNotebookListing: () => ({}),
                         getGivens: () => [],
                         getCompilationError: () => undefined,
                      } as unknown as Model,
@@ -889,7 +862,7 @@ describe("service/package/package", () => {
             getPath: () => modelPath,
             getGivens: () => givens,
             getCompilationError: () => compilationError,
-            isNotebook: () => modelPath.endsWith(".malloynb"),
+            isNotebook: () => false,
             getNotebookListing: () => ({}),
             hasEmptyDiscoverySurface: () => false,
             getDeclaredQueryMetadata: () => [],

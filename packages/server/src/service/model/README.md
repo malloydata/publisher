@@ -28,8 +28,8 @@ Compiling a file:
   a materializer from an already compiled `ModelDef`. Used by
   `package/model.ts`, `package/load/served_copy_compile.ts`,
   `governance/query_governor.ts` and `materialization/serve/`.
-- [`model_notebook_cell.ts`](./model_notebook_cell.ts): compiles a legacy
-  `.malloynb`'s cells.
+- [`model_notebook_cell.ts`](./model_notebook_cell.ts): the cell type of a
+  linear `.malloy` report, attached at discovery.
 - [`data_styles.ts`](./data_styles.ts): the data styles a `--! styles` line
   names.
 - [`experimental_dialects.ts`](./experimental_dialects.ts):
@@ -112,12 +112,11 @@ Dependencies in: `@malloydata/malloy`, `service/governance/` (the gate checks,
 givens, filters), `service/core/` (annotations, Malloy text),
 `service/reports/` (`report.ts`, `notebook.ts`), `materialization/domain/`
 (plus one type from `materialization/serve/query_path.ts` in
-`model_policy.ts`), `service/deprecated/malloynb` and the
+`model_policy.ts`) and the
 [`ir/`](./ir/README.md) readers. Outside imports of other modules' internals
 are allowlisted in `module_public.mjs`: `compile_facts.ts` reads
 `entities/dim_index_entity_id.ts` and `extracts/storage_rewrite.ts`, and
-`model_runtime.ts` reads `extracts/extract_rerooter.ts` and
-`package/load/notebook_cell_wire.ts`.
+`model_runtime.ts` reads `extracts/extract_rerooter.ts`.
 
 Dependencies out: `service/package/` (the `Model`, the `Package`, the load
 worker), `service/compile/`, `service/materialization/`, `service/extracts/`,

@@ -68,9 +68,7 @@ export function onlyParseFailures(problems: readonly LogMessage[]): boolean {
 }
 
 /** The restricted-construct rejections among `problems`, if any. */
-export function restrictedRejections(
-   problems: readonly LogMessage[],
-): LogMessage[] {
+function restrictedRejections(problems: readonly LogMessage[]): LogMessage[] {
    return problems.filter(
       (problem) => problem.code === RESTRICTED_CONSTRUCT_CODE,
    );

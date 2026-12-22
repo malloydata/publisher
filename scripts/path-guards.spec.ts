@@ -139,7 +139,7 @@ const FROM_FLOORS: Record<string, number> = {
   R12: 285,
   R13: 33,
   R14: 73,
-  R15: 34,
+  R15: 33,
   R16: 73,
   R17: 285,
   R20: 1,

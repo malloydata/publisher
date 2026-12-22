@@ -789,7 +789,6 @@ const CAST_PINS: Record<string, number> = {
    "service/package/model.ts#Model.preparedCellQueries": 1,
    "service/package/model.ts#Model.recordScopeFactsOver": 1,
    "service/package/model.ts#Model.stringCapabilityRuntime": 1,
-   "service/model/model_runtime.ts#hydrateNotebookCells": 1,
    "service/model/model_runtime.ts#makeHydrationRuntime": 1,
    "service/model/probe_compiler.ts#compileProbe": 1,
    "service/query/model_serving.ts#roundStoredAnswerAsLive": 2,

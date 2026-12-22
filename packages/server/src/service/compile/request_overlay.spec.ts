@@ -41,7 +41,7 @@ describe("parseOverlayFiles", () => {
    it("keeps each entry's path and content, and counts the request accepted", async () => {
       const files = [
          { path: "a.malloy", content: "source: a is duckdb.sql('select 1')" },
-         { path: "dir/b.malloynb", content: "" },
+         { path: "dir/b.malloy", content: "" },
       ];
       expect(parseOverlayFiles(files)).toEqual(files);
       expect(await counted("accepted")).toBe(1);
@@ -59,6 +59,7 @@ describe("parseOverlayFiles", () => {
       ["a NUL byte", [{ path: "a\0.malloy", content: "" }]],
       ["a dot segment", [{ path: "./a.malloy", content: "" }]],
       ["a file that is not a model", [{ path: "publisher.json", content: "" }]],
+      ["a .malloynb", [{ path: "nb.malloynb", content: "" }]],
       [
          "a path given twice",
          [

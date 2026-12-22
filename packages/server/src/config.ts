@@ -164,8 +164,7 @@ export type PublisherConfig = {
  * `PUBLISHER_MODEL_PAGE`: which page the Console shows for a model, `explorer`
  * (the default) or `viewer`. Read from the environment only, and reported on
  * `/status` as `modelPage`, where the Console reads it; the Console keeps both
- * pages. `viewer` shows a page that builds no query, and takes the Explorer out
- * of the legacy notebook too.
+ * pages. `viewer` shows a page that builds no query.
  */
 export type ModelPageMode = "explorer" | "viewer";
 

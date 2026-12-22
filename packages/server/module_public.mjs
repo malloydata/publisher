@@ -518,8 +518,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/model/model_runtime.ts -> service/extracts/extract_rerooter":
       "reorg",
-   "service/model/model_runtime.ts -> service/package/load/notebook_cell_wire":
-      "reorg",
    "service/package/load/package_load_pool.ts -> service/duckdb/package_sandbox_use":
       "reorg",
    "service/package/load/package_load_pool.ts -> service/inputs/uncached_schema_read":
@@ -547,7 +545,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/model.ts -> service/inputs/refusal": "reorg",
    "service/package/model.ts -> service/query/model_limits": "reorg",
-   "service/package/model.ts -> service/query/model_query_compile": "reorg",
    "service/package/model.ts -> service/query/model_query_request": "reorg",
    "service/package/model.ts -> service/query/query_serving": "reorg",
    "service/package/model.ts -> service/query/query_target": "reorg",

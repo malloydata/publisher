@@ -715,14 +715,6 @@ source: orders_tiles is orders extend {
 import "orders.malloy"
 source: secret_tiles is secret extend { view: by_id is { group_by: id } }
 `,
-         "nb.malloynb": `>>>markdown
-# Orders
->>>malloy
-import "orders.malloy"
-source: orders_tiles is orders extend { view: by_id is { group_by: id } }
->>>malloy
-run: orders_tiles -> by_id
-`,
          "grid.malloy": `## artifact { tiles=["secret_tiles -> by_id"] }
 import "orders.malloy"
 source: secret_tiles is secret extend { view: by_id is { group_by: id } }
@@ -739,7 +731,6 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
          expect(pkg.getReportLayout("extends.malloy")).toBe("linear");
          expect(shows("extends.malloy")).toBe(true);
          expect(shows("givens.malloy")).toBe(true);
-         expect(shows("nb.malloynb")).toBe(true);
          expect(shows("names_secret.malloy")).toBe(false);
          // A grid report's text is always returned; its editor saves through it.
          expect(pkg.getReportLayout("grid.malloy")).toBe("grid");

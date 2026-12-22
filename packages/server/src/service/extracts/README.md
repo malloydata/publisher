@@ -164,7 +164,7 @@ native and dialect types), `materialization/plan/declaration.ts` and
 check, uncached schema read); `governance/` (`build_statement.ts`,
 `authorize_routes.ts`); `connections/` (session types, identity views,
 managed catalog scope); `address/`; `core/`; `duckdb/`;
-`sessions/scope.ts`; `deprecated/malloynb.ts`.
+`sessions/scope.ts`.
 
 **Dependencies out:** `package/`, `environment/`, `query/`, `compile/`,
 `model/`, `materialization/` (R12 modules only), `controller/`,

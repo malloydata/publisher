@@ -519,6 +519,8 @@ export interface LoadPackageOutcome {
       workflowsRead?: WorkflowsRead;
    };
    replacementMatchedExisting?: boolean;
+   /** See {@link LoadPackageResult.ignoredNotebookPaths}. */
+   ignoredNotebookPaths?: string[];
    models: Array<
       Omit<SerializedModel, "modelDef" | "sourceInfos"> & {
          modelDef?: ModelDef;
@@ -536,8 +538,6 @@ export interface LoadPackageOutcome {
    indexFreshness?: LoadPackageResult["indexFreshness"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
-   /** See {@link LoadPackageResult.notebookDigests}. */
-   notebookDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.sourceContentSha}. */
    sourceContentSha?: string;
    /** See {@link LoadPackageResult.refused}. */
@@ -2766,6 +2766,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
    return {
       packageMetadata: result.packageMetadata,
       replacementMatchedExisting: result.replacementMatchedExisting,
+      ignoredNotebookPaths: result.ignoredNotebookPaths,
       models: result.models.map((m) => ({
          ...m,
          modelDef: m.modelDef as ModelDef | undefined,
@@ -2779,9 +2780,6 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
          ? { indexFreshness: result.indexFreshness }
          : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
-      ...(result.notebookDigests
-         ? { notebookDigests: result.notebookDigests }
-         : {}),
       ...(result.sourceContentSha !== undefined
          ? { sourceContentSha: result.sourceContentSha }
          : {}),

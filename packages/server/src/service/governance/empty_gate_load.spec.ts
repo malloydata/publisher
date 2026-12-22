@@ -98,18 +98,12 @@ describe("a gate with no condition", () => {
       });
    }
 
-   it("in a notebook cell names the cell's line, never an internal URL", async () => {
-      const error = await load({
-         "n.malloynb": `>>>malloy\n${RAW}#(authorize)\nsource: s is raw\n`,
-      });
-      expect(error).toBeInstanceOf(BadRequestError);
-      expect(errorMapping(error).status).toBe(400);
-      const message = (error as Error).message;
-      expect(message).toContain(
-         "a notebook cell, line 2 of the cell: `#(authorize)` has no condition",
-      );
-      expect(message).toContain("[authorize-invalid]");
-      expect(message).not.toContain("internal://");
+   it("in a .malloynb, which is not read, does not fail the load", async () => {
+      expect(
+         await load({
+            "n.malloynb": `>>>malloy\n${RAW}#(authorize)\nsource: s is raw\n`,
+         }),
+      ).toBeUndefined();
    });
 
    it("lists every empty gate in one refusal", async () => {

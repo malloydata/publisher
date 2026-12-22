@@ -4,8 +4,8 @@
 /// <reference types="bun-types" />
 
 /**
- * Package versions on 17 routes that read a `versionId`: package, models,
- * model, query, compile, reports, notebooks, one notebook, data apps,
+ * Package versions on 15 routes that read a `versionId`: package, models,
+ * model, query, compile, reports, data apps,
  * databases, the package-scoped connection (schemas, sqlQuery, sqlSource,
  * sqlTemporaryTable), materializations, events and static files. Each handler
  * reads the version itself, so each is probed, for each kind of package: one
@@ -19,7 +19,7 @@
  * page says it. So a route whose answer can say which tree served it is
  * checked on that answer, not only on its status: one that resolved the
  * version and then read `latest` fails. Routes whose answer is the same for
- * every tree (reports, notebooks, connection schemas, materializations,
+ * every tree (reports, connection schemas, materializations,
  * events) are checked on status alone.
  */
 
@@ -195,14 +195,6 @@ const ROUTES: Route[] = [
          }).then((res) => probe(res)),
    },
    {
-      name: "GET notebook report",
-      call: (base, v) =>
-         get(
-            `${base}/reports/notes.malloynb${query(v)}`,
-            marker(/notebook answers (\d+)/),
-         ),
-   },
-   {
       name: "GET materializations",
       call: (base, v) => get(`${base}/materializations${query(v)}`),
    },
@@ -243,7 +235,6 @@ const ANSWERING = new Set([
    "GET data-apps",
    "GET databases",
    "POST connection sqlQuery",
-   "GET notebook report",
    "GET static page",
 ]);
 
@@ -299,10 +290,6 @@ describe("package versions across promotion modes and package kinds", () => {
       // package's top level (duckdb_lockdown.ts, relativeReadEntries).
       await fs.mkdir(path.join(dir, "data"));
       await fs.writeFile(path.join(dir, "data", `data_${n}.csv`), `n\n${n}\n`);
-      await fs.writeFile(
-         path.join(dir, "notes.malloynb"),
-         `>>>markdown\n# notebook answers ${n}\n`,
-      );
       await fs.mkdir(path.join(dir, "public"));
       await fs.writeFile(
          path.join(dir, "public/index.html"),

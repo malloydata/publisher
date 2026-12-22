@@ -8,10 +8,9 @@
  *
  *   bun index-rule.ts <publisher-checkout> <dir-or-file>... [--json]
  *
- * Walks each path for `.malloy` and `.malloynb` files (a notebook's malloy
- * cells only; `node_modules` and dot-directories skipped) and prints one line
- * per finding: `file:line: [code] text; fix`. Exits 1 when it found any, 0
- * when none, 2 on a usage error or a crash. `--json` prints one JSON object
+ * Walks each path for `.malloy` files (`node_modules` and dot-directories
+ * skipped) and prints one line per finding: `file:line: [code] text; fix`.
+ * Exits 1 when it found any, 0 when none, 2 on a usage error or a crash. `--json` prints one JSON object
  * per finding instead, then a summary object.
  *
  * The rule is the server's own, imported from the checkout

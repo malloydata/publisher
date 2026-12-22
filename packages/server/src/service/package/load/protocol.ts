@@ -6,7 +6,7 @@
  * package-load worker thread.
  *
  * The worker does the CPU-bound bulk of `Package.create` off the main event
- * loop: read the manifest, compile every `.malloy` / `.malloynb`, and return
+ * loop: read the manifest, compile every `.malloy`, and return
  * a structured-clonable POJO with everything the main thread needs to
  * reconstitute a live `Package`. The main thread builds its own
  * `MalloyConfig` (native handles cannot cross the boundary) and hydrates each
@@ -39,7 +39,6 @@ import type { VersionFiles } from "../../versions/package_content_hash";
 import type { IndexFreshnessFact } from "../../materialization/domain/freshness_facts";
 import type { CheckFile, VersionContract } from "../../inputs/contract";
 import type { FindingDraft } from "../../inputs/binding_check";
-import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
 import type { PhysicalTableRead } from "../../model/physical_table_reads";
 import type {
@@ -139,8 +138,12 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
  *
  * 22: `SerializedError.isBadRequest`.
+ * 23: no `.malloynb` is compiled: `SerializedModel.modelType` and
+ * `notebookCells` and `LoadPackageResult.notebookDigests` are gone, and
+ * `LoadPackageResult.ignoredNotebookPaths` names the `.malloynb` files the
+ * load left out.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 22;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 23;
 
 /**
  * What a load does about a published version's input contracts
@@ -392,7 +395,6 @@ export interface LoadPackageRequest {
 export interface SerializedModel {
    /** Path relative to the package root, forward-slash normalized. */
    modelPath: string;
-   modelType: "model" | "notebook";
    /** Set when the model compiled. A `ModelDef`, wire-typed `unknown`. */
    modelDef?: unknown;
    /** Precomputed `modelDefToModelInfo(modelDef)`, so the main thread does not derive it. */
@@ -402,8 +404,6 @@ export interface SerializedModel {
    queries?: unknown[];
    filterMap?: Array<[string, unknown[]]>;
    givens?: unknown[];
-   /** Notebook (.malloynb) only — per-cell pre-extracted info. */
-   notebookCells?: SerializedNotebookCell[];
    /**
     * The model file's text EXACTLY as this compile read it, so `get_context`
     * can slice view definitions at the IR's `DocumentLocation` coordinates.
@@ -470,8 +470,7 @@ export interface SerializedModel {
    /**
     * The model's annotation findings (`modelAnnotationFindings` in
     * service/model/model_annotation_findings.ts), scanned here so the main thread never
-    * walks the IR for them. Positions are as compiled: a notebook's are
-    * placed at their cell's line by the main thread. Absent when the model
+    * walks the IR for them. Positions are as compiled. Absent when the model
     * did not compile.
     */
    annotationFindings?: AnnotationFinding[];
@@ -490,8 +489,6 @@ export interface SerializedModel {
     */
    physicalTableReads?: PhysicalTableRead[];
 }
-
-export type { SerializedNotebookCell } from "./notebook_cell_wire";
 
 /** The package's skill sets and workflows as the worker walked them: what the serving identity installs, with no file left for the main thread to read. */
 export interface WorkflowsRead {
@@ -540,12 +537,10 @@ export interface LoadPackageResult {
     */
    fileDigests?: Record<string, string>;
    /**
-    * The sha256 of each `.malloynb` notebook this load compiled, by
-    * normalized URL. Apart from {@link fileDigests}, which keep a last good
-    * model serving: a reload installs its recompile only when both match what
-    * the load's gates passed.
+    * The package's `.malloynb` files, package-relative and sorted: a format
+    * no longer read, so none is compiled. Absent when there are none.
     */
-   notebookDigests?: Record<string, string>;
+   ignoredNotebookPaths?: string[];
    /**
     * The sha256 over what the package serves: each model's text this load's
     * compile read (`UNREADABLE_SHA` for one it could not read), each file the

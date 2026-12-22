@@ -246,20 +246,17 @@ describe("publisher_deprecated_usage_total", () => {
       expect(await used("skills_dir")).toBe(2);
    });
 
-   it("counts each .malloynb file and each source declaring #(filter)", async () => {
+   it("counts each source declaring #(filter)", async () => {
       const model = (filtered: string[]) =>
          ({
             declaredFilterSourceNames: () => filtered,
          }) as unknown as Model;
       recordDeprecatedFormatUsage(
          new Map([
-            ["a.malloynb", model([])],
-            ["b.malloynb", model([])],
             ["base.malloy", model(["orders", "items"])],
             ["other.malloy", model([])],
          ]),
       );
-      expect(await used("malloynb")).toBe(2);
       expect(await used("filter_annotation")).toBe(2);
    });
 

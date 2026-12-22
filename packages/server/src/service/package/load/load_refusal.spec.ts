@@ -50,30 +50,6 @@ source: rolled is orders extend {
 }
 `,
    },
-   "a materialization near miss in a notebook cell": {
-      "raw.malloy": RAW,
-      "book.malloynb": `>>>markdown
-# Orders
->>>malloy
-import "raw.malloy"
->>>malloy
-#@ persits
-source: nb_orders is orders -> { group_by: category }
-`,
-   },
-   "a #(rollup) namespace= and an unknown key in a notebook cell": {
-      "raw.malloy": RAW,
-      "book.malloynb": `>>>markdown
-# Orders
->>>malloy
-import "raw.malloy"
->>>malloy
-source: nb_orders is orders extend {
-  #(rollup) grain=["category"] Namespace="main" bogus=1
-  measure: total is amount.sum()
-}
-`,
-   },
    "an unquoted name=, a near miss and a plan finding in two files": {
       "raw.malloy": RAW,
       "a.malloy": `##! experimental.persistence
@@ -242,24 +218,6 @@ source: by_category is orders -> { group_by: category }
       expect(message).toContain("[freshness-max-below-schedule-gap]");
    }, 60000);
 
-   it("checks a notebook cell's #(rollup) keys, which no planner reads there", async () => {
-      await usePool();
-      const { message } = (await refusalOf(
-         REFUSED[
-            "a #(rollup) namespace= and an unknown key in a notebook cell"
-         ],
-         "notebook-rollup",
-      )) as { message: string };
-      expect(message).toContain(
-         'book.malloynb line 7: `#(rollup) grain=["category"] Namespace="main" bogus=1`: Namespace= is retired; write name="main.by_category" in its place.',
-      );
-      expect(message).toContain("[rollup-retired-key]");
-      expect(message).toContain(
-         "`bogus=` is not a key `#(rollup)` reads, so it does nothing",
-      );
-      expect(message).toContain("[rollup-unknown-key]");
-   });
-
    it("places a retired #(rollup) key and a typed #(materialize) query_metadata value at their lines, with their rewrites", async () => {
       await usePool();
       const rollup = (await refusalOf(
@@ -348,15 +306,8 @@ query: by_category is orders -> { group_by: category }
       }
    }, 60000);
 
-   it("places a notebook's finding at its line in the file, and keeps author SQL first", async () => {
+   it("keeps author SQL first", async () => {
       await usePool();
-      const notebook = (await refusalOf(
-         REFUSED["a materialization near miss in a notebook cell"],
-         "notebook",
-      )) as { message: string };
-      expect(notebook.message).toStartWith(
-         "book.malloynb line 6: `#@ persits`",
-      );
       const authorSql = (await refusalOf(
          REFUSED["refused author SQL, ahead of an invalid annotation"],
          "author-sql",

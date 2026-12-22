@@ -35,7 +35,6 @@ export {
 } from "./useDimensionalFilterRangeData";
 
 // Givens hooks and types
-export { useModelGivens } from "./useModelGivens";
 export { type GivenValue } from "./givenValue";
 export {
    useGivensState,

@@ -42,8 +42,7 @@ import { Annotations, MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { MalloySQLStatementType } from "@malloydata/malloy-sql";
-import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
+import { MODEL_FILE_SUFFIX } from "../../constants";
 import { storedTextKey } from "../address/stored_address";
 import {
    ImportOutsidePackageError,
@@ -66,7 +65,6 @@ import {
 } from "../core/annotations/column_note";
 import { lastQueryMetadataWrite } from "../core/annotations/old_key_forms";
 import { QUERY_METADATA_INVALID_CODE } from "../materialization/domain/query_metadata_group";
-import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../governance/authorize_routes";
 import {
    DURATION_TOO_LONG_PROBLEM,
@@ -1149,17 +1147,6 @@ function statementsOfText(
 const IMPORT_STRING =
    /\bimport\s+(?:\{[^}]*\}\s*from\s+)?("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/gi;
 
-/** A notebook's code cells, each as text; a notebook that does not parse, whole. */
-function notebookCells(text: string, file: string): string[] {
-   try {
-      return parseMalloynb(text, file)
-         .statements.filter((s) => s.type === MalloySQLStatementType.MALLOY)
-         .map((s) => s.text);
-   } catch {
-      return [text];
-   }
-}
-
 /** What the scan reads: the package's files, with any in-memory replacements. */
 interface ExtractScanInput {
    packagePath: string;
@@ -1236,9 +1223,8 @@ export async function scanExtracts(
             return [];
          }
       });
-   // Every file a compile can read: each model, and each file a model or a
-   // notebook's code cell imports (whatever its name, a dot directory's
-   // too), and theirs.
+   // Every file a compile can read: each model, and each file a model
+   // imports (whatever its name, a dot directory's too), and theirs.
    const reached = new Set<string>();
    const reach = async (abs: string): Promise<void> => {
       if (reached.has(abs)) return;
@@ -1250,27 +1236,6 @@ export async function scanExtracts(
       }
    };
    for (const abs of all) await reach(abs);
-   // A notebook's cells are compiled with the package but never bound: an
-   // extract declared in one would read its target's name live.
-   const notebooks: ExtractFinding[] = [];
-   for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
-      const text = await readIfPresent(root, file);
-      if (text === undefined) continue;
-      const url = pathToFileURL(path.resolve(file)).toString();
-      const modelPath = path.relative(root, file).replace(/\\/g, "/");
-      const cells = notebookCells(text, file);
-      if (cells.some(declaresExtract)) {
-         notebooks.push({
-            code: "extract-in-notebook",
-            modelPath,
-            message:
-               "#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file",
-         });
-      }
-      for (const cell of cells) {
-         for (const imported of importsIn(url, cell)) await reach(imported);
-      }
-   }
    // Most packages declare none, and pay one read per file. One that does
    // is parsed whole: a refinement of an extract query may be in any
    // importer.
@@ -1282,13 +1247,7 @@ export async function scanExtracts(
             (input.storage !== undefined && MAY_DECLARE_STORAGE.test(text)))
       );
    });
-   if (!declares) {
-      // By file: the tree lists a directory in the order the filesystem does.
-      notebooks.sort((x, y) => compareCodepoints(x.modelPath, y.modelPath));
-      return notebooks.length > 0
-         ? { declarations: [], findings: notebooks }
-         : NO_EXTRACTS;
-   }
+   if (!declares) return NO_EXTRACTS;
    for (const abs of reached) {
       const text = texts.get(abs);
       if (text !== undefined) statementsAt(abs, text);
@@ -1366,7 +1325,6 @@ export async function scanExtracts(
    // file, then line, in the order each file's findings were found.
    const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
    const findings = [
-      ...notebooks,
       ...(storage ?? []),
       ...(queryRooted?.findings ?? []),
       // One finding per source: its query-shape pass already said why.

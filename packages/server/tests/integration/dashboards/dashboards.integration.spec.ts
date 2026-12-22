@@ -574,67 +574,6 @@ describe("Dashboard discovery (E2E)", () => {
       expect(rows.length).toBeGreaterThan(0);
    });
 
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations). The `.malloy`
-   // form of each is in reports/linear_reports.integration.spec.ts.
-   describe("deprecated: .malloynb notebooks", () => {
-      it("reads a date given in the bare form on a .malloynb cell", async () => {
-         const countSince = async (since: string) => {
-            const res = await fetch(
-               apiUrl("/models/orders-since.malloynb/query"),
-               {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                     query: "run: orders -> since_totals",
-                     givens: { SINCE: since },
-                     compactJson: true,
-                  }),
-               },
-            );
-            expect(res.status).toBe(200);
-            const rows = JSON.parse(
-               ((await res.json()) as { result: string }).result,
-            ) as Record<string, number>[];
-            return Object.values(rows[0] ?? {})[0];
-         };
-         // Six orders in the fixture; two are ordered on or after 2024-03-01.
-         expect(await countSince("2024-01-01")).toBe(6);
-         expect(await countSince("2024-03-01")).toBe(2);
-      });
-
-      it("titles a .malloynb from title=, then its doc comment, then its first heading", async () => {
-         const listNotebooks = async (packageName: string) => {
-            const res = await fetch(
-               `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${packageName}/reports`,
-            );
-            expect(res.status).toBe(200);
-            return (await res.json()) as {
-               path?: string;
-               title?: string;
-               description?: string;
-            }[];
-         };
-         const mine = await listNotebooks(PACKAGE_NAME);
-         expect(
-            mine.find((n) => n.path === "orders-since.malloynb"),
-         ).toMatchObject({
-            title: "Orders in a window",
-            description: "Order counts from a date the reader picks.",
-         });
-         const brands = mine.find((n) => n.path === "brands.malloynb");
-         expect(brands?.title).toBe("Brands");
-         expect(brands?.description).toBeUndefined();
-         const shipping = (await listNotebooks(LINT_PACKAGE)).find(
-            (n) => n.path === "shipping.malloynb",
-         );
-         expect(shipping).toMatchObject({
-            title: "Carrier volumes",
-            description: "Shipments per carrier, refreshed nightly.",
-         });
-      });
-   });
-
    // ── the load-time lint ───────────────────────────────────────────
 
    describe("load-time lint", () => {
@@ -642,13 +581,7 @@ describe("Dashboard discovery (E2E)", () => {
          env.warnings(packageName);
 
       it("says nothing about a well-formed package", async () => {
-         // The fixture keeps `.malloynb` notebooks, each of which the package
-         // reports as a deprecated format (`deprecatedFormatWarnings`, keyed by the
-         // notebook's path); none of the rest is a dashboard lint finding.
-         const warnings = await packageWarnings(PACKAGE_NAME);
-         expect(
-            warnings.filter((w) => w.code !== "deprecated-malloynb-notebook"),
-         ).toEqual([]);
+         expect(await packageWarnings(PACKAGE_NAME)).toEqual([]);
       });
 
       /**

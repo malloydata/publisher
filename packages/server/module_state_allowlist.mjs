@@ -200,7 +200,6 @@ export const MODULE_STATE_ALLOWLIST = {
    "service/materialization/text/persist_build_ids.ts -> malloyModels": "SD-P8",
    "service/materialization/text/source_map.ts -> SourceMap.memo": "SD-P8",
    "service/model/model_annotation_findings.ts -> byModelDef": "SD-P8",
-   "service/model/model_annotation_findings.ts -> byNotebookModelDef": "SD-P8",
    "service/model/model_annotation_findings.ts -> byNotes": "SD-P8",
    "service/reports/notebook.ts -> cellOffsets": "SD-P8",
    "service/package_sources/clone_progress.ts -> CloneProgressReporter.ttyOwners":

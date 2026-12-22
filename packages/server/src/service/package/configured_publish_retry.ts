@@ -27,7 +27,7 @@ export function backoffAfter(failures: number): number {
 }
 
 /** The files a package's publish reads to decide what it is. */
-const FINGERPRINTED = /(\.malloy|\.malloynb|^publisher\.json)$/;
+const FINGERPRINTED = /(\.malloy|^publisher\.json)$/;
 /** Folders that never hold a package's own model files. */
 const SKIPPED_DIRS = new Set(["node_modules", ".git", "publisher_data"]);
 

@@ -207,7 +207,6 @@ describe("PackageLoadPool (real worker)", () => {
          expect(outcome.models).toHaveLength(1);
          const m = outcome.models[0];
          expect(m.modelPath).toBe("trivial.malloy");
-         expect(m.modelType).toBe("model");
          expect(m.compilationError).toBeUndefined();
          expect(m.modelDef).toBeDefined();
          expect(Array.isArray(m.sources)).toBe(true);

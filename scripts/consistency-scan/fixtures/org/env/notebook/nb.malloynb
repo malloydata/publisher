@@ -8,12 +8,12 @@ source: a is duckdb.sql("SELECT 1 AS x") extend {
   view: v is { select: * }
 }
 >>>markdown
-A legacy notebook: Publisher builds no table from one, so it reads none of these.
+A notebook: Publisher no longer reads one, so it reads none of these.
 >>>malloy
 #(materialize) freshness.fallback="fail"
 source: b is a extend { dimension: z is 1 }
 >>>markdown
-Each note is still checked as written: these fail the load.
+Nor these, which would fail the load in a .malloy file.
 >>>malloy
 source: c is a extend {
   #(rollup) grain=["x"] nmae="t"

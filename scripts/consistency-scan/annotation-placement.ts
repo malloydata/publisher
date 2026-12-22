@@ -27,8 +27,7 @@
 // Usage, from a Publisher checkout (0.19.1 or later) with `bun install` run:
 //   bun <this file> <publisher-checkout> <packages-dir> [--json]
 // Every .malloy file under <packages-dir> is read. A package is the directory holding the nearest
-// publisher.json. A .malloynb notebook's code cells are read, each at its line in the file;
-// its markdown cells are prose and never read.
+// publisher.json.
 // Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage
 // error or a crash.
 
@@ -89,19 +88,17 @@ function extractUnparseable(text: string): string | undefined {
 
 /** What this scan checks; any other check the load makes is not run here. */
 const COVERED = [
-  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column), old key forms, and a notebook's #(rollup) keys",
+  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column), and old key forms",
   "annotation-gate-near-miss",
   "extract-unparseable",
 ];
 
 const rows: Row[] = [];
 let files = 0;
-let notebooks = 0;
 let unreadable = 0;
 
 for (const file of malloyFiles(path.resolve(root))) {
-  if (file.endsWith(".malloynb")) notebooks++;
-  else files++;
+  files++;
   const text = fs.readFileSync(file, "utf8");
   const notes = fileNotes(file, text);
   if (!notes) {
@@ -133,12 +130,8 @@ for (const file of malloyFiles(path.resolve(root))) {
     // Every check the load runs on one authored note (annotation_near_miss.ts):
     // near misses, bare route tags, #(index) and #(column), placement, parse
     // and old key forms. Only a malformed finding fails the load. The others
-    // are warnings that leave the package loading, so they are left out. A
-    // notebook builds no table, so its `#(rollup)` keys are checked here, as
-    // the load checks them (model_annotation_findings.ts).
-    for (const f of nearMiss.annotationNearMisses([note], {
-      rollupKeys: file.endsWith(".malloynb"),
-    })) {
+    // are warnings that leave the package loading, so they are left out.
+    for (const f of nearMiss.annotationNearMisses([note])) {
       if (f.outcome !== "malformed") continue;
       add(
         f.code,
@@ -174,7 +167,6 @@ if (json) {
       {
         covers: COVERED,
         files,
-        notebooks,
         unreadableFiles: unreadable,
         rows,
       },
@@ -194,7 +186,7 @@ if (json) {
   }
   const packages = new Set(failing.map((r) => r.package));
   console.log(
-    `\n${files} .malloy files and ${notebooks} notebooks read (${unreadable} that do not parse skipped). ` +
+    `\n${files} .malloy files read (${unreadable} that do not parse skipped). ` +
       `${failing.length} notes in ${packages.size} packages would fail the load; ` +
       `${rows.length - failing.length} informational.`,
   );

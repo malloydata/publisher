@@ -60,7 +60,7 @@ describe("notebook predicates", () => {
    // Ported from the folder predicates: a report may live at any depth.
    it("admits a report anywhere outside public/, and never the root index.malloy", () => {
       expect(isReportEligiblePath("notebooks/a.malloy")).toBe(true);
-      expect(isReportEligiblePath("notebooks/a.malloynb")).toBe(true);
+      expect(isReportEligiblePath("notebooks/a.malloynb")).toBe(false);
       expect(isReportEligiblePath("notebooks/sub/a.malloy")).toBe(true);
       expect(isReportEligiblePath("a/notebooks/a.malloy")).toBe(true);
       expect(isReportEligiblePath("dashboards/a.malloy")).toBe(true);
@@ -257,32 +257,9 @@ describe("served notebooks (worker path)", () => {
          expect(pkg.isServedReport("notebooks/untagged.malloy")).toBe(false);
          const model = pkg.getModel("notebooks/tagged.malloy")!;
          expect(model.isNotebook()).toBe(true);
-         expect(model.getType()).toBe("model");
          expect(pkg.getModel("notebooks/untagged.malloy")!.isNotebook()).toBe(
             false,
          );
-      });
-   });
-
-   it("reads a CRLF .malloynb into the same cells as an LF one", async () => {
-      manifest();
-      const cells = [
-         ">>>markdown",
-         "## Totals",
-         ">>>malloy",
-         BASE.trim(),
-         "run: base -> { aggregate: n is count() }",
-      ];
-      write("lf.malloynb", cells.join("\n"));
-      write("crlf.malloynb", cells.join("\r\n"));
-      await withPackage(async (pkg) => {
-         const textOf = async (p: string) =>
-            (await pkg.getReport(p))?.notebook?.notebookCells?.map(
-               (c) => c.text,
-            );
-         const lf = await textOf("lf.malloynb");
-         expect(lf?.[0]).toBe("## Totals");
-         expect(await textOf("crlf.malloynb")).toEqual(lf);
       });
    });
 
@@ -516,7 +493,7 @@ describe("served notebooks (worker path)", () => {
    // DEPRECATED FEATURE COVERAGE — delete together with `explores` (see
    // RELEASE_NOTES deprecations).
    describe("deprecated: explores", () => {
-      it("flags a served notebook listed in explores, as it flags a .malloynb", async () => {
+      it("flags a served notebook listed in explores", async () => {
          manifest({ explores: ["notebooks/nb.malloy"] });
          write(
             "notebooks/nb.malloy",

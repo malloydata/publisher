@@ -287,17 +287,18 @@ export const DEPRECATIONS = [
    },
    {
       id: "malloynb",
-      kind: "deprecation",
+      kind: "tombstone",
       surface: "manifest",
       oldForm: "`.malloynb` notebooks",
       replacement: '`.malloy` with `## artifact { layout="linear" }`',
-      stage: "warns",
+      stage: "ignored",
       deprecatedIn: "0.9.7",
       removeIn: "1.0.0",
       uses: [
          {
             feature: "malloynb",
-            countedAt: "each `.malloynb` file, per package load",
+            countedAt:
+               "each `.malloynb` file a package load ignores, each also a `malloynb-ignored` warning",
          },
       ],
       docs: "docs/reports.md",

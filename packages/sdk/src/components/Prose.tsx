@@ -32,7 +32,7 @@ export type ProseVariant = "document" | "caption";
 
 /**
  * How a relative link is resolved. Links in package content are authored
- * relative to the SOURCE FILE (`spielberg.malloynb`), and a plain anchor
+ * relative to the SOURCE FILE (`spielberg.malloy`), and a plain anchor
  * resolves them against the page URL instead, which drops the package segment
  * for a README shown at the package route. With this, a relative link resolves
  * against the file's own directory and routes through the host.
