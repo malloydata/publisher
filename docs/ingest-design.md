@@ -357,11 +357,13 @@ sequenceDiagram
 server (proposed, [§10](#10-open-questions-for-the-maintainers-review)), so a preview and a real run use one release of
 the child.
 
-- **Authoring.** `malloy-publisher dlt sources` prints each source's settings, streams and which secrets it needs, with
-  no pull and no Python. `malloy-publisher dlt preview` runs the child over a bounded window and prints each stream's
-  `type:` block, tag and source line, ready to paste. It prints row values only with `--rows`, since they would put
-  source data in a terminal, a log or an agent's context; a column name can itself be data, so treat the output like
-  the data it came from. Its network defaults to `any`, which keeps the machine's proxy variables; `public` drops them.
+- **Authoring.** `malloy-publisher dlt sources` prints each source's settings, its streams and whether it takes a
+  credential, with no pull and no Python. `malloy-publisher dlt preview <file.malloy> <source>` reads the tag from the
+  model and the credential from the environment's config, so a nested `json` body or an `auth` needs no second form, and
+  runs the child over a bounded window and prints each stream's `type:` block, tag and source line, ready to paste. It
+  prints row values only with `--rows`, since they would put source data in a terminal, a log or an agent's context; a
+  column name can itself be data, so treat the output like the data it came from. Its network defaults to `any`, which
+  keeps the machine's proxy variables; `public` drops them.
 - **There is no preview API,** only the command.
 - **Diagnosis.** A table from each code in Appendix G to its fix, over the plan, run and status reads that exist.
 - **Moving an existing table into an ingest,** and local setup from the shipped lock file (Appendix B).
@@ -387,7 +389,7 @@ key for either.
 
 | `auth.type` | Its other fields | `secrets` | Sent as |
 |---|---|---|---|
-| `bearer`, the default | none | `token` | `Authorization: Bearer` |
+| `bearer`, the default for a `token` | none | `token` | `Authorization: Bearer` |
 | `api_key` | `name`, `location` (`header` or `query`) | `apiKey` | raw, in that header or query parameter |
 | `http_basic` | none | `username`, `password` | `Authorization: Basic` |
 | `oauth2_client_credentials` | `accessTokenUrl`, optional `accessTokenRequestData` | `clientId`, `clientSecret` | in the token request's form body, then `Bearer` |
@@ -400,12 +402,12 @@ key for either.
 ```
 
 `accessTokenUrl` is `https`, and its host need not be in `hosts`, so no tag can reach it. `accessTokenRequestData` holds
-what a provider asks for beside the grant, such as `scope` or `audience`, and never `grant_type`, `client_id` or
-`client_secret`. A `url` source may instead take a credential whose one secret is `url`, the whole address, with no
-`auth`.
+what a provider asks for beside the grant, such as `scope` or `audience`, never a secret: an environment read returns
+all of `auth`. With no `auth`, the one secret is `token`, sent as `bearer`, or `url`, a whole address that carries its
+own key, which only a `url` source takes.
 
 **A secret is sent only to its credential's `hosts` and its `accessTokenUrl`, over verified TLS,** though a model may
-choose the address, and `dlt preview` runs under the same checks as a pull:
+choose the address, and `dlt preview` applies both checks below, as a pull does:
 
 - **At load,** an address in the tag must be on one of the credential's `hosts`, and its `method` in
   its `methods`, else `pipeline-credential-invalid`.
@@ -546,7 +548,7 @@ run start, and an address the child refuses is its `source-address-refused`, rep
 | Quoting | Malloy's tag parser reads `credential=acme-api` as `"acme"` and a deleted property, and `path=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
 | Settings | coerced by the manifest's type: `array` (one string is a list of one), `object`, whose children are dotted keys, open ones typed by `additionalProperties` (`params.status="open"`), and `valueKey`, for a property with a value and children (`paginator="cursor" paginator.cursor_path="meta.next"`). An unknown key is `pipeline-unknown-key`; a missing required key, a wrong type or a broken pattern is `pipeline-invalid` |
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
-| Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, or whose `auth` sends a header or parameter the tag also sets, is `pipeline-credential-invalid` |
+| Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, whose `auth` sends a header or parameter the tag also sets, or whose secret is a `url` the source does not take, is `pipeline-credential-invalid` |
 | Freshness | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`. `freshness.fallback` and `refresh.*` are `pipeline-unknown-key`: the fallback is fixed at `refuse`, and a package has one schedule, no cron per table ([freshness](freshness.md#5-open-decisions), Decisions 9 and 11) |
 | Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved or non-identifier name, a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
@@ -558,8 +560,10 @@ run start, and an address the child refuses is its `source-address-refused`, rep
 **The settings check** is the one in main's `sync_service.ts`, moved whole to the package load. It fails the load
 `pipeline-invalid`, naming the key and never the value, for a URL with a query string, userinfo or fragment; a string a
 redaction pass would mask; and a value under a secret's name, or beside a `name` or `header` that is one, its short list
-of harmless compounds aside (`HARMLESS_KEYS`). Under `params`, `headers`, `json` and `columns` the names are the API's,
-such as `pageToken`, so only the value checks apply there. A query string that is not secret goes in `params.<name>`; an
+of harmless compounds aside (`HARMLESS_KEYS`). Most pasted keys look like any other string, so the name is what catches
+one. Under `params` and `json` the names are the API's, such as `pageToken`, so there only a name that is exactly a
+secret's (`api_key`, `token`) is refused, not one that contains it. Under `columns`, whose values are paths, only the
+value checks apply. `headers` keeps the whole rule. A query string that is not secret goes in `params.<name>`; an
 address that carries its token goes in the credential's `url` secret, which must be `https` with no userinfo, at most
 2,048 characters.
 
@@ -638,11 +642,15 @@ widens past "as the build instruction chose it". The top-level `snapshot` is lif
 
 **The credential write** (every push and config load) answers 400, naming the credential and the field and quoting no
 value, for a bad `name`, `hosts`, `methods` or `auth`, and for:
-- a secret its `auth.type` needs and lacks, or one it does not take, checked on the merged record;
+- a secret its `auth.type` needs and lacks, or one it does not take, checked on the merged record. `password` is
+  optional, since some APIs take the key as the username alone;
+- an `accessTokenRequestData` name that is `grant_type` or `client_id` or that contains a secret's name, such as
+  `refresh_token`, since a read returns those values;
 - an `api_key` header that is one Appendix L refuses in a tag, `Authorization` and `Cookie` aside;
-- a secret value under 8 characters, the shorter of an `http_basic` pair aside, which is then not redacted; or one
-  holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment string at 128 KiB, `DLT_SECRET_<n>=`
-  included;
+- a secret value under 8 characters. `username` and `clientId` may be shorter, since they are often chosen names, and a
+  shorter one is not redacted;
+- a secret value holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment string at 128 KiB,
+  `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one credential, counted on the merged record.
 
 `secrets: {}` keeps the stored secrets, as connections' rule says. An environment read names a credential's set secrets
@@ -683,7 +691,8 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | Request field | Meaning |
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
-| `source`, `settings`, `secrets` | `builtin:<dlt=>`; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
+| `source`, `settings` | `builtin:<dlt=>`; its parameters, as the tag wrote them |
+| `credential`, `secrets` | the credential's `hosts` and `auth`, beside `settings` so the digest stays the tag's; each secret's key and the `DLT_SECRET_<n>` variable holding it, never its value |
 | `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
@@ -882,7 +891,7 @@ paginator.cursor_body_path="variables.after" paginator.has_more_path="data.issue
 source: issues is lake.virtual('tracker.issues')::IssueT
 ```
 
-| Key | Rule at load, else `pipeline-invalid` |
+| Key | Rule at load, else `pipeline-invalid`, or `pipeline-credential-invalid` where the credential decides |
 |---|---|
 | `base_url` | required; `https`, with no userinfo, query or fragment |
 | `path` | required; no scheme, `//`, `?`, `#` or `..` segment |
@@ -896,7 +905,7 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds |
 | `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below; a `cursor` with neither is refused |
 | `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A coarser one widens the range outward, and the child drops the rows outside it. It changes nothing about how a row's own value is read |
-| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default, and the module passes each one, so a dlt upgrade moves none |
+| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page; `cursor_param` has one only when `cursor_body_path` is not set |
 | `credential` | names the environment credential, which holds how its secret is sent ([§7](#7-execution-and-security)). `auth` is `pipeline-unknown-key` |
 
 **Bounds inside a request.** `{incremental.start_value}` and `{incremental.end_value}` may stand in a string of
@@ -904,7 +913,12 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 any other `{incremental.` or `{resources.` is `pipeline-invalid`, and every other brace is text, so a GraphQL query is
 pasted as it is. A bound in a string cannot be left out as a parameter can ([Appendix
 E](#appendix-e-progress-policies)), so with no boundary the start is 1970-01-01, and the last end is `asOf`. A request
-that carries no end is always one range.
+that carries no end is always one range. A placeholder that is a `json` value's whole string is sent as a number under
+`unix` and `unix_ms`; anywhere else a bound is text.
+
+An end sent this way hides rows past `asOf`, so Appendix E's check that a `number` cursor is in seconds cannot see a
+millisecond one: the first pull lands an empty table. `dlt preview` shows no rows, and `cursor_format="unix_ms"` lets
+the check catch it.
 
 **The module fills in the bounds itself and gives dlt no `incremental`.** dlt compares a row's raw JSON value with the
 bound as text, which drops rows whose timestamps carry an offset or milliseconds. The child instead converts the cursor
@@ -926,6 +940,7 @@ a settings change and waits for a `reseed` (§4).
 | a `path` with a scheme replaces `base_url` and keeps the client's auth | `path` is relative, and the module joins it itself |
 | `{…}` is expanded with `string.Formatter`, which follows attributes | the module fills in the two placeholders and doubles every other brace, in keys and values; a brace in `base_url` or `path` is refused |
 | a next-link paginator requests whatever URL the response names, and `auto` can pick one | `auto` is not offered; at run, every request has `base_url`'s scheme, host and port |
+| an error's text holds the request's URL, where a key in the query is percent-encoded | the child redacts each secret in both forms, and the access token it was issued |
 | the OAuth token request uses dlt's own session, not the resource's | the module passes its checked session, which allows the token request the credential's `accessTokenUrl` and nothing else, with no redirect |
 
 **`methods` on a credential,** `["GET"]` unless set, sits beside `hosts` (§7). Anyone who
