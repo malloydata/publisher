@@ -473,6 +473,12 @@ SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe")
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
 SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd"}
 
+
+def spend_key(what: str, cid: str | None) -> str:
+    """The total a spend is added to (SPEND_KEY). The golden agent's routes for no candidate (the questions
+    sampled from the logs) have their own, or they would read as the judge check's."""
+    return "routes_usd" if what == "golden_routes" and not cid else SPEND_KEY.get(what, "extra_usd")
+
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
@@ -6960,6 +6966,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
             f"judge ${sum(j for _, j, _ in paid):.2f}", sum(x + j for x, j, _ in paid))
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
     add("the search probe", float(st.get("probe_usd") or 0))
+    add("the golden agent's routes, for no one candidate", float(st.get("routes_usd") or 0))
     return out
 
 
@@ -6987,13 +6994,13 @@ def budget_line(a, st: State) -> str:
 
 def spend(a, st: State, what: str, usd, cid: str = "") -> None:
     """Charge the run for something it paid for that no run folder holds (SPEND_KINDS): added to the
-    state's total (SPEND_KEY: `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
+    state's total (spend_key: `routes_usd` for the golden agent's routes on no candidate, `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
     probe, else `extra_usd`), which
     spend_by_step reads, and written as a `spend` row, which is all a resume has of it."""
     usd = float(usd or 0)
     if usd <= 0:
         return
-    key = SPEND_KEY.get(what, "extra_usd")
+    key = spend_key(what, cid)
     st[key] = round(float(st.get(key) or 0) + usd, 4)
     if st.get("workflow"):
         n = int(st.get("spend_n") or 0) + 1
@@ -7013,7 +7020,7 @@ def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
             usd = float(r.get("usd") or 0)
         except ValueError:
             continue
-        key = SPEND_KEY.get(r.get("what") or "", "extra_usd")
+        key = spend_key(r.get("what") or "", r.get("candidate_id"))
         st[key] = round(float(st.get(key) or 0) + usd, 4)
         st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
         if r.get("what") == "golden_routes" and r.get("candidate_id"):
@@ -13572,6 +13579,7 @@ def cmd_sample_logs(a) -> int:
         write_covered_asks(a, st, sid)
         return 0
     # keys
+    started = time.monotonic()
     sm_path = a.logs / "summary.json"
     if not (a.logs / "candidates.jsonl").is_file() or not sm_path.is_file():
         raise Refused(f"no picked questions in {a.logs}.", "R sample-logs pick first")
@@ -13599,6 +13607,11 @@ def cmd_sample_logs(a) -> int:
     print(f"# {added} new case(s) appended to the set and sealed (exit {rc2}).", file=sys.stderr)
     if rc2 != 0:
         return rc2
+    routes = routes_for_keys(a, st, new, started)
+    if routes is None:
+        print("# exit 3: the goldens are derived, and too little of this turn is left to write their routes. "
+              "Run R sample-logs keys again: nothing is derived or paid for twice.", file=sys.stderr)
+        return 3
     # The only writer of golden.status. It re-runs both derivations on the
     # truth model the set's eval.toml [truth] names (the history package's truth/<target>/,
     # often over REST) and marks a golden verified where they agree. A refusal key has
@@ -13607,9 +13620,114 @@ def cmd_sample_logs(a) -> int:
     call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
           "--set", str(a.set_dir), "--promote"], a.env_file)
     store_new_cases(a, st, new)
+    for line in routes_for_keys_words(a, routes):
+        print(f"# {line}", file=sys.stderr)
     st["keys_to_store"] = []
+    st["keys_routes"] = {}
     st.save()
     return 0
+
+
+def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
+    """Routes for the new goldens that only a route can verify: those that hold a value and rest on the
+    model's definition (golden_rules.verified_blocker). The golden agent writes them in one paid call and
+    the script runs them on the served model (golden_routes.ask_agent, check), which keeps them in the
+    set's routes files and marks a golden `disagreed` when every route gives another value.
+
+    Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
+    it, and waits no further. Else {"want": the goldens that need a route, "model": the served model's
+    content hash, "why": what stopped the check, "reply": the agent's saved reply}. Nothing that goes
+    wrong here stops the step: the goldens are then stored unchecked. The call is made once for a batch
+    (`keys_routes` in the state), and a reply saved but not checked is checked without asking again."""
+    from boxes import golden_rules
+    import golden_routes
+    import set_store
+    want = []
+    for c in set_store.read_cases(a.set_dir):
+        g = c.get("golden") or {}
+        if c.get("qid") in qids and g.get("value") is not None and golden_rules.status_of(g) == "provisional" \
+                and golden_rules.authority_of(g) == "model_definition":
+            want.append(c["qid"])
+    out: dict = {"want": want, "model": "", "why": "", "reply": None}
+    if not want:
+        return out
+    batch = st.setdefault("keys_routes", {})
+    work = a.out / "golden-agent" / f"{st.wf}_keys{int(st.get('set_rows_n', 0)) + 1}"
+    saved = work / "reply.json"
+    try:
+        server = golden_routes.Server(a.set_dir)
+        out["model"] = server.content_hash() or ""
+        if not out["model"]:
+            raise ValueError("the model server names no content hash, so it is not reached or serves no package")
+        have = golden_routes.routes_for(a.set_dir, out["model"])
+        todo = [q for q in want if q not in have]
+        if not todo:
+            return out
+        if not saved.is_file():
+            if batch.get("asked"):
+                raise ValueError("the golden agent was asked in an earlier turn, and that call left no reply")
+            left = a.minutes * 60 - (time.monotonic() - started)
+            if left < a.minutes * 30 and not batch.get("waited"):
+                batch["waited"] = True
+                st.save()
+                return None
+            budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD,
+                           f"the golden agent's routes for {len(todo)} sampled question(s)")
+            # Kept before the call: a turn cut off during it must not pay for it again.
+            batch["asked"] = True
+            st.save()
+            got = golden_routes.ask_agent(a.set_dir, server, todo, work, timeout=max(60, int(left)), retries=0)
+            spend(a, st, "golden_routes", got["cost_usd"])
+            if not got["reply"].get("questions"):
+                raise ValueError(f"the golden agent gave no routes ({got['error'] or 'its reply holds none'})")
+            saved.write_text(json.dumps(got["reply"], indent=1))
+        out["reply"] = saved
+        reply = json.loads(saved.read_text())
+        golden_routes.check(a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict)
+                                                      and q.get("qid") in todo]}, server,
+                            by="golden agent, for the sampled questions")
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the derived goldens are stored whatever fails here
+        out["why"] = clip_line(str(exc) or type(exc).__name__)
+    return out
+
+
+def clip_line(text: str) -> str:
+    """The first line of an error, short enough for one line of output."""
+    return (text.strip().splitlines() or [""])[0][:200]
+
+
+def routes_for_keys_words(a, res: dict) -> list[str]:
+    """What the routes of the new goldens gave, as counts (a held-out question's outcome is never named),
+    and how to run the ones that could not be checked. Read after the promotion."""
+    if not res["want"]:
+        return []
+    import golden_routes
+    import set_store
+    goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
+    lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
+    by: dict[str, list[str]] = {}
+    for q in res["want"]:
+        state = (lines.get(q) or {}).get("state")
+        by.setdefault("verified" if goldens[q].get("status") == "verified" else
+                      "disagreed" if goldens[q].get("needsReviewBecause") == "disagreed" else
+                      "missing" if state == "nothing_to_find" else
+                      "held back" if state == "reproduces" else "unchecked", []).append(q)
+    n = lambda k: len(by.get(k) or [])  # noqa: E731
+    out = [f"routes for {len(res['want'])} golden(s) that rest on the model's definition: {n('verified')} verified, "
+           f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
+           f"model lacks a definition, {n('unchecked')} could not be checked"
+           + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
+              f"above)" if n("held back") else "")]
+    if by.get("unchecked"):
+        at = shlex.quote(str(a.set_dir))
+        # A saved reply is already paid for: `check` runs it for free.
+        how = (f"check --set {at} --reply {shlex.quote(str(res['reply']))}" if res["reply"] and res["why"] else
+               f"ask --set {at} " + " ".join(f"--qid {q}" for q in by["unchecked"]) + " (one paid call)")
+        verify = HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"
+        out += [f"not checked: {res['why'] or 'no route the golden agent wrote runs on the served model'}",
+                f"to run them later: R exec -- SCRIPT golden_routes.py {how}; then python3 "
+                f"{shlex.quote(str(verify))} --set {at} --promote; then R set-rows --from {at}"]
+    return out
 
 
 def write_covered_asks(a, st: State, sid: str) -> None:
@@ -13687,7 +13805,9 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
-    because = {q: needs_review_because(a.set_dir, q) for q, s in statuses.items() if s == "needs_review"}
+    # A golden its route marked says why itself (golden_rules.mark_disagreed).
+    because = {q: cases[q]["golden"].get("needsReviewBecause") or needs_review_because(a.set_dir, q)
+               for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
                                    meta=False, because=because)
     n = int(st.get("set_rows_n", 0)) + 1

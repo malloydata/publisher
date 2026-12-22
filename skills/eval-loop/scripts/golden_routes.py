@@ -776,7 +776,11 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         if not kept:
             notes.append("its routes were not kept, so its route check reads \"not checked\" on this model "
                          "version until the golden agent writes them again")
-        if best == "differs" and mark and golden_rules.status_of(g) in golden_rules.SCORED:
+        # A golden that rests on the model's definition waits for this very check to be verified, so one not
+        # yet verified is marked too. Any other provisional golden is left to its own derivations.
+        waits_for_route = (golden_rules.status_of(g) == "provisional"
+                           and golden_rules.authority_of(g) == "model_definition")
+        if best == "differs" and mark and (golden_rules.status_of(g) in golden_rules.SCORED or waits_for_route):
             disagreed[qid] = next(r for r in agent if r["state"] == "differs")
         out["questions"].append({"qid": qid, "state": line["state"], "routes": len(agent),
                                  "missing": [m["term"] for m in missing], "notes": notes, "kept": kept,
@@ -990,10 +994,11 @@ SPAWN: Callable[..., Any] | None = None
 
 
 def ask_agent(set_dir: pathlib.Path, server: Server, qids: list[str] | None, work: pathlib.Path,
-              model: str = "opus") -> dict[str, Any]:
+              model: str = "opus", timeout: int = 900, retries: int = 2) -> dict[str, Any]:
     """Send the request to the golden agent (role `deriver`): {"reply", what
     the call cost ("cost_usd", None when the agent reported none), where its
-    transcript is kept ("transcript", in `work`), "error"}."""
+    transcript is kept ("transcript", in `work`), "error"}. A call that gives
+    no reply in `timeout` seconds is made again up to `retries` times."""
     import agent_harness  # noqa: E402
     text = request(set_dir, server, qids, work)
     spawn = SPAWN or agent_harness.spawn_agent
@@ -1004,7 +1009,7 @@ def ask_agent(set_dir: pathlib.Path, server: Server, qids: list[str] | None, wor
               skills_root=agent_harness.skills_roots(), model=model, mcp_url=None,
               tools=("Read", "Grep", "Glob"), builtins=("Read", "Grep", "Glob"),
               blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL),
-              cwd=work, turns=30, timeout=900, save_transcript=transcript)
+              cwd=work, turns=30, timeout=timeout, retries=retries, save_transcript=transcript)
     return {"reply": agent_harness.last_json_object(getattr(r, "text", "") or "") or {},
             "cost_usd": getattr(r, "cost_usd", None), "transcript": str(transcript),
             "error": getattr(r, "error", None)}
@@ -1045,8 +1050,13 @@ def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str,
 
 # ---------------------------------------------------------------- the command
 
-def print_result(res: dict[str, Any]) -> int:
+def print_result(res: dict[str, Any], held: set[str] | frozenset[str] = frozenset()) -> int:
+    """`held`: the held-out questions, whose routes and notes are never printed: only that there is
+    something to act on."""
     for q in res.get("questions") or []:
+        if q["qid"] in held:
+            print(f"  {q['qid']:44s} held out: its routes are in {ledger.SEALED}/{ROUTES_FILE}, not shown")
+            continue
         print(f"  {q['qid']:44s} {q['state']:16s} {q['routes']} route(s)"
               + (f"; missing: {', '.join(q['missing'])}" if q["missing"] else "")
               + (f"; derivation: {', '.join(q[golden_rules.DERIVATION])}" if q.get(golden_rules.DERIVATION) else ""))
@@ -1058,7 +1068,8 @@ def print_result(res: dict[str, Any]) -> int:
               f"not written: {', '.join(res['not_written']) or 'none'}"
               + ("" if res.get("cost_usd") is None else f"; the agent call cost ${res['cost_usd']:.2f}"))
     for f in res.get("flagged") or []:
-        print(f"! {f}")
+        qid = f.split(":", 1)[0]
+        print(f"! {qid}: held out, something to act on" if qid in held else f"! {f}")
     return 1 if res.get("flagged") or res.get("ask") or res.get("not_written") else 0
 
 
@@ -1099,6 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
                                 "began with. Default $R_OUT")
     a = ap.parse_args(argv)
     server = Server(a.set_dir, a.publisher)
+    held = {q for q, c in cases_by_qid(a.set_dir).items() if ledger.is_held_out(c)}
     if a.cmd == "request":
         print(request(a.set_dir, server, a.qid, a.out))
         return 0
@@ -1106,9 +1118,10 @@ def main(argv: list[str] | None = None) -> int:
         work = a.out or (a.set_dir / ".golden-agent")
         reply = ask(a.set_dir, server, a.qid, work, a.model)
         (work / "reply.json").write_text(json.dumps(reply, indent=1))
-        return print_result(check(a.set_dir, reply, server))
+        return print_result(check(a.set_dir, reply, server), held)
     if a.cmd == "check":
-        return print_result(check(a.set_dir, json.loads(a.reply.read_text()), server, mark=not a.no_mark))
+        return print_result(check(a.set_dir, json.loads(a.reply.read_text()), server, mark=not a.no_mark),
+                            held)
     if a.cmd == "rewrite":
         work = a.out or (a.set_dir / ".golden-agent")
         return print_result(rewrite(a.set_dir, server, a.qid, work, model=a.model))

@@ -98,6 +98,19 @@ class Check(Base):
         [line] = ledger.read_jsonl(self.set / "routes.jsonl")
         self.assertEqual((line["state"], line["routes"]), ("nothing_to_find", []))
 
+    def test_the_command_prints_nothing_of_a_held_out_questions_route(self):
+        import contextlib
+        import io
+        f = self.root / "reply.json"
+        f.write_text(json.dumps(self.reply(held=["run: order_items -> secret"])))
+        self.answers["run: order_items -> secret"] = {"rows": None, "error": "secret is not defined", "path": None}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = gr.main(["check", "--set", str(self.set), "--publisher", "http://model", "--reply", str(f)])
+        self.assertEqual(rc, 1)
+        self.assertIn("! held: held out, something to act on", out.getvalue())
+        self.assertNotIn("secret", out.getvalue())
+
     HAND_BUILT = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
     LACKS = [{"term": "customer", "why": "no delivered field"}]
 

@@ -6262,6 +6262,134 @@ class StepsTest(Base):
         self.assertNotIn("--mcp-url", derive)
 
 
+class RoutesForKeysTest(Base):
+    """`R sample-logs keys` has the routes of the new goldens that rest on the model's definition written and
+    run before it promotes: a route is the only thing that verifies one (golden_rules.verified_blocker). The
+    checks and the promotion are the real ones; the agent and the two servers are stood in for."""
+
+    QUERY = "run: t -> { aggregate: n is secret_measure }"
+
+    def setUp(self):
+        super().setUp()
+        import verify_goldens
+        (self.tmp / "model").mkdir()
+        (self.tmp / "model" / "m.malloy").write_text("source: t is duckdb.table('x') extend {}\n")
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "../model"\n'
+                                            'publisher = "http://model"\n')
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "datasetVersion": 1, "truthPackage": "truth",
+                                                       "targetModelPath": "m.malloy"}))
+        self.cases = [self.case("q-dev", "dev"), self.case("q-held", "holdout")]
+        self.modelled, self.served = 41907, "hash-1"  # what the model's route gives; what the server serves
+        self.reply = None    # the agent's reply; None: a route for every question asked
+        self.asked = []
+
+        def agent(text, **kw):
+            qids = [q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]]
+            self.asked.append(qids)
+            said = self.reply or {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in qids]}
+            return mock.Mock(text=json.dumps(said), cost_usd=0.5, error=None)
+
+        def call(words, env_file, capture=False):
+            if len(words) > 1 and str(words[1]).endswith("verify_goldens.py"):
+                with contextlib.redirect_stdout(sys.stderr):
+                    verify_goldens.verify(self.set, "http://truth", "e", promote=True)
+                return 0, ""
+            got = self.fake(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "derive_keys.py"] and not got[0]:
+                (self.logs / "new_cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in self.cases))
+            return got
+        record.call = call
+        path = {"query": {"sourceName": "t", "groupedBy": [], "filteredBy": [], "measures": ["secret_measure"]}}
+        for p in (mock.patch.object(golden_routes, "SPAWN", agent),
+                  mock.patch.object(golden_routes, "SEND", lambda *a: {"rows": [{"n": self.modelled}], "error": None,
+                                                                       "path": path}),
+                  mock.patch.object(golden_routes, "ENTITIES", lambda *a: {"t": {"measure:secret_measure"}}),
+                  mock.patch.object(golden_routes, "MODEL_PATHS", lambda *a: ["m.malloy"]),
+                  mock.patch.object(golden_routes.publisher_rest, "package_identity",
+                                    lambda *a: {"sourceContentSha": self.served} if self.served else {}),
+                  mock.patch.object(verify_goldens, "try_query", lambda *a, **kw: ([{"n": 41907}], None))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.R("begin", "--task", "sample-logs", "--target", TARGET)
+        self.logs, rows = self.tmp / "logs", self.tmp / "q.json"
+        rows.write_text("[]")
+        self.R("sample-logs", "pick", "--rows", str(rows), "--logs", str(self.logs), "--until", "2026-12-01")
+
+    @staticmethod
+    def case(qid, split):
+        return {"qid": qid, "question": f"how many for {qid}?", "split": split, "state": "selected", "golden": {
+            "authority": "model_definition", "kind": "scalar", "value": {"n": 41907}, "status": "provisional",
+            "canonicalQuery": "run: t -> { aggregate: n is count() }",
+            "verification": {"verifyQuery": "run: t -> { aggregate: n is sum(1) }"}}}
+
+    def keys(self, *more):
+        return self.R("sample-logs", "keys", "--logs", str(self.logs), *more)[0]
+
+    def stored(self):
+        return {r["qid"]: (r["status"], r["needs_review_because"]) for r in self.rows("opt_golden__")}
+
+    def test_a_route_that_gives_the_value_verifies_the_golden(self):
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(self.stored(), {"q-dev": ("verified", ""), "q-held": ("verified", "")})
+        self.assertEqual(self.asked, [["q-dev", "q-held"]])
+        self.assertIn("2 verified, 0 disagreed", self.err)
+        # A held-out question's route is beside its sealed golden, and what the call cost is the run's.
+        self.assertNotIn("q-held", (self.set / "routes.jsonl").read_text())
+        self.assertIn("q-held", (self.set / ledger_sealed() / "routes.jsonl").read_text())
+        self.assertEqual([(r["what"], float(r["usd"])) for r in self.rows("opt_spend__")], [("golden_routes", 0.5)])
+        self.assertIn({"step": "the golden agent's routes, for no one candidate", "usd": 0.5},
+                      json.loads(self.R("show", "--json")[1])["spend"])
+        # Run again, nothing is asked or stored twice.
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((len(self.asked), len(self.rows("opt_golden__"))), (1, 2))
+
+    def test_a_route_that_gives_another_value_is_stored_disagreed_with_both_values(self):
+        self.modelled = 52018
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("needs_review", "disagreed")})
+        kept = json.loads(self.rows("opt_golden__")[0]["golden_json"])["disagreement"]
+        self.assertEqual((kept["rawValue"], kept["modelValue"]), ({"n": 41907}, [{"n": 52018}]))
+        self.assertIn("0 verified, 2 disagreed", self.err)
+        for secret in ("41907", "52018", "secret_measure"):
+            self.assertNotIn(secret, self.err)
+
+    def test_a_definition_the_model_lacks_is_said_and_needs_review(self):
+        self.reply = {"questions": [{"qid": q, "routes": [], "missing": [{"term": "x", "why": "no such field"}]}
+                                    for q in ("q-dev", "q-held")]}
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
+        self.assertIn("2 where the model lacks a definition, 0 could not be checked", self.err)
+
+    def test_a_check_that_cannot_run_still_stores_the_goldens(self):
+        self.served = None  # the model server is down: nobody is asked, so nothing is paid
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((self.asked, set(self.stored().values())), ([], {("needs_review", "unchecked")}))
+        self.assertIn("2 could not be checked", self.err)
+        self.assertIn(f"golden_routes.py ask --set {self.set} --qid q-dev --qid q-held", self.err)
+
+    def test_an_agent_call_that_fails_still_stores_the_goldens(self):
+        with mock.patch.object(golden_routes, "SPAWN", side_effect=OSError("no claude")):
+            self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
+        self.assertIn("not checked: no claude", self.err)
+
+    def test_a_turn_with_too_little_time_left_waits_once_and_loses_nothing(self):
+        # Deriving took 5 of the 7 minutes: the call waits for the next turn, with the cases kept to store.
+        clock = iter([0.0, 300.0])
+        with mock.patch.object(record.time, "monotonic", lambda: next(clock)):
+            self.assertEqual(self.keys(), 3)
+        self.assertEqual((self.asked, self.stored(), self.state()["keys_to_store"]), ([], {}, ["q-dev", "q-held"]))
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})
+
+    def test_a_turn_cut_off_after_the_call_does_not_pay_again(self):
+        with mock.patch.object(golden_routes, "check", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.keys()
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((len(self.asked), {s for s, _ in self.stored().values()}), (1, {"verified"}))
+
+
 class RoleTest(Base):
     def test_roles_are_inferred(self):
         self.baseline()

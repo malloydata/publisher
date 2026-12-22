@@ -40,7 +40,8 @@ SCORED = ("verified", "repaired")
 NEEDS_REVIEW_BECAUSE = {
     "disagreed": "two ways of working out the answer give different values; both are kept until someone says "
                  "which is right, and why",
-    "unchecked": "no truth model checked it",
+    "unchecked": "no truth model checked it, or it rests on the model's definition and no route on the model "
+                 "gave its value",
     "held": "the repair agent could not settle it during a run",
 }
 # What fixes each unscorable status, as a person or the conductor runs it.
