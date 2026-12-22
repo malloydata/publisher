@@ -688,7 +688,9 @@ once, as the review of the PR that lands it on `main`.
    (`gate-reuse.mjs`); a gate whose tip result cannot be reused (the upgrade gate, when npm's
    `latest` moved since) runs again. Once the three marks pass, the maintainer lifts the hold and
    dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch
-   is kept afterwards (its ruleset forbids deleting it).
+   may be deleted on merge, so the planner does not need it: it reads the landed commits from the
+   merge itself (`<merge>^1..<merge>^2`), and with the branch gone it accepts the landing only when
+   the landing PR's head (`refs/pull/<n>/head`) is exactly the merge's second parent.
 
 **The landing report.** `node scripts/release/landing-report.mjs <minor or patch>` builds the landing PR's
 body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`

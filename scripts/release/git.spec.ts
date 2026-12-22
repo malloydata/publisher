@@ -325,7 +325,7 @@ describe("a merge that names a release branch but is not its landing", () => {
       "Merge pull request #422 from malloydata/release/0.33",
     ]);
     expect(() => strict(() => commitsBetween(start, "HEAD", dir))).toThrow(
-      /names release\/0\.33 but is not its landing: origin\/release\/0\.33 is not fetched/,
+      /names release\/0\.33 but is not its landing: release\/0\.33 is not on origin and PR #422's head could not be fetched/,
     );
   });
 });
@@ -372,6 +372,27 @@ describe("a landing whose release branch the checkout has not fetched", () => {
       git("branch", "-q", "-D", "release/0.28.6");
 
       expect(strict(() => prs(start))).toEqual([461]);
+    });
+  });
+
+  it("refuses a deleted branch whose PR head is past the merge's second parent", () => {
+    withOrigin(() => {
+      const start = git("rev-parse", "HEAD");
+      releaseBranch("release/0.28.9", 471, "packages/server/src/r.ts");
+      // Another PR's head, one commit on top of the merged branch tip.
+      git("checkout", "-q", "-b", "extra", "release/0.28.9");
+      land("chore: extra (#999)", { "packages/server/src/s.ts": "s\n" });
+      git("push", "-q", "origin", "extra:refs/pull/472/head");
+      git("checkout", "-q", "main");
+      merge(
+        "Merge pull request #472 from malloydata/release/0.28.9",
+        "release/0.28.9",
+      );
+      git("branch", "-q", "-D", "release/0.28.9", "extra");
+
+      expect(() => strict(() => prs(start))).toThrow(
+        /names release\/0\.28\.9 but is not its landing: PR #472's head is not its second parent/,
+      );
     });
   });
 });
