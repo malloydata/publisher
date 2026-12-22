@@ -186,7 +186,7 @@ Each exception to the process, logged before it is used. `merge-when-green.mjs` 
 on `main` and lands a release branch on the maintainer's own approval only when its PR is named
 here (`#<number>`), with the independent review's marker at the head.
 
-| Date       | PR    | Exception                                                 | Why no other way                                                                                | Evidence                                       |
-| ---------- | ----- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| 2026-12-21 | #3002 | Maintainer approves the 0.28.6 landing                    | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve | Landing report and independent review on #3002 |
-| 2026-12-21 | #3026 | Maintainer approves the 0.28.7 landing                    | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.7 can approve | Landing report and independent review on #3026 |
+| Date       | PR    | Exception                              | Why no other way                                                                                | Evidence                                       |
+| ---------- | ----- | -------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 2026-12-21 | #3002 | Maintainer approves the 0.28.6 landing | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve | Landing report and independent review on #3002 |
+| 2026-12-21 | #3026 | Maintainer approves the 0.28.7 landing | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.7 can approve | Landing report and independent review on #3026 |
