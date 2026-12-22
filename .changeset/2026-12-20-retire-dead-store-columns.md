@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 Four unused `publisher.db` columns are retired, ahead of their drop in 0.30.0
