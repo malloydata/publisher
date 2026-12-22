@@ -85,7 +85,8 @@ what a step that was cut left behind.
 
 ## What you need
 
-- Node.js 24 or newer for Publisher, and Python 3.11 or newer.
+- Node.js 24 or newer for Publisher, and Python 3.11 or newer (any 3.11: the
+  scripts use nothing added after 3.11.0).
 - Claude Code, with `claude` on your PATH: the scripts start the agents with
   it. `R measure` caps each quality run's cost (`--max-cost-usd`).
 - Publisher: a built clone (`bun install`, `bun run build`), or none, and
