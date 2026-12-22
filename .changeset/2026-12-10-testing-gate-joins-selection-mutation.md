@@ -11,6 +11,6 @@ Migration: a stored table's or an extract's build now runs its source's `error`-
 - Every `join_one` gets a generated test that it never repeats a row of its source (`<source>.<join>.join_one`); `publisher.json` `tests.joins: false` turns them off.
 - `--check-tests-select changed` and `last-failed` select by content address against the state a run writes (`--check-tests-state`), and `--check-tests-shard i/n` runs one slice. A selection that picks no test fails the run.
 - `--check-tests-mutate N` plants up to N small bugs in the models after a passing run and reports the ones no test caught. Every fixture run also prints which sources and named queries have no test.
-- A fixture set that lacks a table a tested source reads is one `fixture-set-incomplete` error listing every missing fixture, and the sources it covers still run.
+- A fixture set that lacks a table a tested source reads is one `test-fixture-set-incomplete` error listing every missing fixture, and the sources it covers still run.
 
 See [docs/testing.md](docs/testing.md).
