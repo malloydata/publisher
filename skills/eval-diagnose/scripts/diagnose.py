@@ -59,7 +59,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
@@ -762,6 +762,34 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
     return out
 
 
+def mark_passing(new: list[dict[str, Any]], events: list[dict[str, Any]], unstable: Iterable[str] = ()) -> None:
+    """Mark each issue whose questions were all answered right on every try (`passing`), and each one another
+    issue covers (diagnose_rules.fold_issues). `unstable`: questions that failed in the other run."""
+    verdicts: dict[str, set[Any]] = {}
+    for e in events:
+        if e.get("kind") == "score" and not ledger.is_contaminated(e):
+            verdicts.setdefault(e.get("qid"), set()).add(e.get("verdict"))
+    right = {q for q, v in verdicts.items() if v == {"match"}} - set(unstable)
+    issues = [e for e in new if e.get("kind") == "issue"]
+    for e in issues:
+        if e["qids"] and set(e["qids"]) <= right:
+            e["passing"] = True
+    diagnose_rules.fold_issues(issues)
+
+
+def say_to_improve(run: pathlib.Path) -> None:
+    """How many questions and issues eval-improve would work on, from the rule it takes them by."""
+    from boxes import propose_rules
+    found = propose_rules.open_findings(ledger.read_findings(run))
+    todo = diagnose_rules.to_improve(found)
+    by_owner = ", ".join(f"{o}: {sum(1 for e in todo if e.get('owner') == o)}"
+                         for o in propose_rules.ACTIONABLE_OWNERS)
+    print(f"{len({q for e in todo for q in e.get('qids') or []})} question(s) in {len(todo)} issue(s) are open "
+          f"to improve ({by_owner})")
+    if len(found) > len(todo):
+        print(diagnose_rules.left_out_line(len(found) - len(todo)))
+
+
 def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]], only: set[str] = frozenset()) -> None:
     """Replace this run's model-gap issues with `gaps`, leaving every other
     issue; with `only`, only those about these questions."""
@@ -1034,8 +1062,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {g['issue_id']}  {', '.join(g['qids'])}")
     if not to_diagnose:
         if gaps:
+            mark_passing(gaps, events)
             write_gap_issues(a.run, gaps, only)
         print("no diagnosable failures in this run")
+        if gaps:
+            say_to_improve(a.run)
         # An empty clusters.jsonl records "diagnosed, nothing to cluster", so
         # the report builder does not refuse a run where everything passed.
         # Only for a whole-run pass: a narrowed one (--only, --limit) did not
@@ -1246,6 +1277,7 @@ def main(argv: list[str] | None = None) -> int:
                                 status="open", at=ledger.now()))
 
     # A narrowed call (--only, --limit) adds to the run's findings and keeps the ones about other questions.
+    mark_passing(new + gaps, events, other_only)
     narrowed = set(to_diagnose) | only if (a.only or a.limit is not None) else set()
     ledger.replace_findings(
         a.run, keep=kept_findings(a.run, ledger.read_findings(a.run), narrowed), new=new + gaps)
@@ -1339,18 +1371,7 @@ def main(argv: list[str] | None = None) -> int:
     if invalid:
         print(f"{len(invalid)} broke the skill's vocabulary and were not grouped "
               f"(see `_invalid` in diagnoses.jsonl)")
-    # The owners an edit in the model repo may act on (Propose's rule).
-    # Counted separately because they license different edits.
-    from boxes import propose_rules
-    fixable = propose_rules.ACTIONABLE_OWNERS
-    actionable = sum(len(c.get("qids", []))
-                     for c in clusters.get("clusters", [])
-                     if c.get("owner") in fixable)
-    by_owner = ", ".join(
-        f"{o}: {sum(len(c.get('qids', [])) for c in clusters.get('clusters', []) if c.get('owner') == o)}"
-        for o in fixable)
-    print(f"{actionable} cases sit behind a cluster eval-improve may touch "
-          f"({by_owner})")
+    say_to_improve(a.run)
     print(f"cost ${spend:.2f}")
     return 0
 

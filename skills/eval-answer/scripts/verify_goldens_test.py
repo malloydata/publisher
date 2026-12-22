@@ -633,6 +633,60 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
             verify(self.tmp, None, "samples", promote=True)
         self.assertIn("q0: unanswerable, settled by its rubric", out.getvalue())
 
+    def refuse(self, answers, server=True, **golden):
+        """Promote one unanswerable golden; `answers` maps a query to (rows, error)."""
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
+        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", **golden})
+        out, ran = io.StringIO(), []
+
+        def fake(base, env, pkg, model, q, **kw):
+            ran.append(q)
+            return answers[q]
+        with unittest.mock.patch.object(verify_goldens, "try_query", fake), \
+             unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+             contextlib.redirect_stdout(out):
+            r = verify(self.tmp, "http://truth" if server else None, "samples", promote=True, show_values=True)
+        return r["promoted"], ran, out.getvalue()
+
+    RANGE = {"query": "run: range", "result": '[{"first": 1950, "last": 2017}]'}
+    GAP = {"query": "run: y2019", "result": "no rows"}
+
+    def test_a_refusal_s_queries_are_run_and_a_gap_that_holds_promotes(self):
+        promoted, ran, said = self.refuse(
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019": ([{"n": 0}], None)},
+            evidence=[self.RANGE, self.GAP])
+        self.assertEqual((promoted, ran), (["q0"], ["run: range", "run: y2019"]))
+        self.assertIn("2 query(s) ran on the truth package and none contradicts it", said)
+
+    def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
+        promoted, _, said = self.refuse(
+            {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019": ([{"n": 162}], None)},
+            evidence=[self.RANGE, self.GAP])
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 2 should find nothing and returned 1 row(s)", said)
+        promoted, _, said = self.refuse({"run: it": ([{"n": 5}], None)}, canonicalQuery="run: it")
+        self.assertEqual(promoted, [])
+        self.assertIn("canonicalQuery should find nothing", said)
+
+    def test_a_refusal_whose_query_fails_is_held_back(self):
+        promoted, _, said = self.refuse({"run: range": ([], "HTTP 400: no such field")}, evidence=[self.RANGE])
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 1 failed on the truth package", said)
+
+    def test_a_refusal_with_no_query_or_no_server_says_nothing_was_run(self):
+        promoted, ran, said = self.refuse({})
+        self.assertEqual((promoted, ran), (["q0"], []))
+        self.assertIn("nothing was run: it carries no query", said)
+        promoted, ran, said = self.refuse({}, server=False, evidence=[self.GAP])
+        self.assertEqual((promoted, ran), (["q0"], []))
+        self.assertIn("nothing was run: it carries 1 query(s) and no truth server", said)
+
+    def test_what_a_recorded_result_says_was_found(self):
+        for said, nothing in (("no rows", True), ("0 rows", True), ("[]", True), ('[{"n": 0}]', True),
+                              ("null", True), ("0", True), ("No matching rows.", True), ("", False),
+                              ("1950 to 2017", False), ('[{"last": 2017}]', False), ("10 rows", False)):
+            self.assertEqual(verify_goldens.expects_nothing(said), nothing, said)
+
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing
         # one is not a check that did not happen -- and exit 3 would block
@@ -1569,6 +1623,8 @@ class VerifyQuotedFigures(unittest.TestCase):
         then parses as empty and every figure reads `unverifiable`) or stops
         granting the curl the prompt tells the agent to use.
         """
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+        from agent_harness import NEEDED_FLAGS as needed
         with tempfile.TemporaryDirectory() as d:
             argv_log = pathlib.Path(d) / "argv.json"
             reply = json.dumps({"query": "run: t -> { aggregate: n is count() }",
@@ -1578,6 +1634,9 @@ class VerifyQuotedFigures(unittest.TestCase):
             fake.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, sys\n"
+                "if sys.argv[1] in ('--help', '--version'):\n"
+                f"    print({' '.join(needed)!r})\n"
+                "    sys.exit(0)\n"
                 f"open({str(argv_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
                 "if 'stream-json' not in sys.argv:\n"
                 "    print('prose, as claude -p prints without the flag')\n"

@@ -56,6 +56,8 @@ import ipaddress
 import json
 import os
 import pathlib
+import posixpath
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -621,28 +623,70 @@ def version_query(version: str | None) -> str:
     return f"?versionId={urllib.parse.quote(version)}" if version else ""
 
 
+def _model_query(version: str | None, hidden: bool) -> str:
+    q = version_query(version)
+    return f"{q}{'&' if q else '?'}includeHiddenFilesAndSources=true" if hidden else q
+
+
 def model_paths(base: str, environment: str, package: str,
-                version: str | None = None) -> list[str]:
+                version: str | None = None, hidden: bool = False) -> list[str]:
     """The path of every model a Publisher serves for a package (of the
-    published `version` when one is named, else of `latest`)."""
+    published `version` when one is named, else of `latest`). A package with
+    an `index.malloy` lists only what that shows; `hidden` asks for every
+    file, which a server may refuse (HTTP 400)."""
     root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
             f"{urllib.parse.quote(package)}/models")
-    return [m["path"] for m in get_json(base, root + version_query(version)) or []
+    return [m["path"] for m in get_json(base, root + _model_query(version, hidden)) or []
             if isinstance(m, dict) and m.get("path")]
 
 
 def package_models(base: str, environment: str, package: str,
                    paths: list[str] | None = None,
-                   version: str | None = None) -> dict[str, str]:
+                   version: str | None = None, hidden: bool = False) -> dict[str, str]:
     """A package's models as a Publisher serves them: path -> text. Every
-    model, or only `paths`; of the published `version` when one is named."""
+    model, or only `paths`; of the published `version` when one is named.
+    `hidden` is model_paths'. A withheld text is ""."""
     root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
             f"{urllib.parse.quote(package)}/models")
     out = {}
-    for path in model_paths(base, environment, package, version) if paths is None else paths:
-        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{version_query(version)}")
+    for path in model_paths(base, environment, package, version, hidden) if paths is None else paths:
+        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{_model_query(version, hidden)}")
         out[path] = (d or {}).get("sourceText") or ""
     return out
+
+
+IMPORTED = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s*from\s+)?["']([^"']+)["']""", re.M)
+
+
+def imports_of(path: str, text: str) -> list[str]:
+    """The package's files that the model file at `path` imports."""
+    return [posixpath.normpath(posixpath.join(posixpath.dirname(path), ref))
+            for ref in IMPORTED.findall(text) if "://" not in ref]
+
+
+def served_model_files(base: str, environment: str, package: str) -> tuple[dict[str, str], str | None]:
+    """Every model file of the served package, path -> text, and what of it could not be read, or None.
+
+    The folder the server reads the package from (`served_package_dir`) holds every file. When it is not on
+    this machine, the REST route is asked for them all: a package with an `index.malloy` lists only that one
+    unless asked to include the files it hides, which a server may refuse. A file that one of those read
+    imports and the server did not give is named: a judge shown part of a model cannot say what it lacks.
+    """
+    folder = served_package_dir(base, environment, package)
+    if folder:
+        import config
+        files = {f.relative_to(folder).as_posix(): f.read_text() for f in config.malloy_files(folder)}
+        if files:
+            return files, None
+    try:
+        texts = package_models(base, environment, package, hidden=True)
+    except urllib.error.HTTPError:      # this server does not show what an index.malloy hides
+        texts = package_models(base, environment, package)
+    unread = {p for p, t in texts.items() if not t}
+    unread |= {to for path, text in texts.items() for to in imports_of(path, text) if not texts.get(to)}
+    partial = (f"{len(unread)} of the package's files could not be read ({', '.join(sorted(unread)[:5])}"
+               f"{', ...' if len(unread) > 5 else ''})" if unread else None)
+    return {p: t for p, t in texts.items() if t}, partial
 
 
 def served_package_dir(base: str, environment: str,

@@ -62,6 +62,7 @@ import argparse
 import concurrent.futures as futures
 import copy
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -152,6 +153,7 @@ import config  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import slices  # noqa: E402
+import publisher_rest  # noqa: E402
 from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
                             package_version, served_model_path,
                             served_package_dir)
@@ -363,6 +365,22 @@ def transcript_qids(art: pathlib.Path) -> set[str]:
         return set()
     return {d.name for d in art.iterdir()
             if d.is_dir() and (d / "answerer.jsonl").exists()}
+
+
+def models_reported(art: pathlib.Path, qids: Iterable[str]) -> list[str]:
+    """The models the CLI said it answered with, from each saved transcript's
+    init event (its first lines). A logged session has none."""
+    out = set()
+    for q in qids:
+        f = art / q / "answerer.jsonl"
+        if not f.exists():
+            continue
+        with f.open() as fh:
+            events = [json.loads(l) for l in itertools.islice(fh, 5) if l.startswith("{") and '"init"' in l]
+        used = agent_harness.model_reported(events)
+        if used:
+            out.add(used)
+    return sorted(out)
 
 
 # Tools only the open-source Publisher exposes. A skill naming these is a
@@ -610,13 +628,18 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     try:
         r = subprocess.run(cmd, timeout=a.timeout * 2)
     except Exception as e:  # noqa: BLE001 -- any failure is the same call here
+        a.coverage_failed = str(e)
         print(f"  ! coverage not measured ({e}); the covered? step will be "
               f"blank and no failure can be attributed to a model gap",
               flush=True)
         return None
     if r.returncode != 0 or not out.exists():
-        print("  ! coverage not measured (check_coverage.py exited "
-              f"{r.returncode}); the covered? step will be blank and no "
+        try:
+            first = json.loads(out.read_text()).get("firstError")
+        except (OSError, ValueError, AttributeError):
+            first = None
+        a.coverage_failed = f"check_coverage.py exited {r.returncode}" + (f"; its first error: {first}" if first else "")
+        print(f"  ! coverage not measured ({a.coverage_failed}); the covered? step will be blank and no "
               "failure can be attributed to a model gap", flush=True)
         return None
     return str(out)
@@ -928,7 +951,10 @@ def ranking_fallback(attempts) -> int:
                if c.get("tool") == "get_context" and c.get("ranking") == "search")
 
 
-def cascade_lines(c: dict | None) -> list[str]:
+GAP_BY_LABEL = "the set's own `coverage` label says a gap; not measured"
+
+
+def cascade_lines(c: dict | None, measured: bool = True) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
 
     Each step conditions the next, because three flat percentages read as three
@@ -938,7 +964,8 @@ def cascade_lines(c: dict | None) -> list[str]:
     No step names an owner the run has not established. The retrieval algorithm
     is fixed, so a miss is the docs or the search wording, and only diagnose can
     tell those apart; a delivered-but-wrong answer is the agent's or the docs'
-    for the same reason. An earlier version asserted the docs on a retrieval
+    for the same reason. Without a coverage report (`measured` False) a "no" is
+    the label the set's author wrote on the case, and the line says so. An earlier version asserted the docs on a retrieval
     miss and was wrong on the first real run: the agent had searched only for a
     source and a dimension, so the measure it needed could not come back, and
     the documented measure was blamed. The one mechanical exception is that
@@ -975,8 +1002,8 @@ def cascade_lines(c: dict | None) -> list[str]:
                          f"{anyway_bare(c.get('passed_no_entities_named', 0))}")
     scored_tail = f", {c['not scored']} not scored" if c["not scored"] else ""
     lines = [f"  cascade       {c['total']} cases",
-             f"    covered?      {covered} yes, {c['not covered']} no (model "
-             f"gap{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
+             f"    covered?      {covered} yes, {c['not covered']} no ("
+             f"{'model gap' if measured else GAP_BY_LABEL}{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
              f"    retrieved?    {retrieved} yes, {not_retrieved} no "
              f"(the entity exists and did not come back: the docs, or the "
              f"search wording; diagnose decides"
@@ -1113,6 +1140,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   answerer_cost: float, judge_cost: float,
                   evidence: dict | None = None,
                   coverage_report: dict | None = None,
+                  coverage_failed: str | None = None,
                   cascade: dict | None = None,
                   skill_uses: dict | None = None,
                   source: str = "spawned",
@@ -1308,7 +1336,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines += evidence_lines(evidence)
 
     lines += ["", "COVERAGE & RETRIEVAL"]
-    lines += cascade_lines(cascade)
+    lines += cascade_lines(cascade, bool(coverage_report))
     lines += [f"  retrieval     {retrieval_mode} (semantic {tally['semantic']},"
               f" lexical {tally['lexical']},"
               f" indexing {tally.get('indexing', 0)}, error {tally.get('error', 0)},"
@@ -1374,6 +1402,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             lines += ["                ! undecided cases fell back to the "
                       "authored label, or to nobody; `coverage_source` on "
                       "each retrieval row says which"]
+        if cr.get("modelPartial"):
+            lines += [f"                ! {cr['modelPartial']}, so it names no gap"]
+        if cr.get("errors"):
+            lines += [f"                ! {cr['errors']} of the coverage calls failed, which says nothing about "
+                      f"the model. The first error: {cr.get('firstError')}"]
+    elif coverage_failed:
+        lines += [f"  coverage      FAILED, so no gap above was measured: {coverage_failed}. Fix that, run "
+                  f"check_coverage.py --set {set_dir}, and hand its --out report back with --coverage"]
     else:
         lines += ["  coverage      not measured here: it reads the MODEL, not "
                   "the answers, and asks whether a",
@@ -1675,24 +1711,38 @@ def carry_judge_cost(judge_cost: float,
     return judge_cost, False
 
 
-_MODEL_SRC_CACHE: dict[str, str] = {}
+# Beside model.malloy (the one file the run is pinned to): every model file of the package, as the judge
+# read them, so a later re-judge reads the same model.
+MODEL_FILES = "model_files.json"
 
 
-def case_model_src(a, case: dict[str, Any], default: str) -> str:
-    """The model file THIS case's entities live in.
+def judge_model_files(a, default: str, same: bool, folder: pathlib.Path | None) -> tuple[dict[str, str], str | None]:
+    """Every model file the judge may be shown, and what of them is missing. Kept in the run's `folder`. Read
+    from the server only while it serves what the run is pinned to (`same`); else the pinned file alone."""
+    kept = folder / MODEL_FILES if folder else None
+    if kept and kept.is_file():
+        d = json.loads(kept.read_text())
+        return d["files"], d.get("partial")
+    files: dict[str, str] = {}
+    partial = None
+    if same:
+        try:
+            files, partial = publisher_rest.served_model_files(a.publisher, a.environment, a.package)
+        except (OSError, ValueError) as exc:
+            print(f"  ! the package's other model files could not be read ({exc})")
+    if not files:
+        return ({a.model_path: default} if default else {}), f"only {a.model_path} was read"
+    if kept:
+        kept.write_text(json.dumps({"files": files, "partial": partial}))
+    return files, partial
 
-    A package holds many model files and a source does not resolve outside the
-    one that declares it. Handing every judge the run's single --model-path
-    makes it report a perfectly good golden as `suspect` ("no such field in the
-    model") whenever the case belongs to another file.
-    """
-    mp = case.get("modelPath")
-    if not mp or mp == a.model_path:
-        return default
-    if mp not in _MODEL_SRC_CACHE:
-        served = served_model_path(a.publisher, a.environment, a.package, mp)
-        _MODEL_SRC_CACHE[mp] = served.read_text() if served else default
-    return _MODEL_SRC_CACHE[mp]
+
+def case_model_src(a, case: dict[str, Any], attempt: dict[str, Any], files: dict[str, str],
+                   partial: str | None) -> str:
+    """The model text the judge of THIS case is shown (score_answer.model_for_judge). A package holds many
+    model files, and a judge shown one of them reports a good golden as `suspect` ("no such field")."""
+    about = json.dumps([case.get("question"), case.get("golden"), attempt.get("final_query")], default=str)
+    return score_answer.model_for_judge(files, case.get("modelPath") or a.model_path, about, partial)
 
 
 def skip_unscorable(cases: list[dict[str, Any]]
@@ -2367,6 +2417,8 @@ def main(argv: list[str] | None = None) -> int:
                         shutil.copy(d / f, a.out / "artifacts" / d.name / f)
         if (a.from_run / "model.malloy").exists():
             shutil.copy(a.from_run / "model.malloy", a.out / "model.malloy")
+        if (a.from_run / MODEL_FILES).exists():
+            shutil.copy(a.from_run / MODEL_FILES, a.out / MODEL_FILES)
         a.rebuild = a.rejudge = True
         print(f"re-scoring {a.from_run.name} into {a.out.name}: answers copied, "
               f"judge and predictions fresh")
@@ -2909,10 +2961,13 @@ def main(argv: list[str] | None = None) -> int:
     fresh.previous_outcomes = a.previous_outcomes
     if not a.no_judge:
         print("judging")
+        model_files, model_partial = (judge_model_files(a, model_src, reexec, a.out) if model_src else ({}, None))
+        if model_partial:
+            print(f"  ! the judge does not see the whole model: {model_partial}")
         with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
             fut = {ex.submit(score_answer.run_judge, c, attempts[c["qid"]],
                              judge_with(c["qid"]), art, rubric,
-                             case_model_src(a, c, model_src), reexec): c
+                             case_model_src(a, c, attempts[c["qid"]], model_files, model_partial), reexec): c
                    for c in cases}
             for i, f in enumerate(futures.as_completed(fut), 1):
                 c = fut[f]
@@ -3105,7 +3160,7 @@ def main(argv: list[str] | None = None) -> int:
             contamination_reasons=contamination_reasons,
             max_turns=a.max_turns, rerun_flags=a.rerun_flags,
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
-            coverage_report=coverage_report, cascade=funnel,
+            coverage_report=coverage_report, coverage_failed=getattr(a, "coverage_failed", None), cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
             answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted):
@@ -3167,7 +3222,11 @@ def main(argv: list[str] | None = None) -> int:
               f"this run. Its answers came from two package versions, so its "
               f"scores belong to neither. Re-run with nothing publishing.")
         ledger.update_run(a.out, packageVersionMovedTo=moved)
+    reported = models_reported(art, attempts)
+    for used in [] if answers_exist else reported:   # a re-score asked nothing of the answerer
+        agent_harness.warn_model(a.model, used)
     ledger.update_run(a.out, source=source, sourceTier=tier,
+                      answererModelsReported=reported or None,
                       answererCostUsd=round(cost, 4),
                       answererCostCopiedFrom=copied_from,
                       judgeCostCopiedFrom=copied_from if judge_carried else None,

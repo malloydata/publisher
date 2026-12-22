@@ -2224,13 +2224,61 @@ class FreshnessWindow(unittest.TestCase):
         self.assertEqual(opt["refreshes_per_day"], 1)
 
 
+class AccessGates(unittest.TestCase):
+    """A table Publisher would refuse for an access gate is not proposed, and the report says why once."""
+
+    MODEL = """#(doc) Read through #(access_filter) sources only.
+source: plain is bq.table('p.d.plain') extend { measure: n is count() }
+#(access_filter) org = $ORG
+source: filtered is bq.table('p.d.f') extend { measure: n is count() }
+#(authorize) $ROLE = 'a'
+source: locked is bq.table('p.d.l') extend { measure: n is count() }
+source: from_filtered is filtered -> { group_by: org } extend { measure: n is count() }
+source: wide_filtered is filtered extend { dimension: x is org }
+source: from_locked is locked -> { select: org } extend { measure: n is count() }
+source: joiner is plain extend { join_one: filtered on org = filtered.org }
+source: from_joiner is joiner -> { select: org } extend { measure: n is count() }
+"""
+
+    def setUp(self):
+        self.repo = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        (self.repo / "m.malloy").write_text(self.MODEL)
+
+    def test_what_publisher_refuses_by_form(self):
+        got = sim.gate_refusals(self.repo)
+        # Its own gate, and a gate its own joins reach, stay outside the copied query.
+        self.assertEqual(set(got["extract"]), {"from_filtered", "wide_filtered", "from_locked", "from_joiner"})
+        # An inherited lock and its own gate are kept on every read of a stored table.
+        self.assertEqual(set(got["stored"]), {"from_filtered", "wide_filtered", "joiner", "from_joiner"})
+
+    def test_none_is_proposed_and_each_is_said_once(self):
+        names = ("plain", "filtered", "from_filtered", "from_locked")
+        rows = [row(f"{s}{i}", ["org"], ["n"], 9000, source=s) for s in names for i in (1, 2)]
+        obj = {**LATENCY, "table_storage": "either", "gate_refusals": sim.gate_refusals(self.repo),
+               "extract_model": sim.extracts.read_model(self.repo)}
+        made = {(t["kind"], t["source"]) for t in sim.proposed_tables(rows, obj)}
+        self.assertEqual({s for k, s in made if k == "extract"}, {"plain", "filtered"})
+        self.assertEqual({s for k, s in made if k == "materialized"}, {"plain", "filtered", "from_locked"})
+        self.assertNotIn(("rollup", "from_filtered"), made)
+        text = sim.report({"options": [], "predictions": [], "objective": obj, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": [], "gate_skips": obj["gate_skips"]})
+        self.assertEqual(text.count("no table on from_filtered: it inherits the row filter of filtered"), 1)
+        self.assertEqual(text.count("no extract of from_locked: its query reads locked, which has #(authorize)"), 1)
+
+
 class PriceBasis(unittest.TestCase):
     """A warehouse price a set leaves unset is BigQuery's public list price,
     and the option and the report say so (costmodel.with_list_prices)."""
 
-    def objective(self, prices):
+    def objective(self, prices, types={"bigquery"}):
         from unittest import mock
         base = {"objective": "latency", "table_storage": "warehouse", **prices}
+        if types is not None:
+            patch = mock.patch.object(sim, "objective_dialects", return_value=types)
+            patch.start()
+            self.addCleanup(patch.stop)
         cfg = mock.Mock()
         cfg.get = lambda section, key: base.get(key)
         return sim.objective(cfg)
@@ -2266,12 +2314,20 @@ class PriceBasis(unittest.TestCase):
                          ("price_card", None, 0.0))
         self.assertIn("price basis: price_card", self.report(full))
 
+    def test_an_unknown_connection_type_reports_bytes_and_no_dollars(self):
+        o = self.objective({}, types={None})
+        opt, _ = sim.score([{**row("q", ["category"], ["total_sales"], 900), "query_cost_bytes": 5 * 10**9}], [],
+                           {**LATENCY, **o}, "baseline")
+        self.assertIsNone(opt["usd_per_day"])
+        self.assertGreater(opt["live_bytes_per_day"], 0)
+        self.assertIn("price basis: none: not priced (no publisher.config.json found", self.report(o))
+
     def test_a_duckdb_model_is_not_priced_at_bigquerys_list(self):
         repo = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, repo, True)
         (repo / "m.malloy").write_text("source: obs is duckdb.table('data/obs.parquet') extend {\n"
                                        "  measure: n is count()\n}\n")
-        o = self.objective({"repo": str(repo)})
+        o = self.objective({"repo": str(repo)}, types=None)
         self.assertEqual(o["not_priced"], "not priced (DuckDB: no list price)")
         self.assertIsNone(o["price_basis"])
         self.assertIsNone(o.get("usd_per_tib_scanned"))
@@ -2289,7 +2345,7 @@ class PriceBasis(unittest.TestCase):
         (repo / "m.malloy").write_text("source: obs is bq.table('p.d.obs')\n")
         (repo / "publisher.config.json").write_text(json.dumps(
             {"environments": [{"name": "e", "connections": [{"name": "bq", "type": "bigquery"}]}]}))
-        self.assertEqual(self.objective({"repo": str(repo)})["price_basis"], "list_price")
+        self.assertEqual(self.objective({"repo": str(repo)}, types=None)["price_basis"], "list_price")
 
     def test_a_warehouse_billed_by_time_gets_no_bigquery_prices(self):
         o = self.objective({"usd_per_compute_hour": 3.0})

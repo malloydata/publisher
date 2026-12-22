@@ -11,6 +11,8 @@ The prompts now name their section, which is the actual fix. Salvage is the
 belt: it lifts what is present and, deliberately, does not invent `probes`.
 That last part is the one worth a test, because fabricating the record that
 something was checked is how a shape error becomes a false claim."""
+import contextlib
+import io
 import json
 import pathlib
 import shutil
@@ -951,6 +953,37 @@ class ModelGaps(unittest.TestCase):
         self.assertEqual((issues[0]["owner"], issues[0]["component"]), ("model", "get_context/model"))
         self.assertTrue(issues[0]["issue_id"].startswith("run1:model-gap-"))
         self.assertIn("UNDEFINED-TERM", diagnose.skill_codes())
+
+    def test_what_improve_takes_is_what_diagnose_counts(self):
+        # Two terms of one question on one source are one piece of work, and a passing question's are none.
+        cases = {q: {"qid": q, "split": "dev"} for q in ("good", "bad")}
+        events = [self.score("good", ["summer, on orders", "season, on orders"]),
+                  self.score("bad", ["active user, on users", "churned, on users"], verdict="no_match")]
+        gaps = diagnose.gap_issues(events, cases, "run1")
+        diagnose.mark_passing(gaps, events)
+        for e in gaps:
+            diagnose.ledger.event(e["kind"], **{k: v for k, v in e.items() if k != "kind"})
+        with tempfile.TemporaryDirectory() as d:
+            run = pathlib.Path(d)
+            (run / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in gaps))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                diagnose.say_to_improve(run)
+            self.assertIn("1 question(s) in 1 issue(s) are open to improve (model: 1", out.getvalue())
+            self.assertIn("3 more open issue(s) left out", out.getvalue())
+            import improve_mode
+            [one] = improve_mode.open_issues(run)
+        self.assertEqual(one["qids"], ["bad"])
+        # The one agent is told of both terms.
+        self.assertIn("active user", json.dumps(one))
+        self.assertIn("churned", json.dumps(one))
+
+    def test_an_unstable_question_or_another_source_is_not_left_out(self):
+        cases = {"q": {"qid": "q", "split": "dev"}}
+        events = [self.score("q", ["summer, on orders", "active, on users"])]
+        gaps = diagnose.gap_issues(events, cases, "run1")
+        diagnose.mark_passing(gaps, events, ["q"])
+        self.assertFalse([e for e in gaps if e.get("passing") or e.get("sameAs")])
 
     def test_holdout_test_and_contaminated_are_left_out(self):
         cases = {"h": {"qid": "h", "split": "holdout"}, "t": {"qid": "t", "split": "test"},

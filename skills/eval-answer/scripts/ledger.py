@@ -207,7 +207,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "owner", "diagnosis"},
         "optional": {"contributing_codes", "severity", "confidence",
                      "sufficiency", "traceIds", "evidence", "diagnosedBy",
-                     "clusteredBy", "subject", "standing", "at"},
+                     "clusteredBy", "subject", "standing", "at",
+                     # `passing`: every question it names was answered right. `sameAs`: the issue that
+                     # covers it. What eval-improve leaves out for them: diagnose_rules.to_improve.
+                     "passing", "sameAs"},
     },
     "issue_status": {
         "required": {"issue_id", "status"},
@@ -229,7 +232,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # made this same edit (attempts.py), and the hash the two
                      # are matched by. `leakOk` and `repeatOk` are the
                      # conductor's reasons to go on past either one.
-                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk"},
+                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk",
+                     # The kind of edit the improver stated (describe, define, curate), the source it named
+                     # for a definition, what its check found, and the reason to go on past that.
+                     "editKind", "attestedBy", "kindStops", "kindOk"},
     },
     "acceptance_check": {
         "required": {"decision", "baselineRunId", "finalRunIds",
@@ -334,6 +340,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # latest mid-run, which leaves the run `incomplete`.
                 "packageVersion", "packageVersionMovedTo",
                 "callBudget", "status", "answererSkills",
+                # The models the CLI said the answerers ran on, beside
+                # `answererModel`, which is the one asked for.
+                "answererModelsReported",
                 "answererCostUsd", "judgeCostUsd", "goldenCheck",
                 # The run whose attempts this run's answerer cost was COPIED
                 # from, when it did not spawn an answerer at all (a re-judge, a

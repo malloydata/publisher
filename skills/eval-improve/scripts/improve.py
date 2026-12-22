@@ -86,7 +86,8 @@ from ledger import read_jsonl  # noqa: E402
 import golden_rows  # noqa: E402
 import attempts  # noqa: E402
 import golden_leak  # noqa: E402
-from boxes import propose_rules  # noqa: E402
+from publish import ALLOW_PROXY  # noqa: E402
+from boxes import diagnose_rules, propose_rules  # noqa: E402
 from boxes import golden_rules  # noqa: E402
 # Propose's rules, asked from their one home (boxes/propose_rules.py).
 from boxes.propose_rules import golden_keys, leak_said, sealed_leaks  # noqa: E402,F401
@@ -182,7 +183,7 @@ echo "reloaded; if sourceContentSha did not change, the edit did not reach the s
 # With --experiment: publish the working tree as the experiment again. Its last
 # line is the same `"sourceContentSha":"..."` the reload prints, so the
 # agent's instruction to watch that value holds in both modes.
-EXPERIMENT_SYNC = """{python} {experiment_py} sync {name} --set {set_dir} --dir {model_dir} --no-build
+EXPERIMENT_SYNC = """{python} {experiment_py} sync {name} --set {set_dir} --dir {model_dir} --no-build{proxy}
 """
 
 SYNC_HELPER = "sync_and_reload.sh"
@@ -616,7 +617,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             python=shlex.quote(sys.executable),
             experiment_py=shlex.quote(str(EXPERIMENT_PY)), name=shlex.quote(a.experiment),
             set_dir=shlex.quote(str(a.set_dir.resolve())),
-            model_dir=shlex.quote(str(a.model_dir.resolve())))
+            model_dir=shlex.quote(str(a.model_dir.resolve())),
+            proxy=f" {ALLOW_PROXY}" if getattr(a, "allow_proxy", False) else "")
     elif a.watch_mode:
         seen = (d / "served_sha.txt").resolve()
         reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
@@ -807,6 +809,30 @@ def blocking(results: list[dict[str, Any]]) -> list[tuple[dict, list, dict]]:
     return out
 
 
+def candidate_event(r: dict[str, Any], model: str) -> dict[str, Any]:
+    """The run's `candidate` event for one cluster's result."""
+    return ledger.event(
+        "candidate", issue_ids=[r["issue_id"]], qids=r["qids"],
+        files=r.get("files") or [],
+        diffSummary=r.get("diffStat") or "(no change)",
+        probes=r.get("probes") or [], edit=r.get("edit"),
+        editTier=r.get("editTier"), disagreement=r.get("disagreement"),
+        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
+        kindOk=r.get("kindOk"),
+        compiled=r.get("compiled"), patchPath=r.get("patchPath"),
+        meaningChanged=r.get("meaningChanged") or [],
+        goldenSuspect=r.get("goldenSuspect") or [],
+        goldenAudit=r.get("goldenAudit") or {},
+        goldenLeak=r.get("goldenLeak") or [],
+        duplicateOf=r.get("duplicateOf"),
+        patchSha=r.get("patchSha"),
+        leakOk=r.get("leakOk") or {},
+        repeatOk=r.get("repeatOk"),
+        improvedBy=model,
+        at=ledger.now(),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """`run`, then take down the experiment it started, however it ended."""
     started: dict[str, Any] = {}
@@ -844,6 +870,9 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                          "the agent probe that. Works on a server that "
                          "publishes versions, where --watch-mode and the "
                          "sync do not, and leaves the main package alone")
+    ap.add_argument(ALLOW_PROXY, dest="allow_proxy", action="store_true",
+                    help="with --experiment: serve edits even when the model server's connections proxy to a "
+                         "host, whose warehouse then runs every query that tests one")
     ap.add_argument("--unattended", action="store_true",
                     help="tell the agent nobody will answer a question or approve "
                          "an edit: it makes the edit, which is then measured and "
@@ -963,6 +992,12 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
         # the main package is served as does not matter: nothing writes to it.
         import experiment
         import publish
+        try:
+            publish.refuse_proxies(a.rest_url, a.environment, a.allow_proxy)
+        except SystemExit as exc:
+            raise SystemExit(f"{exc}\nNo agent was started. Here {publish.ALLOW_PROXY} means: each edit is "
+                             f"served on this server as an experiment, and the queries that test it run in the "
+                             f"host's warehouse, at its cost.") from None
         experiment.sync(cfg, a.experiment, a.model_dir, build=False)
         started.update(cfg=cfg, name=a.experiment)
         publish.warm(cfg, a.environment, publish.experiment_package(a.package, a.experiment))
@@ -994,11 +1029,16 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     a.prior = attempts.read(a.set_dir)
     a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 
-    # The open findings an edit may act on: Propose's rule.
-    issues = propose_rules.open_findings(ledger.read_findings(a.run))
+    # The open findings an edit may act on (Propose's rule), and of those the ones worth an agent.
+    # `--only` names an issue, so it takes any of them.
+    found = propose_rules.open_findings(ledger.read_findings(a.run))
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
-        issues = [i for i in issues if i["issue_id"] in want]
+        issues = [i for i in found if i["issue_id"] in want]
+    else:
+        issues = diagnose_rules.to_improve(found)
+        if len(found) > len(issues):
+            print(diagnose_rules.left_out_line(len(found) - len(issues)))
     issues.sort(key=lambda i: -len(i.get("qids", [])))
     # `is not None`: see diagnose.py's select_cases. 0 means zero issues,
     # not every issue -- each one spawns a real agent that edits the model.
@@ -1064,26 +1104,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     # appending a second set. This script may be re-invoked after a crash.
     ev_path = a.run / "events.jsonl"
     done = {r["issue_id"] for r in results}
-    new = [ledger.event(
-        "candidate", issue_ids=[r["issue_id"]], qids=r["qids"],
-        files=r.get("files") or [],
-        diffSummary=r.get("diffStat") or "(no change)",
-        probes=r.get("probes") or [], edit=r.get("edit"),
-        editTier=r.get("editTier"), disagreement=r.get("disagreement"),
-        editKind=r.get("editKind"), attestedBy=r.get("attestedBy"), kindStops=r.get("kindStops") or [],
-        kindOk=r.get("kindOk"),
-        compiled=r.get("compiled"), patchPath=r.get("patchPath"),
-        meaningChanged=r.get("meaningChanged") or [],
-        goldenSuspect=r.get("goldenSuspect") or [],
-        goldenAudit=r.get("goldenAudit") or {},
-        goldenLeak=r.get("goldenLeak") or [],
-        duplicateOf=r.get("duplicateOf"),
-        patchSha=r.get("patchSha"),
-        leakOk=r.get("leakOk") or {},
-        repeatOk=r.get("repeatOk"),
-        improvedBy=a.model,
-        at=ledger.now(),
-    ) for r in results]
+    new = [candidate_event(r, a.model) for r in results]
     ledger.replace_events(
         ev_path,
         keep=lambda e: (e.get("kind") != "candidate"

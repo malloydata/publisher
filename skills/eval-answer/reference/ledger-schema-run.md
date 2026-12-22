@@ -13,12 +13,13 @@ on that axis.
 |---|---|
 | `runId` *(required)* | Directory name. |
 | `target` *(required)* | Which server answered, and how it reached the data: `local`, `local-proxied`, or `platform`. Decides what an improve step is even allowed to do (see `skill:eval-loop`). It is also a retrieval pin: `flip_table.py` refuses a pair that differs. |
-| `answererModel` *(required)* | |
+| `answererModel` *(required)* | The model asked for. |
+| `answererModelsReported` | The models the CLI said the answerers ran on, from each transcript's init event. The run warns when one is another family or version than `answererModel`. |
 | `phase` / `started` *(required)* | |
 | `judgeModel` / `judgeVersion` / `rubricSha` *(pins)* | The judge's model, and the version + content sha of `skill:eval-judge`. |
 | `judgePromptSha` *(pin)* | Content sha of the prompt the judge is SHOWN (the harness's own template, not the skill file `rubricSha` covers). Two runs whose prompts differ are different judges. Absent on old runs. |
 | `datasetVersion` *(pin)* | From `set.json` at run time. |
-| `modelSha` *(pin)* | Content sha of the `model.malloy` snapshot in the run directory: the bytes the answerer queried. A git sha is not enough, since a host may serve a copy of a dirty tree. |
+| `modelSha` *(pin)* | Content sha of the `model.malloy` snapshot in the run directory: the bytes the answerer queried. The judge reads every file of the package, kept in `model_files.json`. A git sha is not enough, since a host may serve a copy of a dirty tree. |
 | `skillsVersion` *(pin)* | HEAD of the checkout the agents' skills were loaded from, dirty-marked (`ledger.skills_git_sha(root)`). Without it a run cannot anchor a skills A/B. |
 | `skillsRoot` / `harnessVersion` | Which checkout supplied the doctrine (`--skills-root`, e.g. a Publisher checkout for the open-source skills; default this one), and this checkout's own HEAD. The eval-* skills always come from the harness checkout, whatever `skillsRoot` says. Two runs whose `skillsRoot` differ are a skills A/B only if their manifests name the same skills. |
 | `improverModel` | Written by `improve.py` when it runs. Diagnose's model and cost are not here: they are the `diagnoser` event in the run's `findings.jsonl`. |

@@ -700,6 +700,37 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
                                      self.root / "run" / "artifacts")
         self.assertEqual((improve.blocking([r]), r["repeatOk"]), ([], why))
 
+    def test_a_result_s_event_passes_the_real_ledger_and_fills_every_field_of_it(self):
+        # The event was refused by the ledger after the agents were paid for: a field only one side has fails here.
+        event = improve.candidate_event(self.improve("  #(doc) Net sales."), "opus")
+        path = self.root / "events.jsonl"
+        improve.ledger.append_events(path, [event])
+        self.assertEqual(improve.ledger.read_jsonl(path)[0]["editKind"], "describe")
+        schema = improve.ledger.EVENTS["candidate"]
+        self.assertEqual(set(event) - {"kind"}, schema["required"] | schema["optional"])
+
+    def test_a_proxied_server_is_refused_before_any_agent_unless_asked_for(self):
+        run = self.root / "r"
+        run.mkdir()
+        (run / "findings.jsonl").write_text("")
+        subprocess.run(["git", "init", "-q", str(self.model)], check=True)
+        subprocess.run(["git", "-C", str(self.model), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.model), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
+                        "x", "--allow-empty"], check=True)
+        argv = ["--run", str(run), "--set", str(self.set), "--model-dir", str(self.model), "--environment", "e",
+                "--package", "p", "--rest-url", "http://x", "--mcp-url", "http://x/mcp", "--experiment", "x1"]
+        import experiment
+        import publish
+        with mock.patch.object(publish, "proxy_connections", return_value=["wh"]), \
+                mock.patch.object(publish, "warm"), \
+                mock.patch.object(experiment, "sync") as sync, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as e:
+                improve.run(argv, {})
+            sync.assert_not_called()
+            self.assertIn("No agent was started. Here --allow-proxy-connections means", str(e.exception))
+            self.assertEqual(improve.run([*argv, "--allow-proxy-connections"], {}), 0)
+            sync.assert_called_once()
+
     def test_an_override_needs_a_reason(self):
         for flag in ("--leak-ok", "--repeat-ok"):
             with self.assertRaises(SystemExit) as e:
