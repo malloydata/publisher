@@ -658,13 +658,13 @@ const latencyLead = (rows, cands, overview = false) => {
 // One line's values as a line for each stretch between `breaks` (point indexes), empty outside its stretch.
 const splitAt = (values, breaks) => [0, ...breaks].map((from, k, starts) => values.map((v, i) => (i >= from && i < (starts[k + 1] ?? values.length) ? v : null)))
 // The chart's words for a point where the set changed: the mark on it, and the mark's hover.
-const setMark = (p) => ({ text: cap(setChangeWords(p).replace(/^the /, '')), tip: [`${cap(setChangeWords(p))}.`, 'The checks on either side are not compared, so the line stops here and starts again.'] })
+const setMark = (p) => ({ text: cap(setChangeWords(p).replace(/^the /, '')), tip: [`${cap(setChangeWords(p))}.`, 'This check is not compared with the one before it, so the line stops here and starts again.'] })
 // Quality over time: answers right and search found, at each try of the model in use, with each candidate marked.
 function qualityTrend(body, rows, cands, edits = [], history = []) {
   const pts = trendPoints(rows, cands)
   if (!pts.length) return put(body, state(NO_QUALITY))
   const planted = new Set(arr(edits).filter((e) => e.kind === 'planted').map((e) => e.workflow_run_id))
-  // The first try of each measurement that asked another set of questions, or had other goldens.
+  // The first try of each measurement the model marks as not comparable with the one before it (set_change).
   const moved = arr(history).filter((m) => m.set_change).map((m) => ({ m, index: pts.findIndex((x) => partRunIds(x).some((id) => measurementTries(m).includes(id))) })).filter((x) => x.index > 0)
   trendChart(body, pts, { breaks: moved.map((x) => x.index), value: (x) => x.pass_rate, name: 'Answers right', meaning: 'the share the judge marked right', also: { name: 'Search found', meaning: 'the share of what they needed that search returned', value: (x) => (x.entities_needed ? x.entities_found / x.entities_needed : null) },
     format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: [...marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality', edits)), ...moved.map(({ m, index }) => ({ index, ...setMark(m) }))],
@@ -726,7 +726,7 @@ function headSentence(kind, w, first, latest) {
  * The chart over time: every full measurement of the model people use, oldest first, on one line, a click on a point
  * opening it; each kept change a marked line that opens the change. A change that was not kept is a hollow dot off
  * the line, named so in its hover: the model people use never had it. Quality is drawn in questions right on every try of
- * a measurement, and its line stops where the set changed; latency on a log scale, since a typical query and the slowest 5% can be a thousand times apart.
+ * a measurement, and its line stops where the set, or which of its questions could be scored, changed; latency on a log scale, since a typical query and the slowest 5% can be a thousand times apart.
  */
 function historyChart(kind, points, { notKept = [], markers = [], repairs = [], before = points[0] } = {}) {
   const quality = kind === 'quality'
@@ -736,7 +736,7 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [], 
   const log = (ms) => (Number(ms) > 0 ? Math.log10(Number(ms)) : null)
   const on = (kept, get) => all.map((x) => (x.kept === kept ? get(x.p) : null))
   const n = points.at(-1)?.answers
-  // Where the set changed: the checks on either side asked different things, so no line joins them.
+  // Where the set, or which of its questions could be scored, changed: no line joins the checks on either side.
   const moved = quality ? points.filter((p, i) => i > 0 && p.set_change) : []
   const name = moved.length ? 'Answers right' : `Answers right, of ${n}`
   const series = quality
@@ -760,7 +760,7 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [], 
   const tip = (i) => { const x = all[i]; return x.kept ? (quality ? qualityPointTip(x.p) : latencyPointTip(x.p))
     : [x.p.state_label, quality ? `${countText(x.p.right_every)} of ${x.p.answers} right${triesWords(x.p.right_tries) ? ` on every try (${triesWords(x.p.right_tries)})` : ''}` : `Typical query ${secs(x.p.p50_ms)}; slowest 5% ${secs(x.p.p95_ms)}`,
       x.p.candidate_status ? cap(candidateWords({ status: x.p.candidate_status, reason: x.p.candidate_reason, kind: 'latency', undecided: x.p.candidate_undecided, confirm_run_id: x.p.candidate_confirm_run_id }).status_label) : 'It was not kept.', 'Off the line: the model people use never had this change.'] }
-  const key = h('p', { class: 'trend-key' }, (quality ? [['accent', name, `the questions right on every try of each measurement${moved.length ? '; the line stops where the set changed' : ''}`]] : [['accent', 'Typical query', 'half the queries finish within it'], ['soft', 'Slowest 5%', 'one query in twenty takes this long or longer']]).map(([c, name, m]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: name }), `: ${m}`)),
+  const key = h('p', { class: 'trend-key' }, (quality ? [['accent', name, `the questions right on every try of each measurement${moved.length ? '; the line stops where the set, or which of its questions could be scored, changed' : ''}`]] : [['accent', 'Typical query', 'half the queries finish within it'], ['soft', 'Slowest 5%', 'one query in twenty takes this long or longer']]).map(([c, name, m]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: name }), `: ${m}`)),
     notKept.length ? h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--hollow' }), h('strong', { text: 'Hollow' }), ': a change that was not kept') : null)
   const el = h('div', { class: 'trend', 'data-guide': `${kind}-chart` })
   C.lines(el, labels, series.filter(Boolean), { format: quality ? (v) => countText(v) : (v) => timeTick(10 ** v), height: 240, endLabels: false,
@@ -816,7 +816,7 @@ function historyBlock(kind, { overview = false } = {}) {
   return block({
     kicker: quality ? 'Answers right' : 'Query time', key: `history-${kind}`, span: 12, period: false, allowEmpty: true, reserve: 380, headline: null,
     queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory, Q.runs] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory, Q.runs]),
-    what: quality ? 'The latest full measurement of the model people use, beside the newest earlier one that asked the same questions with the same goldens. Measurements of different questions are never compared: where the set changed, the line stops and starts again. A full measurement answers every question, twice (two tries). A question counts as right only when both tries got it right: one right on one try and wrong on the other is a failure to fix, never half a point. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
+    what: quality ? 'The latest full measurement of the model people use, beside the newest earlier one that asked the same questions with the same goldens, and could score the same ones. Measurements of different questions are never compared: where the set changed, or a golden was verified or came into doubt, the line stops and starts again. A full measurement answers every question, twice (two tries). A question counts as right only when both tries got it right: one right on one try and wrong on the other is a failure to fix, never half a point. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
       : 'Before is the first replay of the workload in this record, after the latest, both of the model people use. The typical query and the slowest 5% count each query as often as people ran it. Each point opens its replay; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line. The scale is logarithmic.',
     draw: ([rows, notKept, markers, a, b, c, qualityRuns], body) => {
       const points = sortAt(rows)

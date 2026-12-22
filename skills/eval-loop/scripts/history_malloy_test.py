@@ -12,6 +12,7 @@ loop keeps two changes at search, and their answer check loses a question.
 from __future__ import annotations
 
 import contextlib
+import csv
 import dataclasses
 import io
 import json
@@ -1185,7 +1186,31 @@ def set_grew(d: pathlib.Path) -> None:
                     for r, wf, _, _, _, _, asked, right, _ in tries for i in range(1, asked + 1)])
 
 
-FIXTURES = {"set_grew": (set_grew,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
+def scored_changed(d: pathlib.Path) -> None:
+    """Six checks of one set, 16 questions, whose questions and goldens never change (a golden's status is no part of
+    its version). q11 to q13 have goldens nobody verified at check 1, are verified by check 2, q13's is in doubt at
+    check 4 and settled by check 5, and at check 6 the run leaves all three out, as a run does by default. Every try
+    of q16 fails at check 1, and of q10 at check 3: no verdict, for another reason."""
+    w = history_model_test.write
+    verified = {11, 12, 13}
+    # check -> (goldens that cannot be scored, questions whose tries fail, questions the run leaves out)
+    checks = {1: (verified, {16}, set()), 2: (set(), set(), set()), 3: (set(), {10}, set()), 4: ({13}, set(), set()),
+              5: (set(), set(), set()), 6: (set(), set(), verified)}
+    tries = [(f"q-{n}{side}", n, side, f"2026-12-1{n}T01:{m}:00+00:00") for n in checks for side, m in (("a", "00"), ("b", "10"))]
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": LWF, "kind": "quality", "role": "baseline", "candidate_id": "",
+                          "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
+                         for r, n, side, at in tries])
+    w(d, "answer", [{"run_id": r, "workflow_run_id": LWF, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
+                     "no_golden": i in checks[n][0],
+                     "outcome": "none" if i in checks[n][0] | checks[n][1] else "pass" if i <= 13 else "fail"}
+                    for r, n, _, _ in tries for i in range(1, 17) if i not in checks[n][2]])
+    # A Scorecard carries its whole set's versions, the questions the run left out included.
+    for f in d.glob(f"{record.PREFIX}scorecard__*.csv"):
+        rows = [{**x, "items_version": "iv", "goldens_version": "gv"} for x in csv.DictReader(f.open())]
+        record.write_csv(f, record.columns("scorecard"), rows)
+
+
+FIXTURES = {"set_grew": (set_grew,), "scored_changed": (scored_changed,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
             "held_out": (held_out_page,), "held_out_alone": (held_out_alone_rests_on_the_judges,),
             "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
@@ -2436,6 +2461,22 @@ class BeforeAndAfter(Served):
             (f"{LWF}|1", 10, 12, None, None, None, None),
             (f"{GREW_WF}|1", 13, 16, None, None, "grew", 12),
             (f"{GREW_WF}|2", 15, 16, f"{GREW_WF}|1", True, None, 16)])
+
+    def test_a_change_in_which_questions_could_be_scored_is_never_a_before_and_after(self):
+        """Three goldens were verified, and the app read "10 of 16 at the check before and 13 of 16 at the latest"."""
+        got = SERVER.rows("scored_changed", "run: quality_history -> { where: target = 't'; select: check_n, right_every, "
+                                            "answers, no_reading, compared_with, set_change, scored_more; order_by: check_n }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (1, 10, 16, 4, None, None, None),
+            (2, 13, 16, 0, None, "scored", 3),
+            # every try of one question failed: nothing changed in what is scored
+            (3, 12, 16, 1, f"{LWF}|2", None, 0),
+            (4, 12, 16, 1, None, "scored", -1),
+            # back to what checks 2 and 3 could score: compared with the newest of them
+            (5, 13, 16, 0, f"{LWF}|3", "scored", 1),
+            # the run left three out: the set did not shrink. Check 1 could score the same ones, but counts of 16
+            # and of 13 are never set side by side as the same questions
+            (6, 10, 13, 0, None, "scored", -3)])
 
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right

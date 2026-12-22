@@ -71,7 +71,7 @@ export const GLOSSARY = [
   { term: 'Keep rule', get plain() { return `A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. ${latencyKeepWords()}` } },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
-  { term: 'Before', plain: 'For answers right: the newest earlier measurement that asked the same questions with the same goldens as the latest. For query time: the first replay in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
+  { term: 'Before', plain: 'For answers right: the newest earlier measurement that asked the same questions with the same goldens as the latest, and could score the same ones. For query time: the first replay in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
   { term: 'After', plain: 'One change’s own after: the measurement taken with it in place, compared against the one before it.' },
   { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
   { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
@@ -2833,7 +2833,7 @@ export function leftLive(rows) {
 // ---- First and latest: the one before and after of the Overview, Quality and Latency pages ----
 // Query time: "before" is the first replay in the record, "after" the latest (history.malloy latency_history). Answers
 // right: "after" is the latest measurement and "before" the one it may be compared with, the newest earlier one of the
-// same questions and goldens (quality_history compared_with). The model says which: nothing here works it out. A measurement's answers right are its questions right on
+// same questions and goldens, with the same questions scored (quality_history compared_with). The model says which: nothing here works it out. A measurement's answers right are its questions right on
 // EVERY try, whole, with each try's own count one line away: a question right on one try and wrong on another is a
 // failure the loop fixes, never half a point. One improve run's own before and after is named with the run.
 /** A count as it is said: "81"; one decimal for a number that is not whole ("3.5 turns each"). Null for none. */
@@ -2861,7 +2861,7 @@ export function firstAndLatest(points) {
 }
 /**
  * The latest measurement of a quality history and the one it is compared with: { before, latest, n }. `before` is null
- * when no earlier one asked the same questions with the same goldens (the model's `compared_with` names it). Null
+ * when no earlier one asked the same questions with the same goldens and could score the same ones (the model's `compared_with` names it). Null
  * with no point.
  */
 export function comparedPair(points) {
@@ -2870,16 +2870,24 @@ export function comparedPair(points) {
   return { before: comparedPoint(points, f.latest), latest: f.latest, n: f.n }
 }
 const comparedPoint = (points, p) => (p?.compared_with ? points.find((x) => x.check_key === p.compared_with) || null : null)
-/** How the set changed at a quality point, in a few words: "the set grew from 12 to 16 questions". Null when it did not. */
+/** How the set, or which of its questions could be scored, changed at a quality point, in a few words: "the set grew from 12 to 16 questions", "3 more questions could be scored". Null when neither did. */
 export function setChangeWords(p) {
   if (!p?.set_change) return null
   return { grew: `the set grew from ${p.answers_before} to ${p.answers} questions`, shrank: `the set shrank from ${p.answers_before} to ${p.answers} questions`,
-    questions: 'some questions changed', goldens: 'some goldens changed' }[p.set_change] || 'the record does not say whether the questions and goldens stayed the same'
+    questions: 'some questions changed', goldens: 'some goldens changed', scored: scoredWords(num(p.scored_more)) }[p.set_change] || 'the record does not say whether the questions and goldens stayed the same'
 }
-/** The set's newest change, under the quality headline: which checks are not compared, and why. Null with none. */
+const scoredWords = (n) => (n ? `${Math.abs(n)} ${n > 0 ? 'more' : 'fewer'} ${Math.abs(n) === 1 ? 'question' : 'questions'} could be scored` : 'different questions could be scored')
+/** For a change that went back to what an earlier check measured (that check is its compared_with): which check. */
+const backTo = (a) => `back to the same questions and goldens as the check of ${when(a.started_at)}`
+/**
+ * The set's newest change, under the quality headline: which checks are not compared, and why. A change that went back
+ * to an earlier check's questions and goldens names that check, the one it is compared with. Null with none.
+ */
 export function setChangeLine(points) {
   const p = (points || []).filter((x) => x.set_change).at(-1)
-  return p ? `${cap1(setChangeWords(p))} at the check of ${when(p.started_at)}, so the checks before it are not compared with it.` : null
+  if (!p) return null
+  const said = `${cap1(setChangeWords(p))} at the check of ${when(p.started_at)}`, a = comparedPoint(points, p)
+  return a ? `${said}, ${backTo(a)}. Those two are compared, and the checks between them are not.` : `${said}, so the checks before it are not compared with it.`
 }
 /**
  * What the newest kept edit did, and the two checks that show it: "With Quality change 1: 15 of 16 right, against 13 of
@@ -3116,7 +3124,7 @@ export function latencyPointTip(p) {
  * or for latency "typical query 0.71 s → 0.03 s, slowest 5% 11.5 s → 2.02 s". Null when the run measured nothing.
  * `points` are the history's over_time rows; a run's own before and after are its first and last of them. For
  * quality, "before" is the run's earliest measurement of the same questions and goldens as its last (sameSetChain), and a
- * run whose set changed says so.
+ * run whose set changed says so, and says when it changed back.
  */
 export function runChange(points, workflowRunId, kind) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
@@ -3124,9 +3132,9 @@ export function runChange(points, workflowRunId, kind) {
   if (kind === 'quality') {
     const a = sameSetChain(mine)[0], b = mine.at(-1)
     const n = b.answers
-    const moved = setChangeWords(mine.slice(1).filter((p) => p.set_change).at(-1))
+    const p = mine.slice(1).filter((x) => x.set_change).at(-1), moved = setChangeWords(p), back = comparedPoint(mine, p)
     const rest = pointScoreRest(b)
-    const apart = moved ? `; ${moved} during the run, and the checks before that are not compared` : ''
+    const apart = moved ? `; ${moved} during the run, ${back ? backTo(back) : 'and the checks before that are not compared'}` : ''
     return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}${apart}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}${apart}`
   }
   const a = mine[0], b = mine.at(-1)

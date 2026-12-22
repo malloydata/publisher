@@ -1884,6 +1884,28 @@ test('a set that grew is never said as progress, and a kept edit is said from th
   assert.equal(runChange(all.map((p) => ({ ...p, workflow_run_id: 'r' })), 'r', 'quality'), 'answers right 13 → 15 of 16; the set grew from 12 to 16 questions during the run, and the checks before that are not compared')
 })
 
+test('a change in which questions could be scored is never said as progress', async () => {
+  const { qualityHeadWords, setChangeLine, qualityPointTip, runChange } = await import('./words.js')
+  // The rows quality_history gives (history_malloy_test.py scored_changed): three goldens were verified between the checks.
+  const a = { check_key: '1', workflow_run_id: 'w', started_at: '2026-12-11T01:00:00Z', answers: 16, right_every: 10, state_label: 'Before any change' }
+  const b = { ...a, check_key: '2', started_at: '2026-12-12T01:00:00Z', right_every: 13, set_change: 'scored', scored_more: 3, answers_before: 16, compared_with: null, is_latest: true }
+  assert.equal(qualityHeadWords([a, b]).only, true)
+  assert.equal(setChangeLine([a, b]), '3 more questions could be scored at the check of Dec 12, 01:00, so the checks before it are not compared with it.')
+  assert.equal(runChange([a, b], 'w', 'quality'), 'answers right 13 of 16; 3 more questions could be scored during the run, and the checks before that are not compared')
+  assert.equal(qualityPointTip(b).at(-1), '3 more questions could be scored: not compared with the point before.')
+  assert.match(setChangeLine([a, { ...b, scored_more: -1 }]), /^1 fewer question could be scored at /)
+  assert.match(setChangeLine([a, { ...b, scored_more: 0 }]), /^Different questions could be scored at /)
+})
+
+test('a set that changed and changed back is said as the headline compares it', async () => {
+  const { qualityHeadWords, setChangeLine, runChange } = await import('./words.js')
+  const p = (k, d, o) => ({ check_key: k, workflow_run_id: 'w', started_at: `2026-12-1${d}T01:00:00Z`, answers: 12, right_every: 10, ...o })
+  const pts = [p('a', 0), p('b', 1, { answers: 16, right_every: 13, set_change: 'grew', answers_before: 12 }), p('c', 2, { right_every: 11, set_change: 'shrank', answers_before: 16, compared_with: 'a', edit_between: false, is_latest: true })]
+  assert.deepEqual([qualityHeadWords(pts).first, qualityHeadWords(pts).latest], ['10 of 12', '11 of 12'])
+  assert.equal(setChangeLine(pts), 'The set shrank from 16 to 12 questions at the check of Dec 12, 01:00, back to the same questions and goldens as the check of Dec 10, 01:00. Those two are compared, and the checks between them are not.')
+  assert.equal(runChange(pts, 'w', 'quality'), 'answers right 10 → 11 of 12; the set shrank from 16 to 12 questions during the run, back to the same questions and goldens as the check of Dec 10, 01:00')
+})
+
 test('the cause of a search miss is said in the rules’ words, never as its code', async () => {
   const { searchCauseWords } = await import('./words.js')
   const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
