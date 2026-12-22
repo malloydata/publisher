@@ -345,6 +345,10 @@ with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
 `entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
 and 0.30.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)). 0.28.3 is the first release
 with `RETIRED_TABLES`, so it is the oldest release 0.30.0 can roll back to with the tables dropped.
+`catalog_nodes`, `catalog_edges` and `dimension_values` are at step 1 too: 0.29.0 stops writing them, 0035
+empties them, and 0.30.0 drops them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.28.x
+still writes them after a rollback, so 0.29.0 still deletes a package's rows from them while they exist, and
+0.29.0 is the oldest release 0.30.0 rolls back to with these dropped.
 
 ### What DuckDB will not do in place
 

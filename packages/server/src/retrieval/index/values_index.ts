@@ -1071,12 +1071,6 @@ export async function buildValueIndex(args: {
    // every stored read.
    if (args.db && args.read && !args.shouldStop?.()) {
       try {
-         await saveValues(
-            args.db,
-            args.read.environmentName,
-            args.read.packageName,
-            values,
-         );
          await saveReads(
             args.db,
             args.read.environmentName,
@@ -1085,7 +1079,7 @@ export async function buildValueIndex(args: {
          );
       } catch (error) {
          logger.warn(
-            "[get_context fcj] The value index could not be written to its table",
+            "[get_context fcj] The value reads could not be written to their table",
             {
                error: error instanceof Error ? error.message : String(error),
             },
@@ -1299,47 +1293,5 @@ export async function saveReads(
    }
    await db.transaction(async (tx) => {
       await writeRowDiff(tx, READ_SPEC, environmentName, packageName, rows);
-   });
-}
-
-const VALUE_SPEC: RowDiffSpec = {
-   table: "dimension_values",
-   keyColumns: ["dimension_key", "value", "origin"],
-   valueColumns: [{ name: "normalized" }, { name: "count" }],
-   stampColumns: ["updated_at"],
-};
-
-/**
- * Make the package's stored values equal this build's, as a diff in one
- * transaction. The natural key is (dimension, value, origin), the same one the
- * build dedupes on; the table declares no primary key for it.
- * @internal exported for the specs
- */
-export async function saveValues(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-   values: readonly IndexedValue[],
-): Promise<void> {
-   const seen = new Set<string>();
-   const rows: DesiredRow[] = [];
-   for (const v of values) {
-      const id = `${v.dimension}\u0000${v.value}\u0000${v.origin}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      rows.push({
-         key: [v.dimension, v.value, v.origin],
-         params: [v.normalized, v.count],
-      });
-   }
-   const now = new Date().toISOString();
-   await db.transaction(async (tx) => {
-      await writeRowDiff(
-         tx,
-         { ...VALUE_SPEC, stampParams: [now] },
-         environmentName,
-         packageName,
-         rows,
-      );
    });
 }

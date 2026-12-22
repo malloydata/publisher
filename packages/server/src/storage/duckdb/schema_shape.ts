@@ -217,15 +217,21 @@ export async function shapeOfFreshStore(
 /**
  * Tables the migrations still create but no code reads or writes: an earlier
  * release's retrieval index (`entity_embeddings`, `entity_keyphrases`) and
- * incremental boundary (`incremental_ledger`). Migration 0033 empties them. A
- * store that lacks one is not short of anything, so a later release can drop
- * them and still be rolled back to this one (#2844). One that holds one is
+ * incremental boundary (`incremental_ledger`), which migration 0033 empties
+ * (#2844); and the copy of the catalog and of the indexed values that index
+ * builds wrote until 0.29.0 and nothing read back (`catalog_nodes`,
+ * `catalog_edges`, `dimension_values`), which migration 0035 empties (#2850).
+ * A store that lacks one is not short of anything, so a later release can
+ * drop them and still be rolled back to this one. One that holds one is
  * checked like any other table.
  */
 export const RETIRED_TABLES: ReadonlySet<string> = new Set([
    "entity_embeddings",
    "entity_keyphrases",
    "incremental_ledger",
+   "catalog_nodes",
+   "catalog_edges",
+   "dimension_values",
 ]);
 
 /**
