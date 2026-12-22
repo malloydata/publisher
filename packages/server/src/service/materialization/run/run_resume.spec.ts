@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { runColumnsOf } from "../../../test_helpers/materialization_test_fixtures";
 import {
    INTERRUPTED_RUN_ERROR,
    INTERRUPTED_RUN_METADATA,
@@ -27,7 +28,13 @@ function run(
    createdS: number,
    overrides: Partial<Materialization> = {},
 ): Materialization {
+   const metadata = overrides.metadata ?? {
+      mode: "auto",
+      trigger: "on_demand",
+      ...INTERRUPTED_RUN_METADATA,
+   };
    return {
+      ...runColumnsOf(metadata),
       id,
       environmentId: "env-1",
       packageName: "pkg",
@@ -36,11 +43,7 @@ function run(
       startedAt: at(createdS),
       completedAt: at(createdS + 1),
       error: INTERRUPTED_RUN_ERROR,
-      metadata: {
-         mode: "auto",
-         trigger: "on_demand",
-         ...INTERRUPTED_RUN_METADATA,
-      },
+      metadata,
       version: null,
       createdAt: at(createdS),
       updatedAt: at(createdS + 1),

@@ -507,7 +507,7 @@ const SWEPT_RECLAIMED_KEY = "sweptReclaimed";
 function sweptTablesOwed(m: Materialization): WriteTarget[] {
    if (
       !isSweptRun(m) ||
-      m.metadata?.mode !== "auto" ||
+      m.mode !== "auto" ||
       m.metadata?.[SWEPT_RECLAIMED_KEY] === true
    ) {
       return [];
@@ -3740,7 +3740,7 @@ export class Reclaimer {
       const line = runs.filter(
          (m) =>
             m.status === "MANIFEST_FILE_READY" &&
-            m.metadata?.mode === "auto" &&
+            m.mode === "auto" &&
             readsRun(m, reader),
       );
       if (!line.some((m) => m.id === runId)) return undefined;
@@ -4246,7 +4246,7 @@ export class Reclaimer {
             (m) =>
                m.id !== run.id &&
                m.status === "MANIFEST_FILE_READY" &&
-               m.metadata?.mode !== "orchestrated" &&
+               m.mode !== "orchestrated" &&
                readsRun(m, reader) &&
                builtIt(m),
          ),
@@ -4705,7 +4705,7 @@ export class Reclaimer {
                      `Nothing of it was removed; delete it again to finish.`,
                );
             const owned = (listed: Materialization[]) =>
-               listed.filter((m) => m.metadata?.mode === "auto");
+               listed.filter((m) => m.mode === "auto");
             const firstRead =
                (await readRunHistory(
                   this.repository,
@@ -4932,7 +4932,7 @@ export class Reclaimer {
          { version: versionId },
       );
       for (const m of runs) {
-         if (m.metadata?.mode !== "auto" || !isActiveRun(m.status)) {
+         if (m.mode !== "auto" || !isActiveRun(m.status)) {
             continue;
          }
          await this.deps.lifecycle.cancel(m.id);
@@ -4976,7 +4976,7 @@ export class Reclaimer {
             (m) =>
                m.version === versionId &&
                isVersionOwnedRun(m) &&
-               m.metadata?.mode === "auto" &&
+               m.mode === "auto" &&
                !isActiveRun(m.status),
          );
       if (ownedRuns(firstRead).length === 0) return;
@@ -5272,11 +5272,7 @@ export class Reclaimer {
          { packageName: string; versionId: string }
       >();
       for (const m of runs) {
-         if (
-            !isVersionOwnedRun(m) ||
-            m.version === null ||
-            m.metadata?.mode !== "auto"
-         ) {
+         if (!isVersionOwnedRun(m) || m.version === null || m.mode !== "auto") {
             continue;
          }
          const key = `${m.packageName}@${m.version}`;
