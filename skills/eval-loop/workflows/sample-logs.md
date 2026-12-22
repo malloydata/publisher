@@ -53,10 +53,11 @@ last sample, each with a golden a separate agent derives.
    Note each change and why.
 6. `R sample-logs keys`. A separate agent derives each golden on the truth
    model (eval.toml `[truth]` names where it is served), never on the
-   target, or marks the question as having two readings or no answer
+   target (with no truth model, on the model server), or says it has no answer
    (eval-import `reference/deriving-a-golden.md`). A question the data cannot
    answer, confirmed by two queries, gets a refusal as its golden and is
-   scored. Each new case gets its group by `collect_rules.split_for`
+   scored. A question whose term nobody defines gets every reading as its
+   golden, and the set's policy for an unclear question scores it. Each new case gets its group by `collect_rules.split_for`
    (`../reference/sizing-a-set.md`), the tag `from_logs`, and its id as its
    family. It appends the cases to `<set>` and seals them. For the goldens
    that rest on the model's definition it then asks the golden agent, in one
@@ -67,8 +68,10 @@ last sample, each with a golden a separate agent derives.
    (`../reference/set-states.md`). A golden with the authority `data` is
    verified when its two derivations agree; both come from the same agent's
    reply, so that means its two queries agree. One that rests on the model's
-   definition is verified when a route gives its value. It prints how many
-   of those were verified, disagreed, lack a definition in the model, or
+   definition is verified when a route gives its value and the golden agent
+   says no other published field fits its words as well; with no truth model
+   it says it rests on the model alone. It prints how many
+   of those were verified (and how many on the model alone), disagreed, lack a definition in the model, or
    could not be checked, and for the last the commands that check them later.
    It writes the new `case`, `golden` and `case_ask` rows, and a `spend` row
    for the routes: load them like every other CSV. It exits 3 when the turn
