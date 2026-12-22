@@ -596,9 +596,11 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
-and the specs. It flags a `path.relative` or `path.join` result compared with a `"/"` string without
-normalizing, a `.split("\n")` on file or process output, and a hard-coded `/tmp` handed to the
-filesystem. A safe hit stays in its `ALLOWED` list with a reason.
+and the specs. It flags a `path.relative`, `path.join`, `path.resolve`, `path.dirname` or
+`fileURLToPath` result compared with or split on a `"/"` string without normalizing, a `.split("\n")`
+on file or process output (read just above, held in a name assigned it earlier, or returned by a
+helper in the file), and a hard-coded `/tmp` handed to the filesystem. A safe hit stays in its
+`ALLOWED` list with a reason.
 
 ### Runner load
 
