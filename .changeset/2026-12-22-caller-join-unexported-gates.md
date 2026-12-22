@@ -2,6 +2,8 @@
 "@malloy-publisher/server": patch
 ---
 
-A join written in a query checks the gates of every source it reads, exported or not
+A join written in a query checks the gates of unexported sources it reads
 
-A caller's join into an exported source is held to the gates of the sources behind it, as `docs/authorize.md` says. When one of those sources was not exported by the queried file (a member of a `compose()`, or the source an exported named query runs on), its gate was not applied to the join. Now its `#(authorize)` lock is decided, and its `#(access_filter)` is applied, or refused where it cannot be, as it already was for an exported source. Running the same source or query directly was already checked. If your package gates an unexported source this way, a query that joins to it may now be refused or return fewer rows.
+`docs/authorize.md` says a caller's join is held to the gates of the source it enters. Some gates were not applied when they were on a source the queried file does not export, such as a member of a `compose()` or the source an exported named query runs on, or on one in a file it imports. Now the `#(authorize)` lock is decided and the `#(access_filter)` is applied. Where the filter cannot be applied, or the server cannot tell which source the join reads, the join is refused. Running the same source or query directly was already checked.
+
+If your package gates a source this way, a query that joins to it may now be refused or return fewer rows. A join is also refused, for every caller, when it reads an unexported source of another file and the queried file has a different source of the same name: import that source under another name to have its gates decided.
