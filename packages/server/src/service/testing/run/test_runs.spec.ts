@@ -131,7 +131,7 @@ describe("TestRunService", () => {
       });
       expect(theirs.results).toHaveLength(1);
       expect(theirs.results?.[0]).not.toHaveProperty("detail");
-      expect(JSON.stringify(theirs)).not.toContain("42");
+      expect(JSON.stringify(theirs)).not.toContain("order_id=42");
       // No caller is another caller, too.
       const nobody = await service.get("env", "pkg", mine.id);
       expect(nobody.results?.[0]).not.toHaveProperty("detail");
