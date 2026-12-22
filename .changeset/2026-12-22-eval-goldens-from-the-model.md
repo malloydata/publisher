@@ -10,3 +10,11 @@ The eval loop takes the meaning of a term from the model.
 - In an unattended run, an edit of any kind that adds a field for a term nobody has defined counts as a definition, and the convention it cites must be about that term.
 - A definition only counts once a person let it in: the served model must equal the published version, or the git remote's default branch. With neither, the loop's own versions do not count.
 - Once a proposed definition is merged, the next run moves the golden to the model's definition before it measures.
+
+Fixes from running the loop on a large package:
+
+- `improve.py` no longer crashes when it records its edits, after its agents have been paid for.
+- The coverage check and the answer judge read the whole model, not only `index.malloy`. A check that saw part of a model never reports a gap.
+- An old `claude` CLI is refused before anything is paid for, and a run records the model that answered.
+- `simulate.py` leaves out stored tables that Publisher refuses because of an access gate, and gives no dollar figure for a warehouse it does not know.
+- `workload_from_logs.py --given NAME=VALUE` supplies a value the logs do not hold.
