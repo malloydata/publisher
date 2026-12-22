@@ -425,7 +425,8 @@ reported. A load finding takes the route's code word, `pipeline-*`, with the suf
 `-unparseable` fail the load, and `pipeline-owned-elsewhere`, with no §4 suffix, fails it too. One finding refuses its
 source alone, `pipeline-landing-unreadable`: a landing schema that is not readable yet, behind a host (§3). An ingest's own build or run code is
 `ingest-*` and never takes a §4 load suffix; `pipeline-protocol-error` is the shared child contract's. So a missing
-credential is `pipeline-credential-invalid` at load and `ingest-credential-missing` at run start.
+credential is `pipeline-credential-invalid` at load and `ingest-credential-missing` at run start, and an address the
+child refuses is its `source-address-refused`, reported as `ingest-source-address-refused` (both proposed).
 
 | Rule | Detail |
 |---|---|
@@ -530,7 +531,7 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch` |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]` | the range is staged as Parquet |
-| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
+| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused`, each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads the new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
 **Rules.**
@@ -546,15 +547,16 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
   host checks and commits.
 - **The network guard.** Under `public` the child connects only to a public address, every IPv6 form that carries an
   IPv4 address judged by that address, resolved once and re-checked on each redirect. Under either network it refuses
-  link-local and cloud metadata addresses. It covers Python sockets, not a native driver's own.
+  link-local and cloud metadata addresses. A refusal ends the stream `source-address-refused` (proposed; the released
+  child sends `source-error`): the author reads that the source's address is not public, and only the operator's
+  `detail` names the host. It covers Python sockets, not a native driver's own.
 - **The egress proxy** (proposed; the released child does none of it). A build runner's supervisor passes
   `DLT_EGRESS_PROXY`, `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` from its own environment to the child, each when set.
   - `DLT_EGRESS_PROXY` is a loopback IP literal and a port, never `localhost`; any other value fails the run before the
     source loads. The guard admits exactly that address and port.
   - With it set, under `public` and `any` alike, the child deletes every proxy variable it finds, then sets
     `HTTPS_PROXY` only.
-  - A 403 to `CONNECT` is the child's existing "not a public address" refusal, naming the host in `detail`, and not
-    retryable, which needs a child code of its own, since `source-error` maps to a retryable one. A 502, or no proxy
+  - A 403 to `CONNECT` is `source-address-refused`, as the guard's own refusal of a direct connection is. A 502, or no proxy
     there, is an unreachable source, retryable.
   - **The cost:** for proxied https the address check moves from the child to the proxy. So a host that sets this must
     run a proxy that refuses private and metadata addresses on the address it dials, and should keep its own network
@@ -585,6 +587,7 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check | `ingest-row-drop-guard`, with the counts | false |
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the credential missing at run start; a request to a host outside its `hosts` | `ingest-credential-missing`; `ingest-credential-host-refused` | false |
+| the source's address is not public, refused by the child's guard or by the egress proxy's 403 (proposed, Appendix F) | `ingest-source-address-refused` | false |
 | the table's rows came from another source, stream or settings (§4) | `ingest-settings-changed` | false |
 | the package lost the schema's claim during the run (§3) | `ingest-claim-lost` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
@@ -753,8 +756,8 @@ Pending the maintainer's sign-off, in one list:
   the manifest entry's top-level `snapshot`.
 - **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
 - **The child:** its event types (`planned`, `range_complete`, `stream_failed`), its request fields (`sources.dir`,
-  `staging`, `streams[]`, `network`) and its kebab-case codes.
+  `staging`, `streams[]`, `network`) and its kebab-case codes, `source-address-refused` included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
   `pipeline-credential-invalid`, `pipeline-landing-unreadable`, and `pipeline-owned-elsewhere`, which now fails a
   publish) and every `ingest-*`, `ingest-credential-missing`, `ingest-credential-host-refused`,
-  `ingest-settings-changed` and `ingest-claim-lost` included.
+  `ingest-settings-changed`, `ingest-claim-lost` and `ingest-source-address-refused` included.
