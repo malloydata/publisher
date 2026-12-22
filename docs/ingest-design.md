@@ -452,11 +452,29 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
 | The relay, the supervisor and the host's expiry list | run the child in its own container behind a host; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
 
+### What a host does
+
+A standalone Publisher can ingest once the first four steps land. Behind a host, Publisher holds no owner and starts no
+pull, so ingest waits until the host does all of this:
+
+- **Ownership (§3):** decides and records each schema's owner, creates the schema and lists it in `readableSchemas`, and
+  cancels the old owner's runs at a takeover.
+- **Runs (§5):** starts every run, the first included, and reads the freshness windows.
+- **Stopping (D12):** reads `retryable: false` from the manifests it receives, and leaves that source out of its runs.
+- **Retention (§5):** sends expiry lists that race no publish, bind, running build or replica's read.
+- **Credentials (§8):** carries `credentials` in its environment push.
+
 ### How this grows
 
 **The first release reads what a tag can describe:** `url` and `rest_api`. A ready-made source for one vendor, with its
 streams and types filled in, waits for its own design: where such a definition lives, and how somebody adds or fixes
 one, with nothing hosted.
+
+**When a tag cannot describe the source,** run your own code, on a schedule if it needs one (a [package
+workflow](packages.md) that a host runs is one way), and load its files through the admin load route. Use `#(pipeline)
+dlt=` whenever `url` or `rest_api` can read the source, since Publisher then owns the progress, retries and snapshots. A
+schema your own code filled is refused as a landing (§3), so moving such a table to a tag is [Appendix
+B](#appendix-b-retiring-the-skills-loader)'s recipe.
 
 Two rules keep that open: the source names are data the server reads, never an enum in the API or in code, and a stream
 is found by its name in the manifest, never by which module serves it.
