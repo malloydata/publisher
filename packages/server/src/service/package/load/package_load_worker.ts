@@ -2171,7 +2171,7 @@ async function loadPackage(
       job,
    );
    const [inputs] =
-      jobInputs && job.inputs?.contract
+      jobInputs && job.inputs?.contract && !job.inputs.unchecked
          ? await Promise.all([
               checkInputs(
                  job,

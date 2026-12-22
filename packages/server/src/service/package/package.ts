@@ -23,6 +23,7 @@ import {
    inputCheckMode,
    type LoadFinding,
 } from "../inputs/binding_check";
+import { contractConfig } from "../inputs/contract_config";
 import type { LoadInputsResult } from "./load/protocol";
 import { checkFileOf } from "../inputs/check_file";
 import {
@@ -4200,7 +4201,7 @@ export class Package implements LoadGatedPackage {
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
     * `refreshSchemas` refetches every schema the load reads, as a reload
-    * does. `install` installs the plan derived, under the caller's lock and
+    * does, but for those a published version's contract holds. `install` installs the plan derived, under the caller's lock and
     * only if it is still current (see {@link PlanLifecycle.refresh}).
     * Resolves true when it was derived and installed.
     */
@@ -4215,6 +4216,7 @@ export class Package implements LoadGatedPackage {
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
       return this.mz.plan.refresh(async () => {
+         const contract = this.getInputContract();
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
                upstreamSchemas: readUpstreamSchemas,
@@ -4234,6 +4236,9 @@ export class Package implements LoadGatedPackage {
                // the one already running.
                background: true,
                ...(refreshSchemas ? { refreshSchemas: true } : {}),
+               // A published version plans what its contract holds, whatever
+               // its connections hold by now.
+               ...(contract ? { inputs: { contract, unchecked: true } } : {}),
             }),
          );
          return outcome.buildPlan;
@@ -5230,7 +5235,10 @@ export class Package implements LoadGatedPackage {
       }
       // A run addresses each source as the plan in force does: its load's
       // readings, and a reading only of a table that plan did not read.
-      const known = this.mz.plan.upstreamSchemas;
+      const known = {
+         ...this.mz.plan.upstreamSchemas,
+         ...this.inputs?.contract?.upstreamSchemas,
+      };
       const unknown = tables.filter((t) => !(upstreamTableKey(t) in known));
       const read = unknown.length
          ? await readUpstreamSchemas({
@@ -5436,6 +5444,14 @@ export class Package implements LoadGatedPackage {
 
    public getMalloyConfig(): MalloyConfig {
       return this.malloyConfig;
+   }
+
+   /** See {@link BuildPlanPackage.getCompileConfig}. */
+   public getCompileConfig(): MalloyConfig {
+      const contract = this.getInputContract();
+      return contract
+         ? contractConfig(this.malloyConfig, contract)
+         : this.malloyConfig;
    }
 
    /** See {@link BuildPlanPackage.boundTableContract}. */

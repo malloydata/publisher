@@ -163,6 +163,8 @@ interface LoadInputsRequest {
     * check compares what each holds now with it.
     */
    contract?: VersionContract;
+   /** Compile and plan from the contract alone, with no binding check. */
+   unchecked?: true;
    /** The check file of the contract's declared inputs, written on the main thread. */
    checkFile?: CheckFile;
    /** The `contractLargeColumns` setting, read on the main thread. */

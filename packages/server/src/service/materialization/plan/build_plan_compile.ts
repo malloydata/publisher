@@ -209,7 +209,7 @@ async function collectPackageParts(
       const authorFiles = packageFiles(
          pkg.getPackagePath(),
          modelPath,
-         pkg.getMalloyConfig(),
+         pkg.getCompileConfig?.() ?? pkg.getMalloyConfig(),
       );
       // The gate classification needs the SAME live materializer that
       // compiled this model (see `classifyPersistSourceGate`).

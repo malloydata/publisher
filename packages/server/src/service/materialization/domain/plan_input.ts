@@ -126,6 +126,12 @@ export interface BuildPlanPackage {
    getModelPaths(): string[];
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
+   /**
+    * The connections its plan compiles against: {@link getMalloyConfig}'s,
+    * with each schema a published version's input contract holds answered
+    * from it. For compiles only. Absent (a spec's package): the package's.
+    */
+   getCompileConfig?(): MalloyConfig;
    getMalloyConnection(name: string): Promise<MalloyConnection>;
    /**
     * The package-level `materialization` config (publisher.json), the

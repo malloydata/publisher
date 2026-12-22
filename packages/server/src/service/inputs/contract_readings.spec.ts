@@ -6,7 +6,7 @@
 // tables with no catalog read, whatever the warehouse holds by then.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -14,6 +14,7 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
+import { compileRunPlan } from "../materialization/run/run_plan";
 import { Package } from "../package/package";
 import {
    decodeContract,
@@ -132,6 +133,37 @@ describe("the upstream types a contract holds", () => {
       await lake.runSQL("DROP TABLE t");
       restart();
       expect(addresses(await load({ contract }))).toEqual(addresses(first));
+      await table();
+   });
+
+   it("address a plan derived again, and a run's own plan, with no column read", async () => {
+      const pkg = await load({ contract });
+      await table("1::BIGINT AS k, 1::DOUBLE AS v");
+      restart();
+      // The prototype that defines them, which a spy must be on.
+      const base = Object.getPrototypeOf(
+         Object.getPrototypeOf(DuckDBConnection.prototype),
+      ) as DuckDBConnection;
+      const read = spyOn(base, "fetchSchemaForTables");
+      const readSql = spyOn(base, "fetchSchemaForSQLStruct");
+      try {
+         pkg.markBuildPlanStale(["lake"]);
+         expect(await pkg.refreshBuildPlan({ refreshSchemas: true })).toBe(
+            true,
+         );
+         expect(addresses(pkg)).toEqual(addresses(first));
+         const { packagePlan } = await compileRunPlan(pkg);
+         expect(
+            Object.values(packagePlan.plan?.sources ?? {})
+               .map((s) => s.sourceEntityId)
+               .sort(),
+         ).toEqual(Object.values(addresses(first)).sort() as string[]);
+         expect(read).not.toHaveBeenCalled();
+         expect(readSql).not.toHaveBeenCalled();
+      } finally {
+         read.mockRestore();
+         readSql.mockRestore();
+      }
       await table();
    });
 
