@@ -15,7 +15,8 @@ reaches it through the port, never a driver. What the store holds is
 
 ## Interface
 
-**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts` and `mappers/`.
+**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts`,
+`root_disk_metrics.ts` and `mappers/`.
 
 - [`DatabaseInterface.ts`](./DatabaseInterface.ts): the port. `ResourceRepository` and the
   materialization, version-contract and statement-handle interfaces, and their records.
@@ -23,6 +24,9 @@ reaches it through the port, never a driver. What the store holds is
   migrations, and sweeps interrupted materialization runs.
 - [`catalog_driver.ts`](./catalog_driver.ts): `CatalogDriver` and `CatalogQueries`, the statements
   a driver runs.
+- [`root_disk_metrics.ts`](./root_disk_metrics.ts): `RootDiskSampler`, the gauges of the server
+  root's free space and of the stores set aside under `.unusable/`. Constructed in
+  `boot/main_server.ts`.
 - [`mappers/`](./mappers): a record turned into the API's shape, the only part controllers and
   routes may read (R13).
 

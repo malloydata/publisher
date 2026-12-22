@@ -130,6 +130,7 @@ import {
    PackageMemoryGovernor,
 } from "../service/package/package_memory_governor";
 import { ResourceSampler } from "../service/server_root/resource_sampler";
+import { RootDiskSampler } from "../storage/root_disk_metrics";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
 import {
@@ -486,6 +487,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    resourceSampler.start();
    onShutdownBegin(() => resourceSampler.stop());
    environmentStore.setResourceSampler(resourceSampler);
+   const rootDiskSampler = new RootDiskSampler(SERVER_ROOT);
+   rootDiskSampler.start();
+   onShutdownBegin(() => rootDiskSampler.stop());
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),
