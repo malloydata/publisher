@@ -11980,20 +11980,28 @@ def rejected_edits(a) -> list[dict]:
 def declared_at(repo: pathlib.Path, tree: str) -> dict | None:
     """The tables the model declared at `tree` (a commit or a tree id), read
     as simulate.declared_tables reads them. None when git cannot give it."""
-    import io
     import tarfile
     import tempfile
     import simulate
-    prefix = (git(repo, "rev-parse", "--show-prefix") or "").strip()
     try:
-        p = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", f"{tree}:{prefix}"], capture_output=True)
+        # Run in the model's folder, git archives that folder of the tree, with paths from it. Naming the folder
+        # too (`tree:folder`) looks for it inside itself, and gives an empty archive and no error.
+        p = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", tree], capture_output=True)
     except OSError:
         return None
     if p.returncode != 0:
         return None
-    with tempfile.TemporaryDirectory() as d:
-        tarfile.open(fileobj=io.BytesIO(p.stdout)).extractall(d, filter="data")
-        return simulate.declared_tables(pathlib.Path(d))
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        # Each regular file is written out here: extractall's `filter` came in Python 3.11.4 and 3.12, and
+        # without it extractall follows whatever path or link the archive names.
+        with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tar:
+            for m in tar:
+                to = pathlib.PurePosixPath(m.name)
+                if m.isfile() and not to.is_absolute() and ".." not in to.parts:
+                    (d / to).parent.mkdir(parents=True, exist_ok=True)
+                    (d / to).write_bytes(tar.extractfile(m).read())
+        return simulate.declared_tables(d)
 
 
 def option_checks(a, st: State, option: str, base: str | None, finished: bool) -> None:

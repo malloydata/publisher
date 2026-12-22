@@ -1484,6 +1484,35 @@ class LatencyRetryTest(ModelRepoBase):
         self.assertEqual(self.R("measure", "--why", "measuring the dropped edit's own noise on purpose")[0], 0)
         self.assertIn("going past a gate", self.err)
         # Put back, it replays.
+    def test_the_base_s_tables_are_read_on_a_python_whose_extractall_has_no_filter(self):
+        # `filter` came in 3.11.4; on 3.11.2 naming it is a TypeError, which stopped a run at R candidate.
+        import tarfile
+        self.edit("#(materialize)\nsource: s is t\n")
+        (self.repo / "model" / "sub").mkdir()
+        (self.repo / "model" / "sub" / "n.malloy").write_text("#(materialize)\nsource: n is t\n")
+        (self.repo / "model" / "out.malloy").symlink_to("/etc/hosts")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "tables")
+
+        def old(self, path=".", members=None, *, numeric_owner=False):
+            raise AssertionError("extractall follows the archive's own paths here")
+        with mock.patch.object(tarfile.TarFile, "extractall", old):
+            got = record.declared_at(self.where, self.git("rev-parse", "HEAD"))
+        self.assertEqual(sorted(got["materialized"]), ["n", "s"])
+        self.assertIsNone(record.declared_at(self.where, "0" * 40))
+
+    def test_a_path_out_of_the_archive_is_never_written(self):
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for name in ("../up.malloy", "/abs.malloy", "a/../../up2.malloy", "ok.malloy"):
+                body = f"#(materialize)\nsource: {re.sub('[^a-z]', '', name)} is t\n".encode()
+                m = tarfile.TarInfo(name)
+                m.size = len(body)
+                tar.addfile(m, io.BytesIO(body))
+        done = subprocess.CompletedProcess([], 0, stdout=buf.getvalue())
+        with mock.patch.object(record.subprocess, "run", lambda *a, **k: done):
+            self.assertEqual(sorted(record.declared_at(self.where, "HEAD")["materialized"]), ["okmalloy"])
         self.git("restore", f"--source={tree}", "--staged", "--worktree", "--", ".")
         (self.repo / "model" / "added.malloy").unlink()
         self.assertEqual(self.R("measure")[0], 0)
