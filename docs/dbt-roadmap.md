@@ -661,8 +661,8 @@ type: OrdersT is {
   created_at :: timestamp
 }
 
-#(pipeline) dlt="rest_api" base_url="https://api.example.com/v1/" path="orders" primary_key="order_id"
-#(pipeline) paginator="single_page" credential="shop-api" freshness.window="1h"
+#(pipeline) dlt="rest_api" base_url="https://api.example.com/v1/" path="orders" data_selector="$"
+#(pipeline) primary_key="order_id" paginator="single_page" credential="shop-api" freshness.window="1h"
 source: orders is lake.virtual('shop.orders')::OrdersT
 ```
 

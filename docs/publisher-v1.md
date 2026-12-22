@@ -204,7 +204,7 @@ Two things that exist today are not in the model: the **theme** (the Console kee
 
 ### 3.2 The API: `/api/v1`
 
-The spec is [`api-doc.v1.yaml`](../api-doc.v1.yaml); the reference, with every route, is [api-v1-overview.md](api-v1-overview.md), marked planned until v1 ships, when it replaces [api-overview.md](api-overview.md). The 81 decisions it was drafted from are the register in [Decisions](#6-decisions), A1 to A81; this is what they add up to. Decision A82 (2026-12-17) amends the draft: a version's serving state travels in a host's bind, and the host operations are the first slice of `/api/v1`. The spec takes A82 when that slice is built; until then `api-doc.v1.yaml` still shows the `manifestLocation` field A82 removes.
+The spec is [`api-doc.v1.yaml`](../api-doc.v1.yaml); the reference, with every route, is [api-v1-overview.md](api-v1-overview.md), marked planned until v1 ships, when it replaces [api-overview.md](api-overview.md). The 81 decisions it was drafted from are the register in [Decisions](#6-decisions), A1 to A81; this is what they add up to. Decision A82 (2026-12-17) amends the draft: a version's serving state travels in a host's bind, and the host operations are the first slice of `/api/v1`. The spec takes A82 when that slice is built; until then `api-doc.v1.yaml` still shows the `manifestLocation` field A82 removes. It also still shows `syncs` where this page has `credentials`, until the ingest declaration is built.
 
 **Structure.**
 
@@ -411,8 +411,9 @@ CREATE TABLE destinations (
 -- 0.30.0 empties and the release after drops.
 CREATE TABLE credentials (
   environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
-  hosts JSON NOT NULL,                      -- the only hosts its secrets may be sent to
-  headers JSON,                             -- the header names, beside Authorization, a secret may be put in
+  hosts JSON NOT NULL,                      -- the only hosts its secrets may be sent to, beside auth's accessTokenUrl
+  methods JSON NOT NULL,                    -- the HTTP methods a pull may use; ["GET"] unless set
+  auth JSON NOT NULL,                       -- how the secret is sent: `type` and its non-secret fields
   secret_ref VARCHAR,                       -- -> secrets.ref; write-only on the wire, named on a read by `withheldFields`
   revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
   PRIMARY KEY (environment, name));
@@ -598,7 +599,7 @@ Nothing was mutated, so `WriteRolledBackError` disappears. The write path's refu
 
 #### Settings and resources
 
-Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations` and `credentials`). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
+Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations` and `syncs`, which `credentials` will replace). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
 
 **Resources are created through the API, by whoever owns them.** The server reads no resource declaration at boot. The catalog is populated the way Credible's control plane already populates a worker: `POST /environments` (or, for an orchestrator's whole push, a `PATCH` whose `connections` and `destinations` lists replace the stored ones; decision A27), `POST …/connections`, `POST …/packages`, `PATCH …/packages/{packageName}` with `latestVersionId`, each idempotent (the same content again is a placement). Three drivers:
 

@@ -699,9 +699,11 @@ child ends it, `type-mismatch`, before any source call, and a host sent such a p
 ## Appendix F. The dlt child's own part
 
 **What every pipeline child shares is [external pipelines](external-pipelines.md#2-the-child-contract)':** transport,
-framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only
-what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is the contract. `dlt.command` set on
-Windows refuses startup; one child runs at a time per Publisher process.
+framing, secrets, identity, cancel, no free text, exit, redaction and where a child runs. This appendix holds only what
+is dlt's own, and it is the proposed protocol 3. [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) still describes
+protocol 2, which the skill's `run` speaks today; the child's step (§9) rewrites that file to this appendix, codes
+included, and from then on it is the contract. `dlt.command` set on Windows refuses startup; one child runs at a time
+per Publisher process.
 
 | Request field | Meaning |
 |---|---|
@@ -936,9 +938,10 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 `params`, `headers` or `json`, for an API that takes its filter in a query or a body. Those are the only placeholders:
 any other `{incremental.` or `{resources.` is `pipeline-invalid`, and every other brace is text, so a GraphQL query is
 pasted as it is. A bound in a string cannot be left out as a parameter can ([Appendix
-E](#appendix-e-progress-policies)), so with no boundary the start is 1970-01-01, and the last end is `asOf`. A request
-that carries no end is always one range. A placeholder that is a `json` value's whole string is sent as a number under
-`unix` and `unix_ms`; anywhere else a bound is text.
+E](#appendix-e-progress-policies)), so with no boundary the start is 1970-01-01, and the last end is `asOf`. An API
+given that start leaves out rows dated before 1970, so a source that has them sends its bounds with `cursor_param`, or
+leaves `cursor` out. A request that carries no end is always one range. A placeholder that is a `json` value's whole
+string is sent as a number under `unix` and `unix_ms`; anywhere else a bound is text.
 
 An end sent this way hides rows past `asOf`, so Appendix E's check that a `number` cursor is in seconds cannot see a
 millisecond one: the first pull lands an empty table. `dlt preview` shows no rows. Milliseconds and sequential ids are
