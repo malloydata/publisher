@@ -292,8 +292,11 @@ export function withHiddenSourcesBack(
       if (Object.hasOwn(registry, id)) continue;
       registry[id] = { entry: entry as never };
       // The caller's text declares this name: its own stays, and the hidden
-      // source is held beside it, so the two names answer alike.
-      if (Object.hasOwn(contents, name)) contents[id] = entry as never;
+      // source is held beside it, so the two names answer alike. Never over a
+      // name the text declares: a check would read the hidden source where
+      // the query runs the caller's.
+      if (Object.hasOwn(contents, name) && !Object.hasOwn(contents, id))
+         contents[id] = entry as never;
       added = true;
    }
    for (const [name, entry] of index.contents) {

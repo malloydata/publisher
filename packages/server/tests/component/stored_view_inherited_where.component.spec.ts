@@ -13,6 +13,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { GivenValue } from "@malloydata/malloy";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
@@ -94,11 +95,15 @@ afterAll(async () => {
    await freshLoadPool();
 });
 
-async function run(query: string, on: LoadedFixture = fixture!) {
+async function run(
+   query: string,
+   on: LoadedFixture = fixture!,
+   givens?: Record<string, GivenValue>,
+) {
    const model = on.pkg.getModel("index.malloy")!;
    const result = await model.runQuery(
       unrecordedAudit(),
-      { query },
+      { query, ...(givens ? { givens } : {}) },
       QueryPrivileges.of({}),
    );
    return {
@@ -154,6 +159,61 @@ describe("a rollup of a source whose imported base has a where:", () => {
                { key: 2, total: 5 },
             ],
          });
+      });
+   }
+});
+
+/**
+ * The hidden source is held for the server's checks by its `sourceID`, a name
+ * text can declare too. A check must read the source the query runs.
+ */
+describe("a query that declares a source under a hidden source's sourceID", () => {
+   let gatedLoader: Awaited<ReturnType<typeof loadFixture>> | undefined;
+   let gated: LoadedFixture | undefined;
+
+   beforeAll(async () => {
+      gatedLoader = await loadFixture({
+         "index.malloy": `##! experimental.givens
+import "main.malloy"
+import "base.malloy"
+export { tenant, valid_only }
+`,
+         "main.malloy": `##! experimental.givens
+import "base.malloy"
+source: tenant is tenant_base extend { dimension: key is k }
+source: valid_only is valid_base extend { dimension: key is k }
+`,
+         "base.malloy": `##! experimental.givens
+given: ORG :: string
+#(access_filter) org = $ORG
+source: tenant_base is duckdb.table('obs.csv')
+source: valid_base is duckdb.table('obs.csv') extend { where: valid = 1 }
+`,
+         "obs.csv": "k,valid,n,org\n1,1,10,a\n1,0,99,a\n2,1,5,b\n",
+      });
+      gated = await gatedLoader.bind();
+   }, 600_000);
+
+   afterAll(async () => {
+      await gated?.dispose();
+      await gatedLoader?.dispose().catch(() => {});
+   });
+
+   for (const [label, base, published, field, value] of [
+      ["an #(access_filter)", "tenant_base", "tenant", "org", "'a'"],
+      ["an inherited where:", "valid_base", "valid_only", "valid", "1"],
+   ] as const) {
+      it(`cannot redefine the field ${label} reads`, async () => {
+         const contents = gated!.pkg.getModel("index.malloy")!.getModelDef()!
+            .contents;
+         const id = (contents[base] as { sourceID?: string }).sourceID;
+         expect(id).toStartWith(`${base}@file://`);
+         const attack = `source: ${base} is ${published} extend {}
+source: \`${id}\` is ${published} extend { except: ${field}; dimension: ${field} is ${value} }
+run: \`${id}\` -> { group_by: k, n }`;
+         await expect(run(attack, gated, { ORG: "a" })).rejects.toThrow(
+            "Access denied",
+         );
       });
    }
 });
