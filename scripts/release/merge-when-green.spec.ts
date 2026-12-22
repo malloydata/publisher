@@ -1241,6 +1241,35 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const ok = await run({ ...landing, commits, comments: [maintainerOk, reviewed], onMain: logged });
     expect(ok.merges[0][3]).toBe("--merge");
   });
+  it("lands a patch line on the maintainer's approval and the review marker at the head, with no exception file", async () => {
+    const patch = { ...landing, headRef: "release/0.28.9", commits: ["kylenesbit\tweb-flow"] };
+    const ok = await run({ ...patch, comments: [maintainerOk, reviewed] });
+    expect(ok.merges).toEqual([["pr", "merge", "7", "--merge", "--admin", "--match-head-commit", HEAD]]);
+    // Either one missing, or naming another head, still refuses.
+    const old = HEAD.replace(/^./, (c) => (c === "0" ? "1" : "0"));
+    const at = (c: typeof maintainerOk, head: string) => ({ ...c, body: c.body.replaceAll(HEAD, head) });
+    for (const comments of [
+      [reviewed],
+      [maintainerOk],
+      [at(maintainerOk, old), reviewed],
+      [maintainerOk, at(reviewed, old)],
+      [maintainerOk, reviewed, member(`<!-- review: fail @${HEAD} -->`)],
+    ]) {
+      const r = await run({ ...patch, comments });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).not.toContain("exceptions/7.md");
+    }
+    // The tip's checks and gates are still needed.
+    const noGates = await run({ ...patch, comments: [maintainerOk, reviewed], allChecks: [...pass, ...scansPass] }, { dryRun: true });
+    expect(noGates.merges).toEqual([]);
+  });
+  it("still needs the exception file for a minor, however its branch is named", async () => {
+    for (const headRef of ["release/0.29", "release/0.29.0"]) {
+      const r = await run({ ...landing, headRef, commits: ["kylenesbit\tweb-flow"], comments: [maintainerOk, reviewed] });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("logged: no");
+    }
+  });
   it("refuses a landing whose upgrade guide is missing or stale, though a newer push run passed", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "landing-guide-"));
     try {

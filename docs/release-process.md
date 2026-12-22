@@ -757,7 +757,9 @@ once, as the review of the PR that lands it on `main`.
    access, and a commit's `Co-authored-by` trailers count as its authors. The exception path rests
    on trust: agents post as the maintainer, so nothing in the tooling can tell the maintainer's own
    approval from an agent's. That is why the log is code-owned and on the security paths, and why
-   each use is a file a person can audit.
+   each use is a file a person can audit. A patch's landing (`release/<x.y.z>`, z above 0) takes the
+   maintainer's approval and the marker at the head with no exception file: that approval is the
+   patch's only one, and the comment on the landing PR is its record.
 6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
    **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect

@@ -74,7 +74,8 @@
 //        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
-//        approval at the head with the independent review marker;
+//        approval at the head with the independent review marker. A patch
+//        line (`release/<x.y.z>`, z above 0) needs no exception file;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
 //      branch whose head is a merge of that main commit into
@@ -306,7 +307,7 @@ export function approvedAtHead({ owners, head, reviews, comments, env = process.
   );
   if (review) return "review";
   // The comment grammar, and who may post it with the agent Apps on, are markers.mjs's.
-  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, kind: "review", head, people, env }));
+  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, head, people, env }));
   return comment ? "comment" : null;
 }
 
@@ -1117,10 +1118,15 @@ export function tipVerdict(checks) {
   return v;
 }
 
+/** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
+const PATCH_LINE = /^\d+\.\d+\.[1-9]\d*$/;
+
 /**
  * release/<minor> into main: approved at the head by a member who wrote no
  * commit on the branch, or the maintainer's approval with the independent
  * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
+ * A patch (PATCH_LINE) needs that approval and marker only: its one approval is
+ * the landing's (docs/release-process.md, "The patch flow").
  */
 function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
   const short = pinned.slice(0, 10);
@@ -1199,18 +1205,20 @@ function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
   const maintainer = approvedAtHead({ owners: maintainers, head: pinned, reviews, comments: marks, env });
   const marker = newestMarker({ kind: "review", head: pinned, comments: marks, canWrite, env });
   const reviewed = marker?.verdict === "pass";
+  const patch = PATCH_LINE.test(releaseMinor(now.headRefName) ?? "");
   let logged = false;
-  if (maintainer && reviewed) {
+  if (maintainer && reviewed && !patch) {
     const doc = ghCall(gh, [
       "api", "-H", "Accept: application/vnd.github.raw",
       `repos/{owner}/{repo}/contents/${exceptionPath(pr)}?ref=main`,
     ]);
     logged = doc.status === 0 && exceptionLogged(doc.stdout, pr);
   }
-  if (maintainer && reviewed && logged) {
+  if (maintainer && reviewed && (patch || logged)) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${exceptionPath(pr)}`,
+      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, ` +
+        (patch ? "a patch needs no exception file" : `exception logged in ${exceptionPath(pr)}`),
     };
   }
   return {
@@ -1219,8 +1227,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${pinned} -->" and the exception ${exceptionPath(pr)} on main` +
-      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
+      `"<!-- review: pass @${pinned} -->"${patch ? "" : ` and the exception ${exceptionPath(pr)} on main`}` +
+      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}${patch ? "" : `, logged: ${logged ? "yes" : "no"}`}); not merged`,
   };
 }
 
