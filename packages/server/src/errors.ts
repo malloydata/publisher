@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { components } from "./api";
+import { refusalClause } from "./finding_wording";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
@@ -3201,8 +3202,22 @@ export function extractExpired(
 ): SourceRefusedError {
    return new SourceRefusedError(target, finding, {
       details: detailsOf({ ...declaredBy, target }),
-      message: `Source ${target} is refused: ${finding.message} ${finding.why}`,
+      message: sourceRefusalMessage(target, finding),
    });
+}
+
+/**
+ * `Source <name> is refused: <clause> <why>`: the source named once, in the
+ * prefix, and the finding's text as a clause about it (`it reads a column its
+ * input no longer has.`), never the finding's own sentence, which in the
+ * caller's form names `a source`.
+ */
+function sourceRefusalMessage(
+   sourceName: string,
+   finding: LoadFinding,
+   readThrough = false,
+): string {
+   return `Source ${sourceName} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
 }
 
 /**
@@ -3228,10 +3243,15 @@ export class SourceRefusedError extends Error {
        * body's `extract`, and the extract contract's message.
        */
       extract?: { details: ExtractUnavailableDetails; message: string },
+      /**
+       * The finding is another source's that this one reads (a join, a
+       * base), so the message does not pin it on `sourceName` itself.
+       */
+      readThrough = false,
    ) {
       super(
          extract?.message ??
-            `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
+            sourceRefusalMessage(sourceName, finding, readThrough),
       );
       this.name = "SourceRefusedError";
       this.extract = extract?.details;
@@ -3325,7 +3345,8 @@ export class ModelRefusedError extends Error {
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
    ) {
-      super(`Model ${modelPath} is refused: ${finding.message} ${finding.why}`);
+      // The finding's sentence names the file and says it is refused.
+      super(`${finding.message} ${finding.why}`);
       this.name = "ModelRefusedError";
    }
 }
@@ -3345,11 +3366,8 @@ export class VersionLoadRefusedError extends Error {
       /** The findings that refuse the version, in the caller's form. */
       readonly findings: readonly LoadFinding[],
    ) {
-      super(
-         `The version is refused: ${findings
-            .map((f) => `${f.message} ${f.why}`)
-            .join(" ")}`,
-      );
+      // Each finding's sentence says the version is refused, and why.
+      super(findings.map((f) => `${f.message} ${f.why}`).join(" "));
       this.name = "VersionLoadRefusedError";
    }
 }
