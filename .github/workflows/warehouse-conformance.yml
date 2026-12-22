@@ -196,7 +196,9 @@ jobs:
             exit 0
           fi
           if [ -z "$WAREHOUSE_CONFORMANCE_BQ_KEY" ]; then
-            echo "WAREHOUSE_CONFORMANCE_BQ_KEY is not available to this run"
+            msg="BigQuery leg is on, but WAREHOUSE_CONFORMANCE_BQ_KEY is not available to this run, so it is skipped."
+            echo "::warning title=BigQuery skipped::$msg"
+            echo "reason=$msg" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ "$WAREHOUSE_CONFORMANCE_BQ_KEY" =~ ^[[:space:]]*eyJ ]]; then
