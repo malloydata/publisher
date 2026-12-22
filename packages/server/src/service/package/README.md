@@ -5,8 +5,8 @@
 The **copy**: one compiled, loaded instance of a package's files. `Package`
 holds a package's `Model`s, its listing metadata, its build plan and bound
 tables, its input contract and verdicts, its warnings, and the load gates that
-decide whether it may serve at all. `Model` is one compiled `.malloy` or
-`.malloynb` file inside a copy, and is what a query runs against.
+decide whether it may serve at all. `Model` is one compiled `.malloy`
+file inside a copy, and is what a query runs against.
 
 A copy is not the package. The package aggregate (one per name, never
 replaced while it lives), its lock and its version slots are

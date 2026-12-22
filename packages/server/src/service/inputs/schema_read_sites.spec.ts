@@ -132,8 +132,6 @@ const COMPILE_SITES: Record<
       "compiles",
       "a model file on the main thread",
    ],
-   "service/model/model_runtime.ts#hydrateNotebookCells _loadModelFromModelDef":
-      ["extends", "a notebook cell's saved model"],
    "service/model/model_runtime.ts#makeHydrationRuntime new Runtime": [
       "extends",
       "the runtime of every saved model",

@@ -46,9 +46,6 @@ source: locked is warehouse.table('orders') extend { measure: n is count() }
 #(materialize)
 source: kept is orders -> { group_by: region; aggregate: n }
 `,
-   "book.malloynb": `>>>malloy
-import { orders } from "m.malloy"
-`,
 };
 
 describe("compile_model at append scope on a published version", () => {
@@ -138,16 +135,6 @@ describe("compile_model at append scope on a published version", () => {
          expect(allowed.problems).toEqual([]);
          expect(allowed.sql).toContain("COUNT");
       }
-   });
-
-   it("extends what a notebook's cells import", async () => {
-      const book = { model: "book.malloynb" };
-      const { problems, sql } = await append(
-         "run: orders -> { aggregate: n }",
-         book,
-      );
-      expect(problems).toEqual([]);
-      expect(sql).toContain("COUNT");
    });
 
    it("reads a document, and holds the access rule of each tile", async () => {

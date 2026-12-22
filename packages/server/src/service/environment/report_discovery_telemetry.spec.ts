@@ -117,8 +117,8 @@ describe("report discovery telemetry", () => {
       expect(summary).toMatchObject({
          packageName: PACKAGE,
          during: "load",
-         reports: { grid: 1, linear: 2 },
-         files: { served: 3, tileless: 0, invalid: 2, dropped: 0 },
+         reports: { grid: 1, linear: 1 },
+         files: { served: 2, tileless: 0, invalid: 2, dropped: 0 },
       });
       expect(typeof summary.durationMs).toBe("number");
       const findings = summary.findings as Record<
@@ -159,7 +159,6 @@ describe("report discovery telemetry", () => {
       ).toEqual([]);
       expect(pkg.listReports().map((report) => report.path)).toEqual([
          "grid.malloy",
-         "legacy.malloynb",
          "story.malloy",
       ]);
    });
@@ -184,7 +183,7 @@ describe("report discovery telemetry", () => {
          await count("publisher_reports_discovered_total", {
             layout: "linear",
          }),
-      ).toBe(2);
+      ).toBe(1);
       expect(
          await count("publisher_report_files_total", { status: "invalid" }),
       ).toBe(2);

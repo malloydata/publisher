@@ -64,7 +64,6 @@ type ExtractDeclarationCode =
    | "extract-and-stored"
    | "extract-bad-value"
    | "extract-destination-unconfigured"
-   | "extract-in-notebook"
    | "extract-into-invalid"
    | "extract-invalid"
    | "extract-merge-key-invalid"
@@ -101,7 +100,6 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-connection-identity-incomplete": "text",
    "extract-destination-unconfigured": "text",
    "extract-file-outside-package": "text",
-   "extract-in-notebook": "text",
    "extract-into-invalid": "text",
    "extract-invalid": "text",
    "extract-merge-key-invalid": "text",

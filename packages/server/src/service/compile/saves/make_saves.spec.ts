@@ -340,24 +340,6 @@ source: three is wh.sql("""${chain("%{ two -> { select: * } }")}""")`,
       ]);
    });
 
-   it("asks once for what a notebook's cells write out", async () => {
-      const cell = (text: string) => `>>>malloy\n${text}\n`;
-      const folder = folderOf({
-         "book.malloynb":
-            cell(
-               `source: a is wh.sql("""SELECT 1 AS id,\r\n 'CA' AS state""")`,
-            ) + cell(`source: b is wh.sql("${SQL}")\nrun: a -> { select: * }`),
-      });
-      const rounds: string[][] = [];
-      const job = jobOf(folder, { ...unknown, paths: ["book.malloynb"] });
-      const { made } = await makeWholeSaves(job, (missing) => {
-         rounds.push(missing.map(({ kind }) => kind));
-         return read(missing);
-      });
-      expect(made.map(({ state }) => state)).toEqual(["saved"]);
-      expect(rounds).toEqual([["connection"], ["sql", "sql"]]);
-   });
-
    it("saves no file that reads what could not be read, and saves the others", async () => {
       const job = jobOf(folderOf(CHAIN), unknown);
       const { made } = await makeWholeSaves(job, async (missing) => {
@@ -601,15 +583,13 @@ describe("the job that makes saves", () => {
             "null.malloy": 'import "a%00.malloy"',
             "host.malloy": 'import "//host/x.malloy"',
             "escape.malloy": 'import "a%ZZ.malloy"',
-            "cell.malloynb": ">>>malloy\nsource: is is\n",
             "styles.malloy":
                "--! styles bad.json\nsource: a is wh.table('shop.orders')",
             "bad.json": "{",
          }),
       );
-      job.paths.push("cell.malloynb");
       const made = await makeSaves(job);
-      expect(made).toHaveLength(10);
+      expect(made).toHaveLength(9);
       for (const { path: file, key } of made) {
          const { failed } = await saveOf(job, key);
          expect([file, failed?.status]).toEqual([file, 424]);
@@ -761,48 +741,6 @@ source: a is stored extend {
          0,
       );
       expect(await makeSaves(job)).toHaveLength(1);
-   });
-
-   it("saves a notebook with its cells, over the saves of its imports", async () => {
-      const job = jobOf(
-         folderOf({
-            ...FILES,
-            "book.malloynb": `>>>markdown
-# Orders
->>>malloy
-import "base.malloy"
->>>malloy
-run: orders -> { aggregate: n }
->>>malloy
-source: few is orders extend { where: id < 3 }
-`,
-            "prose.malloynb": ">>>markdown\nNothing else.\n",
-         }),
-      );
-      job.paths = ["base.malloy", "book.malloynb", "prose.malloynb"];
-      const made = keysOf(await makeSaves(job));
-      const book = await saveOf(job, made.get("book.malloynb"));
-      expect(
-         book.cells?.map((cell) =>
-            cell.type === "markdown"
-               ? cell.text.trim()
-               : [
-                    cell.newSources.map(({ name }) => name),
-                    cell.query !== undefined,
-                    cell.queryInfo !== undefined,
-                 ],
-         ),
-      ).toEqual([
-         "# Orders",
-         [["orders"], false, false],
-         [[], true, true],
-         [["few"], false, false],
-      ]);
-      expect(Object.keys(book.model.contents)).toEqual(["orders", "few"]);
-      expect(book).not.toHaveProperty("entities");
-      const prose = await saveOf(job, made.get("prose.malloynb"));
-      expect(prose.cells).toHaveLength(1);
-      expect(prose.model.contents).toEqual({});
    });
 
    it("saves what each tile of a report reads", async () => {
@@ -987,15 +925,9 @@ query: q is wh.table('shop.orders') -> { select: id }`;
 
       it("is refused, and never compiled live", async () => {
          const job = jobOf(folderOf({ ...files, "own.malloy": EXTRACT }));
-         fs.writeFileSync(
-            path.join(job.folder, "cell.malloynb"),
-            `>>>malloy\n${EXTRACT}\n`,
-         );
-         job.paths.unshift("cell.malloynb");
          for (const extracts of [undefined, { bound: [], rewrites: [] }]) {
             const made = await makeSaves({ ...job, extracts });
             expect(made).toMatchObject([
-               { path: "cell.malloynb", state: "failed" },
                { path: "m.malloy", state: "failed" },
                { path: "own.malloy", state: "failed" },
             ]);
@@ -1013,14 +945,6 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          const [saved] = await makeSaves({ ...job, extracts });
          expect(saved.state).toBe("saved");
          expect(saved.key).not.toBe(refused.key);
-      });
-
-      it("compiles a notebook that only writes about one", async () => {
-         const job = jobOf(
-            folderOf({ "prose.malloynb": `>>>markdown\n${EXTRACT}\n` }),
-         );
-         job.paths = ["prose.malloynb"];
-         expect((await makeSaves(job))[0].state).toBe("saved");
       });
 
       it("keeps its own syntax error", async () => {
@@ -1207,14 +1131,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
                   );
                }
                // Worked out over the model in hand, it is that of the save read back.
-               const reads =
-                  save &&
-                  (await modelReadsOf(file, [
-                     save.model,
-                     ...(save.cells ?? []).flatMap((cell) =>
-                        cell.type === "code" ? [cell.model] : [],
-                     ),
-                  ]));
+               const reads = save && (await modelReadsOf(file, [save.model]));
                if (!isDeepStrictEqual(outcome.reads, reads)) {
                   different.push(`${name}: other reads`);
                }
@@ -1347,7 +1264,6 @@ source: a is missing`,
          "reads.malloy": `${source}\nrun: raw -> { select: * }`,
          "refines.malloy": `${source}\nrun: raw extend { dimension: i is id } -> { select: i }`,
          "run.malloy": `${source}\nrun: ${read}`,
-         "cell.malloynb": `>>>malloy\n${source}\n>>>malloy\nrun: ${read}\n>>>malloy\nrun: raw -> { select: * }\n`,
       });
       const made = await makeSaves(job);
       expect(
@@ -1364,7 +1280,6 @@ source: a is missing`,
          "reads.malloy": [["raw"]],
          "refines.malloy": [[]],
          "run.malloy": [[]],
-         "cell.malloynb": [[]],
       });
    });
 

@@ -4,7 +4,6 @@
 /** What `service/package/` lists a version from, out of the version's saves. */
 
 import type { Connection, LookupConnection } from "@malloydata/malloy";
-import { NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import type { LoadPackageOutcome } from "../../package/load/package_load_pool";
 import type { VersionToList } from "../../package/version_listing";
 import { GivenSchemas } from "./given_schemas";
@@ -73,14 +72,10 @@ export function compiledFileOf(
    modelPath: string,
    save: SavedModel | SavedFailure,
 ): CompiledFile {
-   const modelType = modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)
-      ? "notebook"
-      : "model";
    if ("failed" in save) {
       const { message, status, problems } = save.failed;
       return {
          modelPath,
-         modelType,
          compilationError: {
             name: "Error",
             message,
@@ -90,10 +85,9 @@ export function compiledFileOf(
          },
       };
    }
-   const { model, info, filters, styles, text, cells, entities } = save;
+   const { model, info, filters, styles, text, entities } = save;
    return {
       modelPath,
-      modelType,
       modelDef: model,
       modelInfo: info,
       sourceInfos: save.sourceInfos,
@@ -107,23 +101,8 @@ export function compiledFileOf(
       annotationFindings: save.annotationFindings,
       authorSql: save.authorSql,
       physicalTableReads: save.physicalTableReads,
-      ...(cells
-         ? {
-              notebookCells: cells.map((cell) =>
-                 cell.type === "markdown"
-                    ? cell
-                    : {
-                         type: cell.type,
-                         text: cell.text,
-                         line: cell.line,
-                         cellModelDef: cell.model,
-                         cellQueryDef: cell.query,
-                         newSources: cell.newSources,
-                         queryInfo: cell.queryInfo,
-                      },
-              ),
-           }
-         : { modelSourceText: text, declaredTexts: save.declaredTexts }),
+      modelSourceText: text,
+      declaredTexts: save.declaredTexts,
       ...(entities && {
          entities:
             entities.status === "failed"

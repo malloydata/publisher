@@ -389,7 +389,6 @@ query: q is s(p is ${argument === "param" ? "-1" : "$G"}) -> { group_by: g is sq
       const { pkg, cleanup } = await loadTempPackage({
          "a.malloy": source + query,
          "b.malloy": 'import "a.malloy"',
-         "n.malloynb": `>>>markdown\n# N\n>>>malloy\n${source}>>>malloy\n${query}`,
       });
       try {
          const warnings = pkg
@@ -397,11 +396,9 @@ query: q is s(p is ${argument === "param" ? "-1" : "$G"}) -> { group_by: g is sq
             .warnings?.filter((w) => w.code === CODE);
          expect(warnings?.map((w) => [w.model, w.severity])).toEqual([
             ["a.malloy", "warn"],
-            ["n.malloynb", "warn"],
          ]);
          expect(warnings?.[0].message).toStartWith("a.malloy, line 3: ");
          expect(warnings?.[0].message).toContain("put a space after the minus");
-         expect(warnings?.[1].message).toStartWith("n.malloynb, line 7: ");
       } finally {
          await cleanup();
       }
@@ -459,29 +456,5 @@ describe("text that is not one expression", () => {
             "must read as one SELECT",
          );
       }
-   });
-});
-
-describe("a notebook", () => {
-   const bad = 'run: s -> { group_by: g is sql_number("1); SELECT (1") }';
-   const fine = "run: s -> { group_by: n }";
-
-   it.each([
-      ["an earlier cell's", [bad, fine]],
-      ["the first of a cell's two", [`${bad}\n${fine}`]],
-      ["the last cell's", [fine, bad]],
-   ])("lists %s query", async (_which, queries) => {
-      const cells = [
-         `${FLAGS}source: s is duckdb.sql("SELECT 1 AS n")`,
-         ...queries,
-      ];
-      const load = loadTempPackage({
-         "n.malloynb": cells.map((cell) => `>>>malloy\n${cell}`).join("\n"),
-      });
-      const error = await load.then(
-         () => undefined,
-         (e: unknown) => e as Error,
-      );
-      expect(error?.message).toContain("must read as one SELECT");
    });
 });

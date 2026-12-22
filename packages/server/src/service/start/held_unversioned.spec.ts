@@ -158,7 +158,7 @@ it("answers from the last text that compiled after an edit that does not", async
    expect(environment().getStaleCompileErrors().has(PKG)).toBe(false);
 }, 60_000);
 
-it("refuses a notebook whose cell reads past what its source may carry, and goes on with the one before", async () => {
+it("refuses a report whose run reads past what its source may carry, and goes on with the one before", async () => {
    const model = `##! experimental { access_modifiers }
 source: base is warehouse.sql("SELECT 1 AS id, 2 AS code") extend {
    #(classification) "private"
@@ -168,19 +168,18 @@ source: base is warehouse.sql("SELECT 1 AS id, 2 AS code") extend {
 }
 #(carries) ["none"]
 source: kept is base include { internal: hidden; public: shown }`;
-   const cell = (query: string) =>
-      `>>>malloy\nimport "m.malloy"\n>>>malloy\nrun: ${query}\n`;
-   const within = cell("kept -> { select: shown }");
-   const past = cell("kept extend { dimension: z is hidden } -> { select: z }");
-   await open({ "m.malloy": model, "nb.malloynb": within });
-   for (const file of ["nb.malloynb", "more.malloynb"]) {
-      write({ "nb.malloynb": within, [file]: past });
+   const report = (query: string) =>
+      `## artifact { layout="linear" tiles=["${query}"] }\nimport "m.malloy"\n`;
+   const within = report("kept -> { select: shown }");
+   const past = report(
+      "kept extend { dimension: z is hidden } -> { select: z }",
+   );
+   await open({ "m.malloy": model, "nb.malloy": within });
+   for (const file of ["nb.malloy", "more.malloy"]) {
+      write({ "nb.malloy": within, [file]: past });
       expect(await messageOf(save())).toMatch(/carries/);
       expect(await messageOf(reload())).toMatch(/carries/);
-      expect((await now()).getModelPaths()).toEqual([
-         "m.malloy",
-         "nb.malloynb",
-      ]);
+      expect((await now()).getModelPaths()).toEqual(["m.malloy", "nb.malloy"]);
       expect(
          await ask("run: kept -> { select: shown }", "m.malloy"),
       ).toMatchObject({

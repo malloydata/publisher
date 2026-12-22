@@ -699,7 +699,7 @@
       var loaded = null;
       for (var i = 0; i < paths.length; i++) {
          var p = String(paths[i]);
-         if (p.indexOf("public/") !== 0 || /\.(malloy|malloynb)$/i.test(p)) {
+         if (p.indexOf("public/") !== 0 || /\.malloy$/i.test(p)) {
             return true;
          }
          if (!loaded) loaded = loadedPackagePaths();

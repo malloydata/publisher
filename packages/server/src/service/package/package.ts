@@ -206,11 +206,11 @@ import {
 } from "./package_retrieval_settings";
 import {
    API_PREFIX,
-   GIVENS_DOCS_URL,
    INDEX_MODEL_NAME,
    MODEL_FILE_SUFFIX,
    NOTEBOOK_FILE_SUFFIX,
    PACKAGE_MANIFEST_NAME,
+   REPORTS_MALLOYNB_DOCS_URL,
 } from "../../constants";
 import {
    ConnectionSecretUnreadableError,
@@ -347,6 +347,7 @@ import { CELLS_UNREADABLE } from "../reports/notebook";
 import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
+   recordIgnoredNotebooks,
 } from "../deprecated/lints";
 import { duckDBOldSqlWarnings } from "../model/duckdb_old_sql";
 import {
@@ -383,13 +384,6 @@ import {
    SKILLS_DIR_NOT_READ,
 } from "../deprecated/manifest_keys";
 import {
-   isMalloynbPath,
-   listMalloynbCellFindings,
-   MALLOYNB_CELL_CHECK_FAILED,
-   MALLOYNB_CELL_REFUSED,
-   MALLOYNB_CELLS_LISTED,
-} from "../deprecated/malloynb";
-import {
    EXPLORES_IMPORTER,
    exploresSurfaceFiles,
    exploresSurfaceFix,
@@ -415,7 +409,6 @@ import {
    type ReportModelFacts,
 } from "../reports/report_manifest";
 import {
-   isReportEligiblePath,
    isRootIndexPath,
    readReportTagOfText,
    reportName,
@@ -435,7 +428,6 @@ import { contentShaOf } from "./load/served_content_sha";
 import { unknownUpstreams } from "../materialization";
 import type {
    BindingToServe,
-   CompiledFile,
    ModelInUse,
    VersionToServe,
 } from "./version_to_serve";
@@ -484,7 +476,9 @@ type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
 type ApiReport = components["schemas"]["Report"];
 type ApiReportManifest = components["schemas"]["ReportManifest"];
-type ApiReportCells = components["schemas"]["ReportCells"];
+
+/** `PackageWarning.code` of a `.malloynb` file, which the load ignores. */
+const MALLOYNB_IGNORED = "malloynb-ignored";
 
 /** One report discovery found and serves, keyed by its path. */
 export interface PackageOfVersion {
@@ -548,9 +542,9 @@ interface ServedReport {
    /** The basename, a display label. */
    name: string;
    layout: ReportLayout;
-   /** Tiles, or name and layout plus `error` if it failed to compile; absent on a `.malloynb`. */
+   /** Tiles, or name and layout plus `error` if it failed to compile. */
    manifest?: ServedReportManifest & { error?: string };
-   /** A `.malloy` report's compiled text ("" when unreadable); absent on a `.malloynb`. */
+   /** The report's compiled text ("" when unreadable). */
    text?: string;
 }
 /**
@@ -581,7 +575,7 @@ interface ReportFile {
 
 /** What one discovery pass found; kept so the lint can re-run without re-discovering. */
 interface ReportDiscovery {
-   /** Every file that carries an artifact tag, and every `.malloynb`, by path. */
+   /** Every file that carries an artifact tag, by path. */
    files: Map<string, ReportFile>;
    /** Every compiled model's facts, for the package-wide drill and given lints. */
    allFacts: Map<string, ReportModelFacts>;
@@ -1109,8 +1103,6 @@ export class Package implements LoadGatedPackage {
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
    private reportWarnings: ReportWarning[] = [];
-   /** Refused `.malloynb` cells the last lint named only in a summary warning. */
-   private malloynbCellsUnlisted = 0;
    /** Linear reports whose cells the reader refused; set with the reports. */
    private readerWarnings: ReportWarning[] = [];
    // Every served report keyed by path, in path order, computed per load (the
@@ -1131,6 +1123,8 @@ export class Package implements LoadGatedPackage {
    private discovery?: ReportDiscovery;
    /** Manifest deprecations the load tolerated, reported at publish and in `warnings`. */
    private manifestWarnings: string[] = [];
+   /** The `.malloynb` files the last load or reload left out, package-relative. */
+   private ignoredNotebookPaths: string[] = [];
    /**
     * What this package is serving, refreshed on every load. `servedRevision`
     * identifies the load; `sourceContentSha` says whether the served bytes changed.
@@ -1801,7 +1795,6 @@ export class Package implements LoadGatedPackage {
          Model.fromCompilationError(
             packageName,
             sm.modelPath,
-            sm.modelType,
             callerVisible(err),
             {
                policy: ctx.modelPolicy.forModel(sm.modelPath),
@@ -2144,7 +2137,6 @@ export class Package implements LoadGatedPackage {
          Model.fromCompilationError(
             packageName,
             modelPath,
-            isMalloynbPath(modelPath) ? "notebook" : "model",
             callerVisibleError(error, folder),
             { policy: policy.forModel(modelPath) },
          );
@@ -2185,13 +2177,11 @@ export class Package implements LoadGatedPackage {
             throw new Error(`What ${modelPath} reads was not worked out.`);
          }
          modelReads.set(modelPath, file.reads);
-         // The cells of a notebook too, each over its own model.
-         for (const modelDef of [
+         await reads.addModelInTurns(
             compiled.modelDef,
-            ...(compiled.notebookCells ?? []).map(cellModelDef),
-         ]) {
-            await reads.addModelInTurns(modelDef, { surface: "all" }, yielder);
-         }
+            { surface: "all" },
+            yielder,
+         );
          if (compiled.entities) {
             // It names its files by their paths in the package alone.
             plans.set(modelPath, { ...compiled.entities, packageRoot: folder });
@@ -2226,6 +2216,12 @@ export class Package implements LoadGatedPackage {
       );
       pkg.dryRun = dryRun;
       pkg.persistNameProblems = nameProblems;
+      pkg.ignoredNotebookPaths = await ignoredNotebooksOf(
+         folder,
+         new Set(
+            paths.flatMap((modelPath) => pkg.importedModelPaths(modelPath)),
+         ),
+      );
       const targets = extractTargets?.() ?? [];
       const targetAt = (connectionName: string, handle: string) => {
          const target = targets.find(
@@ -2527,13 +2523,9 @@ export class Package implements LoadGatedPackage {
          serve: (policy, binding) => this.mz.serveBinding(policy, binding),
          hydrate: (path, used, from) => this.hydrate(path, used, from),
          failed: (path, error, policy) =>
-            Model.fromCompilationError(
-               this.packageName,
-               path,
-               isMalloynbPath(path) ? "notebook" : "model",
-               error,
-               { policy: policy.forModel(path) },
-            ),
+            Model.fromCompilationError(this.packageName, path, error, {
+               policy: policy.forModel(path),
+            }),
       });
       this.adoptOutcomeMetadata({
          packageMetadata,
@@ -4823,6 +4815,7 @@ export class Package implements LoadGatedPackage {
       return [
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
+         ...this.ignoredNotebookWarnings(),
          ...filterNoteWarnings(this.models),
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
@@ -5142,10 +5135,7 @@ export class Package implements LoadGatedPackage {
       );
       const problems: { entry: string; reason: string }[] = [];
       for (const entry of declared) {
-         if (
-            entry.endsWith(NOTEBOOK_FILE_SUFFIX) ||
-            this.getReportLayout(entry) === "linear"
-         ) {
+         if (this.getReportLayout(entry) === "linear") {
             problems.push({
                entry,
                reason:
@@ -5458,6 +5448,24 @@ export class Package implements LoadGatedPackage {
    public formatLoadGateText(): string {
       if (this.held) return this.held.version.listing.refusals.join("\n");
       return this.mz.loadGateText(this.persistNameProblems);
+   }
+
+   /**
+    * One warning per `.malloynb` file in the package, a format Publisher no
+    * longer reads, so an author whose notebook disappeared from the reports
+    * is told why rather than left to guess.
+    */
+   private ignoredNotebookWarnings(): ApiPackageWarning[] {
+      return this.ignoredNotebookPaths.map((filePath) => ({
+         subject: filePath,
+         code: MALLOYNB_IGNORED,
+         severity: "warn" as const,
+         message:
+            `${filePath} is a .malloynb notebook, a format Publisher no ` +
+            `longer reads, so it is ignored: it is not compiled, listed as a ` +
+            `report or served. Rewrite it as a linear .malloy report ` +
+            `(see ${REPORTS_MALLOYNB_DOCS_URL}), or delete it.`,
+      }));
    }
 
    /**
@@ -6021,9 +6029,6 @@ export class Package implements LoadGatedPackage {
       if (this.held) return true;
       for (const modelPath of this.models.keys()) {
          const files = this.compiledFrom.get(modelPath);
-         // A notebook records no compile inputs; its file, and every file it
-         // reads, were compared in the tree above.
-         if (!files && modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) continue;
          if (!files) return false;
          for (const [url, digest] of files) {
             const text = await fs
@@ -6230,24 +6235,11 @@ export class Package implements LoadGatedPackage {
                ),
             )
             .map(async (modelPath) => {
-               let error: string | undefined;
-               const model = this.held ? undefined : this.models.get(modelPath);
-               if (this.held) {
-                  error = this.held.errorOf(modelPath)?.message;
-               } else if (model?.getType() === "model") {
-                  // What getModel() throws, without building (and
-                  // serializing) the compiled model it would return.
-                  error = model.getCompilationError()?.message;
-               } else {
-                  try {
-                     await model?.getModel();
-                  } catch (modelError) {
-                     error =
-                        modelError instanceof Error
-                           ? modelError.message
-                           : undefined;
-                  }
-               }
+               // What getModel() throws, without building (and
+               // serializing) the compiled model it would return.
+               const error = this.held
+                  ? this.held.errorOf(modelPath)?.message
+                  : this.models.get(modelPath)?.getCompilationError()?.message;
                return {
                   environmentName: this.environmentName,
                   path: modelPath,
@@ -6324,7 +6316,7 @@ export class Package implements LoadGatedPackage {
       return [...paths];
    }
 
-   /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */
+   /** Each `.malloy` in the package by the file URL an import names it with. */
    private pathByImportUrl(
       paths = this.modelPaths(),
    ): (url: string) => string | undefined {
@@ -6388,14 +6380,7 @@ export class Package implements LoadGatedPackage {
             status,
             layout: report?.layout,
          })),
-         [
-            ...findings,
-            // Each refused cell counts once, listed or only named in a summary.
-            ...Array.from({ length: this.malloynbCellsUnlisted }, () => ({
-               code: MALLOYNB_CELL_REFUSED,
-               severity: "warn",
-            })),
-         ],
+         findings,
       );
       recordReportDiscovery(summary);
       logger.info("Report discovery", {
@@ -6419,10 +6404,15 @@ export class Package implements LoadGatedPackage {
    private adoptOutcomeMetadata({
       packageMetadata: metadata,
       sourceContentSha,
-   }: Pick<LoadPackageOutcome, "packageMetadata" | "sourceContentSha">): void {
+      ignoredNotebookPaths,
+   }: Pick<
+      LoadPackageOutcome,
+      "packageMetadata" | "sourceContentSha" | "ignoredNotebookPaths"
+   >): void {
       const { walk } = metadata.workflowsRead!;
       this.manifestFindings = metadata.manifestFindings ?? [];
       this.manifestWarnings = metadata.manifestWarnings ?? [];
+      this.ignoredNotebookPaths = ignoredNotebookPaths ?? [];
       this.retrievalSettings = metadata.retrieval ?? DEFAULT_PACKAGE_RETRIEVAL;
       this.servedRevision = mintServedRevision();
       this.workflows = adoptWorkflows(this.packagePath, walk);
@@ -6457,6 +6447,13 @@ export class Package implements LoadGatedPackage {
          this.held
             ? this.held.version.listing.warnings.models
             : deprecatedFormatWarnings(this.models),
+      );
+      recordIgnoredNotebooks(
+         this.held
+            ? this.held.version.listing.warnings.models.filter(
+                 (warning) => warning.code === MALLOYNB_IGNORED,
+              ).length
+            : this.ignoredNotebookPaths.length,
       );
       recordDeprecatedManifestKeys(metadata.deprecatedManifestKeys);
    }
@@ -6500,17 +6497,6 @@ export class Package implements LoadGatedPackage {
             });
          }
 
-         if (isMalloynbPath(modelPath)) {
-            if (isReportEligiblePath(modelPath)) {
-               const name = reportName(modelPath);
-               files.set(modelPath, {
-                  status: "served",
-                  name,
-                  report: { path: modelPath, name, layout: "linear" },
-               });
-            }
-            continue;
-         }
          if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
          const tag = await this.readFileReportTag(model, modelPath, facts);
          if (isRootIndexPath(modelPath)) {
@@ -6726,132 +6712,6 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * DEPRECATED (`.malloynb` only; deleted with the format). One finding per
-    * `.malloynb` code cell the query route refuses for every reader in the
-    * Console ({@link Model.malloynbCellRefusals}, which runs the route's own
-    * checks), since a cell's errors otherwise show only when a reader opens
-    * it. A cell only a reader's givens refuse (`#(authorize)`, a row-level
-    * gate) is not reported. One yielder spans every notebook, so the event
-    * loop gets a turn between cells. A notebook whose check throws gets one
-    * finding saying so, and the other notebooks and lints are unaffected.
-    * The findings are bounded by {@link listMalloynbCellFindings}, and the
-    * cells it names only in a summary are kept in
-    * {@link malloynbCellsUnlisted} so the lint metric counts every one.
-    */
-   private async lintMalloynbCells(): Promise<ReportWarning[]> {
-      const findings: ReportWarning[] = [];
-      const curated = this.queryBoundaryActive();
-      const { unexported, fixFor } = this.surfaceFix();
-      const home = !curated
-         ? "a source the notebook declares"
-         : this.surfaceIsIndexModel()
-           ? `a model file that ${INDEX_MODEL_NAME} exports`
-           : "a source the package surface publishes";
-      const restrictedFix =
-         `Fix: declare the table, or a dimension over the sql_* ` +
-         `expression, in ${home}, and run that source.`;
-      const yielder = createEventLoopYielder();
-      const notebooks: {
-         model: string;
-         refusals: { cell: number; finding: ReportWarning }[];
-      }[] = [];
-      for (const [modelPath, model] of this.models) {
-         if (!isMalloynbPath(modelPath)) continue;
-         let refusals: Awaited<ReturnType<Model["malloynbCellRefusals"]>>;
-         try {
-            refusals = await model.malloynbCellRefusals(yielder);
-         } catch (err) {
-            logger.warn(".malloynb cell check failed", {
-               packageName: this.packageName,
-               modelPath,
-               error: errMessage(err),
-            });
-            findings.push({
-               model: modelPath,
-               code: MALLOYNB_CELL_CHECK_FAILED,
-               severity: "warn",
-               message:
-                  `The .malloynb cell check could not run for ${modelPath}, ` +
-                  `so a cell the query route refuses may have no warning ` +
-                  `here. An operator can find the cause in the server log ` +
-                  `under ".malloynb cell check failed".`,
-            });
-            continue;
-         }
-         const cells: { cell: number; finding: ReportWarning }[] = [];
-         for (const refusal of refusals) {
-            const { source, problem } = refusal;
-            let why: string;
-            if (refusal.reason === "off_surface") {
-               if (problem) {
-                  why =
-                     `the package surface refuses it (404), and restricted ` +
-                     `mode refuses it too: ${problem} ${restrictedFix}`;
-               } else if (source === undefined) {
-                  why =
-                     `it reads a source the package surface does not ` +
-                     `publish, or one the notebook declares (404). ` +
-                     `${fixFor(undefined).replace(/\.$/, "")}, declaring ` +
-                     `it in a model file first if the notebook declares it.`;
-               } else if (refusal.via) {
-                  why =
-                     `it runs the query ${refusal.via}, and ${refusal.via} ` +
-                     `reads ${source}, ${unexported} (404). ${fixFor(source)}`;
-               } else if (refusal.declared) {
-                  why =
-                     `it reads ${source}, a source the notebook declares, and ` +
-                     `the query route takes only a source the package ` +
-                     `surface publishes (404). Declare ${source} in a model ` +
-                     `file instead. ${fixFor(source)}`;
-               } else {
-                  why = `it reads ${source}, ${unexported} (404). ${fixFor(source)}`;
-               }
-            } else if (refusal.reason === "caller_annotation") {
-               why =
-                  `the query route refuses query text that carries an ` +
-                  `annotation only the model author may write (400): ` +
-                  `${problem} Fix: remove the annotation, or the text that ` +
-                  `spells it, from the cell's run: statement, comments ` +
-                  `included.`;
-            } else if (refusal.reason === "required_filter") {
-               why =
-                  `the source it runs declares a required #(filter), and the ` +
-                  `Console sends no filter value for a notebook cell (400): ` +
-                  `${problem}. Fix: move the filter to a given: declaration, ` +
-                  `as ${GIVENS_DOCS_URL}#coming-from-filter describes.`;
-            } else if (refusal.reason === "restricted_mode") {
-               why =
-                  `the query route runs its run: statement in restricted ` +
-                  `mode, which refuses it (400): ${problem} ${restrictedFix}`;
-            } else {
-               why =
-                  `its run: statement does not compile on its own (400): ` +
-                  `${problem}`;
-            }
-            cells.push({
-               cell: refusal.cell,
-               finding: {
-                  model: modelPath,
-                  code: MALLOYNB_CELL_REFUSED,
-                  reason: refusal.reason,
-                  severity: "warn",
-                  message:
-                     `Cell ${refusal.cell} of ${modelPath} won't run for any ` +
-                     `reader in the Console: ${why}`,
-               },
-            });
-         }
-         notebooks.push({ model: modelPath, refusals: cells });
-      }
-      const { warnings, unlisted } = listMalloynbCellFindings(
-         notebooks,
-         MALLOYNB_CELLS_LISTED,
-      );
-      this.malloynbCellsUnlisted = unlisted;
-      return [...findings, ...warnings];
-   }
-
-   /**
     * One finding per tile or filter suggest the query route will refuse as
     * off-surface (/compile is exempt, so nothing else would say so). Uses the
     * query route's own check ({@link Model.surfaceRefusal}), so they cannot
@@ -6926,8 +6786,6 @@ export class Package implements LoadGatedPackage {
       discovery: ReportDiscovery,
       textLint: boolean,
    ): Promise<ReportWarning[]> {
-      // Set again by the cell check; a pass that stops before it names none.
-      this.malloynbCellsUnlisted = 0;
       const warnings: ReportWarning[] = [];
       const files = Array.from(discovery.files).filter(([modelPath]) =>
          modelPath.endsWith(MODEL_FILE_SUFFIX),
@@ -7013,8 +6871,6 @@ export class Package implements LoadGatedPackage {
          for (const finding of lintGivenTags(drillFacts)) {
             warnings.push(finding);
          }
-         // Last, and isolated per notebook: a throw there costs no other finding.
-         warnings.push(...(await this.lintMalloynbCells()));
       } catch (err) {
          logger.warn("Report lint failed", {
             packageName: this.packageName,
@@ -7026,8 +6882,8 @@ export class Package implements LoadGatedPackage {
             code: "report-lint-incomplete",
             message:
                `Report lint stopped early, so this list is incomplete: an ` +
-               `unknown subset of the tile, report, drill, given, curation ` +
-               `and .malloynb cell checks did not run. Treat a missing ` +
+               `unknown subset of the tile, report, drill, given and ` +
+               `curation checks did not run. Treat a missing ` +
                `finding of any of those kinds as unknown rather than clean. ` +
                `Reload the package to run the lint again. The ` +
                `reports themselves are unaffected, because they are ` +
@@ -7131,7 +6987,7 @@ export class Package implements LoadGatedPackage {
    /**
     * Whether the write path may replace this file: a `.malloy` carrying an
     * artifact tag, served or not (saving the fix is how a broken one gets
-    * served). Never an untagged file, a `.malloynb`, the root `index.malloy`,
+    * served). Never an untagged file, the root `index.malloy`,
     * or anything in `public/`.
     */
    public isWritableReport(modelPath: string): boolean {
@@ -7204,8 +7060,7 @@ export class Package implements LoadGatedPackage {
 
    /**
     * One report by its path (`sales/q3.malloy`, exactly as list-reports gives
-    * it), or undefined when there is none. A `.malloy` report carries its
-    * manifest; a `.malloynb`, which has none, carries its cells.
+    * it), or undefined when there is none.
     */
    public async getReport(
       reportPath: string,
@@ -7214,20 +7069,6 @@ export class Package implements LoadGatedPackage {
       if (!report) return undefined;
       const entry = this.reportEntry(report);
       const manifest = report.manifest;
-      let notebook: ApiReportCells | undefined;
-      if (
-         !manifest &&
-         report.layout === "linear" &&
-         entry.error === undefined
-      ) {
-         try {
-            notebook = await this.withModels([report.path], ([model]) =>
-               model?.getNotebook(),
-            );
-         } catch (err) {
-            entry.error = errMessage(err);
-         }
-      }
       return {
          ...entry,
          ...(manifest && {
@@ -7237,7 +7078,6 @@ export class Package implements LoadGatedPackage {
             autorun: manifest.autorun,
             givens: manifest.givens,
          }),
-         ...(notebook && { notebook }),
       };
    }
 
@@ -7778,18 +7618,29 @@ export class Package implements LoadGatedPackage {
    }
 }
 
+/**
+ * The `.malloynb` files under `folder`, in any case, that no model in
+ * `imported` reads as an import: a format Publisher no longer reads, each
+ * named once in the package's warnings. Package-relative, by code point.
+ */
+async function ignoredNotebooksOf(
+   folder: string,
+   imported: ReadonlySet<string>,
+): Promise<string[]> {
+   return (await listPackageTree(folder))
+      .map((file) => path.relative(folder, file).replace(/\\/g, "/"))
+      .filter(
+         (file) =>
+            file.toLowerCase().endsWith(NOTEBOOK_FILE_SUFFIX) &&
+            !imported.has(file),
+      )
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 /** `error`, its message naming the files of the package in `folder` as a caller may read them. */
 function callerVisibleError(error: Error, folder: string): Error {
    rewriteErrorMessage(error, (message) => callerVisibleText(message, folder));
    return error;
-}
-
-/** The model a notebook's cell runs in, with the query of the cell. */
-function cellModelDef({
-   cellModelDef: modelDef,
-   cellQueryDef: query,
-}: NonNullable<CompiledFile["notebookCells"]>[number]) {
-   return query && modelDef ? { ...modelDef, queryList: [query] } : modelDef;
 }
 
 /**

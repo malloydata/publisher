@@ -38,11 +38,6 @@ const ROWS = `SELECT 1 AS x, 'é' AS s UNION ALL SELECT 2, 'b' UNION ALL SELECT 
 const MODEL = `source: nums is lk.sql("${ROWS}")
 source: plain is duckdb.sql("SELECT 1 AS x")
 `;
-const NOTEBOOK = `>>>malloy
-import "model.malloy"
->>>malloy
-run: nums -> { select: x, s }
-`;
 
 type UsageRecord = Record<string, unknown>;
 
@@ -106,7 +101,6 @@ describe.skipIf(!url)("statement_usage bytes_out on a real server", () => {
          JSON.stringify({ name: "pa", version: "1.0.0", description: "x" }),
       );
       fs.writeFileSync(path.join(pkg.dir, "model.malloy"), MODEL);
-      fs.writeFileSync(path.join(pkg.dir, "nb.malloynb"), NOTEBOOK);
       const spawn = (maxRows: string) =>
          spawnServer({
             config: {
@@ -174,25 +168,6 @@ describe.skipIf(!url)("statement_usage bytes_out on a real server", () => {
       });
    }
 
-   it("a notebook cell, run on the notebook's path, records bytes_out as the bytes of the cell's result", async () => {
-      let result = "";
-      const records = await recordsDuring(server, async () => {
-         const res = await post(
-            `${env(server)}/packages/pa/models/nb.malloynb/query`,
-            { query: "run: nums -> { select: x, s }" },
-         );
-         expect(res.status).toBe(200);
-         result = ((await res.json()) as { result: string }).result;
-      });
-      expect(records).toHaveLength(1);
-      expect(records[0]).toMatchObject({
-         surface: "serve",
-         rows: 3,
-         status: "ok",
-         bytes_out: Buffer.byteLength(result, "utf8"),
-      });
-   });
-
    it("raw SQL records bytes_out as the bytes of the data it returned", async () => {
       let data = "";
       const records = await recordsDuring(server, async () => {
@@ -255,22 +230,5 @@ describe.skipIf(!url)("statement_usage bytes_out on a real server", () => {
          ["serve", "ok", false],
          ["sql", "error", false],
       ]);
-   });
-
-   it("a notebook cell whose result the row cap refuses still records the statement once, without bytes_out", async () => {
-      const records = await recordsDuring(capped, async () => {
-         const res = await post(
-            `${env(capped)}/packages/pa/models/nb.malloynb/query`,
-            { query: "run: nums -> { select: x, s }" },
-         );
-         expect(res.status).toBe(413);
-      });
-      expect(records).toHaveLength(1);
-      expect(records[0]).toMatchObject({
-         surface: "serve",
-         rows: 3,
-         status: "ok",
-      });
-      expect(records[0]).not.toHaveProperty("bytes_out");
    });
 });

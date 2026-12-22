@@ -20,8 +20,6 @@ import {
    type Model,
    type ModelDef,
    type ModelMaterializer,
-   type Query,
-   type Runtime,
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
 import { fileURLToPath } from "url";
@@ -34,7 +32,6 @@ import {
    assertResultTagCopies,
    TagCopiesError,
 } from "../../core/annotations/tag_copies";
-import { parseMalloynb } from "../../deprecated/malloynb";
 import {
    planModelFileEntities,
    type ModelEntitiesPlan,
@@ -54,10 +51,7 @@ import {
 import { explainFewerColumns } from "../../model/fewer_columns_problem";
 import { governsAccess } from "../../model/ir/array_query";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
-import {
-   modelAnnotationFindings,
-   notebookAnnotationFindings,
-} from "../../model/model_annotation_findings";
+import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import { modelInfoOf } from "../../model/model_info";
 import {
    extractCheckedModel,
@@ -70,10 +64,6 @@ import {
 import { renderTagTargets } from "../../model/render_tag_targets";
 import { translatorMalloyError } from "../../model/translator_error";
 import { explainUnresolvedTables } from "../../model/unresolved_table_problem";
-import {
-   compileNotebookCells,
-   type CompiledNotebookCell,
-} from "../../model/model_notebook_cell";
 import {
    compileTileGivens,
    factsReportTag,
@@ -113,7 +103,7 @@ export interface SavedModel
    governsAccess: boolean;
    /** Whether a query reads the models of the files that this one imports. */
    needsImports: boolean;
-   /** Of what it imports too. A notebook has none: search does not read it. */
+   /** Of what it imports too. */
    declaredTexts?: DeclaredTexts[];
    /** The compiler's own warnings. */
    problems: Model["problems"];
@@ -121,8 +111,6 @@ export interface SavedModel
    chartTagFindings: ChartTagFinding[];
    authorSql: AuthorSqlInventory;
    physicalTableReads: PhysicalTableRead[];
-   /** Of a notebook, whose `model` is that of its last cell. */
-   cells?: SavedCell[];
    /** Of a report. */
    report?: SavedReport;
    /**
@@ -130,24 +118,11 @@ export interface SavedModel
     * connection's identity in its build IDs is the connection's name
     * (given_schemas.ts), so they match no table: only the plan of the stored
     * tables reads them.
-    * Absent for a notebook, which search does not read.
     */
    entities?:
       | Omit<Planned, "durationMs" | "indexReachMs">
       | Extract<ModelEntitiesPlan, { status: "failed" }>;
 }
-
-type SavedCell =
-   | { type: "markdown"; text: string }
-   | (Omit<
-        Extract<CompiledNotebookCell, { type: "code" }>,
-        "modelDef" | "query"
-     > & {
-        /** The model after this cell's own declarations. */
-        model: ModelDef;
-        /** Its last `run:`. Absent: it only declares. */
-        query?: Query;
-     });
 
 /** What of a report only a compile tells. */
 export interface SavedReport {
@@ -188,27 +163,10 @@ interface CompiledFile {
    problems?: Model["problems"];
 }
 
-/** A notebook, each cell compiled over those before it. One of prose alone is an empty model. */
-export async function notebookOf(
-   runtime: Runtime,
-   importBaseURL: URL,
-   path: string,
-   text: string,
-) {
-   const { materializer, cells } = await compileNotebookCells(
-      runtime,
-      importBaseURL,
-      parseMalloynb(text, path).statements,
-      rethrowRanOut,
-   );
-   return { materializer: materializer ?? runtime.loadModel(""), cells };
-}
-
 /** Checks a compiled model and works out what is saved with it. Throws for a check that refuses it. */
 export async function savedModelOf(
    materializer: ModelMaterializer,
    file: CompiledFile,
-   cells?: readonly CompiledNotebookCell[],
 ): Promise<SavedModel> {
    const compiled = await materializer.getModel();
    const model = modelDefOfModel(compiled);
@@ -220,10 +178,7 @@ export async function savedModelOf(
       { recordMetrics: false, throwWhenRanOut: true },
    );
    const { sources, queries, givens, sourceInfos } = checked;
-   const codeCells = (cells ?? []).filter((cell) => cell.type === "code");
-   const report = cells
-      ? undefined
-      : await reportOf(materializer, file.path, model, checked);
+   const report = await reportOf(materializer, file.path, model, checked);
    return {
       model,
       text: file.text,
@@ -237,50 +192,20 @@ export async function savedModelOf(
       gateWarnings: checked.warnings,
       gateUsage: [...checked.gateUsage],
       governsAccess: governsAccess(model),
-      needsImports: needsImports([
-         model,
-         ...codeCells.flatMap(({ modelDef, query }) => [
-            modelDef,
-            query?.queryDef,
-         ]),
-      ]),
+      needsImports: needsImports([model]),
       problems: file.problems ?? compiled.problems,
-      annotationFindings: cells
-         ? [
-              ...notebookAnnotationFindings(
-                 model,
-                 codeCells.map(({ modelDef }) => modelDef),
-              ),
-           ]
-         : [...modelAnnotationFindings(model)],
+      annotationFindings: [...modelAnnotationFindings(model)],
       chartTagFindings: await chartTagFindings(materializer, checked),
-      authorSql: authorSqlInventory(
-         model,
-         codeCells.map((cell) => [
-            cell.modelDef.queryList,
-            cell.query?.queryDef,
-         ]),
-         [model, ...codeCells.map(({ modelDef }) => modelDef)],
-      ),
+      authorSql: authorSqlInventory(model, [], [model]),
       physicalTableReads: physicalTableReads(model),
-      ...(cells
-         ? { cells: cells.map(savedCellOf) }
-         : {
-              entities: await entitiesOf(compiled, file),
-              declaredTexts: declaredTextsOf(model, (url) =>
-                 url.startsWith("file:")
-                    ? file.texts.get(fileURLToPath(url))
-                    : undefined,
-              ),
-           }),
+      entities: await entitiesOf(compiled, file),
+      declaredTexts: declaredTextsOf(model, (url) =>
+         url.startsWith("file:")
+            ? file.texts.get(fileURLToPath(url))
+            : undefined,
+      ),
       ...(report && { report }),
    };
-}
-
-function savedCellOf(cell: CompiledNotebookCell): SavedCell {
-   if (cell.type === "markdown") return cell;
-   const { modelDef: model, query, ...rest } = cell;
-   return { ...rest, model, ...(query && { query: query.queryDef }) };
 }
 
 /** For what would otherwise be saved as if the text were at fault. */

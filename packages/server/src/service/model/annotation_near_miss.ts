@@ -137,7 +137,6 @@ import {
    oldKeyForms,
 } from "../core/annotations/old_key_forms";
 import { indexNoteFindings } from "../core/annotations/index_note";
-import { rollupNoteFindings } from "../core/annotations/rollup_note";
 import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
@@ -804,11 +803,6 @@ export function annotationNearMisses(
    scanned: Iterable<ScannedNote>,
    options: {
       /**
-       * Check each `#(rollup)` note's keys here (rollup_note.ts): a notebook
-       * plans no rollup, so its planner never reads them.
-       */
-      rollupKeys?: boolean;
-      /**
        * The model's givens ({@link givenNotes}), so the advice for an old
        * description keeps the text of each given it is on. Without them it is
        * read as its given's only description.
@@ -1048,16 +1042,6 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
-      ...(options.rollupKeys
-         ? declared
-              .filter((note) => routeOfNote(note.text.trimStart()) === "rollup")
-              .flatMap((note) =>
-                 rollupNoteFindings(note.text, note.at).map((f) => ({
-                    ...f,
-                    ...(note.subject ? { subject: note.subject } : {}),
-                 })),
-              )
-         : []),
       ...ownedTagFindings(read),
       ...gateInStageFindings(read),
       ...stageNoteFindings(read),
@@ -1327,14 +1311,9 @@ export function withRunFindings(
 /**
  * The notes on `modelDef`'s `run:` statements an author may take for
  * protection ({@link accessNearMiss}, {@link ruleInTextFindings}). A note on what a
- * `run:` reuses is its declaration's to report. `unrefused` is for a
- * `run:` {@link gateBeforeRunFindings} does not read, an earlier notebook
- * cell's: a route it would refuse is reported here.
+ * `run:` reuses is its declaration's to report.
  */
-export function runAccessFindings(
-   modelDef: ModelDef,
-   { unrefused = false }: { unrefused?: boolean } = {},
-): AnnotationFinding[] {
+function runAccessFindings(modelDef: ModelDef): AnnotationFinding[] {
    const queries = Array.isArray(modelDef.queryList) ? modelDef.queryList : [];
    if (queries.length === 0) return [];
    const notes = runNotes(modelDef, queries);
@@ -1355,9 +1334,7 @@ export function runAccessFindings(
             ...(note.accessOnly && note.sourceShaped
                ? { sourceShaped: true as const }
                : {}),
-            ...(note.accessOnly || unrefused
-               ? { accessOnly: true as const }
-               : {}),
+            ...(note.accessOnly ? { accessOnly: true as const } : {}),
          },
          unreadIn,
       );
@@ -1814,8 +1791,8 @@ export function givenNotes(modelDef: ModelDef): GivenNotes[] {
  * join, named query and given it declares, and on the fields a join's
  * `extend {}` or an inline query source (`t extend { … } -> …`) declares. A
  * note from an imported file is that file's to report (every `.malloy` file
- * in a package is a model), so it is left out; a notebook's cells compile as
- * `internal://` documents and are kept.
+ * in a package is a model), so it is left out; text compiled inline is an
+ * `internal://` document and is kept.
  *
  * Malloy copies a note by reference onto what derives from its object (an
  * unannotated join of a source, an extension, a query's output), so the walk

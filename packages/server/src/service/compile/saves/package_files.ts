@@ -18,7 +18,6 @@ import {
 } from "../../../utils";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
 import { sha256Hex } from "../../address/digest";
-import { NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import { ModelCompilationError } from "../../../errors";
 import { compileFile, compileURL } from "../../core/compile_root";
 import {
@@ -30,7 +29,6 @@ import {
    withViewsNamed,
 } from "../../extracts/extract_scan";
 import { dataStylesForFile } from "../../model/data_styles";
-import { notebookTexts } from "./model_keys";
 
 interface PackageFile {
    text: string;
@@ -225,16 +223,12 @@ export class PackageFiles {
       // One with a syntax error compiles nothing, and its own errors are told.
       const unbound = (one: string) =>
          declaresExtract(one) && !hasSyntaxError(one);
-      if (!scanned && notebookTexts(path, own).some(unbound)) {
+      if (!scanned && unbound(own)) {
          return { text: own, styles: {}, styleFiles: [], unbound: true };
       }
       const rewrite = scanned ? this.rewrites.get(path) : undefined;
       const text = rewrite ?? own;
       const rewritten = rewrite !== undefined && ({ rewritten: true } as const);
-      // A notebook names no styles of its own.
-      if (path.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return { text, styles: {}, styleFiles: [], ...rewritten };
-      }
       const styleFiles: PackageFile["styleFiles"] = [];
       let unread: { error: unknown } | undefined;
       const reader = {

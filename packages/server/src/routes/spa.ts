@@ -84,8 +84,8 @@ export function registerSpaFallback(
 <p>Nothing is served at <code>${escapeHtml(fallback.path)}</code>.</p>
 <p>A file inside a package is served from that package's <code>public/</code> directory at
 <code>/environments/&lt;env&gt;/packages/&lt;pkg&gt;/&lt;file&gt;</code>, where <code>&lt;file&gt;</code> is relative to
-<code>public/</code> and does not include it. Models and notebooks open in the web UI at
-<code>/&lt;env&gt;/&lt;pkg&gt;/&lt;file&gt;.malloy</code> and <code>.malloynb</code>.</p>
+<code>public/</code> and does not include it. Models and reports open in the web UI at
+<code>/&lt;env&gt;/&lt;pkg&gt;/&lt;file&gt;.malloy</code>.</p>
 <p><a href="/">Publisher home</a> lists the environments and packages this server has.</p>`,
             );
          return;

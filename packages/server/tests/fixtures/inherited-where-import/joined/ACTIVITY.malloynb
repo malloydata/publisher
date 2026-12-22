@@ -1,8 +1,0 @@
->>>markdown
-# Activity
-
->>>malloy
-import { turn_activity } from 'turn_activity.malloy'
-
->>>malloy
-run: turn_activity -> { aggregate: n is count() }

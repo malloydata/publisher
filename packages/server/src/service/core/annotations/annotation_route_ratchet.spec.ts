@@ -267,7 +267,6 @@ const KEPT_PARSES: Record<string, number> = {
    "service/core/annotations/note_shape_findings.ts": 2,
    "service/core/annotations/description_note.ts": 1,
    "service/core/annotations/index_note.ts": 1,
-   "service/core/annotations/rollup_note.ts": 1,
    // A bound on a tag's size, which reads no value.
    "service/core/annotations/tag_copies.ts": 1,
    "retrieval/model/package_entities.ts": 1,
@@ -278,7 +277,7 @@ const KEPT_PARSES: Record<string, number> = {
    // The `#` route read with the bare-filter-literal rescue (`motlyTag`),
    // its groups read through `routeGroup`.
    "service/governance/given.ts": 1,
-   "service/package/model.ts": 3,
+   "service/package/model.ts": 1,
    "service/reports/notebook_lint.ts": 3,
    "service/reports/report.ts": 1,
    "service/reports/report_manifest.ts": 9,

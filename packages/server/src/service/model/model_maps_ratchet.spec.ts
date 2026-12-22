@@ -54,7 +54,6 @@ const OF_THE_MODEL = [
    "service/model/ir/source_graph.ts#renamedSignatures",
    "service/model/ir/source_graph.ts#sourcesMemo",
    "service/model/model_annotation_findings.ts#byModelDef",
-   "service/model/model_annotation_findings.ts#byNotebookModelDef",
    "service/package/join_bypass.ts#gatesMemo",
 ];
 

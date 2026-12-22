@@ -155,7 +155,7 @@ JSON: Credible's shape plus _columns, servedFrom and path:
  * call adds the hooks that keep the refusal details it answers with.
  */
 const MCP_QUERY_OPTIONS: QueryTransportOptions = {
-   // The package's `latest`; a notebook or a missing model is refused while
+   // The package's `latest`; a missing model is refused while
    // resolving, with MCP's own 404 wording, and the model compiles eagerly.
    ...MCP_MODEL_RESOLUTION,
    // The envelope is built from `compactResult`, so cap that shape:

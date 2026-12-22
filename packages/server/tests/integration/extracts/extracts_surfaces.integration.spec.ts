@@ -11,7 +11,7 @@
  *
  * - the query route (a named query's call, a view's call, a query-shaped
  *   source, a reader built on a target, a reader of the `.table()` form, REST
- *   `queryName`), MCP `execute_query`, a report's tile and a notebook's cell,
+ *   `queryName`), MCP `execute_query`, a report's tile,
  *   `compile_model`, MCP `get_context`, and the build plan's `neverLive`;
  * - the package-scoped raw-SQL routes, which read the database as it is,
  *   as the environment's do, and the introspection routes and MCP schema
@@ -181,14 +181,6 @@ const REPORT = `##| artifact { layout="grid" title="Surfaces"
 }
 |##
 import "surf.malloy"
-`;
-
-const NOTEBOOK = `>>>markdown
-# Surfaces
->>>malloy
-import "surf.malloy"
->>>malloy
-run: s_src -> { group_by: name; aggregate: total }
 `;
 
 /** Each target's decoy, in the managed database's own `main`. */
@@ -416,7 +408,6 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
       );
       fs.writeFileSync(path.join(packageDir, "surf.malloy"), SURF);
       fs.writeFileSync(path.join(packageDir, "report.malloy"), REPORT);
-      fs.writeFileSync(path.join(packageDir, "nb.malloynb"), NOTEBOOK);
       fs.writeFileSync(path.join(packageDir, "imp.malloy"), IMPORTER);
       for (const [name, text] of [
          ["refined_ok", REFINED_OK],
@@ -556,17 +547,11 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          expect(toolText(named)).not.toContain("__publisher");
       });
 
-      it("a report's tile and a notebook's cell", async () => {
+      it("a report's tile", async () => {
          expectFromCopy(
             await run(
                "report.malloy",
                "run: s_reader -> { group_by: name; aggregate: c }",
-            ),
-         );
-         expectFromCopy(
-            await run(
-               "nb.malloynb",
-               "run: s_src -> { group_by: name; aggregate: total }",
             ),
          );
       });

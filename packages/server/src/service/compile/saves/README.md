@@ -33,7 +33,7 @@ The server answers each version that it holds from these files: `service/start/`
    - `list()` answers each save's size by key, and reads no save.
    - `delete(key)`, and `deleteUnfinished()` for what a killed `put` left.
 - [`model_keys.ts`](./model_keys.ts): `ModelKeys(given)`, the keys of one version's
-  models before any compiles: `ofFile(path)`. A notebook's cells and a report's tiles are in their
+  models before any compiles: `ofFile(path)`. A report's tiles are in its
   file's one save. It parses the texts for their imports and
   tables. It throws `InputsNotWholeError`, with all of them, when a text names
   tables of which `given.inputs` says nothing.

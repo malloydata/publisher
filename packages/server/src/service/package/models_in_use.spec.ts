@@ -248,15 +248,9 @@ describe("the files that a model imports", () => {
       const folder = written("no-rule", {
          ...reaching(),
          "rule.malloy": `source: ruled is ${TABLE}`,
-         "notebook.malloynb": `>>>malloy
-import { ruled } from "rule.malloy"
-
->>>malloy
-run: ruled -> { aggregate: rows_ is count() }
-`,
       });
       const { files, allFiles } = await compared(folder);
-      for (const file of [...REACHING, "notebook.malloynb"]) {
+      for (const file of REACHING) {
          expect(files[file]).toEqual([file]);
          expect(allFiles[file]).toContain("rule.malloy");
       }

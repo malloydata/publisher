@@ -906,48 +906,10 @@ describe("a loaded package", () => {
       expect(lines[0]).toContain("write `#(authorize)` on a source");
    });
 
-   it("is refused for the notes on a notebook's run: statements, every cell's", async () => {
-      const lines = await refusals(`${RAW}source: s is raw\n`, {
-         "book.malloynb": `>>>malloy
-import "model.malloy"
->>>malloy
-#(private)
-run: s -> { group_by: a }
->>>malloy
-run: s -> {
-  #(authorise) a = 1
-  group_by: a
-}
->>>malloy
-#(secure)
-run: s -> { group_by: a }
->>>malloy
-run: s -> { group_by: a }
-`,
-      });
-      expect(
-         lines.map((line) => /book\.malloynb line \d+/.exec(line)?.[0]),
-      ).toEqual([
-         "book.malloynb line 4",
-         "book.malloynb line 8",
-         "book.malloynb line 12",
-      ]);
-   });
-
    it("still loads with an access rule inside other annotations, and names its line", async () => {
       const rule = "#(doc) Orders. #(authorize) false";
       const warnings = await load(
          `${RAW}${rule}\nsource: s is raw\nsource: t is raw\n`,
-         {
-            "book.malloynb": `>>>malloy
-import "model.malloy"
->>>malloy
-# label="A" #(secure)
-run: s -> { group_by: a }
->>>malloy
-run: t -> { group_by: a }
-`,
-         },
       );
       expect(
          warnings
@@ -958,10 +920,7 @@ run: t -> { group_by: a }
                /line \d+/.exec(w.message ?? "")?.[0],
                w.message?.includes("0.31.0"),
             ]),
-      ).toEqual([
-         ["book.malloynb", "warn", "line 4", false],
-         ["model.malloy", "warn", "line 2", false],
-      ]);
+      ).toEqual([["model.malloy", "warn", "line 2", false]]);
    });
 
    it("is refused for the notes on a model's run: statements", async () => {

@@ -26,16 +26,17 @@ export function installRecordPath(
    );
 }
 export const MODEL_FILE_SUFFIX = ".malloy";
+/** A `.malloynb` notebook: a format Publisher no longer reads, so a load ignores it. */
 export const NOTEBOOK_FILE_SUFFIX = ".malloynb";
+/** What became of `.malloynb` files, and how to rewrite one as a report. */
+export const REPORTS_MALLOYNB_DOCS_URL =
+   "https://github.com/malloydata/publisher/blob/main/docs/reports.md#old-malloynb-files";
 /** The guide to migrating from deprecated `#(filter)` annotations to `given:` parameters. */
 export const GIVENS_DOCS_URL =
    "https://github.com/malloydata/publisher/blob/main/docs/givens.md";
 /** The configuration reference: every setting's flag, variable and file key. */
 export const CONFIGURATION_DOCS_URL =
    "https://github.com/malloydata/publisher/blob/main/docs/configuration.md";
-/** The reports guide, whose legacy `.malloynb` section gives each refusal's fix. */
-export const REPORTS_DOCS_URL =
-   "https://github.com/malloydata/publisher/blob/main/docs/reports.md";
 
 /**
  * The model file that declares a package's published surface. With no

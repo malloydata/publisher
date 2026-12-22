@@ -204,19 +204,6 @@ source: orders is ${ROWS} extend { measure: n is count() }
       expect(found[0]!.message).toContain("given:");
    });
 
-   it("fails the load on a malformed note written in a .malloynb cell", async () => {
-      write(
-         "book.malloynb",
-         `>>>malloy
-#(filter) name=tenant dimension=id type=equl required
-source: orders is ${ROWS} extend { measure: n is count() }
-`,
-      );
-      const message = await loadError();
-      expect(message).toContain("book.malloynb");
-      expect(message).toContain("[filter-invalid]");
-   });
-
    it("reads keys and flags in any case, with no finding", async () => {
       write(
          "models/orders.malloy",

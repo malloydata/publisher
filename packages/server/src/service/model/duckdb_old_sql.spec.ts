@@ -408,36 +408,6 @@ describe("a package", () => {
       }
    });
 
-   it("warns with no position for a notebook's cell", async () => {
-      const loaded = await loadTempPackage({
-         "n.malloynb": `>>>malloy\n${BASE}>>>malloy\nrun: base -> { select: x }\n`,
-         // Another file's use, whose text the cell's SQL holds.
-         "a.malloy": `##! experimental.sql_functions
-source: s is duckdb.sql("select 'abc' as x") extend {
-  dimension: d is sql_boolean("\${x} ~ 'b'")
-}
-`,
-      });
-      try {
-         expect(
-            loaded.pkg
-               .getPackageMetadata()
-               .warnings?.filter(
-                  (w) => w.code === CODE && w.model === "n.malloynb",
-               ),
-         ).toEqual([
-            {
-               model: "n.malloynb",
-               code: CODE,
-               severity: "warn",
-               message: MATCH,
-            },
-         ] as never);
-      } finally {
-         await loaded.cleanup();
-      }
-   });
-
    it("lists a limited number, and counts the rest", async () => {
       const over = 3;
       const body = Array.from(

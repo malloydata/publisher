@@ -21,7 +21,7 @@ import type { ModelFacts } from "../model/version_facts";
 import type { LoadPackageOutcome } from "./load/package_load_pool";
 import type { VersionListing } from "./version_listing";
 
-export type CompiledFile = LoadPackageOutcome["models"][number];
+type CompiledFile = LoadPackageOutcome["models"][number];
 
 /** A model of the version while something uses it. Nobody may write to it. */
 export interface ModelInUse {

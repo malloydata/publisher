@@ -81,7 +81,7 @@ export async function openCheckout(checkout: string) {
       modules[0];
     return import(path.join(server, "src", found));
   };
-  const [reader, nearMiss, notebook, authorize, motly, freshness, declaration] =
+  const [reader, nearMiss, authorize, motly, freshness, declaration] =
     await Promise.all([
       load(
         "service/core/annotations/annotation_reader.ts",
@@ -91,7 +91,6 @@ export async function openCheckout(checkout: string) {
         "service/model/annotation_near_miss.ts",
         "service/annotation_near_miss.ts",
       ),
-      load("service/deprecated/malloynb.ts"),
       load("service/governance/authorize.ts", "service/authorize.ts"),
       load("service/core/annotations/motly.ts", "service/motly.ts"),
       load("service/materialization/domain/freshness.ts"),
@@ -104,25 +103,9 @@ export async function openCheckout(checkout: string) {
       notes: notes.map((n) => ({ text: n.text, at: n.at })),
     });
 
-  /** The notes of one file: a `.malloy` whole, a `.malloynb` code cell by cell at its line in the file. */
-  const fileNotes = (file: string, text: string): PlacedNote[] | undefined => {
-    if (!file.endsWith(".malloynb")) {
-      return placedNotes(malloy.MalloyTranslator, `file://${file}`, text, 0);
-    }
-    const out: PlacedNote[] = [];
-    for (const statement of notebook.parseMalloynb(text, file).statements) {
-      if (statement.type !== "malloy") continue;
-      const notes = placedNotes(
-        malloy.MalloyTranslator,
-        `file://${file}#${statement.index}`,
-        statement.text,
-        statement.range.start.line,
-      );
-      if (!notes) return undefined;
-      out.push(...notes);
-    }
-    return out;
-  };
+  /** The notes of one `.malloy` file. */
+  const fileNotes = (file: string, text: string): PlacedNote[] | undefined =>
+    placedNotes(malloy.MalloyTranslator, `file://${file}`, text, 0);
 
   /** A route's tag over `notes`, merged as Malloy merges it, or undefined when it does not parse. */
   const routeTag = (notes: readonly PlacedNote[], route: string) => {
@@ -191,11 +174,11 @@ export async function openCheckout(checkout: string) {
 
 export type Checkout = Awaited<ReturnType<typeof openCheckout>>;
 
-/** Every `.malloy` and `.malloynb` file under `dir`, dot-directories and `node_modules` skipped. */
+/** Every `.malloy` file under `dir`, dot-directories and `node_modules` skipped. */
 export function* malloyFiles(dir: string): Generator<string> {
   const st = fs.statSync(dir);
   if (st.isFile()) {
-    if (/\.malloy(nb)?$/.test(dir)) yield dir;
+    if (/\.malloy$/.test(dir)) yield dir;
     return;
   }
   for (const entry of fs
@@ -205,7 +188,7 @@ export function* malloyFiles(dir: string): Generator<string> {
     if (entry.name === "publisher_data") continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) yield* malloyFiles(full);
-    else if (/\.malloy(nb)?$/.test(entry.name)) yield full;
+    else if (/\.malloy$/.test(entry.name)) yield full;
   }
 }
 

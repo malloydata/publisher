@@ -26,12 +26,11 @@ export interface Walked {
 export function servedContentSha(
    models: readonly { modelPath: string }[],
    fileDigests: Readonly<Record<string, string>>,
-   notebookShas: ReadonlyMap<string, string>,
    walked: Walked,
 ): string {
    return computeSourceContentSha(
       new Map([
-         ...modelContentShas(models, fileDigests, notebookShas),
+         ...modelContentShas(models, fileDigests),
          ...servedContentShas(walked.walk),
       ]),
       // The declaration is hashed whole, so an edit to a refused set or workflow moves it too.
@@ -66,15 +65,11 @@ export async function contentShaOf(
 function modelContentShas(
    models: readonly { modelPath: string }[],
    fileDigests: Readonly<Record<string, string>>,
-   notebookShas: ReadonlyMap<string, string>,
 ): Map<string, string> {
    return new Map(
       models.map(({ modelPath }) => {
          const key = urlKey(compileURL(modelPath).href);
-         return [
-            modelPath,
-            fileDigests[key] ?? notebookShas.get(key) ?? UNREADABLE_SHA,
-         ];
+         return [modelPath, fileDigests[key] ?? UNREADABLE_SHA];
       }),
    );
 }

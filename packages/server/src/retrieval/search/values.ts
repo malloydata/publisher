@@ -209,7 +209,7 @@ export async function queryDistinctValues(
             identity: request.identity ?? {},
          },
          {
-            refuseNotebook: true,
+            refuseMissingModel: true,
             eagerCompile: true,
             modelNotFound: (command) => {
                refusal = setupWording?.modelNotFound(command);

@@ -60,8 +60,6 @@ interface CopyOf {
    make(model: ModelDef): ModelDef;
    /** Whether `make` copies all of the model. Otherwise the two share what is the same in both. */
    whole: boolean;
-   /** Of a notebook: copy the model after its cell of this number. */
-   cell?: number;
 }
 
 interface Copy {
@@ -86,13 +84,9 @@ export class ModelEntry {
       return this.savedBytes * MODEL_PER_SAVED_BYTE;
    }
 
-   /**
-    * The saved model. With `cell`, that of a notebook after its cell of that
-    * number. The cells share what they import, which the save holds once, so the
-    * query model of each is counted as one over the whole save: at most that.
-    */
-   model(cell?: number): QueryableModel {
-      const modelDef = this.modelDefOf(cell);
+   /** The saved model. */
+   model(): QueryableModel {
+      const modelDef = this.saved.model;
       let model = this.own.get(modelDef);
       if (!model) {
          const bytes = this.savedBytes * QUERY_MODEL_PER_SAVED_BYTE;
@@ -105,8 +99,8 @@ export class ModelEntry {
    /**
     * A copy of the saved model, made once for each `key`.
     */
-   copy({ key, make, whole, cell }: CopyOf): QueryableModel {
-      const id = JSON.stringify([cell ?? null, key]);
+   copy({ key, make, whole }: CopyOf): QueryableModel {
+      const id = key;
       let copy = this.copies.get(id);
       if (!copy) {
          const count = (bytes: number) => {
@@ -115,7 +109,7 @@ export class ModelEntry {
             if (this.copies.get(id) === made) this.grew(bytes);
          };
          const made: Copy = {
-            model: new QueryableModel(make(this.modelDefOf(cell)), () =>
+            model: new QueryableModel(make(this.saved.model), () =>
                count(this.savedBytes * QUERY_MODEL_PER_SAVED_BYTE),
             ),
             bytes: 0,
@@ -132,14 +126,5 @@ export class ModelEntry {
          this.grew(-bytes);
       }
       return copy.model;
-   }
-
-   private modelDefOf(cell: number | undefined): ModelDef {
-      if (cell === undefined) return this.saved.model;
-      const saved = this.saved.cells?.[cell];
-      if (saved?.type !== "code") {
-         throw new Error(`Cell ${cell} of the notebook has no code.`);
-      }
-      return saved.model;
    }
 }

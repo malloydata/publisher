@@ -377,6 +377,24 @@ describe("live reload of what a package's workflows serve", () => {
       const sentinel = await sentinelSaved(save);
       expectSaves({ reloaded, announced }, [named, matched, sentinel]);
    }, 10_000);
+   it("recompiles the package when a .malloynb is added or deleted, which changes its warnings", async () => {
+      const { reloaded, announced, save } = await watchPackage();
+      const notebook = path.join(envDir, "pkg", "scripts", "old.malloynb");
+      await save(notebook, ">>>markdown\n# Old\n");
+      expect(announced).toContain(notebook);
+      const before = reloaded.length;
+      const deleted = new Promise<boolean>((resolve) => {
+         controller!.events.on("env/pkg", (change: WatchedChange) => {
+            if (change.kind === "unlink" && change.path === notebook) {
+               resolve(true);
+            }
+         });
+         setTimeout(() => resolve(false), 5_000);
+      });
+      fs.rmSync(notebook);
+      expect(await deleted).toBe(true);
+      expect(reloaded.length).toBeGreaterThan(before);
+   }, 15_000);
 
    it("names each change by its path in the package, which the live-reload event carries", async () => {
       const { changes, save } = await watchPackage();
@@ -700,6 +718,10 @@ describe("which package a watched file belongs to", () => {
          false,
       );
       expect(ignoredByWatch(env, at("sales", "notes.bin"), file)).toBe(true);
+      // Not read, but its add or delete refreshes the package's warnings.
+      expect(ignoredByWatch(env, at("sales", "old.malloynb"), file)).toBe(
+         false,
+      );
    });
 });
 

@@ -114,7 +114,7 @@ export async function servedFromFolder({
 const modelFilesIn = async (folder: string) =>
    (await listPackageTree(folder))
       .map((file) => path.relative(folder, file).split(path.sep).join("/"))
-      .filter((file) => /\.(malloy|malloynb)$/.test(file));
+      .filter((file) => file.endsWith(".malloy"));
 
 const rowOf = (packageName: string, versionId: string) =>
    ({

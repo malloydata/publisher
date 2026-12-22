@@ -186,7 +186,7 @@ describe("isUnderPublicDir and isReportEligiblePath", () => {
    const cases: [string, boolean, boolean][] = [
       // path, under public/, can be a report
       ["x.malloy", false, true],
-      ["x.malloynb", false, true],
+      ["x.malloynb", false, false],
       ["a/b/c/x.malloy", false, true],
       ["x.txt", false, false],
       // The suffix is exact.
@@ -217,9 +217,8 @@ describe("isUnderPublicDir and isReportEligiblePath", () => {
 });
 
 describe("reportName", () => {
-   it("is the basename without `.malloy` or `.malloynb`", () => {
+   it("is the basename without `.malloy`", () => {
       expect(reportName("a/b/q3.malloy")).toBe("q3");
-      expect(reportName("x.malloynb")).toBe("x");
       expect(reportName("index.malloy")).toBe("index");
    });
 
