@@ -262,6 +262,7 @@ export function fullModelIndex(full: ModelDef): FullModelIndex {
  *   extended, not in the compile's namespace, as Malloy holds an import's
  *   unexported dependency.
  * - In `contents`, by name: each entry of `full` the compile does not hold.
+ *   A source whose name the caller's text declares is held by `sourceID`.
  *
  * `compiled` itself with no rule in force. Built once per compile. `full`
  * gives the index of the model the request is governed by, asked for only
@@ -271,7 +272,8 @@ export function withHiddenSourcesBack(
    compiled: ModelDef,
    full: () => FullModelIndex | undefined,
 ): ModelDef {
-   if (!currentSurfaceRule() || viewsOffForSpec) return compiled;
+   const rule = currentSurfaceRule();
+   if (!rule || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
    const index = full() ?? { sources: [], contents: [] };
@@ -285,9 +287,13 @@ export function withHiddenSourcesBack(
    );
    let added = false;
    for (const { name, id, entry } of index.sources) {
-      if (Object.hasOwn(compiled.contents, name)) continue;
+      // A published name: the compile holds the source itself.
+      if (rule(name)) continue;
       if (Object.hasOwn(registry, id)) continue;
       registry[id] = { entry: entry as never };
+      // The caller's text declares this name: its own stays, and the hidden
+      // source is held beside it, so the two names answer alike.
+      if (Object.hasOwn(contents, name)) contents[id] = entry as never;
       added = true;
    }
    for (const [name, entry] of index.contents) {

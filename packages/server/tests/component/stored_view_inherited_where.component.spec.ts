@@ -8,7 +8,8 @@
  * where the base is not a name; the server's own check that the stored table
  * keeps the inherited `where:` must still find the base among the model's
  * sources, and the view serves rather than answer INHERITED_FILTER_UNVERIFIED.
- * Built, bound and queried through a real package on DuckDB.
+ * So must a rollup's, whatever name the query's own text declares. Built, bound
+ * and queried through real packages on DuckDB.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -20,7 +21,6 @@ import {
 } from "../../src/test_helpers/conformance/package_runner";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { setSurfaceViewsOffForSpec } from "../../src/service/governance/surface_view";
 
 const BASE = `##! experimental.access_modifiers
 
@@ -40,6 +40,17 @@ source: obs is obs_base extend {
 }
 `;
 
+const ROLLUP_MAIN = `##! experimental { access_modifiers persistence }
+
+import "base.malloy"
+
+source: obs is obs_base extend {
+  #(rollup) grain=["key"] freshness.window="24h"
+  measure: total is n.sum()
+  view: by_key is { group_by: key; aggregate: total }
+}
+`;
+
 const INDEX = `import "main.malloy"
 import "base.malloy"
 
@@ -51,6 +62,8 @@ const DATA = { "obs.csv": "k,valid,n\n1,1,10\n1,0,99\n2,1,5\n" };
 let restore: () => void;
 let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
 let fixture: LoadedFixture | undefined;
+let rollupLoader: Awaited<ReturnType<typeof loadFixture>> | undefined;
+let rollupFixture: LoadedFixture | undefined;
 
 beforeAll(async () => {
    restore = installSettings({ env: {} }).restore;
@@ -62,18 +75,27 @@ beforeAll(async () => {
       ...DATA,
    });
    fixture = await loader.bind();
+   rollupLoader = await loadFixture({
+      "index.malloy": INDEX,
+      "main.malloy": ROLLUP_MAIN,
+      // A rollup whose measure reads a hidden column is not built.
+      "base.malloy": BASE.replace(" include { internal: * }", ""),
+      ...DATA,
+   });
+   rollupFixture = await rollupLoader.bind({ includeRollups: true });
 }, 600_000);
 
 afterAll(async () => {
-   setSurfaceViewsOffForSpec(false);
    await fixture?.dispose();
    await loader?.dispose().catch(() => {});
+   await rollupFixture?.dispose();
+   await rollupLoader?.dispose().catch(() => {});
    restore?.();
    await freshLoadPool();
 });
 
-async function run(query: string) {
-   const model = fixture!.pkg.getModel("index.malloy")!;
+async function run(query: string, on: LoadedFixture = fixture!) {
+   const model = on.pkg.getModel("index.malloy")!;
    const result = await model.runQuery(
       unrecordedAudit(),
       { query },
@@ -105,4 +127,33 @@ describe("a stored view of a source whose imported base has a where:", () => {
          "Query target is not queryable",
       );
    });
+});
+
+describe("a rollup of a source whose imported base has a where:", () => {
+   for (const [label, prefix] of [
+      ["alone", ""],
+      [
+         "after a source of an unused name",
+         "source: nosuch_sr is obs extend {}\n",
+      ],
+      [
+         "after a source of the base's name",
+         "source: obs_base is obs extend {}\n",
+      ],
+      [
+         "after a query of the base's name",
+         "query: obs_base is obs -> by_key\n",
+      ],
+   ] as const) {
+      it(`is answered from its table, ${label}`, async () => {
+         const answer = await run(`${prefix}run: obs -> by_key`, rollupFixture);
+         expect(answer).toEqual({
+            servedBy: "rollup",
+            rows: [
+               { key: 1, total: 10 },
+               { key: 2, total: 5 },
+            ],
+         });
+      });
+   }
 });

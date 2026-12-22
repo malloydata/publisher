@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 The package publishes only `obs`. A stored view of `obs` must be served from its
 table: the server proves the inherited `where:` binds to the source that
 declares it, and that source is the model's even though callers cannot name it.
-0.26.0 to 0.26.2 refused it with 403 INHERITED_FILTER_UNVERIFIED
+From 0.26.0 it was refused with 403 INHERITED_FILTER_UNVERIFIED
 (`unresolved_declaration`), because the proof looked for the declaration in the
 caller's published surface.
 
