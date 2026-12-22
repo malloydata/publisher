@@ -342,21 +342,29 @@ A configured package's folder is not counted on a boot that publishes it again f
 unless it holds more than one version folder: that publish places one and takes over the folder, so
 any other version in it was published through the API and its row is what the store lost.
 
-A publish answers only once its version is on disk. Each file and folder of the version is flushed
+A publish answers only once its version is flushed to disk. Each file and folder of the version is flushed
 where it was staged, then renamed into place, and the folders that name it are flushed before the row's
 transaction, so a power loss after the answer does not leave a version with files cut short. A flush
 that fails (a disk error, a full disk) fails the publish, with nothing committed. On Windows, and on a
-file system that flushes files but not folders, only the files are flushed. The flush counts toward
+file system that flushes files but not folders, only the files are flushed: a power loss just after the
+answer can still take the version's folder or a file's name, and the version is then missing, or missing
+files, though its row is there. The flush counts toward
 `packageLoad.timeoutMs`. On macOS under Node it reaches the platter, which takes about 1 to 2 ms a file, so
 a package of thousands of files publishes seconds slower there. A `.git` folder in the package is not
 flushed: nothing reads it.
 
+This covers published versions only. The packages an environment is created with (the `packages` of a
+`POST /environments`), and a reload of such a package from its location, are not flushed. A power loss
+soon after either answered can leave a file of theirs cut short, a CSV with fewer rows for example, and the
+next boot serves it without an error. Reload the package from its location after such a loss, or publish
+it as a version.
+
 Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
 The marker reads `placing` until just before the row's transaction and `committing` from then on.
-Each record a boot reads this way (the `committing` marker, a create's `.create.json`, a package
+Each record a boot reads this way (both states of the marker, a create's `.create.json`, a package
 delete's intent) is written to a temporary file, flushed, renamed into place and its folder flushed,
-all before the transaction it guards. A
+all before the transaction it guards; the `placing` marker, before the folder is renamed into place. A
 `placing` folder is provably uncommitted, so the boot removes it. A `committing` folder with no row is
 removed only after an open that replayed a `.wal`, whose rows say what committed; after an open with
 no `.wal` it may be a commit the store lost, so the boot is refused (`recovery_unsettled`, a
