@@ -979,6 +979,9 @@ async function buildOnFederatedSession(
    // the passthrough and writes the destination.
    if (params.delta) {
       await params.delta({ session, sourceType, handle });
+      // The source let go once the delta has read it, as a full build's
+      // afterCreate does, before the catalog reads below.
+      await build?.afterCreate?.(session, handle);
       return {
          storageDestinationName: destinationName,
          // A delta cannot change the shape: the table's schema, as a full

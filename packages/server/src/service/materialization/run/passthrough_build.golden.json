@@ -148,6 +148,7 @@
     },
     "statements": [
       "CREATE TABLE \"lake\".\"t\" AS SELECT 1.5 AS amount, 'x' AS s",
+      "DETACH DATABASE IF EXISTS \"h'q\"",
       "DESCRIBE \"lake\".\"t\"",
       "SELECT count(*) AS n FROM \"lake\".\"t\"",
       "SELECT sql, current_setting('default_collation') AS dc FROM duckdb_tables() WHERE NOT internal AND lower(table_name) = lower('t') AND (lower(schema_name) = lower('lake') OR lower(database_name) = lower('lake'))"
