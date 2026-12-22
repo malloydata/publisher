@@ -1106,7 +1106,8 @@ class Copies(Base):
     Q = "run: order_items -> { aggregate: revenue is total_sales }"
     DEFS = {"order_items": {"parent": None, "file": "m.malloy", "where": False},
             "overview": {"parent": "order_items", "file": "overview.malloy", "where": False},
-            "scoped": {"parent": "order_items", "file": "app.malloy", "where": True},
+            "scoped": {"parent": "order_items", "file": "app.malloy", "where": True,
+                       "filters": ["region = 'north'"]},
             "hidden": {"parent": "order_items", "file": "internal.malloy", "where": False}}
 
     def setUp(self):
@@ -1163,8 +1164,11 @@ class Copies(Base):
         self.sent.clear()
         res = gr.fill_copies(self.set, self.server)
         self.assertEqual((res["checked"], res["sources"]), (["rev"], {"order_items": ["overview", "scoped"]}))
-        self.assertEqual(res["differs"], ["rev: on scoped (revenue differ)"])
-        self.assertEqual((res["reproduces"], res["unchecked"], res["fails"]), (["rev: on overview"], [], []))
+        self.assertEqual(res["differs"], [
+            'rev: on scoped (it gives {"revenue": 7.5}, and the golden holds {"revenue": 10.0}. scoped is filtered '
+            "to region = 'north'; order_items has no filter)"])
+        self.assertEqual((res["reproduces"], res["unchecked"], res["holds_nothing"], res["skipped"]),
+                         (["rev: on overview"], [], [], []))
         line = gr.routes_for(self.set, "hash-1")["rev"]
         self.assertEqual([c["state"] for c in self.copies(line)], ["reproduces", "differs"])
         self.assertEqual(len(self.sent), 2)
@@ -1236,16 +1240,87 @@ class Copies(Base):
         self.assertEqual(c["state"], "unchecked")
         self.assertIn("HTTP 404", c["note"])
         for err in ({"error": "timed out"}, {"error": "HTTP 503: down", "httpStatus": 503}):
-            self.assertEqual(gr.golden_rules.copy_state({"revenue": 10.0}, [], err["error"], err.get("httpStatus"))[0],
-                             "unchecked")
+            self.assertEqual(gr.golden_rules.copy_state({"revenue": 10.0}, [], err["error"])[0], "unchecked")
 
-    def test_a_query_the_server_refused_is_a_source_the_route_does_not_run_on(self):
+    def test_a_copy_that_lacks_a_field_is_skipped_with_one_line_and_not_asked_again(self):
         server = self.curated()
         self.answers[self.Q.replace("order_items", "overview")] = {
             "rows": [], "error": "HTTP 400: 'total_sales' is not defined", "httpStatus": 400}
         gr.check(self.set, self.reply(rev=[self.Q]), server)
-        [c] = self.copies()
-        self.assertEqual(c["state"], "fails")
+        self.assertEqual(self.copies(), [])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(line["routes"][0]["skipped"], {"overview": "it has no field total_sales"})
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, server)["checked"], [])
+        self.assertEqual(self.sent, [])
+        # Filled in on a line without copies, it is said in one line and is no error.
+        line["routes"][0].pop("skipped")
+        (self.set / "routes.jsonl").write_text(json.dumps(line) + "\n")
+        res = gr.fill_copies(self.set, server)
+        self.assertEqual(res["skipped"], ["rev: on overview (it has no field total_sales)"])
+        self.assertIn("skipped: rev: on overview (it has no field total_sales)", " ".join(gr.copies_words(res)))
+        # A refusal for another reason is not a missing field: it could not be checked.
+        self.answers[self.Q.replace("order_items", "overview")] = {
+            "rows": [], "error": "HTTP 400: a given is required", "httpStatus": 400}
+        gr.check(self.set, self.reply(rev=[self.Q]), server)
+        self.assertEqual([c["state"] for c in self.copies()], ["unchecked"])
+
+    def scoped(self, rows, held=None):
+        """The copy `scoped`, once its query returned `rows` and a count of the rows it read gave `held`."""
+        q = self.Q.replace("order_items", "scoped")
+        self.answers[q] = answer(rows, source="scoped")
+        self.answers[q + " + { aggregate: rows__ is count() }"] = (
+            {"rows": [], "error": "timed out"} if held is None else answer([{"revenue": 0, "rows__": held}]))
+        self.sent.clear()
+        gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        return next(c for c in self.copies() if c["source"] == "scoped")
+
+    def test_a_copy_with_no_rows_for_the_question_holds_nothing_and_is_no_other_answer(self):
+        """The golden asks for one medium and the copy is filtered to another. It was kept as "gives
+        another value", and a person was told the model disagrees with itself."""
+        for rows, held in (([], None), ([{"revenue": None}], None), ([{"revenue": 0}], 0)):
+            with self.subTest(rows=rows):
+                c = self.scoped(rows, held)
+                self.assertEqual(c["state"], "holds_nothing")
+                self.assertIn("scoped is filtered to region = 'north'", c["note"])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(line["state"], "reproduces")
+        case = next(c for c in ledger.read_cases(self.set) if c["qid"] == "rev")
+        self.assertEqual(case["golden"]["status"], "verified")
+        # No hazard: a field that came back only there is not one that gives another answer.
+        from boxes import score_search
+        calls = [{"ids": ["measure:scoped:total_sales"]}]
+        need = "measure:order_items:total_sales"
+        self.assertEqual(score_search.hazards([need], calls, line), {})
+        self.scoped([{"revenue": 7.5}])
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(score_search.hazards([need], calls, line), {need: "measure:scoped:total_sales"})
+
+    def test_a_zero_over_rows_that_exist_is_another_value(self):
+        for held, said in ((4, "a zero over 4 rows"), (None, "could not be counted")):
+            with self.subTest(held=held):
+                c = self.scoped([{"revenue": 0}], held)
+                self.assertEqual(c["state"], "differs")
+                self.assertIn('it gives {"revenue": 0}, and the golden holds {"revenue": 10.0}', c["note"])
+                self.assertIn(said, c["note"])
+
+    def test_the_rows_a_query_reads_are_counted_under_its_own_filters(self):
+        n = "aggregate: rows__ is count()"
+        for q, want in (
+                ("run: a -> { where: m = '}->x'; aggregate: t }", "run: a -> { where: m = '}->x'; aggregate: t } + { %s }" % n),
+                ("run: a -> { group_by: r; aggregate: t } -> { select: t }",
+                 "run: a -> { group_by: r; aggregate: t } + { %s }" % n),
+                ("run: a -> { aggregate: t is s.sum() { where: m = 'X' } }",
+                 "run: a -> { aggregate: t is s.sum() { where: m = 'X' } } + { %s { where: (m = 'X') } }" % n),
+                ("run: a", None)):
+            with self.subTest(q=q):
+                self.assertEqual(gr.golden_rules.count_query(q), want)
+
+    def test_the_copies_command_never_stops_a_run(self):
+        with mock.patch.object(gr, "SOURCES", lambda repo: {}):
+            gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        self.assertEqual(gr.main(["copies", "--set", str(self.set)]), 0)
+        self.assertEqual([c["state"] for c in self.copies()], ["reproduces", "differs"])
 
     def test_copies_the_404_bug_wrote_are_run_again_and_one_not_checked_is_asked_again(self):
         server = self.curated()

@@ -1603,6 +1603,9 @@ class PredictedRefusals(unittest.TestCase):
         (d / "index.malloy").write_text('import "species.malloy"\nimport "feederwatch.malloy"\n')
         obj = {"source_filters": sim.source_filters(d), "target_model": "index.malloy",
                "target_imports": sorted(sim.model_imports(d, "index.malloy"))}
+        (d / "x.malloy").write_text("source: x is species extend {\n  where: a = 'p: {q}', b ? 'r' |\n    's'\n"
+                                    "  measure: n is count() { where: c = 1 }\n  where: e\n}\n")
+        self.assertEqual(sim.source_filters(d)["x"]["filters"], ["a = 'p: {q}', b ? 'r' | 's'", "e"])
         # A filtered measure's and a view's where: are not the source's.
         self.assertEqual({k: v["where"] for k, v in obj["source_filters"].items()},
                          {"observations_base": True, "observations": False, "checklists": False,

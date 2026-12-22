@@ -223,8 +223,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       source built on another published source is just another way to
       answer when the same query gives the golden's value there: a field
       found on it is found. When it gives another value, the field is a
-      hazard and has its own cause. A query the server could not be asked
-      there is "not judged", never a miss. A question whose change was
+      hazard and has its own cause. When it finds no rows there, that source
+      holds nothing for the question: no hazard, no finding. A query the
+      server could not be asked there is "not judged", never a miss. No
+      copy changes a golden's status or stops a run. Before telling a
+      person that a model disagrees with itself, read the copy's note:
+      both values and both sources' filters. Two filters that ask
+      different things are two questions, not a disagreement. A question whose change was
       dropped stays open, and may be tried again in another way with no
       `--why`. The phase ends when the first search finds every working
       question that has a route, or when it is stalled: two changes in a

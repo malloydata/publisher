@@ -188,7 +188,9 @@ came back only on a copy of its source that gives another answer. The package pu
 source (a report's or a data app's `source: tiles is orders extend { ... }`),
 search returns its copy of a field of `orders`, and the same query gives
 another value there. A copy that gives the same value is no finding: it is
-another way to answer the question. The edit is an
+another way to answer the question, and one that finds no rows there is no
+finding either. Read both values and both filters in the copy's note first.
+The edit is an
 `index.malloy` at the package root. That file is the package's published
 surface: it imports the model files and exports the sources people should
 query. `examples/feederwatch/index.malloy` is the worked example, with a

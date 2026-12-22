@@ -56,7 +56,8 @@ each published source built on a route's source, the route's own query is run
 there and kept as a route with what it gave (golden_rules.COPY_STATES). The
 query goes through the file the package publishes: its `index.malloy` when
 it has one, else the file that declares the copy. A query the server could
-not run is `unchecked`, never "gives another value". `check` and `rerun`
+not run is `unchecked`, one that finds no rows `holds_nothing`, and neither is
+"gives another value". `check` and `rerun`
 make them; `copies` does it for the lines already stored for the model
 version now served, runs again any that could not be checked or went to a
 file the package does not answer through, and asks no agent. And when a
@@ -540,17 +541,19 @@ def copy_path(server: Server, defs: dict[str, dict[str, Any]], copy: str) -> str
 
 
 def copy_routes(ran: list[dict[str, Any]], golden: dict[str, Any], server: Server, entities: dict[str, set[str]],
-                defs: dict[str, dict[str, Any]], givens: Any = None) -> list[dict[str, Any]]:
+                defs: dict[str, dict[str, Any]], givens: Any = None, say_values: bool = True) -> list[dict[str, Any]]:
     """The routes on a copy (golden_rules, "a route on a copy of its source"):
     for each golden agent's route that reproduces and each published source
     built on its source, the route's own query run there, through the file
     the package publishes (copy_path), kept as a route with the origin `copy`
-    and what the query gave (golden_rules.COPY_STATES). An error is never
-    "gives another value": a query the server refused is `fails`, and any
-    other error is `unchecked`. Sent with the question's `givens`: a copy
-    filtered by a given the question does not send reads its default."""
+    and what the query gave (run_copy). A copy that lacks a field the route
+    reads is not kept: the route it was made from names it (`skipped`: source
+    to why). Sent with the question's `givens`: a copy filtered by a given the
+    question does not send reads its default. `say_values` False (a held-out
+    question) keeps both values out of the notes."""
     out = []
     for r in golden_rules.own_routes(ran):
+        r.pop("skipped", None)
         if r.get("state") != "reproduces":
             continue
         for copy in copy_sources(r.get("source") or "", defs, entities):
@@ -565,11 +568,59 @@ def copy_routes(ran: list[dict[str, Any]], golden: dict[str, Any], server: Serve
                 out.append({**base, "query": "", "state": "unchecked",
                             "note": "the route does not start `run: <source> ->`, so it was not run on the copy"})
                 continue
-            got = send(server, base["model_path"], q, givens)
-            state, note = golden_rules.copy_state(golden_rules.reading_value(golden, r.get("reading")),
-                                                  got.get("rows"), got.get("error"), got.get("httpStatus"))
-            out.append({**base, "query": q, "state": state, "note": note})
+            state, note = run_copy(base, q, golden, server, givens, defs, say_values)
+            if state == SKIPPED:
+                r.setdefault("skipped", {})[copy] = note
+            else:
+                out.append({**base, "query": q, "state": state, "note": note})
     return out
+
+
+# What run_copy says of a source that lacks a field the route reads. Not a state: no route is kept there.
+SKIPPED = "skipped"
+
+
+def run_copy(copy: dict[str, Any], query: str, golden: dict[str, Any], server: Server, givens: Any,
+             defs: dict[str, dict[str, Any]], say_values: bool = True) -> tuple[str, str]:
+    """(state, note) of a route's query on one copy: golden_rules.copy_state, or SKIPPED. A row of zeros is
+    read beside a count of the rows the copy holds under the query's own filters (golden_rules.count_query)."""
+    got = send(server, copy["model_path"], query, givens)
+    lacks = golden_rules.lacks_field(got.get("error"), got.get("httpStatus"))
+    if lacks:
+        return SKIPPED, f"it has no field {lacks}"
+    want, rows = golden_rules.reading_value(golden, copy.get("reading")), got.get("rows")
+    state, note = golden_rules.copy_state(want, rows, got.get("error"))
+    if state not in ("differs", "holds_nothing"):
+        return state, note
+    held = None
+    if state == "differs" and golden_rules.only_zeros(rows):
+        q = golden_rules.count_query(query)
+        n = send(server, copy["model_path"], q, givens) if q else {}
+        held = ((n.get("rows") or [{}])[0] or {}).get("rows__") if not n.get("error") else None
+        state, note = golden_rules.copy_state(want, rows, None, held)
+    filters = "; ".join((filters_words(s, defs) for s in (copy["source"], copy["from"])))
+    if state == "differs":
+        note = (f"it gives {short(value_of(got))}, and the golden holds {short(want)}" if say_values else
+                "it gives another value than the golden's")
+        if golden_rules.only_zeros(rows):
+            note += (f"; a zero over {held} rows" if held else "; the rows it read could not be counted")
+    return state, f"{note}. {filters}"
+
+
+def short(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= 160 else text[:160] + " ..."
+
+
+def filters_words(source: str, defs: dict[str, dict[str, Any]]) -> str:
+    """The `where:` conditions a source is declared with, and those of every source it is built on."""
+    said, at, seen = [], source, set()
+    while at and at not in seen and at in defs:
+        seen.add(at)
+        said += [f"{x}{'' if at == source else f' (from {at})'}" for x in defs[at].get("filters") or []]
+        at = defs[at].get("parent")
+    return f"{source} is filtered to {', '.join(said)}" if said else (
+        f"{source} has no filter" if source in defs else f"the filters of {source} are not known")
 
 
 def assemble(agent: list[dict[str, Any]], copies: list[dict[str, Any]],
@@ -587,10 +638,11 @@ def assemble(agent: list[dict[str, Any]], copies: list[dict[str, Any]],
 
 def with_copies(ran: list[dict[str, Any]], golden: dict[str, Any], server: Server,
                 entities: dict[str, set[str]], defs: dict[str, dict[str, Any]],
-                answers: list[dict[str, Any]] | None = None, givens: Any = None) -> list[dict[str, Any]]:
+                answers: list[dict[str, Any]] | None = None, givens: Any = None,
+                say_values: bool = True) -> list[dict[str, Any]]:
     """The golden agent's routes as run, with the copies of the ones that
     reproduce (copy_routes) and the routes kept from right answers."""
-    return assemble(ran, copy_routes(ran, golden, server, entities, defs, givens), answers or [])
+    return assemble(ran, copy_routes(ran, golden, server, entities, defs, givens, say_values), answers or [])
 
 
 def copies_of(routes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -615,7 +667,7 @@ def copies_stale(routes: list[dict[str, Any]], server: Server, defs: dict[str, d
             continue
         for c in copy_sources(r.get("source") or "", defs, entities):
             key = (c, golden_rules.route_key(r)[1])
-            if key not in kept:
+            if key not in kept and c not in (r.get("skipped") or {}):
                 kept.add(key)
                 now.append((r["source"], c))
     stored = copies_of(routes)
@@ -632,10 +684,11 @@ def fill_copies(set_dir: pathlib.Path, server: Server, working_only: bool = Fals
     is left as it is. `working_only` leaves the held-out questions' file
     alone. Returns {"model", "surface": the file the package publishes
     through or "", "sources": {source: [its copies]}, "built": {copy: how},
-    "checked": [qids], "reproduces", "differs", "fails", "unchecked": one line
+    "checked": [qids], "skipped": one line per source that lacks a field a
+    route reads, and one key per state (golden_rules.COPY_STATES): one line
     per copy in that state}."""
     model = server.content_hash()
-    out: dict[str, Any] = {"model": model, "surface": server.surface(), "sources": {}, "built": {}, "checked": [],
+    out: dict[str, Any] = {"model": model, "surface": server.surface(), "sources": {}, "built": {}, "checked": [], "skipped": [],
                            **{k: [] for k in golden_rules.COPY_STATES}}
     if not model:
         return out
@@ -653,9 +706,12 @@ def fill_copies(set_dir: pathlib.Path, server: Server, working_only: bool = Fals
             continue
         g = case.get("golden") or {}
         new = with_copies(golden_rules.own_routes(routes), g, server, entities, defs,
-                          [r for r in routes if golden_rules.origin_of(r) == "answer"], case.get("givens"))
+                          [r for r in routes if golden_rules.origin_of(r) == "answer"], case.get("givens"),
+                          say_values=not ledger.is_held_out(case))
         write_line(set_dir, case, {**line, "routes": new})
         out["checked"].append(qid)
+        out["skipped"] += [f"{qid}: on {c} ({why})" for r in golden_rules.own_routes(new)
+                           for c, why in (r.get("skipped") or {}).items()]
         for c in copies_of(new):
             if c["source"] not in out["sources"].setdefault(c.get("from") or "", []):
                 out["sources"][c.get("from") or ""].append(c["source"])
@@ -681,9 +737,11 @@ def copies_words(res: dict[str, Any], named: set[str] | None = None) -> list[str
     if res["checked"]:
         out.append(f"the routes of {len(res['checked'])} question(s) were run on those sources: {n['reproduces']} "
                    f"give the golden's value there (that source is another route for the question), "
-                   f"{n['differs']} give another value (a hazard), {n['fails']} do not run there (the source "
-                   f"does not hold every field the route reads: no route), {n['unchecked']} could not be checked")
-    for k, lead in (("differs", "gives another value"), ("unchecked", "could not be checked")):
+                   f"{n['differs']} give another value (a hazard: read both values and both filters before "
+                   f"saying the model disagrees with itself), {n['holds_nothing']} find no rows there (that source "
+                   f"holds nothing for the question: no finding), {n['unchecked']} could not be checked, "
+                   f"{len(res['skipped'])} skipped (the source lacks a field the route reads)")
+    for k, lead in (("differs", "gives another value"), ("unchecked", "could not be checked"), ("skipped", "skipped")):
         may = [x for x in res[k] if named is None or x.split(":", 1)[0] in named]
         out += [f"{lead}: {x}" for x in may[:3]]
         if len(res[k]) > len(may[:3]):
@@ -1013,7 +1071,8 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
             {**r, "from": f"written before this change ({str(here.get('by') or '').removeprefix('rerun from ') or 'an earlier version'})"}
             for r in golden_rules.own_routes(here.get("routes") or [])
             if r.get("state") in golden_rules.ROUTE_STATES_READ and r.get("query") not in {x["query"] for x in agent}]
-        ran = with_copies([*agent, *earlier], g, server, entities, defs, answered, sent)
+        ran = with_copies([*agent, *earlier], g, server, entities, defs, answered, sent,
+                          say_values=not ledger.is_held_out(case))
         derived = [derivation_run(r, g, server, entities, sent)
                    for r in derivation if isinstance(r, dict)] if missing else []
         # The question's state is the golden agent's routes': a copy or an answer's route says nothing of them.
@@ -1150,7 +1209,7 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
                         for r in was if golden_rules.origin_of(r) == "answer")
             if x["state"] in golden_rules.ROUTE_STATES_READ and (x["state"] == "reproduces" or x.get("attested_by"))]
         # The copies are made again from the golden agent's routes as they stand on this version.
-        ran = with_copies(agent, g, server, entities, defs, answered, sent)
+        ran = with_copies(agent, g, server, entities, defs, answered, sent, say_values=not ledger.is_held_out(case))
         derived = [derivation_run(r, g, server, entities, sent)
                    for r in old.get(golden_rules.DERIVATION) or []] if missing else []
         states = [r["state"] for r in (derived if missing else agent)]
@@ -1228,11 +1287,8 @@ def verify(set_dir: pathlib.Path, server: Server) -> dict[str, Any]:
         for n, r in enumerate(line.get("routes") or [], 1):
             if golden_rules.origin_of(r) == "copy":
                 # A copy's query goes through the file the package publishes, and an error is not "differs".
-                got = send(server, r.get("model_path") or route_path(server), r["query"], case.get("givens")) \
-                    if r.get("query") else {"error": "no query"}
-                state = golden_rules.copy_state(golden_rules.reading_value(g, r.get("reading")), got.get("rows"),
-                                                got.get("error"), got.get("httpStatus"))[0] if r.get("query") \
-                    else "unchecked"
+                state = run_copy({"from": "", **r, "model_path": r.get("model_path") or route_path(server)},
+                                 r["query"], g, server, case.get("givens"), {})[0] if r.get("query") else "unchecked"
             else:
                 state = run_route(r, g, server, entities, line.get(golden_rules.DATA_HOLDS),
                                   givens=case.get("givens"))["state"]
@@ -1480,12 +1536,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if res["changed"] else 0
     if a.cmd == "copies":
         res = fill_copies(a.set_dir, server, working_only=a.working)
-        for line in copies_words(res):
+        held = {q for q, c in cases_by_qid(a.set_dir).items() if ledger.is_held_out(c)}
+        for line in copies_words(res, set(cases_by_qid(a.set_dir)) - held):
             print(f"  {line}")
         if not res["checked"]:
             print("  no route was run on a copy: no published source is built on a route's source, or every "
                   "route already has its copies")
-        return 1 if res["differs"] or res["unchecked"] else 0
+        return 0  # what a copy gives never stops a run (golden_rules, "a route on a copy of its source")
     g = resolve(a.set_dir, a.qid, a.side, a.by, a.why, a.out)
     print(f"{a.qid}: {g['verifiedBy']}")
     return 0

@@ -1188,7 +1188,15 @@ def answer_route_state(want: Any, rows: list[dict[str, Any]] | None, error: str 
 # the origin `copy` and what the query gave (COPY_STATES). One that gives the
 # golden's value is a way to answer the question like any other. One that
 # gives another value is a hazard: the same fields give another answer there
-# (a source-level `where:`). Diagnose says so.
+# (a source-level `where:`). Diagnose says so. One whose filter leaves no rows
+# for the question holds nothing for it: that is no other answer, no hazard and
+# no finding. A copy that lacks a field the route reads is skipped: it is no
+# route, and the route it was made from says so (`skipped`).
+#
+# No copy state changes whether a golden is verified, and none stops a run.
+# `differs` alone does not say the model disagrees with itself: the copy's
+# filter may ask another question. Its note holds both values and both
+# sources' filters, to be read before anyone is told so.
 #
 # `model_path` is the file the copy's query was sent to: the file the package
 # publishes when it has one (`index.malloy`: only that file is queryable), else
@@ -1199,21 +1207,22 @@ COPY_KEYS = ("source", "model_path", "query", "state", "note", "built")
 # (docs/discovery-and-access.md): only what it exports is listed and queryable,
 # and only through it.
 SURFACE_FILE = "index.malloy"
-# What a route's own query gave on a copy. Not ROUTE_STATES: a copy has a
-# fourth state, because a query the server could not be asked is no answer.
+# What a route's own query gave on a copy. Not ROUTE_STATES: a query the server
+# could not be asked is no answer, and neither is one that finds no rows.
 # Only `differs` says the copy gives another answer (paid run 9: every copy
 # query was sent to a file a curated package does not serve, answered 404,
 # and 59 questions read "gives another answer").
 COPY_STATES = {
     "reproduces": "The route's query runs on the copy and gives the golden's value",
     "differs": "The route's query runs on the copy and gives another value",
-    "fails": "The route's query does not run on the copy: the server refused it, so the copy does not hold "
-             "every field the route reads",
+    "holds_nothing": "The route's query runs on the copy and finds no rows there, so the copy holds nothing for "
+                     "the question",
     "unchecked": "It could not be checked: the server did not run the query (a file it does not serve, an "
                  "error of its own, no reply), or the route does not start with its source",
 }
-# The HTTP status a server gives a query it compiled and refused. Any other failure is `unchecked`.
-QUERY_REFUSED_STATUS = 400
+# How a server says a source lacks a field a query names (HTTP 400): the copy is skipped.
+LACKS_FIELD = re.compile(r"'([^'\"]+)' is not defined|undefined (?:object|field) '([^'\"]+)'"
+                         r"|Reference to undefined (?:value|field|object) (\w+)")
 # How a source is built on another, read from the model's files.
 COPY_BUILT = {
     "extend": "it extends the source, so it holds every field of it",
@@ -1222,15 +1231,58 @@ COPY_BUILT = {
 }
 
 
+def lacks_field(error: str | None, http_status: int | None) -> str | None:
+    """The field a refused query names that the source does not have, or None."""
+    m = LACKS_FIELD.search(error or "") if http_status == 400 else None
+    return next(x for x in m.groups() if x) if m else None
+
+
+def only_zeros(rows: list[dict[str, Any]] | None) -> bool:
+    """One row of zeros and nulls: what an aggregate over no rows gives, and what a true 0 looks like too."""
+    return bool(rows) and len(rows) == 1 and all(v in (None, 0, []) for v in rows[0].values())
+
+
 def copy_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
-               http_status: int | None = None) -> tuple[str, str]:
+               source_rows: int | None = None) -> tuple[str, str]:
     """(a copy's state, why) for what the route's own query returned on it (COPY_STATES). An error is
-    never `differs`: the server refusing the query (QUERY_REFUSED_STATUS) is `fails`, and every other
-    error is `unchecked`."""
+    `unchecked`, never `differs`. No rows, or only nulls, is `holds_nothing`. So is a row of zeros when
+    `source_rows`, how many rows the copy holds under the query's own filters, is 0; a zero over rows that
+    exist, or that nobody could count, is a value."""
     if error or rows is None:
-        refused = http_status == QUERY_REFUSED_STATUS
-        return ("fails" if refused else "unchecked"), (error or "no rows")[:300]
-    return route_state(want, rows, None)
+        return "unchecked", (error or "no rows")[:300]
+    state, note = route_state(want, rows, None)
+    if state == "differs" and want is not None and (
+            all(v is None for r in rows for v in r.values()) or only_zeros(rows) and source_rows == 0):
+        return "holds_nothing", "the query finds no rows there"
+    return state, note
+
+
+# What a query asks inside an aggregate: `spend.sum() { where: medium = 'X' }`.
+_ASKED_INSIDE = re.compile(r"[\w)]\s*\{\s*where\s*:([^{}]*)\}")
+
+
+def count_query(query: str) -> str | None:
+    """The query that counts the rows a route's query reads: its first stage with the same filters, counted.
+    When every aggregate of a one-row query carries a filter of its own, the rows under those filters. None
+    when the query cannot be read."""
+    text = re.sub(r"'(?:[^'\\\n]|\\.)*'", lambda m: "'" + "_" * (len(m.group(0)) - 2) + "'", query)
+    arrows, depth = [], 0
+    for m in re.finditer(r"[{}]|->", text):
+        depth += {"{": 1, "}": -1}.get(m.group(0), 0)
+        if m.group(0) == "->" and depth == 0:
+            arrows.append(m.start())
+    if not arrows:
+        return None
+    end = arrows[1] if len(arrows) > 1 else len(query)
+    stage, bare = query[:end].rstrip(), text[:end]
+    if re.search(r"\bselect\s*:", bare):
+        return f"{stage} -> {{ aggregate: rows__ is count() }}"
+    inside = list(_ASKED_INSIDE.finditer(bare))
+    made = len(re.findall(r"\w+\s+is\b", bare[arrows[0]:]))
+    if inside and len(inside) == made and not any("," in m.group(1) for m in inside):
+        either = " or ".join(f"({query[m.start(1):m.end(1)].strip()})" for m in inside)
+        return f"{stage} + {{ aggregate: rows__ is count() {{ where: {either} }} }}"
+    return f"{stage} + {{ aggregate: rows__ is count() }}"
 
 
 def built_on(parents: dict[str, str | None], source: str) -> list[str]:

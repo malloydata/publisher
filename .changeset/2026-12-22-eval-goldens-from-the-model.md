@@ -26,9 +26,4 @@ Fixes from running the loop on a large package:
 - The answer judge is shown the sources the question, the golden and the queries use, not the whole model, and a third judge is asked only when the first two do not settle it.
 - A replay leaves a query that found no data here out of its timings and says why, and `workload_from_logs.py` weighs a question repeated across many sessions as one session of it.
 - `serve.py` refuses a port anything answers on over IPv4 or IPv6, and a run stops when another server starts answering on its port.
-- A question's `givens` now go with every query a script runs for it, so goldens on an access-gated model can be verified.
-- The coverage check works on a model above 400,000 characters: it reads the sources a question could use first.
-- An answer that ends before it states anything is asked once more, and is reported as unfinished if it still does not finish. It still counts as not right.
-- The judge reads only the sources a question concerns, and a third vote is asked only when two do not settle it.
-- A replayed query that returns no rows is not timed, and questions repeated across many sessions no longer outweigh the ones people ask once.
-- `serve.py` refuses a port that anything already answers on, and a run stops when another server answers.
+- A golden route is also run on each published source built on the route's source. When that source's filter leaves no rows for the question, the loop now records that it holds nothing, not that it gives another value. A real difference shows both values and both sources' filters.

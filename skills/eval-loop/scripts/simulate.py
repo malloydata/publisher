@@ -852,13 +852,17 @@ def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
 SOURCE_FROM = re.compile(r"\bsource:\s*(\w+)\s+is\s+\(?\s*(\w+)\b(\s*\.)?")
 
 
+# A `where:` condition as written: to the next property of its block (`measure:`), or the block's end.
+_CONDITION = re.compile(r"""(?:"[^"]*"|'[^']*'|\{[^{}]*\}|(?!\b[a-z_]+\s*:(?!:))[^{}])*""")
+
+
 def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
     """Each source the package declares: the source it derives from and how
     (`by`: `extend`, or `query` for `p -> {...}`), the file that declares it (relative
     to the package) and whether its own definition declares a `where:` at
     its top level (in its `extend {...}`, or in the query that defines it;
     a filtered measure's or a view's `where:` is nested deeper and does not
-    count). Read from the .malloy files, so an estimate."""
+    count), and those conditions as written (`filters`). Read from the .malloy files, so an estimate."""
     if not repo or not repo.is_dir():
         return {}
     out: dict[str, dict[str, Any]] = {}
@@ -868,6 +872,7 @@ def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
         for i, h in enumerate(heads):
             seg = text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
             depth, where = 0, False
+            filters: list[str] = []
             for tok in re.finditer(r"[{}]|\bwhere\s*:", seg):
                 if tok.group(0) == "{":
                     depth += 1
@@ -875,12 +880,13 @@ def source_filters(repo: pathlib.Path | None) -> dict[str, dict[str, Any]]:
                     depth -= 1
                 elif depth == 1:
                     where = True
+                    filters.append(" ".join(_CONDITION.match(seg, tok.end()).group(0).split()).rstrip(" ,;"))
             parent = h.group(2) if h.group(2) != h.group(1) and not h.group(3) else None
             # `by`: a query over the parent (`p -> {...}`) holds what that query returns; `extend` holds
             # every field of the parent.
             by = ("query" if re.match(r"\s*->", seg) else "extend") if parent else None
             out.setdefault(h.group(1), {"parent": parent, "file": f.relative_to(repo).as_posix(),
-                                        "where": where, "by": by})
+                                        "where": where, "filters": filters, "by": by})
     return out
 
 
