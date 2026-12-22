@@ -63,7 +63,7 @@ user, the child can read `publisher.config.json`, including any literal password
 **Decided: one annotation, `#(pipeline)`.** A source a pipeline fills carries `#(pipeline)` with
 exactly one tool key, checked at load: `dbt="…"` names a dbt node by its `unique_id`
 (`#(pipeline) dbt="model.shop.orders"`), and `dlt="…"` names a source
-Publisher ships (`#(pipeline) dlt="stripe"`), whose settings are keys beside it ([ingest](ingest-design.md#2-declaring-a-stream)). A note with no tool key, or with both, fails the load.
+Publisher ships (`#(pipeline) dlt="rest_api"`), whose settings are keys beside it ([ingest](ingest-design.md#2-declaring-a-stream)). A note with no tool key, or with both, fails the load.
 Keys every tool shares (cadence, freshness, tests and the like) are defined once for the
 annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
 [freshness](freshness.md) already describe is pending. `#(pipeline)` replaces

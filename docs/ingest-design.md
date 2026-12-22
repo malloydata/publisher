@@ -693,8 +693,8 @@ in `withheldFields` by reading their values, so a secret under a key this releas
    `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
    as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
 
-A `cursor` stream needs a key, since only the keyed merge absorbs the lag's overlap; without one it is
-`ingest-plan-rejected` before any source call.
+A `cursor` stream needs a key, since only the keyed merge absorbs the lag's overlap; without one the
+child ends it, `type-mismatch`, before any source call, and a host sent such a plan refuses it, `ingest-plan-rejected`.
 
 ## Appendix F. The dlt child's own part
 
@@ -718,7 +718,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch` |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
-| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
+| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused`, `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, one with `Retry-After` or a `*-ratelimit-remaining` of 0, which is `source-error`), `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
 **Rules.**
@@ -766,7 +766,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the source, or a setting it needs, is not in this server's manifest | `ingest-source-unavailable` | false |
-| at run start, the credential is missing or no longer allows the tag's address, method or secret; a request to a host outside its `hosts` | `ingest-credential-unusable`; `ingest-credential-host-refused` | false |
+| at run start, the credential is missing or no longer allows the tag's address, method or secret; a request to a host outside its `hosts`, or off `rest_api`'s `base_url` | `ingest-credential-unusable`; `ingest-credential-host-refused` | false |
 | a row the source sent holds the credential's secret (proposed, §7) | `ingest-secret-in-rows` | false |
 | the source's address is not public, refused by the child's guard (proposed, Appendix F) | `ingest-source-address-refused` | false |
 | the table's rows came from another source, stream, settings or credential name (§4) | `ingest-settings-changed` | false |
@@ -851,7 +851,8 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 | Tier | Owns |
 |---|---|
 | Skill | every Appendix G code has a fix, and every command it names exists |
-| Child, in `packages/server/dlt/` | `dlt sources` and `dlt preview`: `dlt preview`'s output, from a type with one field, publishes as pasted, it prints a row value only with `--rows`, and its default network keeps the proxy variables; a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, where one with `data: null` still fails; `dlt preview` leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
+| Commands | `dlt preview`'s output, from a type with one field, publishes as pasted; it prints a row value only with `--rows`; its default network keeps the proxy variables |
+| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, where one with `data: null` still fails; a preview leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, on the prepared request's URL and not the one asked for, a redirect, a next link, another port and `https://evil.com\@api.acme.com/` included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding, `pipeline-column-added` on a table that lacks a declared column included; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; a published version whose credential was removed or narrowed, which loads and serves; binding and pinning; a stored reader's refusal |
@@ -962,7 +963,7 @@ a settings change and waits for a `reseed` (§4).
 |---|---|
 | a `path` with a scheme replaces `base_url` and keeps the client's auth | `path` is relative, and the module joins it itself |
 | `{…}` is expanded with `string.Formatter`, which follows attributes | the module fills in the two placeholders and doubles every other brace, in keys and values; a brace in `base_url` or `path` is refused |
-| a next-link paginator requests whatever URL the response names, and `auto` can pick one | `auto` is not offered; at run, every request has `base_url`'s scheme, host and port |
+| a next-link paginator requests whatever URL the response names, and `auto` can pick one | `auto` is not offered; at run, a request without `base_url`'s scheme, host and port is refused, `ingest-credential-host-refused`, with a credential or without |
 | an error's text holds the request's URL, where a key in the query is percent-encoded | the child redacts every form of a secret ([Appendix F](#appendix-f-the-dlt-childs-own-part)) |
 | the OAuth token request uses dlt's own session, not the resource's | the module passes its checked session, which allows the token request the credential's `accessTokenUrl` and nothing else, with no redirect |
 
@@ -997,7 +998,8 @@ Pending the maintainer's sign-off, in one list:
 
 - **The tag:** `dlt=` as a source name; `stream`; `credential`; the reserved `refresh`, `tests` and `cadence`;
   `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format`, `columns` and `missing_is_empty`, the rest
-  being dlt's; `url`'s optional `format` and its `params`.
+  being dlt's; the stream names `file` (`url`) and `rows` (`rest_api`), which the digest holds; `url`'s optional
+  `format` and its `params`.
 - **The environment and the store:** `credentials` (`name`, `hosts`, `methods`, `auth` and its fields, `secrets` and its
   keys); the schema-ownership table; the code of a refused credential write and its `details {credential, field}`.
 - **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and
