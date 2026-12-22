@@ -15,6 +15,11 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-22: CodeRabbit is advisory. Nobody waits for its review or its check, requests a review
+  from it, or has to answer its threads; a real defect it reports is fixed like any other finding.
+  The independent review, and the maintainer's approval where required, stay the gates. The free
+  tier's rate limit stalled merges while PRs waited on it. Supersedes the 2026-12-21 factory-PR
+  entry's thread and post-merge-review steps (Kyle).
 - 2026-12-22: a PR into a release branch merges behind it unless the commits it lacks touch a file
   it touches, a lockfile or a security path; a lacked commit elsewhere in its package, or a high
   tier, no longer refuses it. Nearly every row of a minor is a server change, so the package rule
@@ -34,7 +39,7 @@ larger ones.
   maintainer at the end (retro, Kyle).
 - 2026-12-21: posting a review marker on a release-branch PR also marks the PR ready
   (`gh pr ready`), in the same step, so a marked PR is never left as a draft (retro, Kyle).
-- 2026-12-21: [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
+- 2026-12-21 (superseded 2026-12-22): [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
   review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
   When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
   and any finding becomes a follow-up PR (retro, Kyle).

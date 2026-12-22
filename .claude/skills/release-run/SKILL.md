@@ -333,7 +333,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   [Costs](../../../docs/release-process.md#costs). Past it, mark the step `blocked` for the
   maintainer.
 - Set the model [Models](../../../docs/release-process.md#models) gives each agent you spawn; a review run on a lower tier does not count.
-- Request CodeRabbit once; never wait for it.
+- CodeRabbit is advisory: never request it or wait for it.
 - Add the `cross-platform` label only to platform-sensitive PRs.
 - Record CI minutes and tool calls in the ledger. At a cap, stop and ask.
 

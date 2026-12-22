@@ -5,15 +5,17 @@ SPDX-License-Identifier: MIT
 
 # Reviewing a Publisher pull request
 
-What a review of a pull request here checks. CodeRabbit reads this file as its review
-instructions; human reviewers use it too. [CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md)
-and [RELEASING.md](RELEASING.md) hold the full rules, and win where this file disagrees.
+What a review of a pull request here checks. The independent reviewer (`pr-review`) and human
+reviewers use it, and CodeRabbit reads it as its instructions. CodeRabbit is advisory: it comments
+when it has capacity, nobody waits for it or requests it, and it is never a merge condition; a
+real defect it reports is fixed like any other finding ([CLAUDE.md](CLAUDE.md#coderabbit)).
+[CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md) hold
+the full rules, and win where this file disagrees.
 
 ## One complete review, then checks of the fixes
 
-**The first review** of a pull request, and a review asked for with `@coderabbitai full review`,
-reads the whole change. It walks [the checklist](#the-checklist) below in order, every item for
-every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
+**The first review** of a pull request reads the whole change. It walks
+[the checklist](#the-checklist) below in order, every item for every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
 and nits, with no limit on how many. A later review must not find something this one could
 have seen, so do not hold anything back for later. Before posting, go through the checklist once
 more and confirm each item was applied to each changed file. A point that already has an open
@@ -37,7 +39,7 @@ MCP, SDK, CLI, a package an author writes) counts as a producer of anything that
 If nothing produces it, or a guard already handles it, drop it. Say what the code does in exact words (throws, is caught and returns
 `X`, is swallowed), and lead with what breaks for a user or operator.
 
-**A later review** (`@coderabbitai review`, `@coderabbitai resume`, or a push reviewed on its own)
+**A later review** (a delta review of the pushes since the last one)
 checks the fixes. It reads each earlier finding against the code now, and comments only on lines
 changed since the last review, with no nits. A fix that is incomplete, or that breaks something
 elsewhere, is a finding on the changed line, naming where it breaks. A line the earlier review read and did not comment on gets no
