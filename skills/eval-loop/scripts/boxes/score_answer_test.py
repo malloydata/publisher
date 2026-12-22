@@ -891,6 +891,15 @@ class RunJudgeVoting(unittest.TestCase):
                              {"answer_text": "x", "submitted": True}, a, self.tmp, "", "", False)
         self.assertEqual((again["verdict"], again["judge_votes"]), ("match", "no_match,match,match"))
 
+    def test_a_script_verdict_replaces_the_replies_of_an_earlier_judging(self):
+        self.replies = [self.reply("no_match", 9)]
+        self.judge(no_code_scorer=True)
+        with mock.patch.object(sa, "prediction_for"), \
+                mock.patch.object(sa, "predicted_rows", return_value=[{"n": 4512}]):
+            self.assertEqual(self.judge()["scorer"], "code")
+            again = self.judge(rebuild=True)
+        self.assertEqual((again["verdict"], again["scorer"]), ("match", "code"))
+
     def test_a_changed_verdict_is_judged_again(self):
         self.replies = [self.reply("no_match", 9), self.reply("match", 9), self.reply("no_match", 9)]
         v = self.judge({"q": "pass"})

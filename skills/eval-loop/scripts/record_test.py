@@ -11809,6 +11809,12 @@ class WilsonTest(unittest.TestCase):
         self.assertAlmostEqual(low, 0.4869, places=4)
         self.assertAlmostEqual(high, 0.9743, places=4)
 
+    def test_an_answer_with_no_verdict_is_named_and_a_held_out_one_only_counted(self):
+        runs = [{"label": "r1", "verdicts": {"ok": "match", "lost": None, "h": None, "cut": None, "nokey": None}}]
+        self.assertEqual(
+            record.unscored_words(runs, {"nokey"}, {"r1: cut"}, {"lost": "dev", "h": "holdout"}),
+            "# no verdict, left out of the rate: 2 answer(s) nothing scored (r1: lost, 1 held out)")
+
     def test_nothing_scored_has_no_range(self):
         self.assertIsNone(record.wilson(0, 0))
 

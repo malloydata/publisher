@@ -7,8 +7,8 @@ votes, or the votes saved beside a transcript) and `settle_verdict` (the
 contaminated attempt). `run_baseline.py` is the command over it.
 
 `score` reads the saved votes only, as `run_baseline.py --rebuild` does, so
-it makes no model call. An item with no saved reply is `undecided` (reason
-`no_saved_verdict`). Judging afresh is `run_judge` with `rebuild` unset.
+it makes no model call. An item with no saved reply and no
+script verdict (`code_score.json`) is `undecided` (reason `no_saved_verdict`). Judging afresh is `run_judge` with `rebuild` unset.
 Each verdict stores the judge's replies it was read from (`replies`, first
 vote first) and what judging it cost (`judge.judge_cost_usd`). Made again
 under another tally or veto (box.py redo, `context_of`), Score reads those
@@ -264,7 +264,10 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
     replies = list(saved.get("replies") or []) if saved is not None else \
         reply_texts(pathlib.Path(att["artifacts"]) / qid)
     try:
-        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False, replies=replies,
+        # The first time, run_judge reads the run folder itself (`replies` None): given a list, even
+        # an empty one, it does not look for the code scorer's verdict saved there.
+        v = run_judge(case, att, a, pathlib.Path(att["artifacts"]), "", "", False,
+                      replies=replies if saved is not None else None,
                       code=was if saved is not None and was.get("scorer") == "code" else None)
     except Exception as e:  # the answer run records a judge that raised the same way
         v = {"verdict": None, "reason": f"judge_error: {e}"[:200], "confidence": None}
@@ -1295,6 +1298,11 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         prediction_for(case, att, a, art, reexec)
         code = code_score(case, att, predicted_rows(case, att, art), a.set_dir)
         if code:
+            # Drop the replies of an earlier judging: a rebuild reads them before
+            # code_score.json, and would bring back the verdict this one replaces.
+            for n in range(1, JUDGE_VOTES + 1):
+                (art / case["qid"] / vote_file(n)).unlink(missing_ok=True)
+            (art / case["qid"] / JUDGE_COST_FILE).unlink(missing_ok=True)
             (art / case["qid"] / "code_score.json").write_text(json.dumps(
                 {k: code[k] for k in ("verdict", "reason")}, indent=2))
             return code

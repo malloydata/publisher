@@ -1099,6 +1099,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   attempted: int, decided: int, passed: int,
                   human: int, doubted: list, vetoed: list, alt_path: int,
                   unscorable: int, unparseable: list[str] | None = None,
+                  unjudged: list[str] | None = None,
                   truncated: list[str] | None = None,
                   contaminated: list[str] | None = None,
                   aborted: bool = False,
@@ -1202,6 +1203,10 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
              f"could not be parsed, after retries)"]
     if unparseable:
         lines += [f"                {', '.join(sorted(unparseable))}"]
+    if unjudged:
+        lines += [f"  no verdict    {len(unjudged)} (the judge call failed, or a rebuild found "
+                  f"no saved verdict; left out of the rate, --rejudge judges again)",
+                  f"                {', '.join(sorted(unjudged))}"]
     # The two harness-owned exclusions, each naming what to do about it. Both
     # were invisible before: a truncated attempt was judged as a wrong answer,
     # and a contaminated one left the denominator with nothing printed at all,
@@ -3078,7 +3083,7 @@ def main(argv: list[str] | None = None) -> int:
     # counts them with the voided ones.
     judge_errors = sorted(q for q, v in verdicts.items()
                           if (v.get("reason") or "").startswith("judge_error")
-                          or v.get("reason") == "judge_unparseable")
+                          or v.get("reason") in ("judge_unparseable", "no_saved_verdict"))
 
     # Read off the attempts before the summary, which words its warnings by
     # where the answers came from.
@@ -3093,6 +3098,7 @@ def main(argv: list[str] | None = None) -> int:
             attempted=len(cases), decided=conf, passed=ok,
             human=human, doubted=doubted, vetoed=vetoed, alt_path=alt,
             unscorable=unscorable, unparseable=unparseable,
+            unjudged=sorted(set(judge_errors) - set(unparseable)),
             truncated=truncated, contaminated=contaminated, failed=failed,
             aborted=aborted,
             left_out=left_out, recovered=recovered_all,

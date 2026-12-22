@@ -10011,6 +10011,9 @@ def cmd_check(a) -> int:
               + (". Each was answered twice: the harness is at fault, find the cause" if
                  set(voided) <= set(recovered) else
                  ". R check --recover answers each once more and checks again"), file=sys.stderr)
+    said = unscored_words(p["a"] + p["b"], set(no_golden), set(voided), case_splits(a.set_dir))
+    if said:
+        print(said, file=sys.stderr)
     for q, labels in matched_elsewhere.items():
         print(f"# {q}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
               f"the golden was reachable, so it counts with the flip", file=sys.stderr)
@@ -10360,6 +10363,19 @@ def side_splits(side: list[dict]) -> dict[str, dict[str, int]]:
             t["passed"] += c["passed"]
             t["scored"] += c["scored"]
     return out
+
+
+def unscored_words(runs: list[dict], no_golden: set[str], voided: set[str], splits: dict[str, str]) -> str | None:
+    """The answers that left the rate with no verdict and no other line naming them (a voided answer
+    and a missing golden have their own), or None. A held-out question is counted, never named."""
+    lost = [(r["label"], q) for r in runs for q, v in sorted((r.get("verdicts") or {}).items())
+            if v is None and q not in no_golden and f"{r['label']}: {q}" not in voided]
+    if not lost:
+        return None
+    named = [f"{label}: {q}" for label, q in lost if splits.get(q, "") in WORKING_SPLITS]
+    held = len(lost) - len(named)
+    return (f"# no verdict, left out of the rate: {len(lost)} answer(s) nothing scored ("
+            + ", ".join([*named, *([f"{held} held out"] if held else [])]) + ")")
 
 
 def ranges_line(side: list[dict]) -> str:
