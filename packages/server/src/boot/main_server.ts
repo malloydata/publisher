@@ -143,7 +143,7 @@ import { acceptBundledExperimentalDialects } from "../service/model/experimental
 const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
    serve: "serve (the main API, MCP and the Console; the admin API too, on its own port, once PUBLISHER_ADMIN_PORT is set)",
    build: "build (only the routes a build host drives; no MCP or Console)",
-   admin: "admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve)",
+   admin: "admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console; its snapshot expiry by id reaches extract generations)",
 };
 
 /** The settings the root reads directly; the config getters it calls read the installed ones. */

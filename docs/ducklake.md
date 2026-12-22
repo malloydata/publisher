@@ -559,21 +559,43 @@ a stream in batches:
 snapshots. `POST …/snapshot-expirations` expires snapshots and then deletes files that have been retired
 longer than the catalog's `fileDeletionGrace` (`1 day` if it records none), so a reader mid-scan is never
 cut off; files it retires go on a later call. It deletes only files the catalog recorded, never an
-untracked file under the data path. The answer is `{snapshotsExpired, expired, kept, filesDeleted}`. The
-body is exactly one of two selectors:
+untracked file under the data path. The body is exactly one of two selectors:
 
 - `{"olderThan": …}` expires every older snapshot but the latest and the tagged ones (extract
-  generations' commits).
-- `{"snapshotIds": […]}` (1 to 1000) expires the listed snapshots, tagged or not, but keeps the latest and
-  every one this server holds, and says why in `kept` (`latest`, `bound`, `stored`, `not-found`; an open
-  set). If anything that may hold a snapshot cannot be read, or a materialization run is active in an
-  environment using the catalog, nothing is expired (`409 SNAPSHOT_HOLDERS_UNREADABLE`). The holds are
-  this server's alone, and an admin-only listener has none, so there the list is the only guard. While a
-  list expires, the environments using the catalog load and publish no package, so a host whose list is
-  complete should call an admin-only listener, which has no environments.
+  generations' commits), on every listener.
+- `{"snapshotIds": […]}` (1 to 1000) expires the listed snapshots but the latest and the protected ones.
+  Which tagged snapshots are protected depends on the listener asked:
 
-`GET …/snapshots` answers the newest 1000 and has no cursor. Expired snapshots leave it, so expire what
-nothing names and list again to reach older ones; that gets there while fewer than 1000 have to stay.
+| Admin listener | Tagged snapshots it keeps |
+| --- | --- |
+| of a process that serves environments (`PUBLISHER_ADMIN_PORT` beside `serve`) | every one |
+| admin-only (`role: admin`) | the newest one that changed each live generation table |
+
+The answer is `{snapshotsExpired, expired, kept, notFound, filesDeleted}`. `kept` names each snapshot this
+release keeps and why: `LATEST` (the catalog's newest, which DuckLake never expires) or
+`EXTRACT_GENERATION`. Reasons may be added; treat one you do not know as kept. `notFound` names the listed
+ids the catalog has no snapshot for.
+
+So a combined-only server in orchestrated mode needs an admin-only process on that catalog to expire
+extract generations. `auto` mode reclaims its own, with one limit: superseded incremental deltas are not
+reclaimed until their chain goes.
+
+On an admin-only server, beyond those two rules, the host's list is the only guard: it reads no manifest,
+so a snapshot a server still reads is protected only by not being listed. Before expiring:
+
+- After the last rebind, wait out running queries: the larger of `query.maxTimeoutMs`, `query.timeoutMs`
+  and one hour. Keep the previous generation if you want to roll back to it.
+- Take the list from the snapshots older than any running build, which has committed one no manifest names
+  yet.
+- On a catalog others write, a list of every snapshot your manifests do not name includes theirs, so own
+  that catalog's retention.
+- A snapshot may carry a load's record and idempotency key, so expiring it ends `GET …/loads/{id}` and the
+  replay of that load.
+
+**Listing snapshots.** `GET …/snapshots` answers the newest `limit` (at most 1000), newest first, and
+names an extract generation's snapshot in `extractGeneration` (`{address, generation}`). For older ones,
+pass the lowest `id` received as `before`, and stop on a short page. A server without this parameter
+answers the first page again, so also stop when a page brings no lower `id`.
 
 A dropped table's files go once no surviving snapshot falls in that table's lifetime, from the commit that
 created it up to the one that dropped it, whoever committed that snapshot. Deleting the newest

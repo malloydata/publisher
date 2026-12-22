@@ -55,8 +55,9 @@ a sync's schema.
   are refused for writes (`SCHEMA_IS_DESTINATION`).
 - **Snapshot** (`CatalogSnapshot`): DuckLake's own snapshots, listed and
   expired, by cutoff or by list, then the files past their grace deleted. A
-  list spares what this server holds (`SnapshotHolds`, which
-  `Reclaimer.withSnapshotHolds` answers under the package and version locks).
+  list spares the tagged snapshots the listener protects (`AdminListener`:
+  every one on a serving listener, each live generation table's newest on an
+  admin-only one).
 - **Load** (`LoadOptions`, `LoadFormat`: `csv`, `parquet`, `xlsx`, `json`;
   `LoadResult`, `LoadRecord`): a file read under the catalog's data path into
   a table in one DuckLake transaction. A load records itself in the commit

@@ -1027,9 +1027,23 @@ paths:
       tags: [snapshots]
       operationId: list-snapshots
       summary: List a catalog's snapshots
-      description: The newest first, each with its time, what it changed, and its author and commit message when it has them.
+      description: |
+        The newest first, each with its time, what it changed, its author and
+        commit message when it has them, and `extractGeneration` when it is an
+        extract generation's commit.
+
+        For the snapshots older than a page, send its lowest `id` as `before`,
+        and stop on a short page. A server without this parameter answers the
+        first page again, so also stop when a page brings no lower `id`.
       parameters:
         - $ref: "#/components/parameters/limit"
+        - name: before
+          in: query
+          description: Only the snapshots with a lower id than this one, which need not still exist.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
       responses:
         "200":
           description: The snapshots
@@ -1110,20 +1124,21 @@ paths:
         The body is exactly one of two selectors.
 
         `olderThan` expires every snapshot taken before it, except the latest
-        and every tagged one (an extract generation's commit). It reads no
-        manifest and no run history, and `kept` lists only the latest, when the
-        latest is older than the cutoff.
+        and every tagged one (an extract generation's commit), on every
+        listener. It reads no manifest and no run history, and `kept` lists only
+        the latest, when the latest is older than the cutoff.
 
-        `snapshotIds` expires the listed snapshots, tagged or not, except the
-        latest and each one this server holds; `kept` says which and why. The
-        server holds a snapshot a loaded package is bound to (`bound`), and one
-        a restart would bind, or a registered manifest names (`stored`), in
-        every environment whose storage destinations use a catalog of this
-        name. If any of that cannot be read, or a materialization run is active
-        in such an environment, nothing is expired (`409
-        SNAPSHOT_HOLDERS_UNREADABLE`). While it runs, those environments load
-        and publish no package, so a host with a complete list of its own should
-        call an admin-only listener (`role: admin`), which has no environments.
+        `snapshotIds` expires the listed snapshots, except the latest and the
+        protected ones, which depend on the listener asked. The admin API of a
+        process that serves environments protects every tagged snapshot, so a
+        kept `EXTRACT_GENERATION` is final there. An admin-only process
+        (`role: admin`) protects only the newest tagged snapshot that changed
+        each live generation table. So a combined-only server in orchestrated
+        mode needs an admin-only process on the catalog to expire extract
+        generations; `auto` mode expires its own, except superseded incremental
+        deltas, which stay while their chain does. `kept` says what was not
+        expired and why, and `notFound` which listed ids the catalog has no
+        snapshot for.
 
         Dropping a table frees no storage by itself. A dropped table's files go
         once no surviving snapshot falls in that table's lifetime, from the
@@ -1131,20 +1146,22 @@ paths:
         committed that snapshot. So a host that wants them gone lists every
         snapshot of the catalog (`GET …/snapshots`) that no stored or bound
         manifest and no serving replica of its own names, not only the dropped
-        generation's. Two warnings. On a catalog others write, that list holds
-        their snapshots, so the host must own the catalog's retention. And a
-        build in flight has committed a snapshot no manifest names yet, so take
-        the list from the snapshots older than any running build. `GET
-        …/snapshots` answers the newest 1000 and has no cursor. Expired
-        snapshots leave it, so expire what nothing names and list again to reach
-        older ones; that gets there while fewer than 1000 have to stay.
+        generation's.
 
-        The holds above are this server's alone. Another server's, or anything a
-        host reads at a snapshot, is protected only by not being listed. A
-        listener with no environments (`PUBLISHER_ROLE=admin`) holds nothing
-        but the latest, so the host's list is then the only guard. Deleting the
-        newest materialization rolls a package back to the one before it, which
-        reads nothing once its snapshot is expired.
+        On an admin-only process, beyond the latest and each live generation
+        table's newest, the host's list is the only guard: no manifest is read.
+        Before expiring, after the last rebind, wait out running queries (the
+        larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour), and
+        keep the previous generation if you want to roll back to it. Deleting
+        the newest materialization rolls a package back to the one before it,
+        which reads nothing once its snapshot is expired.
+
+        Two warnings. On a catalog others write, a list of every snapshot your
+        manifests do not name holds theirs, so own that catalog's retention.
+        And a build in flight has committed a snapshot no manifest names yet, so
+        take the list from the snapshots older than any running build. A listed
+        snapshot may carry a load's record and idempotency key, which end with
+        it.
       requestBody:
         required: true
         content:
@@ -1165,7 +1182,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: What holds a snapshot could not be read, so nothing was expired (`SNAPSHOT_HOLDERS_UNREADABLE`, a `snapshotIds` request only; the message names the environment, package or manifest); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           content:
             application/json:
               schema:
@@ -1875,6 +1892,16 @@ components:
         commitMessage:
           type: ["string", "null"]
           description: The message the commit carried, such as a load's `commitMessage`; null when none was set
+        extractGeneration:
+          type: object
+          description: The extract generation this snapshot committed; absent on any other snapshot
+          required: [address, generation]
+          properties:
+            address:
+              type: string
+            generation:
+              type: integer
+              format: int64
 
     SnapshotExpirationRequest:
       type: object
@@ -1899,7 +1926,7 @@ components:
 
     SnapshotDeletion:
       type: object
-      required: [snapshotsExpired, expired, kept, filesDeleted]
+      required: [snapshotsExpired, expired, kept, notFound, filesDeleted]
       properties:
         snapshotsExpired:
           type: integer
@@ -1915,8 +1942,14 @@ components:
           items:
             $ref: "#/components/schemas/KeptSnapshot"
           description: |
-            The snapshots asked for that were not expired. With `olderThan`,
+            The snapshots asked for that this release keeps. With `olderThan`,
             only the latest, when it is older than the cutoff.
+        notFound:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: The listed ids the catalog has no snapshot for
         filesDeleted:
           type: integer
 
@@ -1930,11 +1963,10 @@ components:
         reason:
           type: string
           description: |
-            An open set; a client treats a value it does not know as kept.
-            `latest`: the catalog's newest snapshot, which DuckLake never
-            expires. `bound`: a loaded package of this server reads at it.
-            `stored`: a restart of this server would bind it, or a registered
-            manifest names it. `not-found`: the catalog has no such snapshot.
+            Why this release kept it. Reasons may be added; a client treats one
+            it does not know as kept. `LATEST`: the catalog's newest snapshot,
+            which DuckLake never expires. `EXTRACT_GENERATION`: a tagged
+            snapshot this listener protects.
 
     WatchMode:
       type: object
@@ -1980,10 +2012,7 @@ components:
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
             TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED,
-            ENVIRONMENT_NOT_FOUND, SNAPSHOT_HOLDERS_UNREADABLE.
-            `SNAPSHOT_HOLDERS_UNREADABLE` (409): a snapshot expiry by id could
-            not read everything that may hold a snapshot, or found a run still
-            building, so it expired nothing.
+            ENVIRONMENT_NOT_FOUND.
             `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
             on HTTP/1.0) or names a host that is not loopback and not in
             `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and
