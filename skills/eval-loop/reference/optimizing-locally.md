@@ -202,7 +202,7 @@ line.
 | load the rows | `R push` |
 | an editable copy of the target | the watched package in your repository, on a branch |
 | serve the base while a candidate is open (`R measure --rerun` on the base) | check out the base's commit (the branch point, or a kept candidate's commit), rerun, then check the candidate's commit out again |
-| open a pull request | yours to open from that branch; run `R pr --url <url>` once it exists |
+| open a pull request | yours to open from that branch, or from the one `R definitions` names; run `R pr --url <url>` once it exists |
 | an editable copy of the history package | `[truth] package_dir` itself; no pull request |
 | the logs query | none locally. For latency, write `workload.jsonl`. For history, `E local-history --set <set> --publisher http://localhost:<port> --out <dir>`, or `--log <server root>/publisher.log` for a server with no logs store (a serve.py model server has none) |
 | a token | none |

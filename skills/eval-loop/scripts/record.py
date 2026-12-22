@@ -110,6 +110,12 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     is refused: R check --abandon drops the open check
   R override --run R --qid Q --outcome pass|fail --reviewer P --why "..."
                     a person's correction of one verdict; the judge's row stays
+  R definitions     after the last decision: one agent call proposes a
+                    definition for each term nobody has defined, for a person
+                    to approve. Each is a commit on the branch eval/<run>, on
+                    top of the kept edits, and <out>/pull-request.md is the
+                    text of the pull request. Nothing is measured, pushed
+                    or published
   R pr --url U [--number N]
   R candidate-status --candidate C --merged|--published --version V [--target X]
   R end [--status done|stopped|skipped] [--reason CODE]
@@ -4864,6 +4870,9 @@ def cmd_end(a) -> int:
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     # The two numbers the run is read by, at its start and at its end: right answers, and the first search.
     if step["task"] == "improve-quality":
+        import definitions
+        for line in definitions.said(st):
+            print(f"# {line}", file=sys.stderr)
         print(f"# {objective_words(st)}", file=sys.stderr)
         try:
             for line in headline_lines(headline(a, st)):
@@ -5015,10 +5024,7 @@ def overfit_notes(a, st: State) -> list[dict]:
         cases = set_store.read_cases(a.set_dir)
     except (Refused, OSError, ValueError, KeyError):
         return []
-    try:
-        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
-    except (OSError, ValueError, AttributeError):
-        conventions = []
+    conventions = set_conventions(a)
     store = record_store(a, st)
     final = next((sc for sc in (store.run_scorecard(lab) for lab in reversed(labels)) if sc is not None), None)
     routes = store.routes_of(None, final.subject_id) if final is not None else None
@@ -5347,6 +5353,7 @@ def void_next(a, st: State) -> str:
 # diagnose, the model reader and the golden agent by hand. R candidate, R decide and R end audit
 # themselves, and R show audits so a hit is said before the conductor starts a repair agent of its own.
 AUDIT_FIRST = {"measure": "Nothing is measured.", "check": "No check runs.",
+               "definitions": "No definition is proposed.",
                "judge-check": "No answer is judged again.", "exec": "The command is not run."}
 
 
@@ -7817,9 +7824,17 @@ def baseline_steps(a, st: State) -> list[str]:
 
 def end_steps(a, st: State, why: str) -> list[str]:
     """The way to R end once nothing is left to fix (improve-quality.md,
-    steps 4 and 5): a pull request of the kept edits first, when one is
+    steps 4 to 6): the new definitions, then a pull request of the kept edits, when one is
     kept and none is recorded."""
-    kept = [c["id"] for _, c in kept_quality(st)]
+    import definitions
+    kept, d = [c["id"] for _, c in kept_quality(st)], st.get("definitions")
+    if d is None and definitions.terms_of(sys.modules[__name__], a, st):
+        return [f"{why}: R definitions (one agent call: a definition for each term nobody defined, for a person to "
+                f"approve), then R show again"]
+    if (d or {}).get("branch") and not d.get("pr_url"):
+        return [f"{why}: a pull request of branch {d['branch']} (the kept edits, then a commit a new definition), with "
+                f"the text of {a.out / definitions.PR_TEXT}, then R pr --url <url>; where none is allowed, skip R pr. "
+                f"Then R end"]
     if kept and not any(c.get("pr_url") for _, c in kept_quality(st)):
         return [f"{why}: a pull request of the kept edits ({', '.join(kept)}), opened from the copy, then R pr --url "
                 f"<url>; where none is allowed, report where the edits are and skip R pr. Then R end"]
@@ -11013,7 +11028,7 @@ def cmd_candidate(a) -> int:
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
         signoff_guard(a, st)
-        edit_kind, attested, kind_gates0, attested_how = stated_kind(a)
+        edit_kind, attested, kind_gates0, attested_how = stated_kind(a, st)
         gates += kind_gates0
     else:
         edit_kind = attested = attested_how = ""
@@ -11053,6 +11068,9 @@ def cmd_candidate(a) -> int:
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
+    if st.get("definitions"):
+        raise Refused("this run has proposed its definitions, on top of the edits it kept, so it tries no more.",
+                      "R end, then a new run")
     # A model R owes is served before the next edit starts from it, so its base is that model and no restore
     # later writes over the new edit (pay_owed refuses when the files changed).
     pay_owed(a, st, "R candidate")
@@ -11220,7 +11238,23 @@ def cmd_candidate(a) -> int:
     return 0
 
 
-def stated_kind(a) -> tuple[str, str, list[str], str]:
+def set_conventions(a) -> list[dict]:
+    """The set's conventions (set.json); none when it cannot be read."""
+    try:
+        return json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def unattended_guard(a, st: State, kind: str | None, source: str | None, who: str = "") -> None:
+    """In a run `eval.py optimize` conducts, refuse a define edit that rests on anything but a convention
+    of the set (propose_rules.unattended_define)."""
+    held = propose_rules.unattended_define(kind, source, set_conventions(a)) if st.get("optimize") else None
+    if held:
+        raise Refused(who + held["said"], held["fix"])
+
+
+def stated_kind(a, st: State) -> tuple[str, str, list[str], str]:
     """A quality candidate's kind of edit and, for a kind that adds business
     meaning, its attested source, as `R candidate` was told
     (propose_rules.edit_kind, attested_sources), the gates it went past, and
@@ -11232,19 +11266,18 @@ def stated_kind(a) -> tuple[str, str, list[str], str]:
     for `--why`, and is stored with no source and the gate
     propose_rules.UNATTESTED_GATE, so `R show`, `R end` and the change's page
     name it for a person. The agent states them; nothing here reads the edit
-    to guess."""
+    to guess. In an unattended run a define edit rests on a convention of the
+    set or is refused (unattended_guard)."""
     names = "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values())
     name, why = propose_rules.edit_kind(getattr(a, "edit_kind", ""))
     if why:
         raise Refused(why + ".", f"--edit-kind <{names}> (reference/framework.md, \"The kinds of edit\")")
-    try:
-        conventions = json.loads((a.set_dir / "set.json").read_text()).get("conventions") or []
-    except (OSError, ValueError, AttributeError):
-        conventions = []
+    conventions = set_conventions(a)
     given = getattr(a, "attested_by", None) or []
     given = [given] if isinstance(given, str) else list(given)
     said = "; ".join(v for v in (" ".join(str(x).split()) for x in given) if v)
     src, why, how = propose_rules.attested_sources(name, given, conventions)
+    unattended_guard(a, st, name, src)
     named = ('--attested-by "<a convention id of the set (set.json), or the person or the document that '
              'says so>"')
     if why and said:
@@ -11358,6 +11391,8 @@ def edit_checks(a, st: State, c: dict, when: str) -> None:
     others refuse."""
     signoff_guard(a, st)
     kind = c.get("edit_kind") or ""
+    # Again on the source kept with the candidate, so one opened before this run was unattended is held too.
+    unattended_guard(a, st, kind, c.get("attested_source"), f"{c.get('id')}, {when}: ")
     if c.get("kind", "quality") != "quality" or kind not in propose_rules.EDIT_CHECKS:
         return
     repo = model_repo(a)
@@ -12835,6 +12870,12 @@ def agent_command(a) -> list[str] | None:
     return shlex.split(cmd) if cmd else None
 
 
+def use_default_agent(a) -> None:
+    """With no agent set, judgement calls go to this folder's own (`optimize.py agent`)."""
+    if not agent_command(a):
+        os.environ["R_AGENT"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'optimize.py'))} agent"
+
+
 def run_agent(words: list[str]) -> int:
     """Run one agent call. Tests replace this function."""
     return subprocess.run(words, stdout=sys.stderr).returncode
@@ -13365,21 +13406,33 @@ def cmd_reject(a) -> int:
     return 0
 
 
+def cmd_definitions(a) -> int:
+    """Propose a definition for each term of the run nobody has defined, after its last decision
+    (definitions.py). Each is a commit of its own on a branch beside the model's files."""
+    import definitions
+    return definitions.command(sys.modules[__name__], a)
+
+
 def cmd_pr(a) -> int:
     st = State.load(a.out)
     st.wf
+    # Proposed definitions are a pull request of their own when no edit was kept (R definitions).
+    defs = (st.get("definitions") or {}).get("proposed") or []
     ready = [(int(k), c) for k, c in st.cands().items()
              if c.get("last") in (("kept",) if c.get("kind") == "quality" else ("kept", "predicted"))]
-    if not ready:
+    if not ready and not defs:
         raise Refused("no candidate is kept (quality) or kept or predicted (latency).",
                       "R decide (quality), or R predict or R measure --confirm (latency), first")
-    if ready[0][1].get("kind") == "quality" and confirm_due(st):
+    due = confirm_due(st) if ready and ready[0][1].get("kind") == "quality" else []
+    if due and defs:
+        ready = [(k, c) for k, c in ready if c["id"] not in due]  # the definitions' branch does not hold them
+    elif due:
         raise Refused("the kept edits were screened on focus questions and their confirm check has not "
                       "passed: no check has answered every question with them.",
                       "R measure, R measure, R check, R decide: the confirm check of every question")
     # One pull request carries every kept quality edit (they stack); a
     # latency one carries the newest kept or predicted candidate.
-    if ready[0][1].get("kind") != "quality":
+    if ready and ready[0][1].get("kind") != "quality":
         ready = [max(ready, key=lambda x: x[0])]
     num = a.number
     if num is None:
@@ -13390,6 +13443,8 @@ def cmd_pr(a) -> int:
         c["last"] = "pr_opened"
         c["pr_url"] = a.url
         with_pr_url(a, c["id"], a.url)
+    if defs:
+        st["definitions"]["pr_url"] = a.url
     st.save()
     return 0
 
@@ -13551,6 +13606,8 @@ def record_commits(a, st: State) -> None:
     kept = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
             if c.get("last") == "kept" and c.get("base_commit")]
     later = [c.get("base_commit") for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))] + [head]
+    # `R definitions` commits the kept edits on its branch, with no definition in that commit.
+    later.append((st.get("definitions") or {}).get("kept_commit"))
     for c in kept:
         path = a.out / f"{table_name('model_edit', c['id'])}.csv"
         if not path.is_file():
@@ -16493,6 +16550,8 @@ def parser() -> argparse.ArgumentParser:
     rj.add_argument("--reason", required=True, choices=REJECT_REASONS)
     rj.add_argument("--note", default="", help="free text: kept in <out>/notes, never stored")
 
+    P("definitions", "propose definitions for the terms nobody defined, after the last decision")
+
     p = P("pr", "the pull request of the kept or predicted candidate")
     p.add_argument("--url", required=True)
     p.add_argument("--number", type=int, default=None)
@@ -16673,6 +16732,7 @@ def parser() -> argparse.ArgumentParser:
 
 VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candidate": cmd_candidate,
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
+         "definitions": cmd_definitions,
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "backfill": cmd_backfill, "repair": cmd_repair,

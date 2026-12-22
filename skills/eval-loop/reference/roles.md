@@ -12,6 +12,7 @@ not need it.
 | Conductor | a person, through skill:eval-loop | the session's | nothing | eval-loop `SKILL.md`, `workflows/concepts.md`, `reference/recording.md`, and the workflow it runs |
 | Conductor, unattended edit | `optimize.py agent` (role `conductor`, `candidate`) | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | do steps 2.1 and 2.3; reply with its JSON (`"search": false` for an edit search cannot test); which files it may never open is in `workflows/concepts.md` | `workflows/improve-quality.md` step 2, skill:eval-improve |
 | Conductor, unattended reason | `optimize.py agent` (role `conductor`, `explain`), asked by `R decide` | same | give the reason the keep rule asks for, or reject | `reference/keep-rule.md` "When it asks for your judgement" |
+| Conductor, definitions | `optimize.py agent` (role `conductor`, `define`), asked by `R definitions` | same; Read, Grep, Glob in a copy of the package, `get_context`, `execute_query` and `compile_model`, and no other tool | propose a definition, or a question for a person, for each term nobody defined; reply with its JSON | eval-improve `SKILL.md` "Propose a definition for a person" |
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
@@ -40,6 +41,7 @@ this file must agree; the prompt should only point here.
 - Conductor, attended: `workflows/concepts.md`, with the steps in the workflow it runs.
 - Conductor, unattended edit: `workflows/improve-quality.md` step 2 (prompt: `optimize.py` `PROMPTS`).
 - Conductor, unattended reason: `reference/keep-rule.md` "When it asks for your judgement".
+- Conductor, definitions: eval-improve `SKILL.md` "Propose a definition for a person".
 - Blind answerer: its prompt only (`run_baseline.py` `ANSWER_PROMPT`, `PLATFORM_PROMPT`, `SCOPE_LINE`).
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.

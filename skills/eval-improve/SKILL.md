@@ -159,7 +159,9 @@ how you follow it.
   its id, or the person or the document. With no source, say why the edit
   should go ahead (`--why`, or `--kind-ok <issue> --why`): it is stored
   flagged, and the run's report names it for a person to confirm. A source
-  that names nobody is refused.
+  that names nobody is refused. In an unattended run the source is a
+  convention of the set, by its id, and nothing else: leave any other term
+  as it is, and the run proposes its definition at the end (below).
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script
   flags a define edit that changes no `.malloy` file.
@@ -282,6 +284,37 @@ what "active" means) is a `define` edit: name who or what says so
 (`--attested-by`), or leave the question and say why. When no edit of the
 cause's kind can move a finding, do not force one: say so, and the search
 phase ends with that reason.
+
+### Propose a definition for a person
+
+After its last decision a run asks one agent to propose what each term
+nobody defined means (`R definitions`). You prove nothing right: a person
+reads your entry in the pull request and approves it by merging, or drops
+its commit. For each term in the request:
+
+1. **Look for what the term means here**, strongest first: the package's
+   documents and guides (`docs`), the queries people ran, given with the
+   term (`query`), related fields of the model (`field`), and patterns in
+   the data (`data`). A pattern shows what is in the data, not what the
+   business means, so alone it is weak, and the pull request says so.
+2. **Give each piece of evidence its place.** For a document: the file, and
+   its words copied exactly. For a query: its `id`. For a field:
+   `source.field`, and what its description says. For the data: the query
+   you ran. A script drops evidence that is not where you say.
+3. **With real evidence, define it.** `rule` says the rule in one or two
+   plain sentences, `readings` lists what else the term could mean, and
+   `edit` adds a dimension, a measure or a yes/no dimension to filter by,
+   with a `#(doc)` that states the rule and uses the term's words. Only add
+   to a model file: `old` is text the file has exactly once, and `new` is
+   that text with your lines added. Never add a view for one question.
+   Compile the change first (`compile_model`).
+4. **With none, ask.** Give `question`, what to ask a person, and the
+   `readings` you see, with no `edit`. A question costs a person a minute;
+   a made-up rule costs them their trust in the numbers.
+
+Never state a figure as the answer to a question. The script compiles each
+edit and searches for the term's words; one that fails, or whose field that
+search does not return, is left out and listed with why.
 
 ### A speed edit (component `performance`)
 

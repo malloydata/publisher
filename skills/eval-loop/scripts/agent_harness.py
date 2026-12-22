@@ -136,6 +136,8 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                        "malloy-modeling/reference/same-answer-every-time.md",
                        "malloy-gotchas-modeling", "malloy-queries"),
     "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
+    "conductor-define": ("eval-improve/SKILL.md", "eval-loop/workflows/concepts.md",
+                         "malloy-document", "malloy-gotchas-modeling", "malloy-queries"),
     "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",
                "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
                "eval-import/reference/deriving-a-golden.md", "malloy-queries"),

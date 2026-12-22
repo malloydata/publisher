@@ -4,7 +4,7 @@ Read `concepts.md` first.
 
 **One command.** `python3 eval.py optimize --set <set> --budget-usd <N>` runs
 this whole workflow unattended: the model reading, the baseline, the judge check, diagnose, each
-candidate with its reruns and repairs, the confirm check, `R end`, `R push`,
+candidate with its reruns and repairs, the confirm check, `R definitions`, `R end`, `R push`,
 and the history app when `--package` names one. It calls the conductor agent
 only for judgement: which targets and what edit (step 2), and the written
 explanation the keep rule sometimes asks for. It stops by the loop's stop
@@ -52,7 +52,7 @@ names them: `../reference/framework.md`.
   of it and awaits sign-off (`R show` lists it with who signs). A rename the
   model made is the exception: `R repair` applies it and nobody waits.
 - Each edit states its kind (step 2.2).
-- `R end` closes with the overfit note for each kept edit (step 5).
+- `R end` closes with the overfit note for each kept edit (step 6).
 - No change ends a run open. `R end` stores the diff of a change that is
   still open, records it undecided (`run_ended`: the run ended before it
   was decided), and puts its edit back when the files still hold it.
@@ -106,7 +106,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    clear the cause (`concepts.md`, "When something is stuck") and measure
    again. Whether to stop after a second INVALID is your judgement (no
    script stops it): when you do not know the cause, `R end --status stopped
-   --reason check_invalid`, rebuild the app (step 6) and report the failed
+   --reason check_invalid`, rebuild the app (step 7) and report the failed
    test.
    Flips and doubted goldens do not stop you. What a doubt means is said by
    `R check`, `R decide` and `R show`, never by a run's own report
@@ -327,7 +327,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the kind of your edit", says how to follow them. A `define` edit also
       names who or what says the business means it (`--attested-by "<a
       convention id of the set, or the person or document>"`): with none it
-      asks for `--why`, and the edit is stored flagged; `R show`, `R end` and
+      asks for `--why`, and the edit is stored flagged (an unattended run
+      takes a convention id only); `R show`, `R end` and
       the change's page name it for a person to confirm. It runs Propose's
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
@@ -416,7 +417,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         sign-off (`../reference/repair-agent.md`, "Who signs a repair").
       - **refused because the run is void** (the golden audit found a call
         that names a place a held-out golden is kept; any command may say
-        so, and `R show` leads with it): stop the loop, skip steps 3 and 4,
+        so, and `R show` leads with it): stop the loop, skip steps 3 to 5,
         run `R end` (it refuses, as expected), report the call it named
         (`<out>/audit/<workflow>.json`), and start again from a fresh
         session. There, a run that stopped before its first candidate keeps
@@ -437,14 +438,22 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    missing and reruns the held-out questions it is short of itself. Report
    edits it left undecided as not confirmed, with no pull request.
 
-4. **Pull request.** If an edit was kept (and confirmed) and your host's
-   setup allows it, open one from the copy: the diff, the targeted
-   questions, and passed of scored per group with 95% ranges for the
-   baseline and confirm checks. Never merge it. `R pr --url <url>`. Where no
-   pull request is allowed, leave the edits in the copy, skip `R pr`, and
-   report where they are.
+4. **New definitions.** `R definitions`, after the last decision. One agent
+   call proposes a definition for each term nobody has defined, or a
+   question for a person; no measured number includes them. Each is a commit
+   on the branch it names, on top of the kept edits, and the model's files
+   stay as they are.
 
-5. `R end`. It says where the model stands, the questions awaiting
+5. **Pull request.** If an edit was kept (and confirmed), or a definition
+   proposed, and your host's setup allows it, open one with the text of
+   `<out>/pull-request.md`: from the branch `R definitions` names, else from
+   the copy. Never merge it. `R pr --url <url>`. Where no pull request is
+   allowed, leave the edits in the copy, skip `R pr`, and report where they
+   are; after `R end`, add each proposed definition to the draft, list them
+   apart from the measured edits, and do not publish. A person publishing
+   the draft approves them.
+
+6. `R end`. It says where the model stands, the questions awaiting
    sign-off, each edit flagged for a person, and the overfit note for each
    kept edit. A define or structure edit is checked: a sibling question
    shares a `patterns` name with a target, sits in another family, and rests
@@ -461,7 +470,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    (`R flush` where your host loads once a turn), for the repair agent's
    rows too. If it is refused, report the error; the rows stay in `<out>`.
 
-6. **The history app:** `R publish-recording`, after `R end`, even when the
+7. **The history app:** `R publish-recording`, after `R end`, even when the
    run stopped early. It builds into the history package that holds `[storage]
    dir`, or the copy `--package` names. `build-history-app.md` says
    whether this run needs a rebuild. With a model pull request, rebuild after

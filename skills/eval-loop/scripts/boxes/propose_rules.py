@@ -83,7 +83,7 @@ KINDS_OF_EDIT = {
                      "its answer run is paid for"},
     "K3": {"name": "define", "words": "Define",
            "does": "Adds business meaning: a definition, or the default among similar terms",
-           "source": "Yes. With none the edit states why it goes ahead, and is flagged to a person.",
+           "source": "Yes. With none it is flagged to a person; unattended, only a set convention.",
            "checks": "The source is recorded with the edit. The searches already sent reach a field it added, "
                      "checked before its answer run is paid for"},
     "K4": {"name": "curate", "words": "Curate",
@@ -286,19 +286,52 @@ def unattested(kind: str | None, source: str | None) -> bool:
     return kind in NEEDS_ATTESTED_SOURCE and not (source or "").strip()
 
 
-def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (),
-                **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
+def unattended_define(kind: str | None, source: str | None, conventions: Any = ()) -> dict[str, Any] | None:
+    """The refusal of a define edit in a run no person conducts, or None.
+    `source` is the attested source kept with the edit (`attested_source`,
+    `attested_sources`). Every part of it must be a convention of the set,
+    named by its id: a person wrote that one down before the run. A person or
+    a document in words is the agent's own word for it, and a reason is too,
+    so neither lets the edit through, and no reason passes this. An attended
+    run never asks: there a person reads what the agent names."""
+    if kind not in NEEDS_ATTESTED_SOURCE:
+        return None
+    rest = " ".join((source or "").split())
+    kept = [attested_source(kind, str(c.get("id")), conventions)[0]
+            for c in conventions or () if isinstance(c, dict) and c.get("id")]
+    # Matched as they were kept, longest first: a convention's own source may hold a "; ".
+    kept = sorted((k for k in kept if k), key=len, reverse=True)
+    while rest:
+        hit = next((k for k in kept if rest == k or rest.startswith(k + "; ")), None)
+        if hit is None:
+            break
+        rest = rest[len(hit):].removeprefix("; ")
+        if not rest:
+            return None
+    return refusal(UNATTESTED_GATE, f"a {kind} edit in an unattended run rests on a convention of the set, named by "
+                   f"its id, and on nothing else: no person is here to confirm any other source.",
+                   "leave the term as it is and go on with another edit. The run proposes the definition itself "
+                   "once its last decision is made (R definitions), for a person to approve in the pull request",
+                   passable=False)
+
+
+def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (), *,
+                unattended: bool = False, **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
     """(the kind, the attested source, every refusal) for an edit whose
     author states both with the finished edit (improve.py's improver, in its
     reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
     its arguments) in one call. An edit with no kind cannot be passed. A
     define edit that names no source asks for a reason and is then flagged; a
-    source that names nobody is refused."""
+    source that names nobody is refused. `unattended`: nobody is here to give
+    a reason, so `unattended_define` holds it instead."""
     kind, why = edit_kind(kind_said)
     if why:
         return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
                                 + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
     source, why = attested_source(kind, source_said, conventions)
+    held = unattended_define(kind, source, conventions) if unattended else None
+    if held:
+        return kind, source, [held, *edit_refusals(kind, **found)]
     out = [refusal(UNATTESTED_GATE, why + ".", "state `attestedBy` in the reply: a convention id of the set, "
                    "or the person or the document that says so; with none, the edit goes ahead only with a "
                    "reason, and is flagged for a person to confirm",
@@ -623,6 +656,126 @@ def leaks(diff: str, set_dir: pathlib.Path) -> list[dict[str, Any]]:
     keys, queries, accepted = golden_keys(cases, set_dir)
     return sealed_leaks(golden_leak.check(diff, keys, queries, accepted),
                         {q for q, c in cases.items() if ledger.is_held_out(c)})
+
+
+# ------------------------------------------------------------------ definitions proposed at the end of a run
+
+# A term nobody defined stops no run, and the loop never decides what it
+# means. Once the last decision is made, the run proposes a definition for a
+# person to approve (definitions.py, `R definitions`). These are its rules.
+
+# The diagnose codes that say a definition is not in the model
+# (diagnose_rules' X7 and X8): the finding's `subject` names the term.
+MISSING_DEFINITION, UNDEFINED_TERM = "MISSING", "UNDEFINED-TERM"
+# What a definition may rest on, strongest first, and how each is named to a person.
+EVIDENCE_KINDS = {"docs": "the package's own documents", "query": "a query people ran",
+                  "field": "a field the model has", "data": "a pattern in the data"}
+# Evidence that alone makes a definition a guess, and what the pull request then says.
+WEAK_EVIDENCE = ("data",)
+WEAK_WORDS = "Weak: this rests only on patterns in the data, so read it as a guess"
+# The kinds of field a definition is. A view answers one question; it defines nothing.
+DEFINITION_FIELDS = ("dimension", "measure")
+
+
+def one_line(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def undefined_terms(cases: Iterable[dict[str, Any]], findings: Iterable[dict[str, Any]], conventions: Any = (),
+                    fixed: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The terms of this run nobody has defined: [{"term", "qids"}], working
+    questions only. A golden says so (a definition whose source is `nobody`;
+    its term is read and nothing else of it), or an open finding does
+    (MISSING_DEFINITION, UNDEFINED_TERM). A term the set's conventions define
+    is left out. So is a missing definition whose questions are all in
+    `fixed`: a kept edit aimed at them and closed it."""
+    working = {c["qid"]: c for c in cases if c.get("split") in WORKING_SPLITS}
+    fixed = set(fixed)
+    defined = {one_line(c.get("term")).casefold() for c in conventions or () if isinstance(c, dict)}
+    out: dict[str, dict[str, Any]] = {}
+
+    def add(term: Any, qids: Iterable[str]) -> None:
+        term, qids = one_line(term), [q for q in qids if q in working]
+        if term and qids and term.casefold() not in defined:
+            e = out.setdefault(term.casefold(), {"term": term, "qids": []})
+            e["qids"] += [q for q in qids if q not in e["qids"]]
+    for qid, c in working.items():
+        for d in (c.get("golden") or {}).get("definitions") or []:
+            if isinstance(d, dict) and d.get("source") == "nobody":
+                add(d.get("term"), [qid])
+    for f in findings:
+        term, qids = one_line(f.get("subject")), f.get("qids") or []
+        if re.fullmatch(r"[\w:.]+", term):
+            term = re.split(r"[:.]", term)[-1].replace("_", " ")  # a field's name (`orders:net_revenue`), in words
+        if f.get("primary_code") == UNDEFINED_TERM or (
+                f.get("primary_code") == MISSING_DEFINITION and set(qids) - fixed):
+            add(term, qids)
+    return list(out.values())
+
+
+def proposal(said: dict[str, Any], term: dict[str, Any], *, docs: dict[str, str], queries: Iterable[str],
+             fields: Iterable[str]) -> dict[str, Any]:
+    """One term's proposal as a person will read it, from what the agent said.
+    Evidence is kept only when it is there: words of a document that are in
+    that document (`docs`: path -> text), a query by an id it was given, a
+    field the model has (`source.field`). A pattern in the data cannot be
+    looked up, and is weak. With no evidence left, or no rule or edit, there
+    is a question for a person and no edit."""
+    queries, fields = set(queries), set(fields)
+
+    def there(e: dict[str, Any]) -> bool:
+        where, says = one_line(e.get("where")), one_line(e.get("says"))
+        if e.get("kind") == "docs":
+            return bool(says) and says.casefold() in one_line(docs.get(where)).casefold()
+        return bool(says and where) and (e.get("kind") == "data" or where in {"query": queries, "field": fields}.get(
+            e.get("kind"), ()))
+    order = list(EVIDENCE_KINDS)
+    given = [e for e in said.get("evidence") or [] if isinstance(e, dict)]
+    evidence = sorted(({"kind": e["kind"], "where": one_line(e["where"]), "says": one_line(e["says"])}
+                       for e in given if there(e)), key=lambda e: order.index(e["kind"]))
+    out = {"term": term["term"], "questions": list(term["qids"])}
+    readings = [one_line(r) for r in said.get("readings") or [] if one_line(r)]
+    edit = [e for e in said.get("edit") or [] if isinstance(e, dict)]
+    if evidence and one_line(said.get("rule")) and edit:
+        return {**out, "rule": one_line(said["rule"]), "readings": readings, "evidence": evidence, "edit": edit,
+                "weak": all(e["kind"] in WEAK_EVIDENCE for e in evidence)}
+    return {**out, "readings": readings,
+            "question": one_line(said.get("question")) or f"What does \"{term['term']}\" mean here?"}
+
+
+def definition_edit(edit: list[dict[str, Any]], files: dict[str, str]) -> tuple[dict[str, str], str | None]:
+    """(the changed files, None), or ({}, why not): a proposed definition only
+    adds lines to a model file the package has, and says its rule in a
+    `#(doc)`."""
+    out: dict[str, str] = {}
+    for e in edit:
+        path, old, new = str(e.get("file") or ""), str(e.get("old") or ""), str(e.get("new") or "")
+        text = out.get(path, files.get(path))
+        if text is None or not path.endswith(".malloy"):
+            return {}, f"it edits {path or 'no file'}, which is no model file of the package"
+        if not old or text.count(old) != 1:
+            return {}, f"the place it names in {path} is not there exactly once"
+        if old not in new or old == new:
+            return {}, f"it changes or removes what {path} says, and a definition only adds to it"
+        if "#(doc)" not in new.replace(old, "", 1):
+            return {}, "it adds no #(doc), so nothing in the model states its rule"
+        out[path] = text.replace(old, new)
+    return (out, None) if out else ({}, "it holds no edit")
+
+
+def new_definition_fields(before: list[dict[str, Any]] | None, after: list[dict[str, Any]] | None
+                          ) -> tuple[list[dict[str, Any]], str | None]:
+    """(the fields a definition added, None), or ([], why it is no definition),
+    from the served model's fields before and after it."""
+    if before is None or after is None:
+        return [], "the served model's fields could not be read"
+    was, now = ({(f["source"], f["name"]) for f in fs} for fs in (before, after))
+    new = [f for f in after if (f["source"], f["name"]) not in was]
+    if was - now:
+        return [], "it took a field away"
+    if [f for f in new if f["kind"] not in DEFINITION_FIELDS]:
+        return [], "it adds a view, which answers one question and defines nothing"
+    return (new, None) if new else ([], "it adds no dimension or measure")
 
 
 # ------------------------------------------------------------------ the golden-read check

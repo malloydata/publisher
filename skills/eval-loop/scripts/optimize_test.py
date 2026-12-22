@@ -1331,7 +1331,7 @@ class SafetyStopTest(OptimizeBase):
         self.assertEqual(got.reason, "")
 
 
-class GitOptimizeTest(OptimizeBase):
+class GitOptimizeBase(OptimizeBase):
     """The same flow on a git repository: R and optimize serve each model by
     writing the model's files, as a run with [model] repo does."""
 
@@ -1380,6 +1380,8 @@ class GitOptimizeTest(OptimizeBase):
             return 0
         return super().agent(words)
 
+
+class GitOptimizeTest(GitOptimizeBase):
     def test_the_stored_edit_is_the_candidates_after_reruns_on_the_base(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
@@ -1889,6 +1891,27 @@ class PiecesTest(record_test.Base):
         self.assertIn(f"Bash(python3 {optimize.HERE / 'truth_query.py'}:*)", rk["tools"])
         self.assertIn(f"python3 {optimize.HERE / 'truth_query.py'}", repair)
         self.assertEqual(set(rk["add_dirs"]), {self.set, self.work})
+
+    def test_the_definition_agent_reads_a_copy_and_changes_nothing(self):
+        import agent_harness
+        import read_model
+        (self.set / "eval.toml").write_text('[model]\nmcp_url = "http://model:4040/mcp"\n')
+        req = {"task": "define", "set": str(self.set), "workdir": str(self.work), "out": "/o", "files": "/copy",
+               "terms": [{"term": "active user", "questions": [], "queries": []}]}
+        with mock.patch.object(agent_harness, "mcp_tool_names", lambda url: ()):
+            kw = optimize.agent_spec("conductor-define", req)
+        self.assertEqual((str(kw["cwd"]), kw["builtins"], kw["mcp_url"]),
+                         ("/copy", ("Read", "Grep", "Glob"), "http://model:4040/mcp"))
+        # Read needs a permission it does not have outside that folder; nothing here can change a thing.
+        self.assertNotIn("Read", kw["tools"])
+        for tool in ("Edit", "Write", "Bash", "mcp__publisher__reload_package"):
+            self.assertIn(tool, kw["blocked"])
+        text = optimize.prompt("conductor", req)
+        self.assertIn('eval-improve/SKILL.md, "Propose a definition for a person"', text)
+        self.assertIn("### Propose a definition for a person",
+                      (optimize.HERE.parent.parent / "eval-improve" / "SKILL.md").read_text())
+        for folder in (str(self.set), str(self.work)):
+            self.assertNotIn(folder, text)
 
     def test_flags_other_than_the_model_are_named_and_not_used(self):
         self.assertEqual(optimize.agent_model("--model sonnet --permission-mode acceptEdits"),

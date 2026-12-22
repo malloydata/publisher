@@ -261,7 +261,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-modeli
 |---|---|---|---|---|
 | K1 | Describe | Says what exists, in more or better words | No | The search check |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked before its answer run is paid for |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none the edit states why it goes ahead, and is flagged to a person. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none it is flagged to a person; unattended, only a set convention. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload). Every report of the package still loads its tiles, and every model file a data app queries is still queryable |
 | K5 | Index | Makes a field's values searchable | No | The search check |
 <!-- end table -->

@@ -2414,6 +2414,30 @@ class EditKindTest(ModelRepoBase):
                                                                "--edit-kind", "rename"))
         self.assertEqual(self.rows("opt_candidate__"), [])
 
+    def test_an_unattended_define_edit_rests_on_a_convention_or_is_refused(self):
+        """Any eight characters of --attested-by, or a --why, let it through before."""
+        self.baseline()
+        define = ("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define")
+        self.state_set(lambda st: st.update(optimize=True))
+        for how in (("--attested-by", "the finance handbook"), ("--attested-by", "summer", "--attested-by", "the owner"),
+                    ("--attested-by", "the set's convention summer: me"), ("--why", "the owner said so"), ()):
+            msg = self.refused(*define, *how)
+            self.assertIn("rests on a convention of the set, named by its id", msg)
+            self.assertIn("R definitions", msg)
+        self.assertEqual(self.rows("opt_candidate__"), [])
+        # One opened with a person there is held before it is measured, once nobody is.
+        self.state_set(lambda st: st.update(optimize=False))
+        self.R(*define, "--attested-by", "the finance handbook")
+        self.edit()
+        self.state_set(lambda st: st.update(optimize=True))
+        runs = len(self.fake.calls)
+        self.assertIn("rests on a convention of the set", self.refused("measure"))
+        self.assertEqual(len(self.fake.calls), runs)
+        self.R("reject", "--reason", "other")
+        self.git("checkout", "-q", "--", ".")
+        self.R(*define, "--attested-by", "summer")
+        self.assertIn("the set's convention summer", self.rows("opt_candidate__")[-1]["attested_source"])
+
     def test_the_kind_is_kept_on_the_row_and_in_the_state(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "structure")

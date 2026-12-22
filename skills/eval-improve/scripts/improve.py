@@ -742,7 +742,8 @@ def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str) -> 
             import edit_checks  # noqa: E402  (eval-loop's scripts are on the path)
             found["compile_errors"], found["workload"] = edit_checks.check(
                 a.set_dir, getattr(a, "workload", None), a.rest_url)
-    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions, **found)
+    return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions,
+                                     unattended=bool(getattr(a, "unattended", False)), **found)
 
 
 def open_kind_stops(r: dict[str, Any]) -> list[dict[str, Any]]:

@@ -444,13 +444,13 @@ MCP_TOOLS = ("get_context", "compile_model")
 TOOLS = (*(f"mcp__publisher__{t}" for t in MCP_TOOLS), *BUILTINS)
 
 
-def mcp_denied(mcp_url: str | None) -> tuple[str, ...]:
+def mcp_denied(mcp_url: str | None, held: tuple[str, ...] = MCP_TOOLS) -> tuple[str, ...]:
     """The Publisher tools the reader does not hold, to remove from its session: every tool this
     server is known to offer (run_baseline.PUBLISHER_MCP_TOOLS) and every one it lists now, less
-    MCP_TOOLS. The live list covers a tool the server gained since the known list was written."""
+    `held` (MCP_TOOLS for the reader). The live list covers a tool the server gained since the known list was written."""
     import agent_harness  # noqa: E402
     from run_baseline import PUBLISHER_MCP_TOOLS  # noqa: E402
-    return agent_harness.mcp_denied(MCP_TOOLS, [*PUBLISHER_MCP_TOOLS, *agent_harness.mcp_tool_names(mcp_url)])
+    return agent_harness.mcp_denied(held, [*PUBLISHER_MCP_TOOLS, *agent_harness.mcp_tool_names(mcp_url)])
 
 
 def ask(set_dir: pathlib.Path, work: pathlib.Path, model: str = "opus",
