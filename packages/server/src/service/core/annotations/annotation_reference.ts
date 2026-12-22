@@ -15,6 +15,7 @@ import {
    type KeySpec,
    type KeyValue,
    ownedTagUnknownKeyCode,
+   type Placement,
    PUBLISHER_ROUTES,
    routeCodeWord,
    routeSpelling,
@@ -134,6 +135,22 @@ function valueWords(value: KeyValue): string {
          return "a bare flag, with no value";
       case "properties":
          return `a property the author names (${code('query_metadata.team="growth"')}), each a quoted string`;
+      case "named-values":
+         return `a name the author chooses (${code('givens.REGION="emea"')}), each a value or a list of values`;
+      case "integer":
+         return "an unquoted whole number";
+      case "number":
+         return "an unquoted finite number";
+      case "strings":
+         return "a quoted string, or a list of them";
+      case "values":
+         return "a list of values, or one quoted string";
+      case "rows":
+         return `a list of rows (${code('[{ region="emea" revenue=42.5 }]')})`;
+      case "cases":
+         return `a list of cases (${code('[{ id="emea" givens.REGION="emea" expect.rows=[…] }]')}), each with its own ${code("id")}`;
+      case "fixture-rows":
+         return `a list of tables of rows (${code('[{ table="duckdb.orders" rows=[{ id=1 }] }]')})`;
    }
 }
 
@@ -181,18 +198,44 @@ function keyTypeLine(route: string, path: string, key: KeySpec): string {
    const written =
       key.value === "properties"
          ? `${path}.<property>=`
-         : key.value === "flag"
-           ? path
-           : `${path}=`;
+         : key.value === "named-values"
+           ? `${path}.<name>=`
+           : key.value === "flag"
+             ? path
+             : `${path}=`;
    return `  - ${code(written)}: ${parts.join("; ")}.`;
 }
 
 /** The typed keys, one line each, or none. */
 function keyTypeLines(route: string, spec: RouteSpec): string[] {
-   if (!spec.keyTypes) return [];
-   return Object.entries(spec.keyTypes).map(([path, key]) =>
+   const lines = Object.entries(spec.keyTypes ?? {}).map(([path, key]) =>
       keyTypeLine(route, path, key),
    );
+   if (!spec.keyTypesByPlacement) return lines;
+   // Each placement's own keys: a key typed alike on several placements
+   // (`not_null` on a dimension and a measure) is one line naming them all.
+   const byKey = new Map<string, { placements: Placement[]; key: KeySpec }>();
+   for (const [placement, types] of Object.entries(spec.keyTypesByPlacement)) {
+      for (const [path, key] of Object.entries(types ?? {})) {
+         const id = `${path}\u0000${JSON.stringify(key)}`;
+         const entry = byKey.get(id) ?? { placements: [], key };
+         entry.placements.push(placement as Placement);
+         byKey.set(id, entry);
+      }
+   }
+   const placed = [...byKey.entries()].map(([id, { placements, key }]) => {
+      const path = id.split("\u0000")[0];
+      return keyTypeLine(route, path, key).replace(
+         /^ {2}- (`[^`]*`): /,
+         `  - $1, on ${listed(placements)}: `,
+      );
+   });
+   return [
+      ...(lines.length > 0 ? [`  - On every placement:`] : []),
+      ...lines.map((l) => `  ${l}`),
+      `  - By placement, each read only where listed (anywhere else, \`${routeCodeWord(route)}-invalid\`):`,
+      ...placed.map((l) => `  ${l}`),
+   ];
 }
 
 /** The retired keys, each with its rewrite, or undefined. */

@@ -32,7 +32,14 @@ import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
 
 export { routeGroup, writesPath };
 import { oldKeyForms } from "./old_key_forms";
-import { TEST_KEY_GROUPS, TEST_KEYS, TEST_PLACEMENTS } from "./test_keys";
+import type { KeySpec } from "./key_spec";
+import {
+   TEST_KEY_GROUPS,
+   TEST_KEY_TYPES,
+   TEST_KEY_TYPES_BY_PLACEMENT,
+   TEST_KEYS,
+   TEST_PLACEMENTS,
+} from "./test_keys";
 // A deep import: the statement parser, which keeps the order and line of each
 // statement, is not on the package's public index (see old_key_forms.ts).
 import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
@@ -743,6 +750,18 @@ export interface RouteSpec {
     * accept and refuse what it says.
     */
    keyTypes?: Readonly<Record<string, KeySpec>>;
+   /**
+    * For a route whose keys depend on where the note sits (`#(test)`): each
+    * placement's own keys, typed as {@link keyTypes} types them, by dotted
+    * path. {@link keyTypes} then holds only the keys every placement takes
+    * alike. A key typed at one placement and written at another fails the
+    * load as `<route>-invalid`. `annotation_key_types.spec.ts` checks that
+    * the union is exactly {@link keys} and {@link groups}, and that the
+    * reader takes and refuses what each placement's types say.
+    */
+   keyTypesByPlacement?: Readonly<
+      Partial<Record<Placement, Readonly<Record<string, KeySpec>>>>
+   >;
    /** For a `tag` payload: every top-level key the route accepts. */
    keys?: ReadonlySet<string>;
    /**
@@ -817,61 +836,7 @@ export interface RouteSpec {
    declarationPerNote?: true;
 }
 
-/**
- * The value a route's key takes, as its readers take it:
- * - `string`: a quoted string.
- * - `table`: a quoted table name, its parts joined by `.`.
- * - `column`: one column name.
- * - `columns`: one column name, or a list of them.
- * - `fields`: a list of field names.
- * - `duration`: a whole number above 0 and a unit, `s`, `m`, `h`, `d` or `w`
- *   (`"2d"`).
- * - `duration-or-number`: a duration, or an unquoted number.
- * - `flag`: a bare word, with no value.
- * - `properties`: keys the author names (`query_metadata.team=`), each a
- *   string.
- * - a list of words: one of them, quoted or bare.
- */
-export type KeyValue =
-   | "string"
-   | "table"
-   | "column"
-   | "columns"
-   | "fields"
-   | "duration"
-   | "duration-or-number"
-   | "flag"
-   | "properties"
-   | readonly string[];
-
-/** One key of a route's tag, typed ({@link RouteSpec.keyTypes}). */
-export interface KeySpec {
-   /** Absent on a key refused whatever its value ({@link refusedAs}). */
-   value?: KeyValue;
-   /** The note is refused without it. */
-   required?: true;
-   /**
-    * Other keys, each with its value, the key must be written beside: a note
-    * that writes it without them is refused.
-    */
-   needs?: Readonly<Record<string, string>>;
-   /**
-    * The key passes the route's key check, and a later check then refuses
-    * every note that writes it, with this code.
-    */
-   refusedAs?: string;
-   /**
-    * On a view or a named query, where the route stores a result: how a
-    * note writing the key is refused there, `<route>-view-invalid` (or
-    * `-query-invalid`) or `<route>-retired-key`. Absent, it is read there as
-    * on a source.
-    */
-   onResult?: "invalid" | "retired-key";
-   /** The reader takes the key but does not check its value's type. */
-   unchecked?: true;
-   /** What else bounds the value, in a phrase. */
-   note?: string;
-}
+export type { KeySpec, KeyValue } from "./key_spec";
 
 /**
  * A MOTLY tag Publisher owns on the `#` route where it attaches: `## artifact
@@ -1639,6 +1604,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: [...TEST_PLACEMENTS],
       grammar:
          "MOTLY tag properties, one test per note. On a named query: an expectation (`expect.rows`, `expect.file`, `expect.empty`, or `expect.refused`/`expect.error`), `tolerance.*`, `cases`. On a dimension or measure: `unique`, `not_null`, `accepted_values`, `relationships`, `range.*`, `where`. On a source: `unique=[…]`, `not_null=[…]`, `relationships.fields`/`relationships.to`, `rows.*`, `recency.*`, `where`. Anywhere: `use`, `on`, `severity`, `max_failures`, `tags`, `now`, `timezone`, `skip`, `xfail`, `name`, `description`, `audience`, `run_as`, `givens.*`, `fixtures`, `fixture_rows`, `limit`.",
+      summary:
+         "MOTLY tag properties, one test per note. The keys a note may write depend on what it is on: a named query states an expectation, a dimension or a measure a check on its values, a source a check on its rows.",
+      keyTypes: TEST_KEY_TYPES,
+      keyTypesByPlacement: TEST_KEY_TYPES_BY_PLACEMENT,
       keys: TEST_KEYS,
       groups: TEST_KEY_GROUPS,
       declarationPerNote: true,

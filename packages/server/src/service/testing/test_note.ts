@@ -18,22 +18,56 @@ import type { Tag } from "@malloydata/malloy-tag";
 import {
    nearestKey,
    payloadsOnRoute,
+   PUBLISHER_ROUTES,
    unreadRouteKeys,
    type AnnotationFinding,
+   type KeySpec,
 } from "../core/annotations/annotation_reader";
+import { listed } from "../core/annotations/annotation_placement";
 import { parseBounded } from "../core/annotations/motly";
 import {
    CASE_KEYS,
-   REFUSAL_OUTCOMES,
    TEST_INVALID_CODE,
-   TEST_KEY_GROUPS,
-   TEST_KEYS,
+   TEST_PLACEMENTS,
    TEST_UNKNOWN_KEY_CODE,
    TEST_UNPARSEABLE_CODE,
-   testKeysAt,
-   whereKeyBelongs,
    type TestPlacement,
 } from "../core/annotations/test_keys";
+
+/**
+ * The route's typed keys, from the registry: the keys every placement takes
+ * (`keyTypes`), and each placement's own (`keyTypesByPlacement`).
+ */
+const TEST_ROUTE = PUBLISHER_ROUTES.test;
+const ROUTE_KEYS: ReadonlySet<string> = TEST_ROUTE.keys ?? new Set();
+const ROUTE_GROUPS = TEST_ROUTE.groups ?? {};
+
+/** The typed paths a placement reads: the shared keys and its own. */
+function typesAt(placement: TestPlacement): Readonly<Record<string, KeySpec>> {
+   return {
+      ...TEST_ROUTE.keyTypes,
+      ...TEST_ROUTE.keyTypesByPlacement?.[placement],
+   };
+}
+
+/** The top-level keys a placement reads. */
+function keysAt(placement: TestPlacement): ReadonlySet<string> {
+   return new Set(Object.keys(typesAt(placement)).map((p) => p.split(".")[0]));
+}
+
+/** The words a key typed as a list of words takes, from the registry. */
+function wordsOf<T extends string>(
+   placement: TestPlacement,
+   path: string,
+): readonly T[] {
+   const value = typesAt(placement)[path]?.value;
+   return (Array.isArray(value) ? value : []) as readonly T[];
+}
+
+/** Where a key belongs, for a `test-invalid` message: `a dimension or a source`. */
+function whereKeyBelongs(key: string): string {
+   return listed(TEST_PLACEMENTS.filter((p) => keysAt(p).has(key)));
+}
 
 /** A scalar a test compares or binds: what a MOTLY value reads back as. */
 export type TestScalar = string | number | boolean | Date | null;
@@ -293,22 +327,30 @@ export function readTestNote(
    }
 
    // Keys no placement reads, then keys this placement does not read.
-   const here = testKeysAt(placement);
+   const here = keysAt(placement);
    for (const { path, near, group } of unreadRouteKeys(tag, "test", {
-      keys: TEST_KEYS,
+      keys: ROUTE_KEYS,
    })) {
       finding(
          TEST_UNKNOWN_KEY_CODE,
          `\`${path}=\` is not a key \`#(test)\` reads, so it checks nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
          group
-            ? `write one of ${[...TEST_KEY_GROUPS[group]].map((k) => `\`${group}.${k}\``).join(", ")}`
+            ? `write one of ${[...ROUTE_GROUPS[group]].map((k) => `\`${group}.${k}\``).join(", ")}`
             : 'remove it, or name a custom check with `use="<view>"`',
       );
    }
    const value = tagValue(tag) as Record<string, unknown>;
    for (const key of Object.keys(value)) {
-      if (!TEST_KEYS.has(key) || here.has(key)) continue;
+      if (!ROUTE_KEYS.has(key) || here.has(key)) continue;
       // `unique` and `relationships` are read on both, in different forms.
+      if (placement === "measure" && keysAt("dimension").has(key)) {
+         // A measure is one value per query: row checks belong on a dimension.
+         invalid(
+            `\`${key}\` checks a dimension's values, and a measure is one value per query`,
+            "write it on the dimension the measure aggregates, or test the measure with `range.*`, `not_null` or a named query",
+         );
+         continue;
+      }
       invalid(
          `\`${key}=\` belongs on ${whereKeyBelongs(key)}, not on ${placementWord(placement)}`,
          placement === "query"
@@ -351,13 +393,19 @@ export function readTestNote(
       return v;
    };
 
-   const on = oneOf("on", ["fixtures", "data", "both"] as const);
-   const severity = oneOf("severity", ["error", "warn"] as const) ?? "error";
-   const audienceWritten = oneOf("audience", [
-      "readers",
-      "maintainers",
-   ] as const);
-   const runAsWritten = oneOf("run_as", ["system", "caller"] as const);
+   const words = <T extends string>(key: string) => wordsOf<T>(placement, key);
+   const on = oneOf("on", words<TestDeclaration["on"]>("on"));
+   const severity =
+      oneOf("severity", words<TestDeclaration["severity"]>("severity")) ??
+      "error";
+   const audienceWritten = oneOf(
+      "audience",
+      words<TestDeclaration["audience"]>("audience"),
+   );
+   const runAsWritten = oneOf(
+      "run_as",
+      words<TestDeclaration["runAs"]>("run_as"),
+   );
    const maxFailures = count("max_failures", value.max_failures) ?? 0;
    const limit = count("limit", value.limit, 1) ?? 10;
    const name = str("name");
@@ -446,7 +494,7 @@ export function readTestNote(
                }
                // A case's groups are closed like the note's own: an
                // unknown `expect.*` or `tolerance.*` would check nothing.
-               for (const [group, allowed] of Object.entries(TEST_KEY_GROUPS)) {
+               for (const [group, allowed] of Object.entries(ROUTE_GROUPS)) {
                   const inner = raw[group];
                   if (!CASE_KEYS.has(group) || !isPlainObject(inner)) continue;
                   for (const key of Object.keys(inner)) {
@@ -553,22 +601,6 @@ export function readTestNote(
             "a skipped test does not run; keep one",
          );
          break;
-      }
-   }
-   // A measure is one value per query: row checks belong on a dimension.
-   if (placement === "measure") {
-      for (const t of tests) {
-         const kind = t.check.kind === "field" ? t.check.check.kind : "";
-         if (
-            kind === "unique" ||
-            kind === "accepted_values" ||
-            kind === "relationships"
-         ) {
-            invalid(
-               `\`${kind}\` checks a dimension's values, and a measure is one value per query`,
-               "write it on the dimension the measure aggregates, or test the measure with `range.*`, `not_null` or a named query",
-            );
-         }
       }
    }
    return { tests: findings.length > 0 ? [] : tests, findings };
@@ -765,9 +797,10 @@ function readExpectation(
       const outcome = expect.refused;
       const error = expect.error;
       if (outcome !== undefined) {
-         if (typeof outcome !== "string" || !REFUSAL_OUTCOMES.has(outcome)) {
+         const outcomes = wordsOf("query", "expect.refused");
+         if (typeof outcome !== "string" || !outcomes.includes(outcome)) {
             invalid(
-               `\`expect.refused=\` takes ${[...REFUSAL_OUTCOMES].map((o) => `"${o}"`).join(", ")}, as the access record names them`,
+               `\`expect.refused=\` takes ${outcomes.map((o) => `"${o}"`).join(", ")}, as the access record names them`,
             );
             return undefined;
          }

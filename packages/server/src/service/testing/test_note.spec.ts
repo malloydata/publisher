@@ -494,7 +494,7 @@ describe("readTestNote: errors", () => {
 
    it("a key at the wrong placement is test-invalid naming where it belongs", () => {
       const [onQuery] = bad("#(test) unique", TEST_INVALID_CODE, "query");
-      expect(onQuery.message).toContain("belongs on a dimension or measure");
+      expect(onQuery.message).toContain("belongs on a source or a dimension");
       expect(onQuery.message).toContain("not on a named query");
       const [onField] = bad(
          "#(test) expect.empty",

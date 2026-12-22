@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The `#(test)` route's closed key set (docs/testing.md, D3), by placement.
- * The registry (`PUBLISHER_ROUTES.test`) takes the union, so a key no
- * placement reads is `test-unknown-key`; the reader (test_note.ts) takes the
- * placement's own set, so a key written where it does not belong is
- * `test-invalid` and the message names where it does.
+ * The `#(test)` route's closed key set (docs/testing.md, D3), typed by
+ * placement. The registry (`PUBLISHER_ROUTES.test`) holds these tables as
+ * its `keyTypes` and `keyTypesByPlacement`, and takes their union as its
+ * keys, so a key no placement reads is `test-unknown-key`; the reader
+ * (test_note.ts) reads a placement's own keys and types from the registry,
+ * so a key written where it does not belong is `test-invalid` and the
+ * message names where it does.
  */
+
+import type { KeySpec } from "./key_spec";
 
 /** The placements a `#(test)` note attaches to (D2). */
 export const TEST_PLACEMENTS = [
@@ -19,76 +23,158 @@ export const TEST_PLACEMENTS = [
 
 export type TestPlacement = (typeof TEST_PLACEMENTS)[number];
 
-/** Keys every test may write, whatever it is on. */
-export const COMMON_TEST_KEYS: ReadonlySet<string> = new Set([
-   "on",
-   "severity",
-   "max_failures",
-   "tags",
-   "now",
-   "timezone",
-   "skip",
-   "xfail",
-   "name",
-   "description",
-   "audience",
-   "run_as",
-   "givens",
-   "fixtures",
-   "fixture_rows",
-   "use",
-   "limit",
+/** The access outcomes `expect.refused=` names, as the access record does. */
+export const REFUSAL_OUTCOMES: ReadonlySet<string> = new Set([
+   "denied_lock",
+   "denied_filter",
+   "refused_surface",
 ]);
 
-/** A named query's own keys: an expectation, a tolerance, cases. */
-export const QUERY_TEST_KEYS: ReadonlySet<string> = new Set([
-   "expect",
-   "tolerance",
-   "cases",
-]);
+/** Keys every test may write, whatever it is on, by dotted path. */
+export const TEST_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   on: {
+      value: ["fixtures", "data", "both"],
+      note: "where it runs: `fixtures` by default on a named query, `both` elsewhere",
+   },
+   severity: { value: ["error", "warn"], note: "`error` by default" },
+   max_failures: {
+      value: "integer",
+      note: "at least 0, the failing rows a test allows; 0 by default",
+   },
+   tags: { value: "strings" },
+   now: { value: "string", note: "an ISO timestamp with its zone" },
+   timezone: { value: "string", note: 'an IANA zone such as "Europe/Berlin"' },
+   skip: {
+      value: "string",
+      note: "the reason; a bare `skip` is `test-invalid`",
+   },
+   xfail: { value: "string", note: "the reason" },
+   name: {
+      value: "string",
+      note: "one test's name, in place of the derived one",
+   },
+   description: { value: "string" },
+   audience: {
+      value: ["readers", "maintainers"],
+      note: "`readers` by default for an error, `maintainers` for a warning",
+   },
+   run_as: {
+      value: ["system", "caller"],
+      note: "`caller` by default for an expected refusal, `system` otherwise",
+   },
+   givens: { value: "named-values" },
+   fixtures: {
+      value: "string",
+      note: "a fixture set under `tests/fixtures/`",
+   },
+   fixture_rows: { value: "fixture-rows" },
+   use: {
+      value: "string",
+      note: "a view of the source, or a named query, that returns the failing rows",
+   },
+   limit: {
+      value: "integer",
+      note: "at least 1, the failing rows a run shows its caller; 10 by default",
+   },
+};
 
-/** A dimension's or a measure's own keys: dbt's generic tests, and a range. */
-export const FIELD_TEST_KEYS: ReadonlySet<string> = new Set([
-   "unique",
-   "not_null",
-   "accepted_values",
-   "relationships",
-   "range",
-   "where",
-]);
+/** A dimension's own keys: dbt's generic tests, and a range. */
+const DIMENSION_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
+   unique: { value: "flag" },
+   not_null: { value: "flag" },
+   accepted_values: { value: "values" },
+   relationships: {
+      value: "string",
+      note: 'one field of another source, `"<source>.<field>"`',
+   },
+   "range.min": { value: "number" },
+   "range.max": { value: "number" },
+   where: { value: "string", note: "a filter on the rows checked" },
+};
 
 /**
- * A source's own keys: composite keys, columns that are never null, row
- * counts and recency. `unique=[…]` and `not_null=[…]` name the source's
- * columns, so a stored table's output columns, which no field declares, can
- * be tested.
+ * Each placement's own keys, by dotted path. A measure is one value per
+ * query, so the row checks (`unique`, `accepted_values`, `relationships`)
+ * are a dimension's alone. A source's `unique=[…]` and `not_null=[…]` name
+ * its columns, so a stored table's output columns, which no field declares,
+ * can be tested.
  */
-export const SOURCE_TEST_KEYS: ReadonlySet<string> = new Set([
-   "unique",
-   "not_null",
-   "relationships",
-   "rows",
-   "recency",
-   "where",
-]);
+export const TEST_KEY_TYPES_BY_PLACEMENT: Readonly<
+   Record<TestPlacement, Readonly<Record<string, KeySpec>>>
+> = {
+   query: {
+      "expect.rows": { value: "rows" },
+      "expect.file": { value: "string", note: "a CSV in the package" },
+      "expect.empty": { value: "flag" },
+      "expect.refused": { value: [...REFUSAL_OUTCOMES] },
+      "expect.error": { value: "string", note: "an error code" },
+      "tolerance.abs": { value: "number", note: "at least 0" },
+      "tolerance.rel": { value: "number", note: "at least 0" },
+      cases: { value: "cases" },
+   },
+   dimension: DIMENSION_KEY_TYPES,
+   measure: {
+      not_null: DIMENSION_KEY_TYPES.not_null,
+      "range.min": DIMENSION_KEY_TYPES["range.min"],
+      "range.max": DIMENSION_KEY_TYPES["range.max"],
+      where: DIMENSION_KEY_TYPES.where,
+   },
+   source: {
+      unique: { value: "columns", note: "the source's key" },
+      not_null: { value: "columns" },
+      "relationships.fields": {
+         value: "fields",
+         needs: { "relationships.to": '["<source>.<field>"]' },
+      },
+      "relationships.to": {
+         value: "fields",
+         note: "each `<source>.<field>`, all of one source, paired with `relationships.fields`",
+         needs: { "relationships.fields": '["<field>"]' },
+      },
+      "rows.min": { value: "integer", note: "at least 0" },
+      "rows.max": { value: "integer", note: "at least 0" },
+      "recency.field": {
+         value: "column",
+         needs: { "recency.max_age": '"<duration>"' },
+      },
+      "recency.max_age": {
+         value: "duration",
+         needs: { "recency.field": '"<column>"' },
+      },
+      where: { value: "string", note: "a filter on the rows checked" },
+   },
+};
+
+/** The top-level keys of a table of typed paths. */
+function topKeys(types: Readonly<Record<string, KeySpec>>): string[] {
+   return Object.keys(types).map((p) => p.split(".")[0]);
+}
 
 /** Every top-level key the route reads, on some placement. */
 export const TEST_KEYS: ReadonlySet<string> = new Set([
-   ...COMMON_TEST_KEYS,
-   ...QUERY_TEST_KEYS,
-   ...FIELD_TEST_KEYS,
-   ...SOURCE_TEST_KEYS,
+   ...topKeys(TEST_KEY_TYPES),
+   ...Object.values(TEST_KEY_TYPES_BY_PLACEMENT).flatMap(topKeys),
 ]);
 
-/** The groups among {@link TEST_KEYS}, each a closed set. `givens` is open. */
-export const TEST_KEY_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
-   expect: new Set(["rows", "file", "empty", "refused", "error"]),
-   tolerance: new Set(["abs", "rel"]),
-   range: new Set(["min", "max"]),
-   rows: new Set(["min", "max"]),
-   recency: new Set(["field", "max_age"]),
-   relationships: new Set(["fields", "to"]),
-};
+/**
+ * The groups among {@link TEST_KEYS}, each a closed set, from the typed
+ * paths (`expect.rows`). `givens` is open.
+ */
+export const TEST_KEY_GROUPS: Readonly<Record<string, ReadonlySet<string>>> =
+   (() => {
+      const groups: Record<string, Set<string>> = {};
+      for (const types of [
+         TEST_KEY_TYPES,
+         ...Object.values(TEST_KEY_TYPES_BY_PLACEMENT),
+      ]) {
+         for (const path of Object.keys(types)) {
+            const [group, key] = path.split(".");
+            if (key === undefined) continue;
+            (groups[group] ??= new Set()).add(key);
+         }
+      }
+      return groups;
+   })();
 
 /** What a case of `cases=[…]` may set, beside its required `id`. */
 export const CASE_KEYS: ReadonlySet<string> = new Set([
@@ -103,34 +189,6 @@ export const CASE_KEYS: ReadonlySet<string> = new Set([
    "timezone",
    "skip",
    "xfail",
-]);
-
-/** The keys a placement reads. */
-export function testKeysAt(placement: TestPlacement): ReadonlySet<string> {
-   switch (placement) {
-      case "query":
-         return new Set([...COMMON_TEST_KEYS, ...QUERY_TEST_KEYS]);
-      case "source":
-         return new Set([...COMMON_TEST_KEYS, ...SOURCE_TEST_KEYS]);
-      default:
-         return new Set([...COMMON_TEST_KEYS, ...FIELD_TEST_KEYS]);
-   }
-}
-
-/** Where a key belongs, for a `test-invalid` message: `a dimension or measure`. */
-export function whereKeyBelongs(key: string): string {
-   const at: string[] = [];
-   if (QUERY_TEST_KEYS.has(key)) at.push("a named query");
-   if (FIELD_TEST_KEYS.has(key)) at.push("a dimension or measure");
-   if (SOURCE_TEST_KEYS.has(key)) at.push("a source");
-   return at.join(" or ");
-}
-
-/** The access outcomes `expect.refused=` names, as the access record does. */
-export const REFUSAL_OUTCOMES: ReadonlySet<string> = new Set([
-   "denied_lock",
-   "denied_filter",
-   "refused_surface",
 ]);
 
 // The codes the route writes. A load finding fails the load (D2); a run

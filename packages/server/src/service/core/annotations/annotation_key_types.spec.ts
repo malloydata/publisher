@@ -42,28 +42,78 @@ import {
 } from "./annotation_reader";
 import { readColumnNote } from "./column_note";
 import { dbmetaNoteFindings } from "./dbmeta_note";
-
-/**
- * Closed tag routes whose keys are not typed yet. `#(test)` reads its keys by
- * placement (an expectation only on a named query, `unique=[…]` on a source
- * and a bare `unique` on a field), which one `keyTypes` entry per key cannot
- * say; it is typed when the route adopts the 0.29.0 annotation decisions D1
- * and D3 for 0.30.0 (docs/plans/0.30.0-plan.md, row TS-a). Shrink only.
- */
-const UNTYPED_ROUTES: ReadonlySet<string> = new Set(["test"]);
+import {
+   TEST_INVALID_CODE,
+   TEST_PLACEMENTS,
+   TEST_UNKNOWN_KEY_CODE,
+   type TestPlacement,
+} from "./test_keys";
+import { readTestNote } from "../../testing/test_note";
 
 /** Every route whose payload is a closed tag, but for retired spellings. */
 const TYPED_ROUTES = Object.entries(PUBLISHER_ROUTES).filter(
-   ([route, spec]) =>
+   ([, spec]) =>
       spec.payload === "tag" &&
       spec.keys !== undefined &&
       !spec.reserved &&
-      !spec.retired &&
-      !UNTYPED_ROUTES.has(route),
+      !spec.retired,
 );
+
+/** A typed table's top-level keys. */
+const topKeys = (types: Readonly<Record<string, KeySpec>> | undefined) =>
+   Object.keys(types ?? {}).map((p) => p.split(".")[0]);
 
 describe("every closed tag route types its keys", () => {
    for (const [route, spec] of TYPED_ROUTES) {
+      if (spec.keyTypesByPlacement) {
+         const byPlacement = spec.keyTypesByPlacement;
+         it(`#(${route}): every placement it attaches to types its own keys, and only those`, () => {
+            expect(Object.keys(byPlacement).sort()).toEqual(
+               [...spec.attachesTo].sort(),
+            );
+         });
+         it(`#(${route}): its typed paths, on every placement, are its keys and groups`, () => {
+            const paths = new Set([
+               ...Object.keys(spec.keyTypes ?? {}),
+               ...Object.values(byPlacement).flatMap((t) =>
+                  Object.keys(t ?? {}),
+               ),
+            ]);
+            // Every path is a key, or a member of its key's group.
+            for (const p of paths) {
+               const [key, member] = p.split(".");
+               expect([p, spec.keys?.has(key)]).toEqual([p, true]);
+               if (member !== undefined) {
+                  expect([p, spec.groups?.[key]?.has(member)]).toEqual([
+                     p,
+                     true,
+                  ]);
+               }
+            }
+            // Every key and every group member is typed somewhere.
+            const keys = new Set([...paths].map((p) => p.split(".")[0]));
+            expect([...(spec.keys ?? [])].filter((k) => !keys.has(k))).toEqual(
+               [],
+            );
+            for (const [group, members] of Object.entries(spec.groups ?? {})) {
+               for (const m of members) {
+                  expect([`${group}.${m}`, paths.has(`${group}.${m}`)]).toEqual(
+                     [`${group}.${m}`, true],
+                  );
+               }
+            }
+         });
+         it(`#(${route}): a key every placement takes is typed once, on none of them`, () => {
+            const shared = new Set(topKeys(spec.keyTypes));
+            for (const [placement, types] of Object.entries(byPlacement)) {
+               expect([
+                  placement,
+                  topKeys(types).filter((k) => shared.has(k)),
+               ]).toEqual([placement, []]);
+            }
+         });
+         continue;
+      }
       it(`#(${route}): its typed paths are its keys and groups`, () => {
          const expected = [...(spec.keys ?? [])].flatMap((key) => {
             const group = spec.groups?.[key];
@@ -216,6 +266,28 @@ function samples(
             good: `${keyPath}.team="growth"`,
             bad: `${keyPath}.team=5`,
          };
+      case "named-values":
+         return {
+            good: `${keyPath}.REGION="emea"`,
+            bad: `${keyPath}.REGION.inner=1`,
+         };
+      case "integer":
+         return { good: `${keyPath}=1`, bad: `${keyPath}=1.5` };
+      case "number":
+         return { good: `${keyPath}=1`, bad: `${keyPath}="one"` };
+      case "strings":
+         return { good: `${keyPath}=["a"]`, bad: `${keyPath}=[1]` };
+      case "values":
+         return { good: `${keyPath}=["a"]`, bad: `${keyPath}=[]` };
+      case "rows":
+         return { good: `${keyPath}=[{ a=1 }]`, bad: `${keyPath}="a"` };
+      case "cases":
+         return { good: `${keyPath}=[{ id="a" }]`, bad: `${keyPath}="a"` };
+      case "fixture-rows":
+         return {
+            good: `${keyPath}=[{ table="duckdb.orders" rows=[{ id=1 }] }]`,
+            bad: `${keyPath}="duckdb.orders"`,
+         };
    }
 }
 
@@ -249,6 +321,8 @@ afterAll(() => settings.restore());
 
 describe("the readers take and refuse what the typed keys say", () => {
    for (const [route, spec] of TYPED_ROUTES) {
+      // A route typed by placement is asked placement by placement, below.
+      if (spec.keyTypesByPlacement) continue;
       const check = CHECKS[route];
       it(`#(${route}) has a check`, () => expect(check).toBeDefined());
       if (!check) continue;
@@ -341,5 +415,140 @@ describe("the readers take and refuse what the typed keys say", () => {
             }, 60000);
          }
       }
+   }
+});
+
+// ---------------------------------------------------------------------------
+// `#(test)`, typed by placement, asked through its reader at each placement.
+
+/** A check each placement's note carries, unless the key itself is asked. */
+const TEST_BASE: Record<TestPlacement, string> = {
+   query: "expect.empty",
+   dimension: "not_null",
+   measure: "not_null",
+   source: "rows.min=1",
+};
+
+/** A value each string key takes, where any string will not do. */
+const TEST_STRINGS: Record<string, string> = {
+   now: '"2026-03-01T09:00:00Z"',
+   timezone: '"Europe/Berlin"',
+   "expect.file": '"tests/expected/by_region.csv"',
+   relationships: '"customers.customer_id"',
+};
+
+/** A value of the key's type, and one of another type. */
+function testSamples(
+   path: string,
+   value: KeyValue,
+): { good: string; bad: string } {
+   if (value === "string") {
+      return {
+         good: `${path}=${TEST_STRINGS[path] ?? '"x"'}`,
+         bad: `${path}=5`,
+      };
+   }
+   // `@true` reads as the bare flag, so a string stands for another type.
+   if (value === "flag") return { good: path, bad: `${path}="x"` };
+   if (value === "fields") {
+      return {
+         good: `${path}=${path.endsWith(".to") ? '["customers.id"]' : '["id"]'}`,
+         bad: `${path}=[1]`,
+      };
+   }
+   return samples("test", path, value);
+}
+
+/** The codes `#(test)` reports on a note at a placement. */
+function testCodes(placement: TestPlacement, written: string[]): string[] {
+   return readTestNote(
+      `#(test) ${written.join(" ")}`,
+      placement,
+      placement === "query" ? "q" : placement === "source" ? "o" : "o.x",
+   ).findings.map((f) => f.code);
+}
+
+/** The note for `path`: the placement's base check, but where `path` is one. */
+function testNote(
+   placement: TestPlacement,
+   path: string,
+   key: KeySpec,
+   written: string,
+): string[] {
+   const head = path.split(".")[0];
+   const base = TEST_BASE[placement];
+   // `use=` on a named query is its own test, beside no expectation.
+   const keepBase =
+      base.split(/[.=]/)[0] !== head &&
+      !(placement === "query" && head === "use");
+   const needs = Object.keys(key.needs ?? {}).map((need) => {
+      const spec = typesAt(placement)[need];
+      return testSamples(need, spec?.value ?? "string").good;
+   });
+   return [...(keepBase ? [base] : []), ...needs, written];
+}
+
+function typesAt(placement: TestPlacement): Record<string, KeySpec> {
+   const spec = PUBLISHER_ROUTES.test;
+   return { ...spec.keyTypes, ...spec.keyTypesByPlacement?.[placement] };
+}
+
+describe("#(test) takes and refuses what each placement's typed keys say", () => {
+   it("is typed by placement", () => {
+      expect(PUBLISHER_ROUTES.test.keyTypesByPlacement).toBeDefined();
+   });
+   for (const placement of TEST_PLACEMENTS) {
+      const here = typesAt(placement);
+      for (const [path, key] of Object.entries(here)) {
+         const label = `#(test) ${path}= on a ${placement}`;
+         if (key.value === undefined) {
+            it(`${label} has a value type`, () =>
+               expect(key.value).toBeDefined());
+            continue;
+         }
+         const { good, bad } = testSamples(path, key.value);
+         it(`${label} takes ${JSON.stringify(key.value)}`, () => {
+            expect(
+               testCodes(placement, testNote(placement, path, key, good)),
+            ).toEqual([]);
+         });
+         it(`${label} refuses a value of another type`, () => {
+            expect(
+               testCodes(placement, testNote(placement, path, key, bad)),
+            ).toContain(TEST_INVALID_CODE);
+         });
+         for (const need of Object.keys(key.needs ?? {})) {
+            it(`${label} is refused without ${need}=`, () => {
+               const note = testNote(placement, path, key, good).filter(
+                  (text) => !text.startsWith(`${need}=`),
+               );
+               expect(testCodes(placement, note)).toContain(TEST_INVALID_CODE);
+            });
+         }
+      }
+      // A key another placement reads, written here, is misplaced.
+      const keysHere = new Set(Object.keys(here).map((p) => p.split(".")[0]));
+      const elsewhere = new Map<string, [string, KeySpec]>();
+      for (const other of TEST_PLACEMENTS) {
+         for (const [path, key] of Object.entries(typesAt(other))) {
+            const head = path.split(".")[0];
+            if (!keysHere.has(head) && !elsewhere.has(head)) {
+               elsewhere.set(head, [path, key]);
+            }
+         }
+      }
+      for (const [head, [path, key]] of elsewhere) {
+         it(`#(test) ${head} on a ${placement} is ${TEST_INVALID_CODE}`, () => {
+            const { good } = testSamples(path, key.value ?? "string");
+            expect(
+               testCodes(placement, [TEST_BASE[placement], good]),
+            ).toContain(TEST_INVALID_CODE);
+         });
+      }
+      it(`#(test) a key no placement reads, on a ${placement}, is ${TEST_UNKNOWN_KEY_CODE}`, () => {
+         expect(
+            testCodes(placement, [TEST_BASE[placement], "bogus_key=1"]),
+         ).toContain(TEST_UNKNOWN_KEY_CODE);
+      });
    }
 });

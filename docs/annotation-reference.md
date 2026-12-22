@@ -306,8 +306,50 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 ### `#(test)`
 
 - **Attaches to:** A source, a named query, a dimension or a measure. Anywhere else: `test-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties, one test per note. On a named query: an expectation (`expect.rows`, `expect.file`, `expect.empty`, or `expect.refused`/`expect.error`), `tolerance.*`, `cases`. On a dimension or measure: `unique`, `not_null`, `accepted_values`, `relationships`, `range.*`, `where`. On a source: `unique=[…]`, `not_null=[…]`, `relationships.fields`/`relationships.to`, `rows.*`, `recency.*`, `where`. Anywhere: `use`, `on`, `severity`, `max_failures`, `tags`, `now`, `timezone`, `skip`, `xfail`, `name`, `description`, `audience`, `run_as`, `givens.*`, `fixtures`, `fixture_rows`, `limit`.
+- **Payload:** MOTLY tag properties, one test per note. The keys a note may write depend on what it is on: a named query states an expectation, a dimension or a measure a check on its values, a source a check on its rows.
 - **Keys:** `accepted_values`, `audience`, `cases`, `description`, `expect`, `fixture_rows`, `fixtures`, `givens`, `limit`, `max_failures`, `name`, `not_null`, `now`, `on`, `range`, `recency`, `relationships`, `rows`, `run_as`, `severity`, `skip`, `tags`, `timezone`, `tolerance`, `unique`, `use`, `where`, `xfail`. Closed: any other key is `test-unknown-key`, which fails the load.
+  - On every placement:
+    - `on=`: `"fixtures"`, `"data"` or `"both"`; where it runs: `fixtures` by default on a named query, `both` elsewhere.
+    - `severity=`: `"error"` or `"warn"`; `error` by default.
+    - `max_failures=`: an unquoted whole number; at least 0, the failing rows a test allows; 0 by default.
+    - `tags=`: a quoted string, or a list of them.
+    - `now=`: a quoted string; an ISO timestamp with its zone.
+    - `timezone=`: a quoted string; an IANA zone such as "Europe/Berlin".
+    - `skip=`: a quoted string; the reason; a bare `skip` is `test-invalid`.
+    - `xfail=`: a quoted string; the reason.
+    - `name=`: a quoted string; one test's name, in place of the derived one.
+    - `description=`: a quoted string.
+    - `audience=`: `"readers"` or `"maintainers"`; `readers` by default for an error, `maintainers` for a warning.
+    - `run_as=`: `"system"` or `"caller"`; `caller` by default for an expected refusal, `system` otherwise.
+    - `givens.<name>=`: a name the author chooses (`givens.REGION="emea"`), each a value or a list of values.
+    - `fixtures=`: a quoted string; a fixture set under `tests/fixtures/`.
+    - `fixture_rows=`: a list of tables of rows (`[{ table="duckdb.orders" rows=[{ id=1 }] }]`).
+    - `use=`: a quoted string; a view of the source, or a named query, that returns the failing rows.
+    - `limit=`: an unquoted whole number; at least 1, the failing rows a run shows its caller; 10 by default.
+  - By placement, each read only where listed (anywhere else, `test-invalid`):
+    - `expect.rows=`, on a named query: a list of rows (`[{ region="emea" revenue=42.5 }]`).
+    - `expect.file=`, on a named query: a quoted string; a CSV in the package.
+    - `expect.empty`, on a named query: a bare flag, with no value.
+    - `expect.refused=`, on a named query: `"denied_lock"`, `"denied_filter"` or `"refused_surface"`.
+    - `expect.error=`, on a named query: a quoted string; an error code.
+    - `tolerance.abs=`, on a named query: an unquoted finite number; at least 0.
+    - `tolerance.rel=`, on a named query: an unquoted finite number; at least 0.
+    - `cases=`, on a named query: a list of cases (`[{ id="emea" givens.REGION="emea" expect.rows=[…] }]`), each with its own `id`.
+    - `unique`, on a dimension: a bare flag, with no value.
+    - `not_null`, on a dimension or a measure: a bare flag, with no value.
+    - `accepted_values=`, on a dimension: a list of values, or one quoted string.
+    - `relationships=`, on a dimension: a quoted string; one field of another source, `"<source>.<field>"`.
+    - `range.min=`, on a dimension or a measure: an unquoted finite number.
+    - `range.max=`, on a dimension or a measure: an unquoted finite number.
+    - `where=`, on a dimension, a measure or a source: a quoted string; a filter on the rows checked.
+    - `unique=`, on a source: a column name, or a list of them; the source's key.
+    - `not_null=`, on a source: a column name, or a list of them.
+    - `relationships.fields=`, on a source: a list of field names; refused without `relationships.to=["<source>.<field>"]`.
+    - `relationships.to=`, on a source: a list of field names; refused without `relationships.fields=["<field>"]`; each `<source>.<field>`, all of one source, paired with `relationships.fields`.
+    - `rows.min=`, on a source: an unquoted whole number; at least 0.
+    - `rows.max=`, on a source: an unquoted whole number; at least 0.
+    - `recency.field=`, on a source: a column name; refused without `recency.max_age="<duration>"`.
+    - `recency.max_age=`, on a source: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); refused without `recency.field="<column>"`.
 - **Does not parse:** `test-unparseable`, whose message says a `cases=` list needs commas between its elements, which fails the load.
 - **Before a statement that declares two or more fields:** `test-invalid`, which fails the load.
 
