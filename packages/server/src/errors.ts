@@ -389,6 +389,10 @@ export type PackageVersionErrorReason =
    // environment's (`Prod` and `prod` on a case-insensitive file system):
    // removing it would remove the other's files.
    | "ENVIRONMENT_FOLDER_SHARED"
+   // An environment create whose name differs only in letter case from an
+   // environment the server holds: on a case-insensitive file system the two
+   // would resolve to one directory, and share its files.
+   | "ENVIRONMENT_NAME_CASE_CONFLICT"
    // A publish whose package files changed while the version was made
    // plain (a file swapped for a link or another file): nothing was placed,
    // and publishing again reads the files as they are then.
@@ -412,6 +416,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       PACKAGE_NAME_CASE_CONFLICT: 409,
       DELETE_INCOMPLETE: 503,
       ENVIRONMENT_FOLDER_SHARED: 409,
+      ENVIRONMENT_NAME_CASE_CONFLICT: 409,
       PACKAGE_TREE_CHANGED: 409,
    };
 

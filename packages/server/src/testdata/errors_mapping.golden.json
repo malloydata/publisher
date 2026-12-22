@@ -669,6 +669,48 @@
       ]
     }
   },
+  "PackageVersionError ENVIRONMENT_NAME_CASE_CONFLICT": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: ENVIRONMENT_NAME_CASE_CONFLICT",
+        "reason": "ENVIRONMENT_NAME_CASE_CONFLICT",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: ENVIRONMENT_NAME_CASE_CONFLICT",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "ENVIRONMENT_NAME_CASE_CONFLICT",
+      "retry": "none",
+      "scope": "all",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: ENVIRONMENT_NAME_CASE_CONFLICT",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "ENVIRONMENT_NAME_CASE_CONFLICT",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageVersionError PACKAGE_TREE_CHANGED": {
     "class": "PackageVersionError",
     "http": {

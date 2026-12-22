@@ -275,9 +275,9 @@ paths:
         Creates a new Malloy environment with the specified configuration. An environment serves as a
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
-        A name that differs only in letter case from an existing environment's is refused with a
-        400: on a case-insensitive file system both would resolve to one directory. A package
-        with no name or no location is refused with a 400 too.
+        A name that differs only in letter case from an existing environment's is refused with
+        409 `ENVIRONMENT_NAME_CASE_CONFLICT`: on a case-insensitive file system both would resolve
+        to one directory. A package with no name or no location is refused with a 400.
         A `syncs` list is stored with the environment: see `Environment.syncs`.
       requestBody:
         required: true
@@ -296,6 +296,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -311,6 +313,9 @@ paths:
         Retrieves detailed information about a specific environment, including its packages,
         connections, configuration, and metadata. The reload parameter can be used to
         refresh the environment state from disk before returning the information.
+        A GET that first loads a configured environment (one added to `publisher.config.json`
+        after the server started) whose name differs only in letter case from an environment
+        the server holds is refused with 409 `ENVIRONMENT_NAME_CASE_CONFLICT`, and loads nothing.
       parameters:
         - name: environmentName
           in: path
@@ -344,6 +349,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -5601,6 +5608,10 @@ components:
             also another registered environment's (names that differ only in
             case, on a case-insensitive file system), or holds it, or lies
             inside it. Nothing was removed.
+          * ENVIRONMENT_NAME_CASE_CONFLICT: an environment create, or a GET
+            that first loads a configured environment, named an environment
+            whose name differs only in letter case from one the server holds. Use that spelling, or choose a name that differs in
+            more than case.
           * PACKAGE_TREE_CHANGED: the package's files changed while the version
             was being published (a file swapped for a link or for another file).
             Nothing was placed; publish again.
@@ -14856,6 +14867,12 @@ components:
                 `prod` on a case-insensitive file system), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
+              * ENVIRONMENT_NAME_CASE_CONFLICT (409): an environment create,
+                or a GET that first loads a configured environment, names an
+                environment whose name differs only in letter case
+                from one the server holds; the two would share a directory on
+                a case-insensitive file system. Use the existing spelling, or
+                choose a name that differs in more than case.
               * PACKAGE_TREE_CHANGED (409): the package's files changed while
                 the version was being published (a file swapped for a link or
                 for another file); nothing was placed. Publish again.
@@ -14917,7 +14934,8 @@ components:
             PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
             INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
-            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED, PACKAGE_TREE_CHANGED,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
+            ENVIRONMENT_NAME_CASE_CONFLICT, PACKAGE_TREE_CHANGED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.

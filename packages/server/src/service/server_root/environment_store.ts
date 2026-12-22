@@ -70,6 +70,7 @@ import {
    assertBodyNamesPath,
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
+   caseVariantOf,
    caseVariantPairOf,
    safeJoinUnderRoot,
 } from "../../path_safety";
@@ -1885,11 +1886,13 @@ export class EnvironmentStore
       try {
          // A config declaring two packages whose names differ only in case
          // fails the boot before the store is opened or reset (SD-A6).
-         refuseCaseVariantConfigPackages(
-            await EnvironmentStore.reloadEnvironmentManifest(
-               this.serverRootPath,
-            ),
+         // So does one declaring two environments whose names differ only
+         // in case.
+         const configured = await EnvironmentStore.reloadEnvironmentManifest(
+            this.serverRootPath,
          );
+         refuseCaseVariantConfigEnvironments(configured);
+         refuseCaseVariantConfigPackages(configured);
          await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
@@ -1910,6 +1913,9 @@ export class EnvironmentStore
          // does; with --init its rows were reset, so there is none to check.
          if (!reInit) {
             await refuseCaseVariantStorePackages(
+               this.storageManager.getRepository(),
+            );
+            await warnOnCaseVariantStoreEnvironments(
                this.storageManager.getRepository(),
             );
          }
@@ -3810,13 +3816,17 @@ export class EnvironmentStore
       const planned = await this.planSyncs(environmentName, environment);
       environment = planned.environment;
       const syncPlan = planned.plan;
-      if (!existingEnvironment && syncPath === "request") {
-         // Refused on a create only: a configured pair that loads today keeps
-         // loading, with a warning (getProcessedPublisherConfig).
+      if (!existingEnvironment && syncPath !== "boot") {
+         // A new environment whose name differs only in case from one the
+         // server holds: a create, or a configured one first loaded on a
+         // request. The boot refuses a configured pair before this
+         // (refuseCaseVariantConfigEnvironments).
          assertNoCaseVariantEnvironment(environmentName, [
             ...this.environments.keys(),
             ...this.failedEnvironments.keys(),
          ]);
+      }
+      if (!existingEnvironment && syncPath === "request") {
          // A `logs` created while the store is off would otherwise land in
          // the directory an earlier boot marked as the built-in's, and the
          // next boot would skip it as the server's own row.
@@ -5297,6 +5307,25 @@ function refuseCaseVariantPair(
    );
 }
 
+/**
+ * Refuse a boot whose config declares two environments whose names differ
+ * only in letter case: on a case-insensitive file system both resolve to one
+ * directory, and share its files. Run before the store opens; nothing is
+ * changed, and the operator renames or removes one and starts again.
+ */
+function refuseCaseVariantConfigEnvironments(
+   config: ProcessedPublisherConfig,
+): void {
+   const pair = caseVariantPairOf(config.environments.map((e) => e.name));
+   if (pair) {
+      throw new Error(
+         `publisher.config.json declares two environments whose names differ only in letter case, ` +
+            `${pair[0]} and ${pair[1]}. On a case-insensitive file system the two would share one ` +
+            `directory. Remove or rename one of them, then start the server again.`,
+      );
+   }
+}
+
 /** The config's half of {@link refuseCaseVariantPair}, run before the store opens. */
 function refuseCaseVariantConfigPackages(
    config: ProcessedPublisherConfig,
@@ -5330,6 +5359,31 @@ async function refuseCaseVariantStorePackages(
       const packages = await repository.listPackages(row.id);
       const pair = caseVariantPairOf(packages.map((p) => p.name));
       if (pair) refuseCaseVariantPair("in publisher.db holds", row.name, pair);
+   }
+}
+
+/**
+ * Warn, code `store_environment_name_case_variant`, for each pair of
+ * environments the store holds whose names differ only in letter case (rows
+ * an earlier release wrote from a config pair). Both still restore and serve
+ * in 0.29.0; 0.30.0 adds a remedy and refuses the boot.
+ */
+async function warnOnCaseVariantStoreEnvironments(
+   repository: ResourceRepository,
+): Promise<void> {
+   const seen: string[] = [];
+   for (const row of await repository.listEnvironments()) {
+      const variant = caseVariantOf(row.name, seen);
+      if (variant !== undefined) {
+         logger.warn(
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.30.0 refuses to start with it.`,
+            {
+               code: "store_environment_name_case_variant",
+               environments: [variant, row.name],
+            },
+         );
+      }
+      seen.push(row.name);
    }
 }
 
