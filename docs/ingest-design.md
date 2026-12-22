@@ -991,6 +991,9 @@ them; response actions, which can hide a failed page; and processing steps, whic
    **Rollback floor: 0.28.**
 2. **The release after.** The table is dropped and leaves `RETIRED_TABLES`. **Rollback floor: 0.30.0.**
 
+**No release that warns first (decided).** `syncs` has never pulled a row, so there is no working behavior to keep while
+users move off it. The removal is marked breaking and has its row in the upgrade guide.
+
 What guards a sync's schema today is rekeyed to the owner, not deleted: `refuseSyncSchema` (admin writes) and
 `syncSchemasIn` read the ownership records by catalog, and `landSyncs` creates a schema at its first pull.
 `refuseNestedSyncs` goes with the field.
