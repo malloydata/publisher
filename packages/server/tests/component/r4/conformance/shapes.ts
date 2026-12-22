@@ -299,6 +299,14 @@ const STRING_KEY_UNREAD: Gap = {
       "inline= on a string key whose collation Publisher cannot read (Snowflake; a side that is not a plain table column) is refused, so the source answers live (materialize-not-built)",
 };
 
+/** BigQuery: a string compared through a query-shaped source over raw SQL. */
+const BIGQUERY_STRING_THROUGH_QUERY: Gap = {
+   kind: "live",
+   reason:
+      "a query that compares a string read through a query-shaped source is answered live on BigQuery: Publisher judges a raw SQL source's strings there by the entry source's own fields, and does not trace one that comes from the pipeline beneath it",
+   issue: "https://github.com/malloydata/publisher/issues/2795",
+};
+
 export const SHAPES: Shape[] = [
    {
       name: "baseline",
@@ -393,6 +401,7 @@ source: by_status is d -> {
          },
          {
             name: "an importer's query-shaped source over it",
+            gaps: { "bigquery:*": BIGQUERY_STRING_THROUGH_QUERY },
             malloy:
                "run: by_status -> { group_by: status; aggregate: t is s.sum() }",
          },
@@ -628,6 +637,7 @@ query: top_regions is from_view -> {
          },
          {
             name: "a query-shaped reader",
+            gaps: { "bigquery:*": BIGQUERY_STRING_THROUGH_QUERY },
             malloy:
                "run: from_view_rollup -> { group_by: status; aggregate: t is total2.sum() }",
          },
@@ -1144,6 +1154,7 @@ source: ext_joined is ext2 extend {
          },
          {
             name: "a query-shaped source over an extension",
+            gaps: { "bigquery:*": BIGQUERY_STRING_THROUGH_QUERY },
             malloy:
                "run: ext2_rollup -> { group_by: winter; aggregate: t is g.sum() }",
          },
