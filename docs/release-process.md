@@ -349,8 +349,10 @@ its PR needs the review of a resolution.
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
 `Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
-`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; deletion and
-non-fast-forward stay blocked, and no approving review is required.
+`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; non-fast-forward
+stays blocked, and no approving review is required. A landed release branch may be deleted on merge
+(the ruleset's admin bypass lets an admin merge delete it), so tooling must not assume it exists
+afterwards.
 
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
@@ -709,7 +711,9 @@ once, as the review of the PR that lands it on `main`.
    (`gate-reuse.mjs`); a gate whose tip result cannot be reused (the upgrade gate, when npm's
    `latest` moved since) runs again. Once the three marks pass, the maintainer lifts the hold and
    dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch
-   is kept afterwards (its ruleset forbids deleting it).
+   may be deleted on merge, so the planner does not need it: it reads the landed commits from the
+   merge itself (`<merge>^1..<merge>^2`), and with the branch gone it accepts the landing only when
+   the landing PR's head (`refs/pull/<n>/head`) is exactly the merge's second parent.
 
 **The landing report.** `node scripts/release/landing-report.mjs <minor or patch>` builds the landing PR's
 body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`
