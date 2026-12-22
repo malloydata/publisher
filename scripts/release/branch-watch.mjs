@@ -105,15 +105,18 @@ export const FLAKE_LABEL = "ci:flake";
 export const FIX_LABEL = "branch-fix";
 
 /**
- * Checks that never decide the branch's state. The landing dry run
- * (landing-dry-run.yml) is advisory: it fails only on a conflict with main,
- * which no revert on the branch fixes, so neither the watcher nor
- * merge-when-green.mjs reads it.
+ * The landing dry run's workflow and check name (landing-dry-run.yml). It is
+ * advisory: it fails only on a conflict with main, which no revert on the
+ * branch fixes, so neither the watcher, merge-when-green.mjs nor the landing
+ * report's CI reads it.
  */
+export const LANDING_DRY_RUN = "Landing dry run";
+
+/** Checks that never decide the branch's state. */
 export const IGNORED = [
   /coderabbit/i,
   /\(not required\)/i,
-  /^Landing dry run$/,
+  new RegExp(`^${LANDING_DRY_RUN}$`),
 ];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */

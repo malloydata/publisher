@@ -76,6 +76,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LANDING_DRY_RUN } from "./branch-watch.mjs";
 import { repo } from "./github.mjs";
 import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
@@ -546,7 +547,12 @@ export function collect(opts, io) {
     "100",
     "--json",
     "databaseId,workflowName,event,status,conclusion,url,createdAt",
-  ]).filter((r) => opts.skipRun === undefined || r.databaseId !== opts.skipRun);
+  ]).filter(
+    // The landing dry run is advisory, never the tip's CI (branch-watch.mjs).
+    (r) =>
+      r.workflowName !== LANDING_DRY_RUN &&
+      (opts.skipRun === undefined || r.databaseId !== opts.skipRun),
+  );
   // The gate marks on the tip. A patch reads the commit statuses the gates
   // post on main. The gates post none off main (release-gates.yml records
   // them only), so a release branch reads the record of the newest completed
@@ -648,7 +654,8 @@ export function collect(opts, io) {
 
 /**
  * Whether `tip` merges into origin/main with no conflict, and the files that
- * conflict (or why the merge could not be computed).
+ * conflict. `git merge-tree` exits 1 on a conflict; any other failure is an
+ * error, reported as one (`error`), never as a conflict.
  */
 function mergeIntoMain(io, tip) {
   try {
@@ -667,13 +674,17 @@ function mergeIntoMain(io, tip) {
       .map((l) => l.trim())
       .filter(Boolean);
     // On a conflict git prints the tree, then each conflicted file.
-    return {
-      clean: false,
-      conflicts:
-        lines.length > 1
-          ? lines.slice(1)
-          : ["(the merge could not be computed)"],
-    };
+    if (e.status === 1 && lines.length > 1) {
+      return { clean: false, conflicts: lines.slice(1) };
+    }
+    const why =
+      String(e.stderr ?? "")
+        .trim()
+        .split("\n")
+        .pop() ||
+      e.message ||
+      "git merge-tree failed";
+    return { clean: false, conflicts: [], error: why };
   }
 }
 
@@ -834,7 +845,11 @@ export function assess(data) {
             .join(", ")})`,
     );
   }
-  if (data.mainMerge && !data.mainMerge.clean) {
+  if (data.mainMerge?.error) {
+    gaps.push(
+      `${short(data.tip)}: could not check the merge into main (${data.mainMerge.error})`,
+    );
+  } else if (data.mainMerge && !data.mainMerge.clean) {
     gaps.push(
       `${short(data.tip)}: does not merge cleanly into main (${data.mainMerge.conflicts.join(", ")}); merge main into the branch with a sync PR`,
     );
@@ -916,9 +931,11 @@ export function renderMarkdown(r) {
             ? `Landing PR: [#${r.landingPr.number}](${r.landingPr.url}) at \`${short(r.landingPr.headRefOid)}\`${r.landingPr.headRefOid === r.tip ? "" : ` (not the tip, \`${short(r.tip)}\`)`}.`
             : `No landing PR is open: this is \`${r.branch}\`'s tip against \`main\`.`,
           "",
-          r.mainMerge?.clean
-            ? "The tip merges into `main` cleanly."
-            : `The tip does not merge into \`main\` cleanly: ${(r.mainMerge?.conflicts ?? []).map((f) => code(f)).join(", ")}.`,
+          r.mainMerge?.error
+            ? `Could not check whether the tip merges into \`main\`: ${code(r.mainMerge.error)}.`
+            : r.mainMerge?.clean
+              ? "The tip merges into `main` cleanly."
+              : `The tip does not merge into \`main\` cleanly: ${(r.mainMerge?.conflicts ?? []).map((f) => code(f)).join(", ")}.`,
           "",
         ];
   const out = [
@@ -1132,7 +1149,10 @@ export function run(argv, io) {
   if (opts.dryRun) {
     // Only a conflict with main blocks the landing now; every other gap is
     // closed before the landing, so the dry run reports it and passes.
-    if (report.mainMerge && !report.mainMerge.clean) {
+    if (report.mainMerge?.error) {
+      code = 1;
+      err = `landing report error: could not check the merge into main (${report.mainMerge.error})`;
+    } else if (report.mainMerge && !report.mainMerge.clean) {
       code = 1;
       err = `landing blocked: the tip does not merge cleanly into main (${report.mainMerge.conflicts.join(", ")})`;
     } else if (report.gaps.length || report.anyFlagged) {

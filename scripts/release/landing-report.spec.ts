@@ -59,6 +59,8 @@ interface World {
   gateRuns?: { workflowName?: string; [k: string]: unknown }[];
   /** The tip's merge into origin/main: the files that conflict, or none (clean). */
   mainConflicts?: string[];
+  /** `git merge-tree` against origin/main fails (exit 128) with this stderr. */
+  mainMergeError?: string;
   /** The open landing PR of the release branch into main. */
   landingPr?: { number: number; url: string; headRefOid: string };
 }
@@ -97,8 +99,16 @@ function io(world: World) {
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
         if (cmd === "merge-tree" && args.includes("origin/main")) {
+          if (world.mainMergeError) {
+            throw Object.assign(new Error("Command failed: git merge-tree"), {
+              status: 128,
+              stdout: "",
+              stderr: `${world.mainMergeError}\n`,
+            });
+          }
           if (world.mainConflicts) {
             throw Object.assign(new Error("conflict"), {
+              status: 1,
               stdout: ["maintree00", ...world.mainConflicts, ""].join("\n"),
             });
           }
@@ -1085,6 +1095,56 @@ describe("landing-report", () => {
       clean: false,
       conflicts: ["a.ts", "docs/b.md"],
     });
+  });
+
+  it("a merge-tree error is reported as an error, never as a conflict", () => {
+    const world = (extra: Partial<World> = {}) =>
+      release(syncPr("**clean merge, no review needed.**"), {
+        mainMergeError: "fatal: unknown option `write-tree'",
+        ...extra,
+      });
+    const r = run(["0.30", "--json"], io(world()).io);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      "could not check the merge into main (fatal: unknown option `write-tree')",
+    );
+    expect(r.err).not.toContain("does not merge cleanly");
+    expect(JSON.parse(r.out).mainMerge).toEqual({
+      clean: false,
+      conflicts: [],
+      error: "fatal: unknown option `write-tree'",
+    });
+    const md = run(["0.30"], io(world()).io);
+    expect(md.out).toContain(
+      "Could not check whether the tip merges into `main`: fatal: unknown option \\`write-tree'.",
+    );
+    expect(md.out).not.toContain("does not merge into `main` cleanly");
+    const dry = run(["0.30", "--dry-run"], io(world()).io);
+    expect(dry.code).toBe(1);
+    expect(dry.err).toBe(
+      "landing report error: could not check the merge into main (fatal: unknown option `write-tree')",
+    );
+  });
+
+  it("never reads the landing dry run's own runs as the tip's CI", () => {
+    const runs = [
+      ...fixture("runs-green.json"),
+      {
+        databaseId: 90,
+        workflowName: "Landing dry run",
+        event: "push",
+        status: "completed",
+        conclusion: "failure",
+        url: "https://example.test/run/90",
+        createdAt: "2026-12-20T14:00:00Z",
+      },
+    ];
+    const r = run(
+      ["0.30"],
+      io(release(syncPr("**clean merge, no review needed.**"), { runs })).io,
+    );
+    expect(r.code).toBe(0);
+    expect(r.out).not.toContain("Landing dry run");
   });
 
   it("says when the release gates have not been dispatched for the tip, and never counts a gate run as CI", () => {

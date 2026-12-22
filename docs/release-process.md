@@ -767,7 +767,8 @@ of a push trigger on the release gates.
   says none is open, and checks that the tip merges into `main` cleanly (`git merge-tree`); a
   conflict is resolved by a sync merge before the landing.
 - **The report goes to the job summary.** The job fails only for what blocks the landing now: a
-  conflict with `main` (exit 1), or a report that did not run. Every other gap (a marker missing,
+  conflict with `main` or a `git merge-tree` error, each reported as what it is (exit 1), or a
+  report that did not run. Every other gap (a marker missing,
   CI still running, the gates not yet dispatched) and anything flagged exits 3, and passes; nothing
   at all exits 0. It posts no commit status.
 - **It is advisory.** No ruleset requires it, and the branch watcher and `merge-when-green.mjs`
