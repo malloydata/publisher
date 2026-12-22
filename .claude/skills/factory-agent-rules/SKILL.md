@@ -38,6 +38,18 @@ name the blocked step in your report.
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
 
+## Briefs
+
+- **Parallel rows.** When two parallel rows touch the same state (the same table, the same cache, the
+  same store record), the second row's author and its reviewer read the first row's diff. Two green
+  rows can break each other without a merge conflict.
+- **The heaviest read.** A brief names the heaviest read a change could reach for, such as every live
+  version's stored record for a count, and bans it. Use a narrow, tested query.
+- **Concurrency fixes.** A fix that adds or changes concurrency proves itself by repeated runs: at
+  least 10 runs of the affected spec class, with the count reported in the PR. A delta review can miss
+  an order-dependent test that repeated runs catch.
+- **A running suite.** Never edit or compile in a worktree whose full suite is running.
+
 ## Reviews
 
 - **One fresh, independent review before you surface the PR**: a new agent given the diff and the
