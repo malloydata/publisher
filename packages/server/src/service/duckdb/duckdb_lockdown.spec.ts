@@ -353,6 +353,13 @@ async function expectCommonVectorsRefused(
    expect(
       rowsOf(await connection.runSQL("SELECT 1 AS query, 2 AS duckdb_log")),
    ).toEqual([{ query: 1, duckdb_log: 2 }]);
+   // Nor is a string that reads like a call to one.
+   expect(
+      rowsOf(await connection.runSQL("SELECT 'aws_lambda (x86)' AS svc")),
+   ).toEqual([{ svc: "aws_lambda (x86)" }]);
+   expect(
+      await refused(connection, "SELECT * FROM cloudformation_list_stacks()"),
+   ).toContain("locked down");
    // Nothing the refused statements could have set up reaches the metadata
    // stand-in.
    await refused(

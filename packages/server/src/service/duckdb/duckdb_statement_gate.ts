@@ -34,8 +34,7 @@
  * cap, an abort, a stopped reader, a death) interrupts its handle and closes
  * its result (node-api 2.0's `closeSync`) before the gate is released, since
  * a result left open refuses the connection's next statement and keeps its
- * instance's file open. The interrupt also aborts an explicit transaction
- * open on that connection. Every stream closes its result however it ends.
+ * instance's file open. Every stream closes its result however it ends.
  *
  * Stalls: a fetch of a stream's next rows that returns nothing for
  * `duckdb.streamStallTimeoutMs` interrupts its statement and fails the stream
@@ -124,6 +123,7 @@ interface StreamOptions {
 
 interface Internals {
    connection: NativeHandle | null;
+   normalized: { setupSQL?: string };
    setup(): Promise<void>;
    runSQL(sql: string, options?: unknown): Promise<unknown>;
    readQueryOptions(): { rowLimit?: number };
@@ -138,12 +138,14 @@ interface Internals {
  * it, so its close fails quietly. `closeSync` waits on the JS thread for the
  * statement's tasks still running after the interrupt (a remote read can take
  * seconds), so an interrupted statement is first awaited in a fetch, which
- * waits for them off it.
+ * waits for them off it. That fetch would also abort a transaction left open
+ * on the connection, so with `inTransaction` the close waits instead.
  */
 async function closeResult(
    handle: NativeHandle,
    result: NativeResult,
    early: boolean,
+   inTransaction: boolean,
 ): Promise<void> {
    // Nothing on an abandoned instance is freed, and a native call on it is unmeasured.
    if (isOnAbandonedDuckDBInstance(handle)) return;
@@ -153,13 +155,15 @@ async function closeResult(
       } catch {
          // The close below ends the statement all the same.
       }
-      try {
-         await result.fetchChunk();
-      } catch {
-         // The interrupt, as expected.
+      if (!inTransaction) {
+         try {
+            await result.fetchChunk();
+         } catch {
+            // The interrupt, as expected.
+         }
+         // The instance may have died, and been abandoned, during that wait.
+         if (isOnAbandonedDuckDBInstance(handle)) return;
       }
-      // The instance may have died, and been abandoned, during that wait.
-      if (isOnAbandonedDuckDBInstance(handle)) return;
    }
    try {
       result.closeSync();
@@ -266,7 +270,12 @@ async function* runSQLStreamDraining(
       ended = true;
       throw error;
    } finally {
-      await closeResult(handle, result, !ended);
+      // Only a setupSQL can leave a transaction open: caller and author SQL is
+      // one SELECT.
+      const inTransaction = /\b(begin|start)\b/i.test(
+         this.normalized.setupSQL ?? "",
+      );
+      await closeResult(handle, result, !ended, inTransaction);
    }
 }
 

@@ -78,6 +78,14 @@ describe("assertSingleSelect", () => {
    });
 
    it.each([
+      "SELECT * FROM t WHERE svc = 'aws_lambda (x86)'",
+      "WITH s3_files(id) AS (SELECT 1) SELECT * FROM s3_files",
+      "SELECT 1 -- from s3_events (by day)",
+   ])("lets %p through: it names a refused prefix, and calls nothing", (sql) =>
+      assertSingleSelect("sales", sql),
+   );
+
+   it.each([
       ["SET threads = 1", "it is not a SELECT"],
       ["SELECT 1; SELECT 2", "it holds 2 statements"],
       ["", "it holds no statement"],

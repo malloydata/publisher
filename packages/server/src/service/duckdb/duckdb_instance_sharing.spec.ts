@@ -766,6 +766,16 @@ describe("a connection edit to a file-backed DuckDB connection", () => {
       expect((await connection.runSQL("SELECT 1 AS one")).rows).toEqual([
          { one: 1 },
       ]);
+      // A stream cut by its row limit leaves the transaction usable.
+      for await (const _row of connection.runSQLStream(
+         "SELECT * FROM range(1000000)",
+         { rowLimit: 1 },
+      )) {
+         // read to the cap
+      }
+      expect((await connection.runSQL("SELECT 2 AS two")).rows).toEqual([
+         { two: 2 },
+      ]);
       await connection.close();
    });
 

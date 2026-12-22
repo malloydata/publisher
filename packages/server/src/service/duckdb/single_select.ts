@@ -6,10 +6,7 @@ import { BadRequestError } from "../../errors";
 import { logger } from "../../logger";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../duckdb_fatal";
 import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
-import {
-   introspectionCallInParse,
-   introspectionNameIn,
-} from "./duckdb_introspection";
+import { introspectionIn } from "./duckdb_introspection";
 
 /**
  * Raw SQL on a managed DuckLake connection (`Connection.managed`) runs only when
@@ -222,9 +219,7 @@ export async function assertSingleSelect(
    }
    const verdict = await classifySelect(sql);
    if ("selects" in verdict && verdict.selects === 1) {
-      const name =
-         introspectionNameIn(sql) ??
-         introspectionCallInParse((await serializeSQL(sql)).statements);
+      const name = introspectionIn(sql, (await serializeSQL(sql)).statements);
       if (name === undefined) return;
       throw new BadRequestError(
          `'${connectionName}' is a ${kind}: raw SQL on it may not name '${name}', ` +

@@ -68,8 +68,7 @@ import {
    attachedSystemSchemaIn,
    attachedSystemSchemaInParts,
    attachedSystemSchemaOfNode,
-   introspectionCallInParse,
-   introspectionNameIn,
+   introspectionIn,
    isIntrospectionCall,
    isIntrospectionName,
    isRefusedOnlyAsCall,
@@ -1479,6 +1478,7 @@ export function remotePathHasDotSegment(value: string): boolean {
 
 export function refusedOnLockedInstance(
    sql: string,
+   callsParsed = false,
    depth = 0,
 ): string | undefined {
    const words = rawWords(sql);
@@ -1518,7 +1518,11 @@ export function refusedOnLockedInstance(
       }
       if (token.kind === "string" || token.kind === "comment") {
          if (depth < 8) {
-            const inner = refusedOnLockedInstance(token.value, depth + 1);
+            const inner = refusedOnLockedInstance(
+               token.value,
+               callsParsed,
+               depth + 1,
+            );
             if (inner) return inner;
          } else {
             return "SQL nested too deeply to read";
@@ -1527,7 +1531,7 @@ export function refusedOnLockedInstance(
       }
       if (token.kind !== "word") continue;
       codeWords.push(token.value);
-      if (isRefusedOnlyAsCall(token.value)) {
+      if (!callsParsed && isRefusedOnlyAsCall(token.value)) {
          const next = tokens.slice(t + 1).find((x) => x.kind !== "comment");
          const previous = tokens
             .slice(0, t)
@@ -1560,8 +1564,9 @@ export function refusedOnLockedInstance(
  * parse is refused (DuckDB would refuse it too); other statement kinds are
  * left to {@link refusedOnLockedInstance}, which reads every statement.
  */
-async function refusedByParser(sql: string): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+function refusedByParser(
+   parsed: Awaited<ReturnType<typeof serializeSQL>>,
+): string | undefined {
    if (parsed.error) {
       return /^parser/i.test(parsed.errorType ?? "")
          ? "SQL DuckDB's parser rejects"
@@ -1743,7 +1748,10 @@ export async function assertStatementAllowed(
 ): Promise<void> {
    if (!isConfigurationFrozen(connection)) return;
    const internal = isInternalStatement(sql);
-   const reason = refusedOnLockedInstance(sql) ?? (await refusedByParser(sql));
+   const parsed = await serializeSQL(sql);
+   const reason =
+      refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
+      refusedByParser(parsed);
    if (reason && !internal) throw new DuckDBStatementRefusedError(reason);
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a
@@ -1893,12 +1901,10 @@ export async function authorSqlRefusals(
          separator("a raw SQL expression");
          continue;
       }
-      const name =
-         introspectionNameIn(fragments.join(" ")) ??
-         introspectionCallInParse(
-            (await serializeSQL(`SELECT ${fragments.join(" NULL ")}`))
-               .statements,
-         );
+      const name = introspectionIn(
+         fragments.join(" "),
+         (await serializeSQL(`SELECT ${fragments.join(" NULL ")}`)).statements,
+      );
       if (name) {
          introspection("a raw SQL expression", name);
       } else if (
@@ -1912,9 +1918,7 @@ export async function authorSqlRefusals(
          separator("a .sql() source");
          continue;
       }
-      const name =
-         introspectionNameIn(sql) ??
-         introspectionCallInParse((await serializeSQL(sql)).statements);
+      const name = introspectionIn(sql, (await serializeSQL(sql)).statements);
       if (name) introspection("a .sql() source", name);
       else if (!(await isOneSelect(sql))) refuse("a .sql() source", sql);
    }
@@ -1924,11 +1928,10 @@ export async function authorSqlRefusals(
          continue;
       }
       // Malloy reads a DuckDB table path as written, after FROM.
-      const name =
-         introspectionNameIn(tablePath) ??
-         introspectionCallInParse(
-            (await serializeSQL(`SELECT * FROM ${tablePath}`)).statements,
-         );
+      const name = introspectionIn(
+         tablePath,
+         (await serializeSQL(`SELECT * FROM ${tablePath}`)).statements,
+      );
       if (name) introspection("a .table() source", name);
    }
    return refusals;

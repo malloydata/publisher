@@ -287,27 +287,52 @@ export function isIntrospectionCall(name: string): boolean {
 /**
  * The first refused introspection name in `sql`, read as raw words with no
  * regard to comments, quotes or strings (so quoting a name hides nothing),
- * then any name refused only as a call ({@link isRefusedOnlyAsCall}) written as
- * one, then an attached database's Postgres system schema ({@link attachedSystemSchemaIn}); or undefined.
- * Lexical: DuckDB's own parse ({@link introspectionCallInParse}) catches a
- * call or a reference this misses.
+ * then an attached database's Postgres system schema
+ * ({@link attachedSystemSchemaIn}); or undefined.
  */
-export function introspectionNameIn(sql: string): string | undefined {
-   const lower = sql.toLowerCase();
-   let call: string | undefined;
+function introspectionNameIn(sql: string): string | undefined {
    // One pass over the words, linear in the text: no backtracking pattern
    // runs on caller SQL.
-   for (const match of lower.matchAll(/[a-z0-9_$\u0080-\uffff]+/g)) {
-      const word = match[0];
-      if (isIntrospectionName(word)) return word;
-      if (call === undefined && isRefusedOnlyAsCall(word)) {
-         let i = (match.index ?? 0) + word.length;
-         if (lower[i] === '"') i++;
-         while (i < lower.length && /\s/.test(lower[i])) i++;
-         if (lower[i] === "(") call = word;
-      }
+   for (const match of sql.toLowerCase().matchAll(WORDS)) {
+      if (isIntrospectionName(match[0])) return match[0];
    }
-   return call ?? attachedSystemSchemaIn(sql);
+   return attachedSystemSchemaIn(sql);
+}
+
+const WORDS = /[a-z0-9_$\u0080-\uffff]+/g;
+
+/**
+ * The first name refused only as a call ({@link isRefusedOnlyAsCall}) that
+ * raw text writes before a `(`, or undefined. For SQL DuckDB cannot
+ * serialize: it takes a string, a comment or a CTE's column list for a call.
+ */
+function refusedCallIn(sql: string): string | undefined {
+   const lower = sql.toLowerCase();
+   for (const match of lower.matchAll(WORDS)) {
+      const word = match[0];
+      if (!isRefusedOnlyAsCall(word)) continue;
+      let i = match.index + word.length;
+      if (lower[i] === '"') i++;
+      while (i < lower.length && /\s/.test(lower[i])) i++;
+      if (lower[i] === "(") return word;
+   }
+   return undefined;
+}
+
+/**
+ * What `sql` names that it may not, or undefined: a refused name anywhere in
+ * its text, then a call or a reference in `statements`, DuckDB's own parse of
+ * it. The names refused only as a call are common in data (`s3_…`, `aws_…`),
+ * so the parse alone judges them; the text does when there is none.
+ */
+export function introspectionIn(
+   sql: string,
+   statements: unknown[] | undefined,
+): string | undefined {
+   return (
+      introspectionNameIn(sql) ??
+      (statements ? introspectionCallInParse(statements) : refusedCallIn(sql))
+   );
 }
 
 /**
@@ -316,7 +341,7 @@ export function introspectionNameIn(sql: string): string | undefined {
  * or an attached database's Postgres system schema it reads (as
  * `catalog.schema`). Undefined when there is none.
  */
-export function introspectionCallInParse(parsed: unknown): string | undefined {
+function introspectionCallInParse(parsed: unknown): string | undefined {
    let found: string | undefined;
    const walk = (node: unknown): void => {
       if (found || node === null || typeof node !== "object") return;
