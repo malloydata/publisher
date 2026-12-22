@@ -17,7 +17,7 @@ Assumes the `malloy-pub` CLI is on PATH (`npm i -g @malloy-publisher/cli`, or pr
 
 Establish what the package materializes today and how it is governed.
 
-- **Materialized sources:** the sources annotated `#(materialize)` in the package's `.malloy` files (and any rollups, `#(rollup)`, and persisted views or queries, `#(materialize)` there too, or the deprecated `#@ persist`), with their `refresh=`. Read the models (or `get_context` the package) to list them, and read `GET …/packages/{pkg}/build-plan` for what a run will build and what it will refuse.
+- **Materialized sources:** the sources annotated `#(materialize)` in the package's `.malloy` files (and any rollups, `#(rollup)`, and persisted views or queries, `#(materialize)` there too), with their `refresh=`. Read the models (or `get_context` the package) to list them, and read `GET …/packages/{pkg}/build-plan` for what a run will build and what it will refuse.
 - **Schedule + scope:**
 
   ```bash
