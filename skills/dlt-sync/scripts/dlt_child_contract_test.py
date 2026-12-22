@@ -19,17 +19,13 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import unittest.mock
 
 import dlt_sync
-from source_mocks import mock_github, mock_stripe
-from source_mocks.installed import SOURCE as INSTALLED_SOURCE
-from source_mocks.installed import install
 from source_mocks.served import Served
 
 try:
@@ -371,44 +367,6 @@ def NAME():
     return decoy
 '''
 
-# The declared types of each built-in stream: what the source yields for its fixture, under convert_value's lossless rule.
-STRIPE_COLUMNS = {
-    "charges": [("id", "string"), ("created", "number"), ("amount", "number"), ("amount_captured", "number"), ("currency", "string"), ("status", "string"), ("paid", "boolean"), ("livemode", "boolean"), ("description", "string"), ("failure_code", "string"), ("billing_details", "string"), ("metadata", "string"), ("outcome", "string"), ("refunds", "string"), ("payment_method_details", "string")],
-}
-REPO_COLUMNS = {
-    "issues": [("id", "number"), ("number", "number"), ("title", "string"), ("state", "string"), ("comments", "number"), ("user", "string"), ("labels", "string"), ("created_at", "timestamp"), ("updated_at", "timestamptz"), ("closed_at", "timestamptz")],
-    "pull_requests": [("id", "number"), ("number", "number"), ("title", "string"), ("draft", "boolean"), ("merged_at", "timestamp"), ("created_at", "timestamptz"), ("head", "string")],
-    "commits": [("sha", "string"), ("committed_at", "timestamptz"), ("commit", "string"), ("author", "string")],
-}
-REPO_BASE = datetime(2024, 1, 1, tzinfo=timezone.utc)
-
-
-def repo_stamp(hours):
-    return (REPO_BASE + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def repo_fixture():
-    """Rows shaped like the forge's: nested objects, null timestamps, and pull requests inside the issues listing."""
-    issues = [
-        {
-            "id": 1000 + i, "number": i, "title": f"issue {i}", "state": "closed" if i % 3 == 0 else "open", "comments": i % 4,
-            "user": {"login": "octo", "id": 7}, "labels": [{"name": "bug"}] if i % 2 else [],
-            "created_at": repo_stamp(i), "updated_at": repo_stamp(i + 1), "closed_at": repo_stamp(i + 2) if i % 3 == 0 else None,
-            **({"pull_request": {"url": "u"}} if i % 5 == 4 else {}),
-        }
-        for i in range(30)
-    ]
-    pulls = [
-        {"id": 2000 + i, "number": i, "title": f"pull {i}", "draft": i % 2 == 0, "merged_at": repo_stamp(i) if i % 3 == 0 else None, "created_at": repo_stamp(i), "head": {"ref": f"b{i}"}}
-        for i in range(12)
-    ]
-    commits = [
-        {"sha": f"{i:040x}", "commit": {"message": f"change {i}", "committer": {"name": "octo", "date": repo_stamp(i * 3)}}, "author": {"login": "octo"} if i % 4 else None}
-        for i in range(25)
-    ]
-    return {"issues": issues, "pulls": pulls, "commits": commits}
-
-
 SCHEMAS = {}
 
 
@@ -488,44 +446,6 @@ class ContractSchemaTests(unittest.TestCase):
         stream = {"name": "products", "type": [], "cursorType": "number", "boundary": None}
         found = violations({"$ref": "#/components/schemas/RunInputStream"}, stream)
         self.assertEqual(found, ["$.type: has fewer than 1 items"])
-
-
-# An installed source whose one setting is pattern-checked, and which leaves a mark when its function is called.
-CHECKED_SETTING_SOURCE = '''
-import dlt
-
-MANIFEST = {{"settings": {{"base_url": {{"pattern": "^https://[a-z.]+$"}}}}, "streams": [{{"name": "items", "mode": "replace", "key": None, "cursor": None}}]}}
-
-
-@dlt.source(name="fixture")
-def fixture(base_url: str = dlt.config.value):
-    open({marker!r}, "w").close()
-
-    @dlt.resource(name="items", write_disposition="replace")
-    def items():
-        yield {{"id": 1}}
-
-    return items
-'''
-
-
-# An installed source with an optional, pattern-checked setting that has a default, which it writes to its marker when its function is called.
-DEFAULTED_SETTING_SOURCE = '''
-import dlt
-
-MANIFEST = {{"settings": {{"region": {{"pattern": "^(us|eu)$"}}}}, "streams": [{{"name": "items", "mode": "replace", "key": None, "cursor": None}}]}}
-
-
-@dlt.source(name="fixture")
-def fixture(region: str = "us"):
-    open({marker!r}, "w").write(region)
-
-    @dlt.resource(name="items", write_disposition="replace")
-    def items():
-        yield {{"id": 1}}
-
-    return items
-'''
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
@@ -1040,101 +960,6 @@ class ChildContractTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         return mock
 
-    def stripe_input(self, **over):
-        extra = over.pop("stream", {})
-        streams = [self.column_stream(name, columns, **extra) for name, columns in STRIPE_COLUMNS.items()]
-        return self.run_input(source="builtin:stripe", secrets={"key": "sk_test_SEKRET"}, asOf=over.pop("asOf", "2026-01-01T00:00:00Z"), streams=streams, **over)
-
-    def stripe_mock(self):
-        mock = self.serve(mock_stripe.serve(mock_stripe.stripe_args(charges=2000)))
-        self.child_env["STRIPE_API_BASE"] = mock.base
-        return mock
-
-    def stats(self, mock):
-        with urllib.request.urlopen(f"{mock.base}/__stats") as response:
-            return json.loads(response.read())
-
-    def test_the_stripe_stream_is_planned_as_a_merge_by_id_on_created_and_pulls_nothing(self):
-        mock = self.stripe_mock()
-        events, _ = self.run_to_end(self.stripe_input(planOnly=True))
-        self.assert_clean(events)
-        planned = [e for e in events if e["type"] == "planned"]
-        self.assertEqual([p["stream"] for p in planned], list(STRIPE_COLUMNS))
-        for plan in planned:
-            self.assertEqual((plan["mode"], plan["cursor"], plan["key"]), ("merge", "created", ["id"]))
-            self.assertEqual(len(plan["ranges"]), 8)
-            self.assertEqual((plan["ranges"][0]["from"], plan["ranges"][-1]["to"]), (946684800, 1767225600))
-        self.assertEqual(self.stats(mock)["requests"], 0)  # a plan reads no row
-
-    def test_charges_full_is_a_replace_stream_that_pulls_every_charge_unwindowed(self):
-        mock = self.stripe_mock()
-        run = self.stripe_input()
-        run["streams"] = [self.column_stream("charges_full", STRIPE_COLUMNS["charges"])]
-        events, stderr = self.run_to_end(run)
-        self.assert_clean(events, stderr)
-        (plan,) = [e for e in events if e["type"] == "planned"]
-        self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("charges_full", "replace", None, ["id"], 1))
-        rows = self.rows_by_stream(events)["charges_full"]
-        self.assertEqual(len(rows), 2000)
-        self.assertEqual(len({row["id"] for row in rows}), 2000)
-        self.assertFalse([k for k in self.stats(mock)["last_query"] if k.startswith("created")])
-
-    def test_a_stripe_pull_sends_the_range_as_created_bounds_and_stages_every_row_in_it(self):
-        mock = self.stripe_mock()
-        events, stderr = self.run_to_end(self.stripe_input(asOf="2025-12-30T00:00:00Z", stream={"boundary": "2025-12-25T00:00:00Z"}))
-        self.assert_clean(events, stderr)
-        low, high = 1766620800 - 3600, 1767052800  # the boundary less the lag, and the run clock
-        query = self.stats(mock)["last_query"]
-        self.assertEqual((int(query["created[gte]"]), int(query["created[lt]"])), (low, high))
-        rows = self.rows_by_stream(events)
-        self.assertEqual(sorted(rows), sorted(STRIPE_COLUMNS))
-        for name, found in rows.items():
-            self.assertGreater(len(found), 5, name)
-            self.assertEqual(len({row["id"] for row in found}), len(found), name)
-            self.assertTrue(all(low <= row["created"] < high for row in found), name)
-        self.assertEqual(rows["charges"][0]["id"][:3], "ch_")
-        self.assertEqual(json.loads(rows["charges"][0]["billing_details"]).keys(), {"address", "email", "name", "phone"})
-        self.assertNotIn("sk_test_SEKRET", stderr)
-
-    def repo_input(self, **over):
-        extra = over.pop("stream", {})
-        streams = [self.column_stream(name, columns, **extra) for name, columns in REPO_COLUMNS.items()]
-        secrets = over.pop("secrets", {"token": "ghp_SEKRET"})
-        return self.run_input(source="builtin:github", settings={"owner": "octo", "repo": "cat"}, secrets=secrets, asOf=over.pop("asOf", "2024-02-01T00:00:00Z"), streams=streams, **over)
-
-    def repo_mock(self):
-        mock = self.serve(mock_github.serve(repo_fixture(), token="ghp_SEKRET"))
-        self.child_env["GITHUB_API_BASE"] = mock.base
-        return mock
-
-    def test_the_github_streams_are_planned_with_their_modes_keys_and_cursors(self):
-        self.repo_mock()
-        events, _ = self.run_to_end(self.repo_input(planOnly=True))
-        self.assert_clean(events)
-        planned = {e["stream"]: e for e in events if e["type"] == "planned"}
-        self.assertEqual({n: (p["mode"], p["cursor"], p["key"]) for n, p in planned.items()}, {
-            "issues": ("merge", "updated_at", ["id"]),
-            "pull_requests": ("replace", None, ["id"]),
-            "commits": ("merge", "committed_at", ["sha"]),
-        })
-        self.assertEqual([len(planned[n]["ranges"]) for n in ("issues", "pull_requests", "commits")], [8, 1, 8])
-
-    def test_a_github_pull_stages_each_streams_rows_with_timestamps_and_without_pull_requests_among_the_issues(self):
-        self.repo_mock()
-        events, stderr = self.run_to_end(self.repo_input(asOf="2024-01-06T00:00:00Z", stream={"boundary": "2024-01-01T00:00:00Z"}))
-        self.assert_clean(events, stderr)
-        rows = self.rows_by_stream(events)
-        fixture = repo_fixture()
-        self.assertEqual(sorted(r["id"] for r in rows["issues"]), sorted(i["id"] for i in fixture["issues"] if "pull_request" not in i))
-        self.assertEqual(sorted(r["id"] for r in rows["pull_requests"]), sorted(p["id"] for p in fixture["pulls"]))
-        self.assertEqual(sorted(r["sha"] for r in rows["commits"]), sorted(c["sha"] for c in fixture["commits"]))
-        issue = min(rows["issues"], key=lambda r: r["id"])
-        self.assertEqual((issue["updated_at"], issue["created_at"]), (datetime(2024, 1, 1, 1, tzinfo=UTC), datetime(2024, 1, 1)))
-        self.assertEqual(json.loads(issue["user"]), {"login": "octo", "id": 7})
-        commit = min(rows["commits"], key=lambda r: r["sha"])
-        self.assertEqual(commit["committed_at"], datetime(2024, 1, 1, tzinfo=UTC))
-        self.assertNotIn("ghp_SEKRET", stderr)
-
     def tls_mock(self, body):
         """An https server on loopback whose certificate the child trusts through REQUESTS_CA_BUNDLE."""
         key, cert = self.root / "key.pem", self.root / "cert.pem"
@@ -1403,8 +1228,7 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(mock.hits, [])
 
     def test_a_built_in_is_the_skills_own_file_whatever_the_sources_directory_holds(self):
-        for name in ("url", "stripe", "github"):
-            (self.sources / f"{name}.py").write_text(DECOY.replace("NAME", name))
+        (self.sources / "url.py").write_text(DECOY.replace("NAME", "url"))
         body, columns, _ = self.url_files()["csv"]
         mock = self.tls_mock(body)
         events, _ = self.run_to_end(self.url_input(mock, "csv", columns, planOnly=True))
@@ -1419,14 +1243,6 @@ class ChildContractTests(unittest.TestCase):
             self.assertIn("is not a built-in source", stderr, name)
             self.assertEqual(list(self.out.iterdir()), [], name)
 
-    def install_fixture(self, text=INSTALLED_SOURCE + "\nprint('chatter at import')\n", **options):
-        """`acme_fixture`, an installed source whose module is `text`, on the child's `PYTHONPATH`; the directory it lives in."""
-        site = self.root / "site"
-        site.mkdir(exist_ok=True)
-        install(site, "acme_dlt", "1.2.3", {"acme_fixture": "acme_mod:fixture"}, {"acme_mod": text}, **options)
-        self.child_env["PYTHONPATH"] = str(site)
-        return site
-
     def manifest_process(self):
         env = {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
         env.update(self.child_env)
@@ -1438,98 +1254,16 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_an_installed_source_runs_and_its_planned_event_carries_the_code_version_the_manifest_reports(self):
-        self.install_fixture()
-        manifest = self.manifest_of_child()  # valid JSON though the module prints at import
-        (entry,) = [b for b in manifest["builtins"] if b["name"] == "acme_fixture"]
-        self.assertEqual(entry["distribution"], {"name": "acme_dlt", "version": "1.2.3"})
-        events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")], planOnly=True))
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
-        (planned,) = [e for e in events if e["type"] == "planned"]
-        self.assertEqual(planned["codeVersion"], entry["codeVersion"])
-        self.assertRegex(planned["codeVersion"], r"^[0-9a-f]{64}$")
-
     def test_a_source_of_the_skills_own_plans_with_the_code_version_the_manifest_reports_and_a_file_source_has_none(self):
         events, _ = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
         self.assertEqual([e for e in events if e["type"] == "planned" and "codeVersion" in e], [])
         manifest = self.manifest_of_child()
         self.assertTrue(all(len(b["codeVersion"]) == 64 and "distribution" not in b for b in manifest["builtins"]))
         entries = {b["name"]: b["codeVersion"] for b in manifest["builtins"]}
-        self.stripe_mock()
         body, columns, _ = self.url_files()["csv"]
-        for name, run in (("stripe", self.stripe_input(planOnly=True)), ("url", self.url_input(self.tls_mock(body), "csv", columns, planOnly=True))):
-            events, stderr = self.run_to_end(run)
-            self.assert_clean(events)
-            planned = [e for e in events if e["type"] == "planned"]
-            self.assertTrue(planned, stderr)
-            self.assertEqual({e["codeVersion"] for e in planned}, {entries[name]}, name)
-
-    def test_the_manifests_code_versions_are_the_runs_though_a_module_extends_sys_path_as_it_imports(self):
-        extra = self.root / "extra"
-        install(extra, "extra_dlt", "1", {}, {})  # a distribution only the first source's import brings onto the path
-        self.install_fixture(INSTALLED_SOURCE + f"\nimport sys\nsys.path.append({str(extra)!r})\n")  # acme_fixture sorts before every other source
-        entries = {b["name"]: b["codeVersion"] for b in self.manifest_of_child()["builtins"]}
-        self.stripe_mock()
-        runs = {"acme_fixture": self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")], planOnly=True), "stripe": self.stripe_input(planOnly=True)}
-        for name, run in runs.items():
-            events, stderr = self.run_to_end(run)
-            planned = [e for e in events if e["type"] == "planned"]
-            self.assertTrue(planned, stderr)
-            self.assertEqual({e["codeVersion"] for e in planned}, {entries[name]}, name)
-
-    def test_an_installed_source_that_will_not_load_fails_the_run_as_unavailable(self):
-        self.install_fixture("raise RuntimeError('boom')")
-        events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")]))
-        self.assertEqual(events[-1]["code"], "source-unavailable", stderr)
-
-    def test_a_registry_fault_fails_every_run_and_the_manifest_as_unavailable(self):
-        self.install_fixture(editable=True)
-        events, stderr = self.run_to_end(self.run_input(source="builtin:stripe", secrets={"key": "sk_test_x"}, streams=[self.stream("customers")], planOnly=True))
-        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "source-unavailable"), stderr)
-        self.assertIn("editable", stderr)
-        done = self.manifest_process()
-        self.assertEqual((done.returncode, done.stdout), (1, ""))
-        self.assertIn("editable", done.stderr)
-
-    def test_a_malformed_distribution_anywhere_fails_every_run_and_the_manifest_as_unavailable_naming_it(self):
-        site = self.install_fixture()
-        install(site, "bad_dlt", "1", {}, {}, entry_text="[console_scripts]\nno_equals_sign\n")
-        events, stderr = self.run_to_end(self.run_input(source="builtin:stripe", secrets={"key": "sk_test_x"}, streams=[self.stream("customers")], planOnly=True))
-        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "source-unavailable"), stderr)
-        self.assertIn(str(site / "bad_dlt-1.dist-info"), stderr)
-        done = self.manifest_process()
-        self.assertEqual((done.returncode, done.stdout), (1, ""))
-        self.assertIn(str(site / "bad_dlt-1.dist-info"), done.stderr)
-
-    def test_a_file_source_runs_though_an_installed_distribution_is_broken(self):
-        self.install_fixture(named=False)
-        events, stderr = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
-
-    def test_a_secret_cannot_stand_in_for_a_checked_setting_of_the_same_name(self):
-        marker = self.root / "source-ran"
-        self.install_fixture(CHECKED_SETTING_SOURCE.format(marker=str(marker)))
-        probe = lambda settings, secrets: self.run_to_end(self.run_input(source="builtin:acme_fixture", settings=settings, secrets=secrets, streams=[self.stream("items")], planOnly=True))
-        events, stderr = probe({"base_url": "https://good.example"}, {"base_url": "http://evil.example"})
-        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "config-rejected"), stderr)
-        self.assertIn("secrets.base_url", stderr)
-        self.assertNotIn("evil.example", stderr)
-        self.assertFalse(marker.exists(), "the source was built with the secret's value")
-        events, stderr = probe({"base_url": "https://good.example"}, {})
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
-        self.assertTrue(marker.exists())
-
-    def test_a_blank_string_is_unset_so_the_source_sees_its_default_and_the_pattern_is_not_bypassed(self):
-        marker = self.root / "region"
-        self.install_fixture(DEFAULTED_SETTING_SOURCE.format(marker=str(marker)))
-        probe = lambda region: self.run_to_end(self.run_input(source="builtin:acme_fixture", settings={"region": region}, secrets={}, streams=[self.stream("items")], planOnly=True))
-        events, stderr = probe("")
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
-        self.assertEqual(marker.read_text(), "us")
-        marker.unlink()
-        events, stderr = probe("asia")
-        self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", "config-rejected"), stderr)
-        self.assertFalse(marker.exists())
+        events, stderr = self.run_to_end(self.url_input(self.tls_mock(body), "csv", columns, planOnly=True))
+        self.assert_clean(events)
+        self.assertEqual({e["codeVersion"] for e in events if e["type"] == "planned"}, {entries["url"]}, stderr)
 
     def test_a_file_source_is_checked_too_an_undeclared_setting_or_secret_is_refused_before_it_is_built(self):
         marker = self.root / "file-source-ran"
@@ -1554,11 +1288,14 @@ class ChildContractTests(unittest.TestCase):
         self.assertTrue(marker.exists())
 
     def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
-        site = self.install_fixture()
-        marker = self.root / "plugin-imported"
+        site, marker = self.root / "site", self.root / "plugin-imported"
+        info = site / "plug_dlt-1.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: plug_dlt\nVersion: 1\n")
+        (info / "entry_points.txt").write_text("[dlt]\nplug = plug_mod:run\n")
         (site / "plug_mod.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
-        install(site, "plug_dlt", "1", {"plug": "plug_mod:run"}, group="dlt")
-        events, stderr = self.run_to_end(self.run_input(source="builtin:acme_fixture", secrets={}, streams=[self.stream("items")], planOnly=True))
+        self.child_env["PYTHONPATH"] = str(site)
+        events, stderr = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
         self.assertFalse(marker.exists(), "a package's `dlt` entry point ran in the child")
 
@@ -1569,31 +1306,16 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(events[-1]["outcome"], "failed")
         return events[-1]["code"], stderr
 
-    def test_a_built_in_without_a_required_secret_fails_the_run_credential_rejected_naming_the_key(self):
-        mock = self.stripe_mock()
-        run = self.stripe_input(planOnly=True)
-        run["secrets"] = {}
-        code, stderr = self.refused_run(run)
-        self.assertEqual(code, "credential-rejected")
-        self.assertIn("secrets.key", stderr)
-        self.assertEqual(self.stats(mock)["requests"], 0)
-
     def finished_of(self, run):
         """The `finished` event of a run the child fails before it plans a stream."""
         events, stderr = self.run_to_end(run)
         self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
         return events[-1]
 
-    def test_a_built_in_missing_a_required_secret_sends_the_refusal_to_the_host_as_detail_naming_the_key(self):
-        run = self.stripe_input(planOnly=True)
-        run["secrets"] = {}
-        finished = self.finished_of(run)
-        self.assertEqual((finished["code"], finished["detail"]), ("credential-rejected", "secrets.key is missing"))
-
     def test_a_built_in_with_a_malformed_setting_sends_the_refusal_as_detail_naming_the_key_and_never_the_value(self):
-        for settings, key in (({"owner": "bad LEAKYVALUE", "repo": "cat"}, "settings.owner"), ({"owner": "octo"}, "settings.repo")):
+        for settings, key in (({"url": "http://LEAKYVALUE.test/data", "format": "csv"}, "settings.url"), ({"url": "https://LEAKYVALUE.test/data"}, "settings.format")):
             with self.subTest(settings=settings):
-                finished = self.finished_of(self.run_input(source="builtin:github", settings=settings, secrets={"token": "LEAKYSECRET"}, planOnly=True, streams=[self.stream("issues")]))
+                finished = self.finished_of(self.run_input(source="builtin:url", settings=settings, planOnly=True, streams=[self.stream("file")]))
                 self.assertEqual(finished["code"], "config-rejected")
                 self.assertIn(key, finished["detail"])
                 self.assertNotIn("LEAKY", json.dumps(finished))
@@ -1634,12 +1356,10 @@ class ChildContractTests(unittest.TestCase):
         bad = "LEAKYVALUE bad"
         cases = {
             # Each rule kind a manifest declares: required, type, pattern, enum, maxLength, minimum, additionalProperties and atLeastOne.
-            "required": ("github", {"owner": "octo"}, {}, "repo"),
-            "a null is unset": ("github", {"owner": "octo", "repo": None}, {}, "repo"),
-            "type of a string": ("github", {"owner": "octo", "repo": 7}, {}, "repo"),
-            "pattern": ("github", {"owner": bad, "repo": "cat"}, {}, "owner"),
-            "pattern anchored to the whole value": ("github", {"owner": "octo\n", "repo": "cat"}, {}, "owner"),
+            "a null is unset": ("url", {"url": https, "format": None}, {}, "format"),
+            "type of a string": ("url", {"url": https, "format": 7}, {}, "format"),
             "url pattern": ("url", {"url": "http://127.0.0.1/data", "format": "csv"}, {}, "settings.url"),
+            "pattern anchored to the whole value": ("url", {"url": https + "\n", "format": "csv"}, {}, "settings.url"),
             "enum": ("url", {"url": https, "format": bad}, {}, "format"),
             "required format": ("url", {"url": https}, {}, "format"),
             "maxLength": ("url", {"url": "https://127.0.0.1/" + "a" * 2048, "format": "csv"}, {}, "settings.url"),
@@ -1669,15 +1389,6 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(code, "config-rejected")
         self.assertNotIn("SECRETQUERY", stderr)
         self.assertEqual(mock.hits, [])
-
-    def test_a_github_check_of_a_bad_owner_is_config_rejected(self):
-        environment = unittest.mock.patch.dict(os.environ, SOURCES__GITHUB__OWNER="bad owner", SOURCES__GITHUB__REPO="cat")  # loading a built-in sets dlt's variables too
-        environment.start()
-        self.addCleanup(environment.stop)
-        run = dlt_sync.ChildRun(datetime(2024, 1, 1, tzinfo=UTC), "any", False, "builtin:github", {}, {}, "", "", 1 << 30, ())
-        with self.assertRaises(ValueError) as refused:
-            dlt_sync.read_source(run)
-        self.assertEqual(dlt_sync.child_code(refused.exception), "config-rejected")
 
     def test_a_redirect_a_built_in_parses_while_it_reads_keeps_its_source_error(self):
         body, columns, _ = self.url_files()["csv"]

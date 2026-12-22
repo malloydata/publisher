@@ -1224,15 +1224,13 @@ class PathTests(unittest.TestCase):
             with self.assertRaises(Refusal, msg=source):
                 dlt_sync.resolve_source(source, self.sources)
 
-    def test_a_builtin_is_the_skills_own_file_and_names_exactly_the_three_sources(self):
-        origin = dlt_sync.resolve_builtin("builtin:url")
-        self.assertEqual((origin.name, origin.path, origin.entry), ("url", dlt_sync.BUILTIN_DIR / "url.py", None))
-        self.assertEqual(dlt_sync.builtin_names(), ["github", "stripe", "url"])
+    def test_a_builtin_is_the_skills_own_file(self):
+        self.assertEqual(dlt_sync.resolve_builtin("builtin:url"), dlt_sync.BUILTIN_DIR / "url.py")
+        self.assertEqual(dlt_sync.builtin_names(), sorted(path.stem for path in dlt_sync.BUILTIN_DIR.glob("*.py")))
 
     def test_a_builtin_never_looks_in_the_sources_directory(self):
-        for name in ("stripe", "url"):
-            open(os.path.join(self.sources, f"{name}.py"), "w").close()
-            self.assertEqual(dlt_sync.resolve_builtin(f"builtin:{name}").path, dlt_sync.BUILTIN_DIR / f"{name}.py")
+        open(os.path.join(self.sources, "url.py"), "w").close()
+        self.assertEqual(dlt_sync.resolve_builtin("builtin:url"), dlt_sync.BUILTIN_DIR / "url.py")
 
     def test_an_unknown_or_path_like_builtin_is_refused_as_unavailable_before_anything_is_opened(self):
         for name in ("nope", "", "../x", "../sources/url", "url.py", "url/", "sub/url", "/etc/passwd", "URL", ".url", "vendor", "stripe_analytics"):

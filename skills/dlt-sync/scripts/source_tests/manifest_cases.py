@@ -22,8 +22,6 @@ GOLDEN = SCRIPTS / "source_tests" / "manifest_golden.json"
 
 # The least each built-in needs to be built: its required settings and secrets, as the environment provider reads them.
 PLACEHOLDERS = {
-    "stripe": {"SOURCES__KEY": "sk_test_placeholder"},
-    "github": {"SOURCES__OWNER": "octo", "SOURCES__REPO": "cat"},
     "url": {"SOURCES__URL": "https://example.test/data", "SOURCES__FORMAT": "csv"},
 }
 
@@ -90,7 +88,6 @@ class ManifestTests(Support):
         for built in manifest["builtins"]:
             self.assertRegex(built["codeVersion"], r"^[0-9a-f]{64}$")
             self.assertNotIn("version", built)
-            self.assertNotIn("distribution", built, "a skill source has no distribution")
             self.assertTrue(built["streams"], built["name"])
             for stream in built["streams"]:
                 self.assertEqual(sorted(stream), ["cursor", "key", "mode", "name"])
@@ -206,13 +203,13 @@ class ManifestTests(Support):
     def test_a_run_is_checked_against_the_derived_manifest(self):
         manifest = self.manifest()
         built = {b["name"]: b for b in manifest["builtins"]}
-        github = {"owner": "octo", "repo": "cat"}
-        dlt_sync.check_manifest(built["github"], github, {})
+        url = {"url": "https://example.test/data.csv", "format": "csv"}
+        dlt_sync.check_manifest(built["url"], url, {})
         with self.assertRaises(dlt_sync.ManifestRefusal) as refused:
-            dlt_sync.check_manifest(built["github"], {**github, "branch": "main"}, {})
+            dlt_sync.check_manifest(built["url"], {**url, "branch": "main"}, {})
         self.assertEqual((refused.exception.code, str(refused.exception)), ("config-rejected", "settings.branch is not a setting the source declares"))
         with self.assertRaises(dlt_sync.ManifestRefusal) as refused:
-            dlt_sync.check_manifest(built["stripe"], {}, {"key": "k", "api_key": "LEAKY"})
+            dlt_sync.check_manifest(built["url"], url, {"api_key": "LEAKY"})
         self.assertEqual(refused.exception.code, "config-rejected")
         self.assertNotIn("LEAKY", str(refused.exception))
 
@@ -236,10 +233,6 @@ class ManifestTests(Support):
 
     def test_the_schema_is_generated_from_the_codes_own_constants(self):
         built = {b["name"]: b for b in self.manifest()["builtins"]}
-        owner = built["github"]["settings"]["owner"]["pattern"]
-        repo = built["github"]["settings"]["repo"]["pattern"]
-        self.assertTrue(re.fullmatch(owner, "octo-cat") and not re.fullmatch(owner, "-bad"))
-        self.assertTrue(re.fullmatch(repo, "my.repo_1") and not re.fullmatch(repo, ".."))
         url_setting = built["url"]["settings"]["url"]
         self.assertTrue(re.fullmatch(url_setting["pattern"], "https://example.test/data.csv"))
         for good in ("https://example.test", "https://example.test:8443/data.csv", "https://example.test/users/@me"):
@@ -291,8 +284,7 @@ class ManifestTests(Support):
 
         def versions() -> dict[str, str]:
             dlt_sync.environment_digest.cache_clear()
-            registry = dlt_sync.builtin_registry()
-            return {name: dlt_sync.code_version(registry[name]) for name in PLACEHOLDERS}
+            return {name: dlt_sync.code_version(dlt_sync.BUILTIN_DIR / f"{name}.py") for name in PLACEHOLDERS}
 
         def touch(path) -> None:
             path.write_text(path.read_text() + "\n# changed\n")
@@ -306,9 +298,7 @@ class ManifestTests(Support):
             self.assertEqual({name for name in now if now[name] != state[name]}, only)
             state = now
 
-        touch(copied / "sources" / "github.py")  # the built-in's own file: that built-in alone
-        changed({"github"})
-        touch(copied / "sources" / "vendor" / "stripe_analytics" / "helpers.py")  # anything vendored: every built-in
+        touch(copied / "sources" / "url.py")  # the built-in's own file
         changed(set(PLACEHOLDERS))
         touch(copied / "dlt_sync.py")  # the child
         changed(set(PLACEHOLDERS))

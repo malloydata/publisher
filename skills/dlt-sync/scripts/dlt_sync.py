@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "stripe==15.6.2", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1", "pendulum==3.3.0"]
+# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1"]
 # ///
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
     dlt_sync.py check <file.py>:<source> [--streams a,b] [--start V] [--end V] [--type stream.column=type ...]
-    (takes builtin:stripe, builtin:github or builtin:url for the skill's own sources/, and builtin:<name> for an installed source)
+    (takes builtin:url for the skill's own sources/)
     dlt_sync.py run   <file.py>:<source> [same] [--sync S] [--admin URL] [--api URL] [--environment E] [--connection C] [--catalog C] [--network N]
     dlt_sync.py reset <sync> [--admin URL] [--catalog C]
     dlt_sync.py sync                       (Publisher's child: one RunInput line on stdin, NDJSON events on stdout)
-    dlt_sync.py manifest [--against OLDER] (every built-in source's manifest, the installed ones included, as JSON on stdout; with --against, each
+    dlt_sync.py manifest [--against OLDER] (every built-in source's manifest, as JSON on stdout; with --against, each
                                             way it breaks the older manifest file, `-` for stdin: exit 1 on a break, 2 when it cannot compare)
 
 `check` runs the same code `sync` does, over a temporary staging directory; it needs no Publisher.
@@ -300,9 +300,7 @@ FIXED_MESSAGES = {
 BUILTIN_PREFIX = "builtin:"
 BUILTIN_DIR = Path(__file__).resolve().parent / "sources"  # /opt/dlt/skill/sources in the -dlt image
 BUILTIN_NAME = re.compile(r"[a-z][a-z0-9_]*")
-ENTRY_POINT_GROUP = "malloy_publisher.dlt_sources"  # each entry point is `name = "module:function"`, one dlt source
-ENTRY_VALUE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
-UNAVAILABLE = "source-unavailable"  # the runner cannot provide the source: a name it lacks, a registry fault, or a module that will not import
+UNAVAILABLE = "source-unavailable"  # the runner cannot provide the source: a name it lacks, or a module that will not import
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 GUARD_MESSAGE = "a connection to a non-public address is refused"
 PUBLIC_REFUSAL = (
@@ -605,22 +603,6 @@ def inside(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
     return resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep)
 
 
-@dataclass(frozen=True)
-class Origin:
-    """Where a source's code is: a file of the skill's `sources/`, or an entry point of an installed distribution."""
-
-    name: str
-    path: Path | None = None
-    entry: str | None = None  # `module:function`
-    distribution: tuple[str, str] | None = None  # name and version
-    dist: importlib.metadata.Distribution | None = field(default=None, compare=False)  # the installed distribution the entry point came from
-
-    def describe(self) -> str:
-        if self.path:
-            return f"the skill's sources/{self.path.name}"
-        return f"the entry point {self.name} = {self.entry} of {self.distribution[0]} {self.distribution[1]}"
-
-
 class Installed(NamedTuple):
     key: str  # the normalized name
     name: str
@@ -639,7 +621,7 @@ def dist_info(dist: importlib.metadata.Distribution) -> str:
 
 @contextlib.contextmanager
 def readable(dist: importlib.metadata.Distribution) -> Iterator[None]:
-    """A distribution whose metadata cannot be read fails the run as the runner's, naming where it is: one bad `entry_points.txt` would otherwise fail every run `source-error`."""
+    """A distribution whose metadata cannot be read fails the run as the runner's, naming where it is: one bad metadata file would otherwise fail every built-in run `source-error`."""
     try:
         yield
     except Exception as error:  # noqa: BLE001 - whatever a malformed file raises, the fault is the environment's
@@ -666,55 +648,8 @@ def record_all(dist: importlib.metadata.Distribution) -> list[list[str]]:
         return [row for row in csv.reader((dist.read_text("RECORD") or "").splitlines()) if row]  # no rows, so a distribution counts in the environment by name and version only
 
 
-def installable(origin: Origin, dist: importlib.metadata.Distribution) -> None:
-    """Refuses an entry point the runner could not hash: a malformed value, an editable install, or a distribution with no `RECORD` rows."""
-    fix = "install the package normally, and give its entry point as module:function"
-    if not ENTRY_VALUE.fullmatch(origin.entry):
-        raise Refusal(f"{origin.describe()} is not module:function", fix, UNAVAILABLE)
-    with readable(dist):
-        try:
-            direct = json.loads(dist.read_text("direct_url.json") or "{}")
-        except ValueError:
-            direct = {}
-    if isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict) and direct["dir_info"].get("editable"):
-        raise Refusal(f"{origin.describe()} is an editable install, which has no installed code to hash", fix, UNAVAILABLE)
-    if not record_all(dist):
-        raise Refusal(f"{origin.describe()} has no RECORD rows, so its installed code cannot be hashed", fix, UNAVAILABLE)
-
-
-def builtin_registry() -> dict[str, Origin]:
-    """Each source's name and where its code is: the skill's `sources/*.py`, then the entry points of group `malloy_publisher.dlt_sources`. Reads metadata only; nothing is imported.
-
-    Refuses, for every run and for `manifest`, a name defined twice, a name that is not `BUILTIN_NAME`, an entry point `installable` refuses, a distribution with unreadable metadata, and a distribution installed more than once when a copy declares a source (which copy imports is not the runner's to say)."""
-    found: dict[str, Origin] = {}
-
-    def add(origin: Origin) -> None:
-        if not BUILTIN_NAME.fullmatch(origin.name):
-            raise Refusal(f"{origin.describe()} is not a source name: it must match [a-z][a-z0-9_]*", "rename it", UNAVAILABLE)
-        if origin.name in found:
-            raise Refusal(f"the source {origin.name!r} is defined twice: by {found[origin.name].describe()} and by {origin.describe()}", "rename one of them (a source that is not Publisher's takes an owner prefix)", UNAVAILABLE)
-        found[origin.name] = origin
-
-    for path in sorted(BUILTIN_DIR.glob("*.py")):
-        add(Origin(path.stem, path=path))
-    copies = installed_copies()
-    where: dict[str, list[str]] = {}
-    for copy in copies:
-        where.setdefault(copy.key, []).append(dist_info(copy.dist))
-    for copy in copies:
-        with readable(copy.dist):
-            points = sorted((point for point in copy.dist.entry_points if point.group == ENTRY_POINT_GROUP), key=lambda point: point.name)
-        if points and len(where[copy.key]) > 1:
-            raise Refusal(f"the distribution {copy.name!r} is installed more than once, at {' and at '.join(where[copy.key])}, and a copy declares sources", "keep one copy of it in the runner's environment", UNAVAILABLE)
-        for point in points:
-            origin = Origin(point.name, entry=point.value, distribution=(copy.name, copy.version), dist=copy.dist)
-            installable(origin, copy.dist)
-            add(origin)
-    return found
-
-
 def builtin_names() -> list[str]:
-    return sorted(builtin_registry())
+    return sorted(path.stem for path in BUILTIN_DIR.glob("*.py"))
 
 
 MANIFEST_SCHEMA = 1
@@ -749,29 +684,22 @@ def environment_digest() -> bytes:
     return digest.digest()
 
 
-def code_version(origin: Origin) -> str:
-    """A sha256 over the environment and the source's own code: a skill file, and everything under `sources/vendor/` (each file by relative path, `__pycache__` aside); an installed source's entry-point value, its package's rows being in the environment."""
+def code_version(path: Path) -> str:
+    """A sha256 over the environment and the source's own file."""
     digest = hashlib.sha256(environment_digest())
-    if origin.path:
-        base = Path(__file__).resolve().parent
-        files = [origin.path, *(path for path in (BUILTIN_DIR / "vendor").rglob("*") if path.is_file() and "__pycache__" not in path.parts)]
-        for path in sorted(files, key=lambda f: f.relative_to(base).as_posix()):
-            digest.update(path.relative_to(base).as_posix().encode() + b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
-    else:
-        digest.update(origin.entry.encode())
+    digest.update(path.name.encode() + b"\0")
+    digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
 def builtin_manifest() -> dict[str, Any]:
-    """Each source's manifest entry, derived by `derive_manifest` from its function and its module's `MANIFEST`, with its `codeVersion`; an installed source adds its `distribution`."""
+    """Each source's manifest entry, derived by `derive_manifest` from its function and its module's `MANIFEST`, with its `codeVersion`."""
     builtins = []
-    registry = builtin_registry()
     environment_digest()  # before any import, as a run takes it: a module that extends `sys.path` would otherwise change what every source's codeVersion covers
-    for name, origin in sorted(registry.items()):
-        module, attribute = load_origin(origin)
-        distribution = {"distribution": {"name": origin.distribution[0], "version": origin.distribution[1]}} if origin.distribution else {}
-        builtins.append({"name": name, "codeVersion": code_version(origin), **distribution, **module_manifest(module, attribute, origin.describe())})
+    for name in builtin_names():
+        path = BUILTIN_DIR / f"{name}.py"
+        module, attribute = load_builtin(path)
+        builtins.append({"name": name, "codeVersion": code_version(path), **module_manifest(module, attribute, f"the skill's sources/{path.name}")})
     return {"schema": MANIFEST_SCHEMA, "builtins": builtins}
 
 
@@ -992,7 +920,7 @@ def rule_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[st
 
 
 def manifest_breaks(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
-    """Each way `current` breaks what the older manifest promised, one line each naming the source, ignoring `codeVersion` and `distribution`.
+    """Each way `current` breaks what the older manifest promised, one line each naming the source, ignoring `codeVersion`.
 
     A released source may gain a stream, an optional key, a key in an existing `atLeastOne` group, and a new source appears freely; it may raise a `maxLength` and lower a `minimum`. Everything else is a break."""
     now = {entry["name"]: entry for entry in current["builtins"]}
@@ -1030,13 +958,13 @@ def manifest_breaks(older: Mapping[str, Any], current: Mapping[str, Any]) -> lis
     return breaks
 
 
-def resolve_builtin(source: str) -> Origin:
-    """`builtin:<name>` as the registry's origin for that name."""
-    registry = builtin_registry()
-    origin = registry.get(source[len(BUILTIN_PREFIX) :])
-    if origin is None:
-        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in registry)}", UNAVAILABLE)
-    return origin
+def resolve_builtin(source: str) -> Path:
+    """`builtin:<name>` as its file in `sources/`."""
+    name = source[len(BUILTIN_PREFIX) :]
+    path = BUILTIN_DIR / f"{name}.py"
+    if not BUILTIN_NAME.fullmatch(name) or not path.is_file():
+        raise Refusal(f"{source!r} is not a built-in source", f"use one of {', '.join(f'builtin:{known}' for known in builtin_names())}", UNAVAILABLE)
+    return path
 
 
 def resolve_source(source: str, sources_dir: str) -> tuple[Path, str]:
@@ -1459,7 +1387,7 @@ def import_file(path: Path, attribute: str) -> tuple[Any, str]:
     """Import a source file with dlt's project dir on its directory (a skill file's, the working directory), so its .dlt/ config is read; a skill file keeps its own name out of the way of the package it imports."""
     builtin = inside(path, BUILTIN_DIR)
     os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or (os.getcwd() if builtin else str(path.parent))  # a built-in's own directory is the skill's, not a place for an operator's secrets
-    name = f"dlt_sync_builtin_{path.stem}" if builtin else path.stem  # a built-in's own name (stripe) must not shadow the package it imports
+    name = f"dlt_sync_builtin_{path.stem}" if builtin else path.stem  # a built-in's own name must not shadow a package it imports
     if not builtin:
         sys.path.insert(0, str(path.parent))
     spec = importlib.util.spec_from_file_location(name, path)
@@ -1471,41 +1399,26 @@ def import_file(path: Path, attribute: str) -> tuple[Any, str]:
     return module, attribute
 
 
-def import_installed(origin: Origin) -> tuple[Any, str]:
-    """An installed source's module, imported by name, and its function's name; dlt's project dir is the working directory unless the child has its own."""
-    module_name, _, attribute = origin.entry.partition(":")
-    spec = importlib.util.find_spec(module_name)
-    if spec is None or not spec.origin:
-        raise ModuleNotFoundError(module_name)
-    dist = origin.dist
-    if not any(os.path.realpath(dist.locate_file(path)) == os.path.realpath(spec.origin) for path, _ in record_rows(dist)):
-        raise Refusal(f"{origin.describe()} has its module at {spec.origin}, which is not a file its distribution's RECORD lists, so its code is not in the codeVersion", "install the package normally, with the source's module in it", UNAVAILABLE)
-    os.environ["DLT_PROJECT_DIR"] = CHILD_HOME or os.getcwd()  # not the package's directory, which is the image's
-    module = importlib.import_module(module_name)
-    if not hasattr(module, attribute):
-        raise AttributeError(f"{module_name} has no {attribute!r}")
-    return module, attribute
-
-
-def load_origin(origin: Origin) -> tuple[Any, str]:
-    """A built-in's module and its source's name. One that will not import, or names no callable, is `source-unavailable`."""
+def load_builtin(path: Path) -> tuple[Any, str]:
+    """A built-in's module and its source's name, the file's. One that will not import, or has no such callable, is `source-unavailable`."""
+    where, fix = f"the skill's sources/{path.name}", "fix the source, or reinstall it in the runner's environment"
     try:
-        module, attribute = import_file(origin.path, origin.name) if origin.path else import_installed(origin)
+        module, attribute = import_file(path, path.stem)
         if not callable(getattr(module, attribute)):
-            raise Refusal(f"{origin.describe()} names no @dlt.source function: {attribute!r} is not callable", "name the decorated function, not a source made from it", UNAVAILABLE)
+            raise Refusal(f"{where} names no @dlt.source function: {attribute!r} is not callable", "name the decorated function, not a source made from it", UNAVAILABLE)
         return module, attribute
     except Refusal as error:
         if error.code == UNAVAILABLE:
             raise
-        raise Refusal(f"{origin.describe()} could not be loaded: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
+        raise Refusal(f"{where} could not be loaded: {first_line(error)}", fix, UNAVAILABLE) from error
     except (Exception, SystemExit) as error:  # noqa: BLE001 - whatever a module does at import, the run fails as the runner's fault, with the child alive to say so
-        raise Refusal(f"{origin.describe()} could not be loaded: {type(error).__name__}: {first_line(error)}", "fix the package, or reinstall it in the runner's environment", UNAVAILABLE) from error
+        raise Refusal(f"{where} could not be loaded: {type(error).__name__}: {first_line(error)}", fix, UNAVAILABLE) from error
 
 
 def load_module(target: str) -> tuple[Any, str]:
     """Import `builtin:<name>` or `<file.py>:<source>`; the module and the source's name."""
     if target.startswith(BUILTIN_PREFIX):
-        return load_origin(resolve_builtin(target))
+        return load_builtin(resolve_builtin(target))
     path_text, _, attribute = target.rpartition(":")
     if not path_text or not attribute:
         raise Refusal(f"{target!r} is not <file.py>:<source>", "name the file and the dlt source in it, like example_source.py:shop")
@@ -1976,15 +1889,15 @@ def say(message: str, run: ChildRun | None) -> None:
     print(scrub(message, run.secrets.values() if run else ()), file=sys.stderr)
 
 
-def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None, origin: Origin | None = None) -> tuple[Any, Callable[[], None] | None]:
-    """The run's source, a built-in (`origin`, when the caller has already resolved it) or imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
+def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None, path: Path | None = None) -> tuple[Any, Callable[[], None] | None]:
+    """The run's source, a built-in (`path`, when the caller has already resolved it) or imported from inside `sources.dir`, and its check of the run's settings (None when the source defines none).
 
     `on_module` hears the module and its source function's name first, before the function is called."""
     if run.source.startswith(BUILTIN_PREFIX):
-        module, attribute = load_origin(origin or resolve_builtin(run.source))
+        module, attribute = load_builtin(path or resolve_builtin(run.source))
     else:
-        path, attribute = resolve_source(run.source, run.sources_dir)
-        module, attribute = load_module(f"{path}:{attribute}")
+        file, attribute = resolve_source(run.source, run.sources_dir)
+        module, attribute = load_module(f"{file}:{attribute}")
     if on_module:
         on_module(module, attribute)
     hook = getattr(module, "check_settings", None)
@@ -2020,9 +1933,9 @@ def check_run_manifest(module: Any, attribute: str, run: ChildRun) -> None:
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's source, and each declared stream's resource planned from its hints."""
-    origin = resolve_builtin(run.source) if run.source.startswith(BUILTIN_PREFIX) else None
-    version = code_version(origin) if origin else None
-    source, check = read_source(run, lambda module, attribute: check_run_manifest(module, attribute, run), origin)
+    path = resolve_builtin(run.source) if run.source.startswith(BUILTIN_PREFIX) else None
+    version = code_version(path) if path else None
+    source, check = read_source(run, lambda module, attribute: check_run_manifest(module, attribute, run), path)
     resources = select_streams(source, None, normalize)
     opened: dict[str, Pullable | BaseException] = {}
     for stream in run.streams:
@@ -3190,7 +3103,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         apply_network(run.network)
         os.environ.update(settings_env(run.settings, run.secrets))
         if run.source.startswith(BUILTIN_PREFIX):
-            environment_digest()  # before dlt and pyarrow import, as `manifest` takes it; a file source never reads the registry
+            environment_digest()  # before dlt and pyarrow import, as `manifest` takes it; a file source has no codeVersion
         for message in check_pins(*versions()):
             warn(message)
         budget = Budget(run.max_bytes, scratch=workdir)

@@ -147,5 +147,4 @@ child starts, are open. An ordinary standalone run enforces neither, as §2 says
 ## Names
 
 Every name on this page: the event `type`s, `pipeline-protocol-error`, the origin kind and its
-`runner` values, and the image variants `-dlt` and `-dbt`. The host's `ingest-config-rejected` code
-(a child's `config-rejected`) is pending too.
+`runner` values, and the image variants `-dlt` and `-dbt`.

@@ -21,7 +21,7 @@ from source_mocks.served import Served
 SCRIPTS = Path(__file__).resolve().parent
 
 # What the built-ins import beyond the standard library; the script's header pins each.
-PIN_MODULES = ("dlt", "pyarrow", "stripe", "requests", "openpyxl", "defusedxml", "pendulum")
+PIN_MODULES = ("dlt", "pyarrow", "requests", "openpyxl", "defusedxml")
 
 try:
     import dlt
@@ -38,7 +38,7 @@ except ImportError:
 
 
 def builtin(name: str) -> Any:
-    """The skill's `sources/<name>.py` under the module name `load_source` gives it, which keeps `stripe` the SDK."""
+    """The skill's `sources/<name>.py` under the module name `load_source` gives it."""
     key = f"dlt_sync_builtin_{name}"
     if key not in sys.modules:
         spec = importlib.util.spec_from_file_location(key, SCRIPTS / "sources" / f"{name}.py")
