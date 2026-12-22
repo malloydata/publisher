@@ -140,6 +140,21 @@ class PerDay(unittest.TestCase):
         self.assertEqual((code, got), (2, []))
         self.assertIn("Fix: pass --days", err)
 
+    def test_given_fills_the_lines_that_have_none_and_says_how_many(self):
+        rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"},
+                {**self.ROW, "query": "run: a -> c", "givens": {"REGION": "US"}},
+                {**self.ROW, "query": "run: a -> d"}]
+        code, got, err = self.run_main(rows, "--given", "REGION=EU", "--given", "YEAR=2026")
+        self.assertEqual(code, 0)
+        self.assertEqual({w["query"]: w["givens"] for w in got},
+                         {"run: a -> b": {"REGION": "EU", "YEAR": 2026}, "run: a -> c": {"REGION": "US"},
+                          "run: a -> d": {"REGION": "EU", "YEAR": 2026}})
+        self.assertNotIn("given_here", got[0])
+        self.assertIn("--given REGION, YEAR was given to 2 of 3 lines", err)
+        code, got, err = self.run_main(rows, "--given", "EU")
+        self.assertEqual((code, got), (2, []))
+        self.assertIn("expected NAME=VALUE", err)
+
     def test_a_refused_row_is_left_out_and_said(self):
         rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"},
                 {**self.ROW, "query": "run: s -> x", "outcome": "denied_filter", "status": 403},

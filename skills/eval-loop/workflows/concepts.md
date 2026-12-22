@@ -169,7 +169,7 @@ check on its own edits (`--leak-ok <qid> --why "..."`).
 begin` (`scripts/golden_audit.py`), found by the mark `R begin` prints last,
 so never send its output to `/dev/null`. It is free and runs at `R begin`,
 before every step that costs money, at `R show`, and at `R candidate`, `R
-decide` and `R end`. A shell command, a file read or a search that names one
+decide` and `R end`; a latency run that judged no answer is not audited. A shell command, a file read or a search that names one
 of the places above voids the run, whether or not it opened the place: the
 audit cannot tell, so it counts the call as a read. Write your notes with a
 file tool, never with a shell command, and never type the sealed folder's

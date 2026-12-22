@@ -266,6 +266,23 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
     return out, skipped
 
 
+def given_values(said: list[str]) -> dict[str, Any]:
+    """`NAME=VALUE` flags as givens. A value that reads as a JSON number, true, false or list is one; anything
+    else is the text as written, and `NAME='"5"'` is the text 5."""
+    out: dict[str, Any] = {}
+    for one in said:
+        name, eq, value = one.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z_]\w*", name.strip()):
+            raise ValueError(f"Invalid --given {one!r}: expected NAME=VALUE, the given's name without $. "
+                             f"Fix: --given REGION=EU")
+        try:
+            read = json.loads(value)
+        except ValueError:
+            read = value
+        out[name.strip()] = value if read is None or isinstance(read, dict) else read
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__.split("\n")[0],
@@ -285,7 +302,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--days", type=float, default=None,
                     help="the window the input covers, in days; `count` is runs over it a day. "
                          "Default: the span of the input's timestamps, at least one day")
+    ap.add_argument("--given", action="append", default=[], metavar="NAME=VALUE",
+                    help="a given's value for every line that has no givens, repeatable. Logs keep no given "
+                         "values, so on a model whose sources need one each replayed query is refused without "
+                         "this. Name a value a real caller has: the times are that caller's")
     a = ap.parse_args(argv)
+    try:
+        givens = given_values(a.given)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     if a.days is not None and not a.days > 0:
         print(f"Invalid --days: expected a number of days above 0, got {a.days:g}. Fix: --days 7",
               file=sys.stderr)
@@ -308,7 +334,11 @@ def main(argv: list[str] | None = None) -> int:
               f"({', '.join(envs)}), which are different packages. Fix: add --environment {envs[0]}",
               file=sys.stderr)
         return 2
+    if givens:
+        items = [it if "skip" in it or it.get("givens") else {**it, "givens": givens, "given_here": True}
+                 for it in items]
     lines, skipped = workload(items)
+    given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
     # that many runs over the whole window.
@@ -326,6 +356,9 @@ def main(argv: list[str] | None = None) -> int:
           + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
           + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
+    if givens:
+        print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens; "
+              f"their times are for that caller", file=sys.stderr)
     if not lines and skipped.get("no request body (the log is not at debug level)"):
         print("Fix: restart Publisher with PUBLISHER_LOGGING_LEVEL=debug for the capture window",
               file=sys.stderr)

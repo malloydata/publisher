@@ -159,13 +159,14 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     merged by key into the local store's Parquet files, or
                     loaded into the hosted keyed tables with the host's append
 
-Every verb takes --out (/tmp/opt), --set (/tmp/set), --workdir (from the
+Every verb takes --out (/tmp/opt), --set (the set the run began with, else
+/tmp/set; another one is refused after `begin`), --workdir (from the
 set's eval.toml), --env-file (/tmp/eval-env.sh) and --transcript (what the golden
 audit searches for the conductor's own, by the marks `begin` printed;
 default $R_TRANSCRIPT, else this Claude Code session's transcript and its
 sub-agents'). The audit is free and runs at `begin`, before every verb of a
 quality run that can cost money (AUDIT_FIRST), at `show`, `candidate`,
-`decide` and `end`. A hit voids the run: each of those verbs then gives one
+`decide` and `end`, except of a latency run that judged no answer. A hit voids the run: each of those verbs then gives one
 refusal (void_refusal), and `show` says the one thing to do next.
 
 Exit 0 done, 1 refused or failed, 3 when a command stopped for the turn and
@@ -3336,7 +3337,12 @@ def cmd_begin(a) -> int:
     step_before = State.load(a.out).get("step")
     take_lock(a, State.load(a.out).get("workflow") if (a.mark or not a.new) else None)
     try:
-        return begin(a)
+        rc = begin(a)
+        st = State.load(a.out)
+        if st.get("workflow") and a.set_dir and not st.get("set_dir"):
+            st["set_dir"] = str(a.set_dir.resolve())      # every later verb of the run uses it (run_set)
+            st.save()
+        return rc
     except Refused:
         # A begin refused before it opened a step gives back the lock it took,
         # so another conductor is not blocked by a run that never started.
@@ -3358,6 +3364,32 @@ def objective_guard(a, wf: str, stored: str) -> None:
         raise Refused(f"workflow run {wf} began with the objective {stored}, not {asked}, and a run's objective "
                       f"never changes.", f"leave --objective out, or begin another run: R begin --task <task> "
                       f"--target <target> --new --objective {asked}")
+
+
+DEFAULT_SET = pathlib.Path("/tmp/set")
+
+
+def goes_on(a, st: State) -> bool:
+    """Whether `R begin --task` is the next step of the run in --out, not a run of its own."""
+    return bool(st.get("workflow") and (not a.target or slug(a.target) == slug(st.get("target", "")))
+                and not a.new and (not a.target or a.task in LEADS_INTO.get(st.get("last_task", ""), ())))
+
+
+def run_set(a) -> pathlib.Path:
+    """The set a command reads: the one the run in --out began with, so a verb that leaves --set out never
+    reads another. A different --set is refused. A `begin` that opens or resumes a run names its own."""
+    st = State.load(a.out)
+    began = st.get("set_dir") if st.get("workflow") else None
+    if a.command == "begin" and not a.mark and not a.take_over:
+        if a.resume.strip() != st.get("workflow") if a.resume else not goes_on(a, st):
+            began = None
+    if not began:
+        return a.set_dir or DEFAULT_SET
+    if a.set_dir and a.set_dir.resolve() != pathlib.Path(began).resolve():
+        raise Refused(f"--set is {a.set_dir.resolve()}, but workflow run {st.wf} in {a.out} began with the set "
+                      f"{began}.", "leave --set out to go on with that run, or give the other set's run its own "
+                      "folder (--out <dir>)")
+    return a.set_dir or pathlib.Path(began)
 
 
 def begin(a) -> int:
@@ -3383,9 +3415,7 @@ def begin(a) -> int:
     if not a.task:
         raise Refused("begin needs --task.", "R begin --task <task> --target <target>")
     st = State.load(a.out)
-    same = (st.get("workflow") and (not a.target or slug(a.target) == slug(st.get("target", "")))
-            and not a.new and (not a.target or a.task in LEADS_INTO.get(st.get("last_task", ""), ())))
-    if same:
+    if goes_on(a, st):
         if void_of(a, st):
             raise void_refusal(a, st, "No step of it goes on.")
         objective_guard(a, st.wf, objective_of(st))
@@ -5209,12 +5239,24 @@ def conductor_agent_files(a, st: State) -> list[pathlib.Path] | None:
     return sorted(d.glob("conductor-*.jsonl")) if d.is_dir() else []
 
 
+def judged_nothing(st: State) -> bool:
+    """A latency run with no quality in it: its task is latency, and it holds no check and no quality candidate."""
+    return (TASK_KIND.get(st.get("last_task") or "") in ("measure_latency", "improve_latency")
+            and not st.get("checks") and not any(c.get("kind") == "quality" for c in st.cands().values()))
+
+
 def golden_audit_gate(a, st: State) -> list[dict]:
     """Audit the run's transcripts since it began for reads of a held-out golden
     (concepts.md, "Who reads which golden"). A strong hit voids every candidate of the
     run that is not void yet: a `golden_read` event naming the agent and call.
     The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
     if not st.get("workflow"):
+        return []
+    if judged_nothing(st):
+        # Goldens only decide a judged answer. A latency run compares times and rows, so none can sway it.
+        print("# golden audit: a latency run that judged no answer, so no golden decided anything in it; nothing "
+              "to audit.", file=sys.stderr)
+        st["golden_audit_skipped"] = None
         return []
     if not (a.set_dir / "cases.jsonl").is_file():
         # A latency-only set has no cases, so no golden exists to read.
@@ -16399,7 +16441,8 @@ def parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="command", required=True, metavar="VERB")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--out", type=pathlib.Path, default=pathlib.Path("/tmp/opt"))
-    common.add_argument("--set", dest="set_dir", type=pathlib.Path, default=pathlib.Path("/tmp/set"))
+    common.add_argument("--set", dest="set_dir", type=pathlib.Path, default=None,
+                        help=f"the set's folder; default: the one the run in --out began with, else {DEFAULT_SET}")
     common.add_argument("--workdir", type=pathlib.Path, default=None,
                         help="where eval runs go; default: the set's eval.toml, else /tmp/eval-work")
     common.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
@@ -16771,6 +16814,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
 
 def main(argv: list[str]) -> int:
     a = parser().parse_args(argv)
+    a.set_dir = run_set(a)
     # What R starts reads the open run's pins from R's out folder (boxes/pin.run_signoff): the answer run
     # that writes who signs off into its run.json, and any script the conductor runs beside it.
     os.environ["R_OUT"] = str(pathlib.Path(a.out).resolve())

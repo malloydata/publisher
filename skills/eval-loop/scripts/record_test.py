@@ -2702,6 +2702,32 @@ class AuditFixtures:
         return self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
 
 
+class RunSetTest(Base):
+    """Every verb after R begin reads the set the run began with."""
+
+    def bare(self, *argv):
+        """record.main with --out only, and what it read as its set."""
+        a = record.parser().parse_args([*argv[:1], "--out", str(self.out), *argv[1:]])
+        return record.run_set(a)
+
+    def test_a_verb_without_set_uses_the_run_s_and_another_is_refused(self):
+        self.assertEqual(self.bare("show"), record.DEFAULT_SET)
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.bare("measure"), self.set.resolve())
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(record.main(["show", "--out", str(self.out)]) or 0, 0)
+        other = self.tmp / "other"
+        other.mkdir()
+        with self.assertRaises(SystemExit) as e:
+            self.bare("measure", "--set", str(other))
+        self.assertIn(str(other.resolve()), str(e.exception))
+        self.assertIn(str(self.set.resolve()), str(e.exception))
+        # The same set by another spelling, and a run of its own on another set, are not refused.
+        self.assertTrue(self.bare("measure", "--set", str(self.set / "..") + "/" + self.set.name))
+        self.assertEqual(self.bare("begin", "--task", "measure-latency", "--target", "t2", "--new",
+                                   "--set", str(other)), other)
+
+
 class GoldenAuditTest(AuditFixtures, Base):
     """The golden audit in R: it reads the run's transcript for a call that names a place a held-out golden
     is kept, at R begin, before every paid step, at R show, R candidate, R decide and R end."""
@@ -2816,6 +2842,21 @@ class GoldenAuditTest(AuditFixtures, Base):
         self.R("end", "--transcript", t)
         self.assertIn("nothing to audit", self.err)
         self.assertFalse([r for r in self.rows("opt_step__") if r["reason"] in ("golden_audit_failed", "golden_read")])
+
+    def test_a_latency_run_that_judged_no_answer_has_nothing_to_audit(self):
+        # No golden decides a latency run, so a transcript without its mark does not stop R end.
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        t = self.transcript(mark=False)
+        self.assertEqual(self.R("end", "--transcript", t)[0], 0)
+        self.assertIn("a latency run that judged no answer", self.err)
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended"]
+        self.assertEqual(ended["status"], "done")
+
+    def test_a_latency_run_that_holds_a_check_is_still_audited(self):
+        st = record.State(last_task="improve-latency", checks={"1": {}}, candidates={})
+        self.assertFalse(record.judged_nothing(st))
+        self.assertTrue(record.judged_nothing(record.State(last_task="improve-latency", checks={})))
+        self.assertFalse(record.judged_nothing(record.State(last_task="measure-quality", checks={})))
 
     # ---- paid run 9: the audit first ran at R candidate, after $25.47 of base check; and R show went on
     # offering candidate 1 after the refusal.

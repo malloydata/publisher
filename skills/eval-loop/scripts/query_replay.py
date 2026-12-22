@@ -569,6 +569,17 @@ def build_summary(builds: list[dict[str, Any]] | None) -> dict[str, Any] | None:
                       "scanned_bytes": b.get("scannedBytes"), "rows": b.get("rows")} for b in builds]}
 
 
+def fmt_no_givens(rows: list[dict[str, Any]]) -> list[str]:
+    """The line for queries refused for access that sent no givens: logs keep no given values."""
+    qids = [r["qid"] for r in rows if not r.get("givens") and re.match(
+        r"HTTP 403\b|.*\bhas no value and no default\b", str(r.get("error") or ""), re.S)]
+    if not qids:
+        return []
+    return [f"  {len(qids)} queries were refused for access and sent no givens: {', '.join(qids[:8])}"
+            f"{', ...' if len(qids) > 8 else ''}. Logs keep no given values. Fix: make the workload again with "
+            f"workload_from_logs.py --given NAME=VALUE, naming the given their source needs"]
+
+
 def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) -> list[str]:
     """The build line of a replay's report, with the baseline's beside it."""
     if not b and not before:
@@ -1102,6 +1113,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
     for reason, qids in (s.get("extract_refused") or {}).items():
         print(f"  {reason} (an extract refused it; failed, never answered live): {', '.join(qids)}")
+    for l in fmt_no_givens(rows):
+        print(l)
     if s.get("extract_data_as_of"):
         print(f"  answered from extracts: the oldest data was as of {s['extract_data_as_of']}")
     if s["materialization_mode"] == "simulated":

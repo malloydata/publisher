@@ -649,6 +649,18 @@ class SameData(unittest.TestCase):
         self.assertEqual((calls["orders"]["as_of"], calls["users"]["as_of"]), ("2026-12-08T03:48:00Z", None))
 
 
+class NoGivens(unittest.TestCase):
+    def test_only_an_access_refusal_that_sent_no_givens_names_the_flag(self):
+        rows = [{"qid": "a", "error": "HTTP 403: {\"reason\": \"ACCESS_DENIED\"}"},
+                {"qid": "b", "error": "HTTP 400: Given 'REGION' has no value and no default"},
+                {"qid": "c", "error": "HTTP 403: denied", "givens": {"REGION": "EU"}},
+                {"qid": "d", "error": "HTTP 400: no such field"}, {"qid": "e", "error": None}]
+        [line] = qr.fmt_no_givens(rows)
+        self.assertIn("2 queries were refused for access and sent no givens: a, b.", line)
+        self.assertIn("workload_from_logs.py --given NAME=VALUE", line)
+        self.assertEqual(qr.fmt_no_givens(rows[2:]), [])
+
+
 class StubPublisher(http.server.BaseHTTPRequestHandler):
     bodies: list = []
     rows = [{"category": "a", "n": 1}]
