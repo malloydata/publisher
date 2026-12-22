@@ -368,6 +368,33 @@ for (const [name, difference] of [
          ).toBeDefined();
       });
 
+      it("an infinity equals only itself, and NaN only NaN", () => {
+         const inf = Infinity;
+         for (const [x, y] of [
+            [inf, 5],
+            [inf, 5.5],
+            [-inf, 5.5],
+            [inf, -inf],
+            [inf, NaN],
+            [NaN, 5.5],
+         ]) {
+            expect(difference([{ v: x }], [{ v: y }])).toBeDefined();
+            expect(difference([{ v: y }], [{ v: x }])).toBeDefined();
+            expect(difference(regions(x, 3.3), regions(y, 3.3))).toBeDefined();
+         }
+         for (const x of [inf, -inf, NaN]) {
+            expect(difference([{ v: x }], [{ v: x }])).toBeUndefined();
+            expect(
+               difference(regions(x, 3.3), regions(x, 3.3).reverse()),
+            ).toBeUndefined();
+         }
+         if (name === "rowDifference") {
+            expect(difference([{ v: inf }], [{ v: 5 }])).toBe(
+               "row 0 column v: Infinity against 5",
+            );
+         }
+      });
+
       it("an integer or a string off by one is a difference, noise beside it", () => {
          const [north, south] = regions(3.3, 3.3);
          expect(

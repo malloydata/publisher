@@ -74,8 +74,12 @@ function strictNumbersEqual(a: number | bigint, b: number | bigint): boolean {
    return withinTolerance(a, b);
 }
 
-/** Within the relative float tolerance, floored at 1. */
+/**
+ * Within the relative float tolerance, floored at 1. An infinity is within it
+ * of nothing: its scale would make every number equal to it.
+ */
 function withinTolerance(x: number, y: number): boolean {
+   if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
    const scale = Math.max(Math.abs(x), Math.abs(y), 1);
    return Math.abs(x - y) <= FLOAT_TOLERANCE * scale;
 }
@@ -451,10 +455,14 @@ function columnDifferences(
 }
 
 function against(x: unknown, y: unknown, rules: Rules): string {
-   const text = (v: unknown) =>
-      JSON.stringify(rules.normalize(v), (_key, w: unknown) =>
+   const text = (v: unknown) => {
+      const value = rules.normalize(v);
+      // JSON writes an infinity and NaN as null.
+      if (typeof value === "number") return String(value);
+      return JSON.stringify(value, (_key, w: unknown) =>
          typeof w === "bigint" ? String(w) : w,
       );
+   };
    return `${text(x)} against ${text(y)}`;
 }
 
