@@ -25,6 +25,7 @@ import type { VersionService } from "../service/versions/version_service";
 import { toApiVersion } from "../storage/mappers/version";
 import { parseEnvironmentName } from "../service/core/identity";
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
+import { testResults } from "../service/testing/results_store";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
@@ -122,6 +123,10 @@ export class VersionController {
          packageName,
          () => versions.setArchived(packageName, version, archived),
       );
+      // An archived version serves nothing: its test results, on disk and
+      // in memory, go with it, and a version put back runs its tests again.
+      if (archived)
+         testResults.forget(environmentName, packageName, row.versionId);
       return toApiVersion(
          environmentName,
          row,
@@ -148,6 +153,12 @@ export class VersionController {
          environmentName,
          packageName,
          () => versions.deleteVersion(packageName, version),
+      );
+      // Its test results go with it; the whole package's, when it went too.
+      testResults.forget(
+         environmentName,
+         packageName,
+         deleted.packageRemoved ? undefined : deleted.version.versionId,
       );
       return toApiVersion(environmentName, deleted.version, null);
    }
