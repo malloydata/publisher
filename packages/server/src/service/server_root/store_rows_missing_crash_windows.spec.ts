@@ -13,7 +13,7 @@ import { EnvironmentRepository } from "../../storage/duckdb/EnvironmentRepositor
 import { PackageRepository } from "../../storage/duckdb/PackageRepository";
 import { StorageManager } from "../../storage/StorageManager";
 import { VersionRepository } from "../../storage/duckdb/VersionRepository";
-import { failFlushOf } from "../../test_helpers/flushes";
+import { failFlushOf, recordFlushes } from "../../test_helpers/flushes";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
@@ -808,12 +808,17 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          expect(folder).toBeGreaterThan(record);
          expect(folder).toBeLessThan(events.indexOf(transaction));
       };
-      // The committing marker: its file, then its folder.
+      // The placing marker, then the committing one: each its file, then its
+      // folder.
       const placing = path.join(data, ENV, ".staging", ".placing", "sales");
-      before(
-         synced((t) => path.dirname(t) === placing && t.endsWith(".tmp")),
-         synced((t) => t === placing),
-         "publish transaction",
+      const markers = events
+         .slice(0, events.indexOf("publish transaction"))
+         .filter((e) => e.startsWith(`sync ${placing}`))
+         .map((e) => (e.endsWith(".tmp") ? "file" : "folder"));
+      expect(markers).toEqual(
+         process.platform === "win32"
+            ? ["file", "file"]
+            : ["file", "folder", "file", "folder"],
       );
       // The version's files, flushed where they were staged, then the
       // folders that name it.
@@ -848,6 +853,18 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          "delete transaction",
       );
    }, 60_000);
+
+   it.skipIf(process.platform === "win32")(
+      "a first boot puts publisher_data on disk in the server root",
+      async () => {
+         const flushed: string[] = [];
+         spy(recordFlushes((p) => flushed.push(p)));
+         await emptyBoot();
+         const data = path.join(serverRoot, "publisher_data");
+         expect(flushed.slice(0, 2)).toEqual([data, serverRoot]);
+      },
+      60_000,
+   );
 
    it("a publish whose files cannot be flushed commits nothing, and the next one succeeds", async () => {
       const { environment } = await firstBoot();

@@ -286,7 +286,9 @@ export class VersionStore {
          for (let attempt = 1; ; attempt++) {
             await fs.promises.mkdir(path.dirname(marker), { recursive: true });
             try {
-               await fs.promises.writeFile(marker, PLACING);
+               // Whole on disk before the folder it is for: one a power loss
+               // emptied would read as `committing`, and refuse the boot.
+               await writeFileDurably(marker, PLACING);
                break;
             } catch (err) {
                if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
@@ -329,13 +331,15 @@ export class VersionStore {
       const marker = this.pendingMarker(packageName, dirName);
       // On disk, with the folders that hold it, before the transaction: a
       // boot that finds its row and a `placing` marker, or none, would read
-      // a committed version as one that never committed.
+      // a committed version as one that never committed. A failure counts
+      // here too: the system may report a disk error once, to the first
+      // flush of a folder, and then answer the later one below with success.
       for (const dir of [
          this.environmentPath,
          path.join(this.environmentPath, STAGING_DIR_NAME),
          path.join(this.environmentPath, PENDING_PLACEMENTS_DIR),
       ]) {
-         await syncDirectory(dir);
+         await flushDirectory(dir);
       }
       await writeFileDurably(marker, COMMITTING);
       // After the marker: a power loss before the commit then leaves no

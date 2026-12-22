@@ -159,8 +159,15 @@ describe("VersionStore flushes what it places", () => {
       await store.place(staged, { pending: true });
       const from = (...names: string[]) =>
          `flush ${path.join(staged.stagingPath, ...names)}`;
-      expect(events.at(-1)).toBe("placed");
-      expect(events.slice(0, -1).sort()).toEqual(
+      // The marker last, whole on disk before the folder it is for.
+      const marker = path.join(envPath, PENDING_PLACEMENTS_DIR, "sales");
+      const treeFlushes = WINDOWS ? 3 : 5;
+      expect(path.dirname(events[treeFlushes] ?? "")).toBe(`flush ${marker}`);
+      expect(events.slice(treeFlushes + 1)).toEqual([
+         ...(WINDOWS ? [] : [`flush ${marker}`]),
+         "placed",
+      ]);
+      expect(events.slice(0, treeFlushes).sort()).toEqual(
          [
             from("publisher.json"),
             from("model.malloy"),
@@ -174,7 +181,6 @@ describe("VersionStore flushes what it places", () => {
       if (WINDOWS) return;
       // After the marker, so a folder that survives a power loss always has
       // its marker beside it.
-      const marker = path.join(envPath, PENDING_PLACEMENTS_DIR, "sales");
       expect(events.slice(events.indexOf(`flush ${marker}`) + 1)).toEqual([
          `flush ${path.join(envPath, "sales")}`,
          `flush ${envPath}`,
@@ -225,6 +231,27 @@ describe("VersionStore flushes what it places", () => {
          );
          restore.push(
             failFlushOf((p) => p === path.join(envPath, "sales"), "EIO"),
+         );
+         await expect(
+            store.markCommitting("sales", "1.0.0"),
+         ).rejects.toMatchObject({ code: "EIO" });
+      },
+   );
+
+   it.skipIf(WINDOWS).each(["", ".staging", PENDING_PLACEMENTS_DIR])(
+      "a disk error the system reports once, on the first flush of <env>/%s, fails that step",
+      async (folder) => {
+         await store.place(
+            await store.stage("sales", writes({ version: "1.0.0" })),
+            { pending: true },
+         );
+         let reported = false;
+         restore.push(
+            failFlushOf((p) => {
+               if (reported || p !== path.join(envPath, folder)) return false;
+               reported = true;
+               return true;
+            }, "EIO"),
          );
          await expect(
             store.markCommitting("sales", "1.0.0"),
