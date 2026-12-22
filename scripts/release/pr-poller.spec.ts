@@ -342,6 +342,7 @@ function directGh(fx: Fx) {
     if (args[0] === "api" && args[2]?.endsWith("/files")) return ok("README.md\t\n");
     if (args[0] === "pr" && args[1] === "checks") return ok(JSON.stringify(fx.checks ?? []), 8);
     if (fields === "headRefOid") return ok(JSON.stringify({ headRefOid: HEAD }));
+    if (fields === "labels") return ok(JSON.stringify({ labels: [] }));
     if (fields === "state,headRefOid,baseRefName,headRefName,isCrossRepository") {
       return ok(JSON.stringify({ state: "OPEN", headRefOid: fx.head ?? HEAD, baseRefName: "main", headRefName: "fix/x", isCrossRepository: false }));
     }
@@ -376,6 +377,7 @@ async function watch(dir: string | null, fx: Fx, onSleep: (round: number) => voi
       if (rounds > 20) throw new Error("never settled");
     },
     branchState: () => ({ state: "green" }), env: {},
+    platformMatch: () => ({ match: false, reasons: [] }),
     poller: dir ? { dir } : null,
   });
   return { result, calls, merges, lines: lines.join("\n") };
