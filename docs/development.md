@@ -113,6 +113,11 @@ registered in a Bun preload. Run them from that package (`cd packages/sdk &&
 bun test`) rather than from the repo root, since Bun reads `bunfig.toml` from
 the working directory. `packages/sdk/test/README.md` covers the patterns.
 
+When several agents run specs on one machine, run each local spec command through
+`scripts/dev/spec-slot.sh run [--exclusive] -- <command>`: runs share a fixed number of slots
+(`SPEC_SLOTS`, default 6), and `--exclusive`, only for a run against the local Postgres (`PG_URL`),
+also takes a lock that serializes those runs. `scripts/dev/spec-slot.sh status` shows who holds what.
+
 A change to `get_context` retrieval (`packages/server/src/retrieval/`) is checked by the retrieval
 replay, which compares the whole response of a fixed set of calls with committed snapshots.
 [retrieval-replay.md](retrieval-replay.md) covers running it and re-recording.

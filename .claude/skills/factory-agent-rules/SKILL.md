@@ -47,6 +47,7 @@ name the blocked step in your report.
 - **Let the pre-push checks run** (`test:scripts`, `test:drift`, prettier on changed files). `SKIP_PREPUSH=1` is
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
+- **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`).
 
 ## Briefs
 
