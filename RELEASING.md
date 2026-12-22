@@ -5,14 +5,13 @@ SPDX-License-Identifier: MIT
 
 # Releasing Publisher
 
-Releases here are automatic. Every merge that changes shipped code publishes a prerelease to npm,
-and a release, dispatched by a repository admin, tags a commit that passed the release gates and
-publishes it.
+Every merged change to shipped code is in the next release. A release, dispatched by a repository
+admin, tags a commit that passed the release gates and publishes it.
 A release is tags on a commit already on `main`: nothing is committed to make one, and no PR waits
 to merge. Nothing you can forget decides whether a change ships, and an optional changeset adds the
 story. A breaking change is declared in its PR and released as a minor, with its migration note.
-No step waits on a particular person: where a review or an approval is required, a maintainer or an agent acting for
-one can give it.
+Where a review is required, an agent gives it; the maintainer's approval is posted only by
+their main session ([Permissions](#permissions)).
 
 The short version:
 
@@ -25,8 +24,9 @@ The short version:
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
 - **The release gates run on release candidates** (the whole suite on macOS and Windows, the
-  main-thread check and the upgrade test), not on every push: a patch's candidate commit, and a
-  minor's release-branch tip and landing commit, each dispatched by the release's agent. They mark
+  main-thread check and the upgrade test), not on every push: a release branch's tip and its
+  landing commit, for a minor or a patch, or a fix on `main` that becomes the candidate, each
+  dispatched by the release's agent. They mark
   each commit they test with the result. A commit that fails a gate is never released; nothing on
   the merge path waits for a gate.
 - **A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227.** Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases without that dispatch, and a dispatch naming a commit fails while the hold is on.
@@ -150,7 +150,7 @@ the highest level among the PRs that changed shipped code since the last release
 
 A release held for three days becomes one release.
 
-There is no separate build number. Each push's prerelease carries the version the next release
+There is no separate build number. A canary carries the version the next release
 would have, plus its merge time and commit hash: `0.19.5-canary.<time>.g<hash>`, sorting above every
 earlier prerelease and below `0.19.5`. After `0.19.5` ships, the next one is `0.19.6-canary…`, and
 after a `!` PR merges, `0.20.0-canary…`.
@@ -263,7 +263,8 @@ changes nothing about what ships.
                        (each step marks the commit: publisher/npm, /docker, /release)
 ```
 
-PRs reach `main` through a merge queue, which may land several PRs in one push. The jobs live in
+Agents merge a PR into `main` with `merge-when-green.mjs`, an admin merge pinned to the reviewed head; a
+person uses the merge queue, which may land several PRs in one push. The jobs live in
 `.github/workflows/release.yml`, and the gates in `.github/workflows/release-gates.yml`.
 
 1. **On every push**, each PR the push carries gets a release-status comment saying the next release
@@ -288,7 +289,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    the same tree, is marked from it without running the suites again (`gate-reuse.mjs`). `main`
    never waits for a gate run, and gets none between candidates: a macOS, Windows or upgrade break
    that merges is found at the next candidate. A flagged patch PR runs macOS and Windows before it
-   merges ([#2939](https://github.com/malloydata/publisher/pull/2939), once merged).
+   merges ([#2939](https://github.com/malloydata/publisher/pull/2939)).
 3. **The release takes the pinned commit, which must carry all three marks as successes.** A patch releases when its gates are green on the pinned commit, the maintainer read is recorded, and the release is announced on #2227. Then a repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is confirmed. Nothing releases on a schedule: `release.yml` has no cron ([docs/process-decisions.md](docs/process-decisions.md), 2026-12-21), and a dispatch naming a commit fails while the hold is on.
    It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
@@ -528,9 +529,9 @@ Experimental surfaces can change in any release; that is what the label is for.
 
 ### Landing a breaking change
 
-A breaking change is a PR into `main` with a `!` title and a changeset whose note is the migration
-step: what stops working, and what to do instead. By default the next release is a minor, with the
-break first in its notes.
+A breaking change is a PR into the next minor's `release/<minor>` branch, never straight into `main`,
+which stays releasable as a patch. It has a `!` title and a changeset whose note is the migration
+step: what stops working, and what to do instead. The minor's notes list the break first.
 
 A maintainer may ship a narrow breaking fix in a **patch** when hosts need it promptly. Its
 changeset is still marked `[breaking]`, and the change gets a row, marked `(x.y.z)` with the patch's
@@ -568,14 +569,17 @@ nobody move or delete one:
 
 | Ref                                   | Who creates it         | How it changes                                                                                                                                                         | Who deletes it |
 | ------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `main`                                | —                      | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody         |
+| `main`                                | —                      | Squash-merged PRs with every required check green, including `Release`, and a release branch's landing as one merge commit; no force push | Nobody         |
 | Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never                                                                                                                                                                  | Never          |
 
-- **Every PR into `main` needs one approving review, and a PR into a release branch a passing review
-  marker.** Only the maintainer's main session posts either. A reviewing agent puts its verdict and
+- **A PR into `main` that touches a [code-owned](.github/CODEOWNERS) path needs the maintainer's
+  approval at its head, and a PR into a release branch a passing review marker.** The ruleset also asks
+  for one approving review on every PR into `main`; the admin merge `merge-when-green.mjs` makes
+  bypasses that one. Only the maintainer's main session posts the maintainer's approval or a marker; a landing is approved
+  as [section 3](docs/release-process.md#3-release) says. A reviewing agent puts its verdict and
   marker block in its report and never approves or posts one
-  ([pr-review](.claude/skills/pr-review/SKILL.md)); the approver is never the identity that opened
-  the PR.
+  ([pr-review](.claude/skills/pr-review/SKILL.md)). Agents open PRs as the
+  maintainer, so that approval is a PR comment naming the head.
 - **Tags never move, and only the release App creates them.** A release tag is the release: it names
   the commit that was published and is where the next release counts from. Each release's pinned
   example URLs and its record point at it, so a tag that moved would make them wrong.
@@ -709,7 +713,8 @@ Re-run the gate run; the newest mark on a commit wins. A run takes twelve hosted
 seven macOS and Windows jobs, the main-thread check and the upgrade test; and three small Linux
 jobs), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
-holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
+holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates, on the
+maintainer's explicit yes for that one release, with the failing tests fixed right after it: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
 commit without its gate marks, and the release notes say so and name who started it. Everything
 else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,
