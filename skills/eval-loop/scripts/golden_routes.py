@@ -795,7 +795,9 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
 
 
 def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> None:
-    """Write changed goldens back into cases.jsonl and seal the held-out ones again."""
+    """Write changed goldens back into cases.jsonl and seal the held-out ones again. Each is a new revision,
+    and no longer the stored row its goldenSha names: with that stamp left on, the record would take the
+    golden as it was for the one this set holds."""
     f = set_dir / "cases.jsonl"
     sealed = ledger.sealed_keys(set_dir)
     lines = []
@@ -804,6 +806,8 @@ def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> 
         if isinstance(c, dict) and c.get("qid") in changed:
             full = ledger.unseal(c, sealed)
             full["golden"] = changed[c["qid"]]
+            full["goldenRevision"] = int(full.get("goldenRevision") or 1) + 1
+            full.pop("goldenSha", None)
             line = json.dumps(full, ensure_ascii=False) + "\n"
         lines.append(line)
     f.write_text("".join(lines))

@@ -185,8 +185,8 @@ ROUTE_CHECKS = {
 }
 # The note when a route check cannot be made because no routes exist for this
 # model version: the golden agent writes them; the script never guesses.
-NO_ROUTES = ("no routes for this model version: ask the golden agent "
-             "(golden_routes.py request --set <set>, then golden_routes.py check)")
+NO_ROUTES = ("no routes for this model version: R measure has the golden agent write them before a baseline "
+             "check; by hand, golden_routes.py ask --set <set> --qid <qid> (one paid call)")
 
 
 def lacks(routes: dict[str, Any] | None) -> list[str]:

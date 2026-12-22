@@ -33,10 +33,15 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     one file or folder per table); --print-queries names the
                     query that reads each table
   R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE]
-            [--rewritten QIDS] [-- EXTRA]
+            [--rewritten QIDS] [--minutes 7] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
                     the questions its selection names (default all; run b
-                    answers run a's questions); latency: one cold replay
+                    answers run a's questions); latency: one cold replay.
+                    Before run a of a baseline check, the scored goldens
+                    with a value and no route on the served model get one:
+                    an earlier version's is run again, and the golden agent
+                    writes the rest in one paid call of at most --minutes
+                    (default 7). Too little time left: exit 3, run it again
   R measure --rerun quality: one rerun of the questions R decide asked for,
                     on the model it names (the candidate, or its base)
   R measure --search
@@ -6079,10 +6084,16 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             write_searches(a.out, base_row(st), rid, run, sc)
         write_issues(a, st, run, rid)
         # The run as values (boxes/chain.py): its Measurement carries this row.
-        from boxes import chain, store as box_store
+        from boxes import chain, pin, store as box_store
         bst = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
         if role == "candidate":
             routes_on_answer_path(a, st, bst, meta, cand)
+        else:
+            # The set's routes files may hold lines written since the record last kept this version's.
+            try:
+                keep_routes(a, bst, pin.subject_of_run(meta))
+            except (pin.PinRefused, OSError, ValueError) as exc:
+                print(f"# the set's routes were not kept in the record: {clip_line(str(exc))}", file=sys.stderr)
         # A right answer's source and fields become a route of its question before the run is scored,
         # so the run's own search reading counts them (routes_from_right_answers).
         routes_from_right_answers(a, st, bst, run, meta)
@@ -6770,6 +6781,7 @@ NARROWING_FLAGS = {"--only", "--limit", "--slice", "--tag"}
 
 
 def cmd_measure(a) -> int:
+    started = time.monotonic()
     st = State.load(a.out)
     st.wf
     kind = {"measure_quality": "quality", "improve_quality": "quality", "measure_latency": "latency",
@@ -6827,6 +6839,11 @@ def cmd_measure(a) -> int:
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
     if kind == "latency":
         return measure_latency(a, st, role, cand, cid, extra)
+    # Run a of a baseline check, in either quality workflow: with no check begun and no baseline yet. An
+    # edit's routes are routes_on_edit's.
+    if not p and role in ("baseline", "") and not st.get("baseline_check") and not a.workload:
+        if not routes_before_baseline(a, st, started):
+            return 3
     search_ready(a, st)
     return measure_quality(a, st, role, cand, cid, extra)
 
@@ -13723,24 +13740,15 @@ def cmd_sample_logs(a) -> int:
     for line in routes_for_keys_words(a, routes):
         print(f"# {line}", file=sys.stderr)
     st["keys_to_store"] = []
-    st["keys_routes"] = {}
     st.save()
     return 0
 
 
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
     """Routes for the new goldens that only a route can verify: those that hold a value and rest on the
-    model's definition (golden_rules.verified_blocker). The golden agent writes them in one paid call and
-    the script runs them on the served model (golden_routes.ask_agent, check), which keeps them in the
-    set's routes files and marks a golden `disagreed` when every route gives another value.
-
-    Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
-    it, and waits no further. Else {"want": the goldens that need a route, "model": the served model's
-    content hash, "why": what stopped the check, "reply": the agent's saved reply}. Nothing that goes
-    wrong here stops the step: the goldens are then stored unchecked. The call is made once for a batch
-    (`keys_routes` in the state), and a reply saved but not checked is checked without asking again."""
+    model's definition (golden_rules.verified_blocker). first_routes has them written and run; what it
+    returns is this function's too."""
     from boxes import golden_rules
-    import golden_routes
     import set_store
     want = []
     for c in set_store.read_cases(a.set_dir):
@@ -13748,21 +13756,54 @@ def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | Non
         if c.get("qid") in qids and g.get("value") is not None and golden_rules.status_of(g) == "provisional" \
                 and golden_rules.authority_of(g) == "model_definition":
             want.append(c["qid"])
-    out: dict = {"want": want, "model": "", "why": "", "reply": None}
+    return first_routes(a, st, want, f"{st.wf}_keys{int(st.get('set_rows_n', 0)) + 1}", started,
+                        "the sampled questions")
+
+
+def first_routes(a, st: State, want: list[str], name: str, started: float, whose: str,
+                 reserve_usd: float = 0.0) -> dict | None:
+    """The routes of the goldens in `want` that have none on the served model version, from the one place
+    that has them written for the first time (R sample-logs keys, and R measure before a baseline check).
+    A question with a line on an earlier version has it run on this one first, free (golden_routes.rerun).
+    The golden agent writes the rest in one paid call, and the script runs them on the served model
+    (golden_routes.ask_agent, check), which keeps them in the set's routes files, a held-out question's in
+    the sealed one, and marks a golden `disagreed` when every route gives another value. The record takes
+    them when the next run is recorded (record_measurement).
+
+    `name` names the one paid call: its folder under <out>/golden-agent, and its entry of `first_routes`
+    in the state. It is made once: a call cut off is not made again, and a reply saved but not checked is
+    checked without asking again. `reserve_usd` is what must be left in the run's budget after it.
+
+    Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
+    it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
+    it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
+    {qid: what golden_rules.after_change says of its earlier routes}}. Nothing that goes wrong here stops
+    the step."""
+    from boxes import golden_rules
+    import golden_routes
+    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}}
     if not want:
         return out
-    batch = st.setdefault("keys_routes", {})
-    work = a.out / "golden-agent" / f"{st.wf}_keys{int(st.get('set_rows_n', 0)) + 1}"
+    work = a.out / "golden-agent" / name
     saved = work / "reply.json"
     try:
         server = golden_routes.Server(a.set_dir)
         out["model"] = server.content_hash() or ""
         if not out["model"]:
             raise ValueError("the model server names no content hash, so it is not reached or serves no package")
-        have = golden_routes.routes_for(a.set_dir, out["model"])
-        todo = [q for q in want if q not in have]
+
+        def without() -> list[str]:
+            have = golden_routes.routes_for(a.set_dir, out["model"])
+            return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE]
+        todo = without()
+        if set(todo) & set(golden_routes.latest_routes(a.set_dir)):
+            # What moved since is a model a person merged or published: no edit of this run is served here.
+            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person")["actions"]
+            left_ = without()
+            out["carried"], todo = len(todo) - len(left_), left_
         if not todo:
             return out
+        batch = st.setdefault("first_routes", {}).setdefault(name, {})
         if not saved.is_file():
             if batch.get("asked"):
                 raise ValueError("the golden agent was asked in an earlier turn, and that call left no reply")
@@ -13771,8 +13812,9 @@ def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | Non
                 batch["waited"] = True
                 st.save()
                 return None
-            budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD,
-                           f"the golden agent's routes for {len(todo)} sampled question(s)")
+            budget_refusal(a, st, golden_rules.ROUTES_REWRITE_USD + reserve_usd,
+                           f"the golden agent's routes for {len(todo)} question(s) ({whose})"
+                           + (", with the answers that follow," if reserve_usd else ""))
             # Kept before the call: a turn cut off during it must not pay for it again.
             batch["asked"] = True
             st.save()
@@ -13785,10 +13827,79 @@ def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | Non
         reply = json.loads(saved.read_text())
         golden_routes.check(a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict)
                                                       and q.get("qid") in todo]}, server,
-                            by="golden agent, for the sampled questions")
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the derived goldens are stored whatever fails here
-        out["why"] = clip_line(str(exc) or type(exc).__name__)
+                            by=f"golden agent, for {whose}")
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
+        out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
     return out
+
+
+def first_routes_later(a, res: dict, qids: list[str]) -> str:
+    """The command that has the routes of `qids` written or run later."""
+    at = shlex.quote(str(a.set_dir))
+    # A saved reply is already paid for: `check` runs it for free.
+    return "R exec -- SCRIPT golden_routes.py " + (
+        f"check --set {at} --reply {shlex.quote(str(res['reply']))}" if res["reply"] and res["why"] else
+        f"ask --set {at} " + " ".join(f"--qid {q}" for q in qids) + " (one paid call)")
+
+
+def routes_before_baseline(a, st: State, started: float) -> bool:
+    """Before run a of a baseline check: every scorable golden that holds a value has a routes line on the
+    served model version (first_routes), or Score could not say how any try got its fields, and Diagnose
+    could not say whether search caused a wrong answer. Done before the server's load and index are read
+    (search_ready): the routes files are in the package's folder, and a server that watches it may load
+    again when they are written. A golden every route of which gives another value is marked `disagreed`
+    here as anywhere, and leaves the score of the check about to start: nothing is measured yet, so no
+    comparison moves under it. False when the turn has too little time left (exit 3); a check that cannot
+    be made says so in a line and stops nothing."""
+    from boxes import golden_rules
+    import golden_routes
+    import set_store
+    want = [c["qid"] for c in set_store.read_cases(a.set_dir) if (c.get("golden") or {}).get("value") is not None
+            and golden_rules.scorable(golden_rules.status_of(c.get("golden")))]
+    res = first_routes(a, st, want, f"{st.wf}_baseline", started, "the baseline check",
+                       reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a))
+    if res is None:
+        print("# exit 3: too little of this turn is left to have the goldens' first routes written before the "
+              "baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
+        return False
+    if not want or not (res["why"] or res["carried"] or res["reply"]):
+        return True   # every golden has its line on this version already
+    goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
+    lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
+    by: dict[str, list[str]] = {}
+    for q in want:
+        line = lines.get(q) or {}
+        state = "none" if line.get("action") == golden_rules.AWAITING_REWRITE else line.get("state")
+        by.setdefault("disagreed" if goldens[q].get("needsReviewBecause") == "disagreed" else
+                      "route" if state in golden_rules.ROUTE_STATES_READ else
+                      "lacks" if state == "nothing_to_find" else
+                      "moved" if state == "differs" else "none", []).append(q)
+    n = lambda k: len(by.get(k) or [])  # noqa: E731
+    splits = case_splits(a.set_dir)
+
+    def named(qids: list[str]) -> str:
+        may = [q for q in qids if splits.get(q) in WORKING_SPLITS]
+        held = len(qids) - len(may)
+        return ", ".join([*may, *([f"{held} held out"] if held else [])])
+    print(f"# routes of the {len(want)} scorable golden(s) with a value, before the baseline is answered: "
+          f"{n('route')} have a route, {n('lacks')} rest on something the model or the data lacks, "
+          f"{n('disagreed')} disagreed, {n('none')} have none"
+          + (f"; {res['carried']} came from an earlier model version, free" if res["carried"] else ""),
+          file=sys.stderr)
+    if by.get("disagreed"):
+        print(f"#   disagreed: {named(by['disagreed'])}. The model's route gives another value than the golden, so "
+              f"it needs review and is not scored in this check. Both values are kept. A person settles it: "
+              f"golden_routes.py resolve --set {shlex.quote(str(a.set_dir))} --qid <qid> --side raw|model --by "
+              f"<who> --why \"<sentence>\"", file=sys.stderr)
+    for q in by.get("moved") or []:
+        if splits.get(q) in WORKING_SPLITS and res["actions"].get(q):
+            print(f"#   {q}: its earlier route gives another value on this model version. "
+                  f"{golden_rules.CHANGE_ACTIONS[res['actions'][q]]}", file=sys.stderr)
+    if by.get("none"):
+        print(f"#   not written: {res['why'].rstrip('.') or 'the golden agent gave no route that runs'}. The baseline goes on, "
+              f"and what search did for these reads undecided. To have them written later: "
+              f"{first_routes_later(a, res, by['none'])}", file=sys.stderr)
+    return True
 
 
 def clip_line(text: str) -> str:
@@ -13820,12 +13931,9 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
               f"above)" if n("held back") else "")]
     if by.get("unchecked"):
         at = shlex.quote(str(a.set_dir))
-        # A saved reply is already paid for: `check` runs it for free.
-        how = (f"check --set {at} --reply {shlex.quote(str(res['reply']))}" if res["reply"] and res["why"] else
-               f"ask --set {at} " + " ".join(f"--qid {q}" for q in by["unchecked"]) + " (one paid call)")
         verify = HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"
         out += [f"not checked: {res['why'] or 'no route the golden agent wrote runs on the served model'}",
-                f"to run them later: R exec -- SCRIPT golden_routes.py {how}; then python3 "
+                f"to run them later: {first_routes_later(a, res, by['unchecked'])}; then python3 "
                 f"{shlex.quote(str(verify))} --set {at} --promote; then R set-rows --from {at}"]
     return out
 
@@ -16206,6 +16314,9 @@ def parser() -> argparse.ArgumentParser:
                         "questions; naming another selection for it is refused")
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")
     m.add_argument("--quick", action="store_true", help="quality: one run, recorded as unverified")
+    m.add_argument("--minutes", type=float, default=7,
+                   help="quality: how long the golden agent may take, of this turn, to write the first routes of "
+                        "goldens that have none, before a baseline check is answered")
     m.add_argument("--probe", action="store_true",
                    help="quality, with --search and no open candidate: make the base's searches again first, on "
                         "the server as it searches now (the search probe: one agent call a question with "

@@ -92,7 +92,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    counts it in the run's spend, and keeps the transcript in
    `<out>/model-reader/`; `R show` lists what it found
    (`../reference/roles.md`, "Model reader"). Then check the published model:
-   `R measure`, `R measure`, `R check` (no `--select`). If the check is
+   `R measure`, `R measure`, `R check` (no `--select`). The first `R measure`
+   has the routes of scored goldens that have none written before anything is
+   answered (`measure-quality.md`, step 3): without one, the search check
+   reads a question undecided. If the check is
    INVALID only because answers were voided, run `R check --recover`
    (`../reference/measurement.md`, "Voided answers"). If an answer run stops
    after its answers were paid for, `R measure` prints the rebuild that

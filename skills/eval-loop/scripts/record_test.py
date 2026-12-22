@@ -129,6 +129,7 @@ class FakeEval:
         # in that run. None: no answer searched (the default).
         self.picker: str | None = None
         self.unpicked: dict[str, set[str]] = {}
+        self.returned: dict | None = None  # what every answer's one search got back, when no picker is set
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
         self.accept_rc = 0
         self.accept_out = ""
@@ -209,7 +210,7 @@ class FakeEval:
                 shown = self.shown.get(label, {}).get(q)
                 (art / "answerer.jsonl").write_text(answer_fixtures.transcript(
                     f"{text}{again}", query="run: s -> v" if shown is not None else None,
-                    package=TARGET, search=None if not self.picker else {
+                    package=TARGET, search=self.returned if not self.picker else {
                         "retrieval": "semantic", "judge_model": self.picker, "sources": [],
                         **(answer_fixtures.PICK_FAILED if q in self.unpicked.get(label, ()) else {})}))
                 if shown is not None:
@@ -6408,6 +6409,135 @@ class RoutesForKeysTest(Base):
                 self.keys()
         self.assertEqual(self.keys(), 0)
         self.assertEqual((len(self.asked), {s for s, _ in self.stored().values()}), (1, {"verified"}))
+
+
+class FirstRoutesTest(Base):
+    """`R measure` has the routes of goldens that have none on the served model version written before run a
+    of a baseline check. Without them the record held no route, every wrong answer's search outcome read
+    `undecided`, and nothing could say whether search caused it. The agent, the model server and the answer
+    run are stood in for; the routes' own check, the record and Score are the real ones."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "model").mkdir()
+        (self.tmp / "model" / "m.malloy").write_text("source: s is duckdb.table('x') extend {}\n")
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "../model"\n'
+                                            'publisher = "http://model"\n')
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
+        golden = {"authority": "data", "kind": "scalar", "value": {"n": 41907}, "status": "verified"}
+        # q0 is held out; q8's golden is not scored, and q9's is a rubric with no value: neither needs a route.
+        cases = [{"qid": q, "question": f"how many {q}?", "split": "holdout" if q == "q0" else "dev",
+                  "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"} if q == "q9"
+                  else {**golden, "status": "needs_review"} if q == "q8" else golden} for q in QIDS]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.want = [q for q in QIDS if q not in ("q8", "q9")]
+        self.modelled = {}   # qid -> the value the model's route gives, when not the golden's
+        self.asked, self.cost = [], 0.5
+
+        def agent(text, **kw):
+            qids = [q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]]
+            self.asked.append(qids)
+            return mock.Mock(text=json.dumps({"questions": [{"qid": q, "routes": [
+                {"query": f"run: s -> {{ aggregate: n is total }} // {q}"}]} for q in qids]}),
+                cost_usd=self.cost, error=None)
+
+        def send(publisher, environment, package, path, query):
+            return {"rows": [{"n": self.modelled.get(query.rsplit(" ", 1)[1], 41907)}], "error": None, "path": {
+                "query": {"sourceName": "s", "groupedBy": [], "filteredBy": [], "measures": ["total"]}}}
+        # Every try's search got the field the route reads. FakeEval's run says it measured the model `c0ffee`.
+        self.fake.returned = search_response(["measure:s:total"], {"search_targets": [{"search_text": "total"}]})
+        self.served = "c0ffee"
+        for x in (mock.patch.object(golden_routes, "SPAWN", agent), mock.patch.object(golden_routes, "SEND", send),
+                  mock.patch.object(golden_routes, "ENTITIES", lambda *a: {"s": {"measure:total"}}),
+                  mock.patch.object(golden_routes, "MODEL_PATHS", lambda *a: ["m.malloy"]),
+                  mock.patch.object(golden_routes.publisher_rest, "package_identity",
+                                    lambda *a: {"sourceContentSha": self.served} if self.served else {}),
+                  mock.patch.object(record, "served_guards", lambda a, st, role: None),
+                  mock.patch.object(record, "search_ready", lambda a, st: None)):
+            x.start()
+            self.addCleanup(x.stop)
+
+    def begin(self, *more):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, *more)
+        self.wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{self.wf}-1a"] = {**self.fake.default, "q1": "no_match"}
+
+    def answer_runs(self):
+        return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+    def outcomes(self):
+        return {r["qid"]: r["search_outcome"] for r in self.rows("opt_verdict__")}
+
+    def test_a_set_with_no_routes_has_them_before_the_baseline_is_answered(self):
+        self.begin()
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.asked, [self.want])
+        self.assertEqual({r["qid"] for r in self.rows("opt_route__")}, set(self.want))
+        # What it is for: the wrong answer says how its try got the fields.
+        self.assertEqual(self.outcomes()["q1"], "first_search")
+        self.assertIn(f"{len(self.want)} have a route", self.err)
+        # A held-out question's route is in the sealed file alone.
+        self.assertNotIn('"q0"', (self.set / "routes.jsonl").read_text())
+        self.assertIn('"q0"', (self.set / ledger_sealed() / "routes.jsonl").read_text())
+        # Run b asks nobody.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual((len(self.asked), len(self.answer_runs())), (1, 2))
+
+    def test_an_earlier_version_s_routes_are_run_first_and_only_the_rest_are_asked_for(self):
+        by = golden_routes.cases_by_qid(self.set)
+        for q in self.want[:-1]:
+            golden_routes.write_line(self.set, by[q], {"qid": q, "model": "older", "state": "reproduces", "missing": [],
+                                                       "routes": [{"query": f"run: s -> {{ aggregate: n is total }} // {q}",
+                                                                   "state": "reproduces"}]})
+        self.begin()
+        self.R("measure")
+        self.assertEqual(self.asked, [self.want[-1:]])
+        self.assertEqual(set(golden_routes.routes_for(self.set, "c0ffee")), set(self.want))
+
+    def test_a_golden_whose_route_gives_another_value_is_marked_and_a_held_out_one_is_only_counted(self):
+        # The set was pulled from storage: its goldens name the stored rows they are.
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, "goldenRevision": 3, "goldenSha": "stored-row"}) + "\n" for c in cases))
+        self.modelled = {"q0": 52018, "q2": 52018}
+        self.begin()
+        self.R("measure")
+        self.assertIn("2 disagreed", self.err)
+        self.assertIn("disagreed: q2, 1 held out.", self.err)
+        said = self.err.replace(str(self.set), "<set>")   # a temporary folder's name can hold any of these
+        for secret in ("q0", "41907", "52018", "is total"):
+            self.assertNotIn(secret, said)
+        # The record holds the golden as it is now, not the stored row it was pulled as.
+        kept = {r["qid"]: (r["status"], r["needs_review_because"], r["revision"]) for r in self.rows("opt_golden__")}
+        self.assertEqual({q: kept.get(q) for q in ("q0", "q2")},
+                         dict.fromkeys(("q0", "q2"), ("needs_review", "disagreed", "4")))
+
+    def test_what_goes_wrong_is_one_line_and_the_baseline_is_answered(self):
+        self.served = None
+        self.begin()
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("not written: the model server names no content hash", self.err)
+        # A budget the answers fit in and the routes with them do not: the answers are what it is for.
+        self.served = "c0ffee"
+        self.R("check", "--abandon")
+        self.begin("--new", "--budget-usd", str(len(QIDS) * record.DEFAULT_ANSWER_USD + 0.1))
+        with mock.patch.object(record, "answer_cost", lambda a: record.DEFAULT_ANSWER_USD):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("not written: the golden agent's routes for 8 question(s)", self.err)
+        self.assertIn("The baseline goes on", self.err)
+        self.assertEqual((self.asked, len(self.answer_runs())), ([], 2))
+
+    def test_a_turn_with_too_little_time_left_waits_once_and_a_cut_off_call_is_not_paid_again(self):
+        self.begin()
+        clock = iter([0.0, 300.0])
+        with mock.patch.object(record.time, "monotonic", lambda: next(clock)):
+            self.assertEqual(self.R("measure")[0], 3)
+        self.assertEqual((self.asked, self.answer_runs()), ([], []))
+        with mock.patch.object(golden_routes, "check", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual((len(self.asked), self.outcomes()["q1"]), (1, "first_search"))
 
 
 class RoleTest(Base):
