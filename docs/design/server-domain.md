@@ -239,7 +239,7 @@ abort (SD-F7, SD-F9(ii)) are planned for 0.27.0; SD-I8 is SD-K-D5 (0.27.0); SD-I
 | **PackageNode**          | `packages` row, version slot registry and unversioned version slot, `PackageLifecycle`, `latest`, `scope`, publish-in-flight state, schedule, ExtractSet, TableSet, `simulationCaches`, retrieval rows, `package`                     | SD-I6, SD-I7, SD-I8                        |
 | **VersionSlot**          | version row and files, contract (the captured contract and recorded `contractLocation`, which #2556's `GET …/contract` reads), `owner`, runtime state and `VersionPhase` (§1.5), Binding, Plan, Copies, `versionSlot`                 | SD-I9–SD-I13                               |
 | **TableSet**             | write claims (SD-X4) and drop claims, `writesTables`, `buildsInFlight`, the run registry with each run's in-memory state (on `RunLifecycle` and `MaterializationService`, where it stays: SD-P4 is dropped), run metadata, `tableSet` | SD-I14, SD-I15, SD-I16                     |
-| **Run**                  | row, lease, abort controller, the host's fence epoch if SD-D3 is built                                                                                                                                                                | SD-I17                                     |
+| **Run**                  | row, lease, abort controller, the host's fence epoch (`host_fence`)                                                                                                                                                                   | SD-I17                                     |
 | **NameClaims** (root)    | one entry per location built under `name=` or a host name, keyed by `leafKey` until v1's B1 and addressing D15 land, then by `TableLocation`                                                                                          | SD-I18                                     |
 | **Extract / Generation** | head row, generation tables, tags                                                                                                                                                                                                     | written once, monotone, one winner (SD-X3) |
 
@@ -490,7 +490,7 @@ own-version-slot bind before MANIFEST_FILE_READY (`ManifestCommitter.commit`, wh
 ### 1.6 The run aggregate and the host contract
 
 Status: the per-worker guarantees and the point fixes below are on `main` (SD-R1–SD-R3 since 0.26.1, #2632). SD-D4's
-obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do). The fence (SD-D3) is decided, not built.
+obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do). The fence (SD-D3) is built in 0.29.0, opt-in: checked only when a host sends `buildInstructions.fence`, and with none a run is unchanged; its stored-generation check becomes unconditional in 0.30.0 ([host-integration.md](../host-integration.md#the-fence-an-epoch-per-placement)).
 
 **Guaranteed per worker:** the lock hierarchy; SD-X1 and SD-X2 per store; a swap leaves the old table or the new one; one
 extract build per address wins (SD-X3); the host-owned refusals; a package unload aborts its runs, bounded by
@@ -506,11 +506,15 @@ own: when a host moves a package to another worker, a run create it sent to the 
 yet have been accepted, so two workers build one physical name. Publisher cannot see across workers; the host's
 side of it is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do).
 
-**The narrowed fence (SD-D3, scope only):** `buildInstructions.fence` and `host_fence` _(when built)_, checked at an
+**The narrowed fence (SD-D3):** `buildInstructions.fence` and the run column `host_fence` (migration 0034), checked at create against the newest `host_fence` of the package's runs on this worker (422 `FENCE_STALE`, permanent), at an
 extract generation claim (inside the DuckLake transaction), at in-place writes (deltas, in-place full refreshes at
 the serving name; atomic only on Postgres and DuckDB), and on a stale commit or ledger advance (Publisher echoes the
-epoch, the host refuses the stale one). Stored tables on BigQuery and Snowflake rely on the fresh generation. Built
-after K-E, outside the flip release, and only with a host that will check the epoch.
+epoch in `metadata.fence`, the host refuses the stale one). The in-place epoch lives in a `publisher_fences` table in
+the written table's schema, raised in the write's own transaction; an extract's in its address's commit tags. Under a
+fence, a stored instruction older than its table's build is refused (stored-generations W4). Stored tables on BigQuery
+and Snowflake have no epoch check at the write and rely on the fresh generation; the W4 check still applies. A run without a fence is not checked, over a fenced table too, so that a
+run without one is unchanged. Built after K-E, outside the flip release, in 0.29.0; the API change is additive (an
+optional request field and a new `reason`, `FENCE_STALE`).
 
 ---
 
@@ -1194,7 +1198,7 @@ The register above is the record of the maintainer's calls and is not edited for
 | SD-Q7, SD-Q8                                 | Planned with SD-P1L and SD-P7 (0.27.0).                                                                                                                                                                                                                                                     |
 | SD-K-D1, SD-K-D2, SD-A8, SD-B1, SD-B2, SD-B3 | Decided, not built: SD-P1 (planned) begins SD-K-D2 and uses SD-A8's `PackageNode`; the rest is SD-P2a and SD-P2c (0.27.0). SD-B1's token threading (SD-P2b) and SD-B2's fold are dropped (SD-Q11).                                                                                          |
 | SD-K-D5, SD-A6, SD-A7, SD-B6, SD-C2, SD-Q12  | Decided, not built; planned for 0.27.0.                                                                                                                                                                                                                                                     |
-| SD-K-D3, SD-K-D4, SD-D3                      | Decided, not built; later than 0.27.0: SD-D3 in 0.29.0 (opt-in; unconditional in 0.30.0), SD-K-D3 in the first minor after `/api/v1` ships and v1's B3 lands (§5.3), SD-K-D4's exact `TableLocation` with SD-B5 step 2, once v1's B1 and addressing D15 land.                               |
+| SD-K-D3, SD-K-D4, SD-D3                      | SD-D3 built in 0.29.0 (opt-in; unconditional in 0.30.0); the others decided, not built, later than 0.27.0: SD-K-D3 in the first minor after `/api/v1` ships and v1's B3 lands (§5.3), SD-K-D4's exact `TableLocation` with SD-B5 step 2, once v1's B1 and addressing D15 land.              |
 | SD-D4                                        | Decided; the obligation is written in [host-integration.md](../host-integration.md#what-a-host-must-not-do) by this revision.                                                                                                                                                               |
 
 ### A.4 Open, carried from the sources (recommendation in italics)
