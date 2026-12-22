@@ -15,9 +15,12 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
-- 2026-12-22: the 0.29.1 patch passes the patch gates through a named exception for #2824 and
-  #2913 (the setting `store.secretsKey`; the error code `CONNECTION_SECRET_UNREADABLE`); neither
-  adds a store migration. Logged below (Kyle).
+- 2026-12-22: a PR into a release branch merges behind it unless the commits it lacks touch a file
+  it touches, a lockfile or a security path; a lacked commit elsewhere in its package, or a high
+  tier, no longer refuses it. Nearly every row of a minor is a server change, so the package rule
+  made each merge send every other row back to rebase and re-review in series. Branch push CI and
+  the watcher catch a combination that breaks, and the fix goes forward. Reopen if a behind-merge
+  breaks the branch more than once in a release (Kyle).
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
 - 2026-12-21: only the maintainer's main session posts review markers and approvals, everywhere the
@@ -86,7 +89,7 @@ larger ones.
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
-  lockfiles, security paths or high tier (Kyle).
+  lockfiles, security paths or high tier (Kyle; superseded 2026-12-22).
 - 2026-12-21: no release window; one patch-release rule (Kyle).
 - 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
   markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).
@@ -189,8 +192,7 @@ Each exception to the process, logged before it is used. `merge-when-green.mjs` 
 on `main` and lands a release branch on the maintainer's own approval only when its PR is named
 here (`#<number>`), with the independent review's marker at the head.
 
-| Date       | PR           | Exception                                                                                                                                                                                                                                                                                                                                                   | Why no other way                                                                                                                                                                                                                                     | Evidence                                         |
-| ---------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| 2026-12-21 | #3002        | Maintainer approves the 0.28.6 landing                                                                                                                                                                                                                                                                                                                      | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve                                                                                                                                                      | Landing report and independent review on #3002   |
-| 2026-12-21 | #3026        | Maintainer approves the 0.28.7 landing                                                                                                                                                                                                                                                                                                                      | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.7 can approve                                                                                                                                                      | Landing report and independent review on #3026   |
-| 2026-12-22 | #2824, #2913 | Named patch-gate exception for the 0.29.1 patch: #2824's setting `store.secretsKey`; #2824's error code `CONNECTION_SECRET_UNREADABLE` (`ConnectionSecretUnreadableError`); store migrations: none, since neither #2824 nor #2913 adds one (their changed files checked 2026-12-22), so any migration either gains before the patch needs its own exception | Option B (0.29.0 plan D18, D19) ships these expand halves in 0.29.1 so 0.30.0 keeps E1 and E2 at floor 0.29.1; the setting is opt-in, the error code appears only when a stored secret cannot be read, and nothing changes for anyone not using them | 0.29.0 plan D18 and D19; 0.30.0 plan D20 and D23 |
+| Date       | PR    | Exception                                                 | Why no other way                                                                                | Evidence                                       |
+| ---------- | ----- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 2026-12-21 | #3002 | Maintainer approves the 0.28.6 landing                    | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve | Landing report and independent review on #3002 |
+| 2026-12-21 | #3026 | Maintainer approves the 0.28.7 landing                    | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.7 can approve | Landing report and independent review on #3026 |
