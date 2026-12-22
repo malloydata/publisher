@@ -463,26 +463,29 @@ is found by its name in the manifest, never by which module serves it.
 
 ## 10. Open questions, for the maintainers' review
 
-1. **E2: the base from the lake.** For a table that cannot be rebuilt, the instruction states intent and Publisher
-   reads the base, as `auto` mode does for an extract.
+1. **E2: the base from the lake.** For a table that cannot be rebuilt, the instruction states intent and Publisher reads
+   the base, as `auto` mode does for an extract. Recommended: yes, so the resume point has one owner, the table.
 2. **Partial success, for both runner kinds (dlt and dbt).** Is "some of it landed" a failure, as a dbt microbatch's is
    ([dbt §4](dbt.md#4-plan-run-and-manifest)), or an entry with a code, as a dlt prefix commit is here; and is
-   `retryable: false` the one stop signal for both?
-3. **v0 additions.** Appendix D's v0 fields are ordinary 0.x additions before v1 publishes; after it, only
-   `GET /status` keeps growing ([publisher-v1](publisher-v1.md), A18). `sql` leaving `required` is the one
-   non-additive change.
+   `retryable: false` the one stop signal for both? Recommended: keep what landed, as an entry with a code, and stop on
+   `retryable: false` alone, for both.
+3. **v0 additions.** Appendix D's v0 fields are ordinary 0.x additions before v1 publishes; after it, only `GET /status`
+   keeps growing ([publisher-v1](publisher-v1.md), A18). `sql` leaving `required` is the one non-additive change.
+   Recommended: make them all before v1 publishes.
 4. **`mechanism: extract` and `StoredKind`.** A pipeline entry takes the generational, never-live value, whose
    description widens to "exactly one build spec: `extract` or the runner's (`dlt`) block", and `StoredKind` gains
-   `pipeline`. Rename the mechanism `generational` before v1 ships?
-5. **Read scope.** [Extracts](extracts.md#what-model-text-reads-in-a-destinations-schema) words the rule as a
-   package's own extracts; the check admits what the package's binding names, at its snapshot. Word the rule that way,
-   so a pinned pipeline read needs no exception?
+   `pipeline`. Rename the mechanism `generational` before v1 ships? Recommended: yes, since the name is fixed after it.
+5. **Read scope.** [Extracts](extracts.md#what-model-text-reads-in-a-destinations-schema) words the rule as a package's
+   own extracts; the check admits what the package's binding names, at its snapshot. Word the rule that way, so a pinned
+   pipeline read needs no exception? Recommended: yes.
 6. **D13 and D19.** Publisher starting the child by `dlt.command`, and the change to main's inputs check so a
-   `virtual()` pipeline handle takes the package-provider step.
+   `virtual()` pipeline handle takes the package-provider step. Recommended: yes to both.
 7. **D17: a second package's publish warns, and only its pull is refused.** Main's rule for other tables refuses the
-   source alone, at load.
+   source alone, at load. Recommended: warn, so a schema can be handed from one package to another, while one package
+   alone ever writes it.
 8. **D24: the settings digest guards reads too.** The alternative stops only the pull, and a new version serves the old
-   settings' rows until its reload.
+   settings' rows until its reload. Recommended: guard reads, since nothing would show a reader that those rows are the
+   old settings'.
 9. **The child's home and the skill's commands.** May Publisher's server package hold the child and all that goes with
    it (§7), with the `dlt sources` and `dlt preview` commands (§6)? Recommended: yes. That package ships the child, so a
    preview and a run use one release; `malloy-pub`, which has subcommands already, would have to install it. `check` and
