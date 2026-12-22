@@ -2014,8 +2014,9 @@ export class QueryGovernor {
             callerRegion,
          );
          if (!callerJoins) return "unproven";
+         // Compiled names, so the whole map: see `probeCallerJoinGates`.
          const gated = (name: string) =>
-            (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0;
+            (this.allEntryPointGatesBySource.get(name)?.length ?? 0) > 0;
          const joinGated = callerJoins.some(
             ({ resolution, compiledModelDef }) =>
                resolution.kind === "unproven" ||
@@ -2782,8 +2783,12 @@ export class QueryGovernor {
             at: string;
             shape: Awaited<ReturnType<QueryGovernor["resolveGateShape"]>>;
          }[] = [];
+         // The names come from the compiled join, so they are the model's own
+         // sources whether or not caller text can name them: a composite's
+         // members and a named query's base may be off the surface.
          for (const name of resolution.names) {
-            for (const entry of this.entryPointGatesBySource.get(name) ?? []) {
+            for (const entry of this.allEntryPointGatesBySource.get(name) ??
+               []) {
                shapes.push({
                   at: name,
                   shape: this.modelDef
