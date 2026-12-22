@@ -13769,7 +13769,8 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
                  reserve_usd: float = 0.0) -> dict | None:
     """The routes of the goldens in `want` that have none on the served model version, from the one place
     that has them written for the first time (R sample-logs keys, and R measure before a baseline check).
-    A question with a line on an earlier version has it run on this one first, free (golden_routes.rerun).
+    A question with a line on an earlier version, or one checked against a golden repaired since, has it
+    run again first, free (golden_routes.rerun).
     The golden agent writes the rest in one paid call, and the script runs them on the served model
     (golden_routes.ask_agent, check), which keeps them in the set's routes files, a held-out question's in
     the sealed one, and marks a golden `disagreed` when every route gives another value. The record takes

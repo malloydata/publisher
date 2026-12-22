@@ -235,9 +235,15 @@ def read_routes(set_dir: pathlib.Path) -> list[dict[str, Any]]:
     return out
 
 
-def routes_for(set_dir: pathlib.Path, model: str) -> dict[str, dict[str, Any]]:
-    """{qid: its routes line} for one model version."""
-    return {x["qid"]: x for x in read_routes(set_dir) if x.get("model") == model}
+def routes_for(set_dir: pathlib.Path, model: str, older_goldens: bool = False) -> dict[str, dict[str, Any]]:
+    """{qid: its routes line} for one model version. A line checked against a golden repaired since is left
+    out, so the question reads as having no routes until `rerun` runs them against the value it holds now;
+    `older_goldens` keeps it in, for `rerun` itself."""
+    lines = {x["qid"]: x for x in read_routes(set_dir) if x.get("model") == model}
+    if older_goldens or not lines:
+        return lines
+    cases = cases_by_qid(set_dir)
+    return {q: x for q, x in lines.items() if not (q in cases and of_older_golden(x, golden_sha(cases[q])))}
 
 
 def latest_routes(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
@@ -266,6 +272,13 @@ def golden_sha(case: dict[str, Any]) -> str:
     """The hash of the golden's fixed part (golden_rules.fixed_part), as Pin takes it."""
     part = golden_rules.fixed_part(case)
     return values.sha(part) if part else ""
+
+
+def of_older_golden(line: dict[str, Any], sha: str) -> bool:
+    """Whether a routes line was checked against another golden than the one whose hash is `sha`: the
+    golden was repaired since, so the line's states say nothing of the value it holds now. A line with
+    no stamp is not judged."""
+    return bool(line.get("goldenSha") and sha and line["goldenSha"] != sha)
 
 
 # ---------------------------------------------------------------- one route
@@ -851,7 +864,7 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
     if from_model:
         stored: dict[str, dict[str, Any]] = {}
         for m in ([from_model] if isinstance(from_model, str) else from_model):
-            for qid, line in routes_for(set_dir, m).items():
+            for qid, line in routes_for(set_dir, m, older_goldens=True).items():
                 if line.get("action") != waits:
                     stored.setdefault(qid, line)
     else:
@@ -860,7 +873,10 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
     out: dict[str, Any] = {"model": model, "carried": [], "settled": [], "ask": [], "actions": {}, "flagged": []}
     for qid, old in stored.items():
         case = cases.get(qid)
-        if case is None or old.get("model") == model:
+        sha = golden_sha(case) if case else ""
+        # A golden repaired since: its routes are run again on the same model version too.
+        repaired = of_older_golden(old, sha)
+        if case is None or (old.get("model") == model and not repaired):
             continue
         if qid in here and here[qid].get("action") in (None, "carry"):
             # Checked there, carried there or written again there: nothing more to run.
@@ -884,7 +900,8 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
         aimed = qid in (aims or [])
         action = golden_rules.after_change(golden_rules.authority_of(g), states, changed_by, aimed=aimed,
                                            missing=bool(missing))
-        if not agent and not missing:
+        if (not agent and not missing) or (repaired and action != "carry"):
+            # After a repair the golden moved, not the model: routes that miss its new value are written again.
             action = waits
         best = golden_rules.best_route_state([r["state"] for r in agent])
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(),

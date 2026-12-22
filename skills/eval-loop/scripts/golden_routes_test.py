@@ -410,6 +410,24 @@ class Rerun(Checked):
         res = gr.rerun(self.set, self.server, changed_by="person", from_model="hash-1")
         self.assertEqual(res["actions"]["rev"], "rederive_and_report")
 
+    def test_a_repaired_golden_has_its_routes_run_again_on_the_same_model_version(self):
+        # The old value's route read as checked against the new golden: search was judged on a wrong answer.
+        self.hash = "hash-1"
+        cases = ledger.read_jsonl(self.set / "cases.jsonl")
+        next(c for c in cases if c["qid"] == "rev")["golden"].update(value={"revenue": 12.0}, status="repaired")
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        served = values.Subject(content_hash="hash-1", environment="e", package="p", model_path="m.malloy",
+                                mcp_url="", publisher="", search_mode="lexical")
+        self.assertEqual([i["qid"] for i in pin.routes(self.set, pin.workload(self.set), served).items], ["count"])
+        res = gr.rerun(self.set, self.server, changed_by="person")
+        self.assertEqual((res["actions"], res["ask"], res["carried"]), ({"rev": "rewrite"}, ["rev"], []))
+        self.assertEqual([i["qid"] for i in pin.routes(self.set, pin.workload(self.set), served).items], ["count"])
+        # A route that gives the new value is kept, stamped with the golden it was run against, and run once.
+        self.answers[self.q_rev] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        gr.check(self.set, {"questions": [{"qid": "rev", "routes": [{"query": self.q_rev}]}]}, self.server)
+        self.assertEqual(gr.routes_for(self.set, "hash-1")["rev"]["state"], "reproduces")
+        self.assertEqual(gr.rerun(self.set, self.server)["actions"], {})
+
     def test_an_aimed_question_with_no_route_that_carries_is_asked_again(self):
         res = gr.rerun(self.set, self.server, aims=["held"])
         self.assertEqual(res["ask"], ["held"])

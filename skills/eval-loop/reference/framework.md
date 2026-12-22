@@ -91,8 +91,9 @@ route, and no route check or search status reads it. `golden_routes.py check` ru
 
 When every route of a question runs and none gives the value, the model and the raw data disagree. The
 question needs review (`disagreed`), both values are kept, and it is not scored until someone says which is
-right and why (`golden_routes.py resolve`). After a model change, `golden_routes.py rerun` runs every
-stored route on the new version:
+right and why (`golden_routes.py resolve`). A repaired golden
+leaves its question with no routes until its stored ones are run against the new value; those that miss it
+are written again. After a model change, `golden_routes.py rerun` runs every stored route on the new version:
 
 <!-- table: after_change -->
 | What happens | When |

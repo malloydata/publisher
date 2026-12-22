@@ -6494,6 +6494,18 @@ class FirstRoutesTest(Base):
         self.assertEqual(self.asked, [self.want[-1:]])
         self.assertEqual(set(golden_routes.routes_for(self.set, "c0ffee")), set(self.want))
 
+    def test_routes_checked_against_a_golden_repaired_since_are_written_again(self):
+        by = golden_routes.cases_by_qid(self.set)
+        for q in self.want:
+            golden_routes.write_line(self.set, by[q], {
+                "qid": q, "model": "c0ffee", "state": "reproduces", "missing": [],
+                "goldenSha": "the-old-golden" if q == "q1" else golden_routes.golden_sha(by[q]),
+                "routes": [{"query": "run: s -> { aggregate: n is total } // old", "state": "reproduces"}]})
+        self.modelled["old"] = 1
+        self.begin()
+        self.R("measure")
+        self.assertEqual(self.asked, [["q1"]])
+
     def test_a_golden_whose_route_gives_another_value_is_marked_and_a_held_out_one_is_only_counted(self):
         # The set was pulled from storage: its goldens name the stored rows they are.
         cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
