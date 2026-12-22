@@ -1489,10 +1489,15 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses when those commits touch a file it touches", async () => {
     await held({ lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
   });
-  it("refuses when those commits touch its package, or its scripts/, .github/ or docs/ unit", async () => {
-    await held({ lackedFiles: ["packages/sdk/src/other.ts"] }, "touch its package (packages/sdk/src/other.ts)");
-    for (const [mine, theirs] of [["scripts/a.mjs", "scripts/b.mjs"], [".github/a.yml", ".github/b.yml"], ["docs/a.md", "docs/b.md"]]) {
-      await held({ files: [mine], lackedFiles: [theirs] }, `touch its package (${theirs})`);
+  it("merges behind when what it lacks touches other files of its package, or its scripts/, .github/ or docs/", async () => {
+    for (const [mine, theirs] of [
+      ["packages/sdk/src/a.ts", "packages/sdk/src/other.ts"],
+      ["scripts/a.mjs", "scripts/b.mjs"],
+      [".github/a.yml", ".github/b.yml"],
+      ["docs/a.md", "docs/b.md"],
+    ]) {
+      const r = await run({ ...into, files: [mine], lackedFiles: [theirs] });
+      expect(r.result.merged).toEqual([7]);
     }
   });
   it("refuses when those commits touch a lockfile", async () => {
@@ -1503,8 +1508,14 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses when those commits touch a security path", async () => {
     await held({ lackedFiles: ["Dockerfile"] }, "touch a security path (Dockerfile)");
   });
-  it("refuses a high-tier PR behind its branch, whatever it lacks", async () => {
-    await held({ lackedFiles: ["README.md"], comments: [reviewedAt("high"), secReviewed], noPatch: files }, "the PR is high tier");
+  it("merges a high-tier PR behind its branch when what it lacks touches only other files", async () => {
+    const high = { comments: [reviewedAt("high"), secReviewed], noPatch: files };
+    const r = await run({ ...into, ...high, lackedFiles: ["README.md", "packages/sdk/src/other.ts"] });
+    expect(r.result.merged).toEqual([7]);
+    await held({ ...high, lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
+  });
+  it("refuses when the compare lists GitHub's maximum of 300 files", async () => {
+    await held({ lackedFiles: Array.from({ length: 300 }, (_, i) => `README${i}.md`) }, "the files it lacks could not all be read");
   });
   it("refuses when the files it lacks cannot be read", async () => {
     await held({ lackedFiles: null }, "the files it lacks could not be read");
