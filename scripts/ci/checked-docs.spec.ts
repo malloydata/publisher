@@ -36,6 +36,7 @@ const NOT_THE_REPOS_COPY: Record<string, string[]> = {
   // The merge helper's spec names these as CODEOWNERS and changed-file fixtures; it reads neither.
   "docs/authorize.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/givens.md": ["scripts/release/merge-when-green.spec.ts"],
+  "docs/security-posture.md": ["scripts/release/merge-when-green.spec.ts"],
 };
 
 /** Test files tracked in the repository, except this directory's, whose inputs name docs on purpose. */
