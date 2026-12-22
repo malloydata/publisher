@@ -300,12 +300,13 @@ release (section 3).
    ruleset requires `DCO` only and no approving review. A PR whose head is behind the branch merges
    behind, and branch CI and the watcher catch the combination, unless the commits it lacks could
    change what its marker's checks ran on. The merge check then refuses it ("rebase onto
-   release/<minor>", naming the reason) when those commits touch a file it touches or a file in the
-   same unit (its `packages/<name>/`, or `scripts/`, `.github/` or `docs/`), a lockfile (`bun.lock`,
-   `package-lock.json`, any `package.json`) or a security path, or when the PR is high tier; a
-   compare it cannot read is a refusal too. A sync merge must sit on the branch's tip. Conflicts are
-   resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
-   it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
+   release/<minor>", naming the reason) when those commits touch a file it touches, a lockfile
+   (`bun.lock`, `package-lock.json`, any `package.json`) or a security path; a compare it cannot
+   read, or one at GitHub's 300-file cap, is a refusal too. A lacked commit to another file in the
+   same package, or a high-tier PR, merges behind: a red branch holds every merge but the fix until
+   it lands ([decision of 2026-12-22](process-decisions.md)). A sync merge must sit on the branch's
+   tip. Conflicts are resolved on the PR, while the change is fresh. Retargeting a PR to a release
+   branch means rebasing it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
    from its merge base with the branch, and warns when the head lacks the branch's tip. While the
    branch is red, only a
    `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).

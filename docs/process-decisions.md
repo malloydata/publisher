@@ -15,6 +15,12 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-22: a PR into a release branch merges behind it unless the commits it lacks touch a file
+  it touches, a lockfile or a security path; a lacked commit elsewhere in its package, or a high
+  tier, no longer refuses it. Nearly every row of a minor is a server change, so the package rule
+  made each merge send every other row back to rebase and re-review in series. Branch push CI and
+  the watcher catch a combination that breaks, and the fix goes forward. Reopen if a behind-merge
+  breaks the branch more than once in a release (Kyle).
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
 - 2026-12-21: only the maintainer's main session posts review markers and approvals, everywhere the
@@ -83,7 +89,7 @@ larger ones.
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
-  lockfiles, security paths or high tier (Kyle).
+  lockfiles, security paths or high tier (Kyle; superseded 2026-12-22).
 - 2026-12-21: no release window; one patch-release rule (Kyle).
 - 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
   markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).

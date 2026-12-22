@@ -58,7 +58,10 @@
 //        decides, so a later `fail` voids an earlier `pass`, and a marker that
 //        is not exactly a pass reads as a fail. And the branch is not red: a
 //        red branch (branch-watch.mjs) holds every PR but a clean sync merge
-//        or one labelled FIX_LABEL, until it is green again. A sync merge is
+//        or one labelled FIX_LABEL, until it is green again. A head behind
+//        the branch merges behind unless the commits it lacks touch a file
+//        it touches, a lockfile or a security path, or cannot all be read
+//        (behindRefusal); a sync merge must sit on the tip. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
@@ -901,7 +904,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     wanted = deriveChecks(parsed, repoAt(pinned));
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, tier: tier?.tier });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
@@ -977,43 +980,30 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   };
 }
 
-/** The unit a file shares with its neighbours: its workspace package, or scripts/, .github/ or docs/; else none. */
-export function unitOf(file) {
-  const pkg = String(file).match(/^packages\/[^/]+\//);
-  if (pkg) return pkg[0];
-  const top = String(file).match(/^(scripts|\.github|docs)\//);
-  return top ? top[0] : null;
-}
-
 const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
 
 /**
  * Why a PR whose head is behind its release branch may not merge behind, or
- * null when it may (branch CI and the watcher catch the combination): the
- * commits it lacks (`compare/<head>...<base>`) touch a file it touches or a
- * file in the same unit (unitOf), a lockfile or a security path, or the PR
- * is high tier. A compare that cannot be read, or that lists GitHub's
- * maximum of 300 files, is a refusal.
+ * null when it may: the commits it lacks (`compare/<head>...<base>`) touch a
+ * file it touches, a lockfile or a security path. A compare that cannot be
+ * read, or that lists GitHub's maximum of 300 files, is a refusal. A lacked
+ * commit elsewhere in its package, or a high-tier PR, merges behind: the
+ * branch's push CI and the watcher catch a combination that breaks, and the
+ * fix goes forward (docs/process-decisions.md, 2026-12-22).
  */
-export function behindRefusal({ gh, pinned, base, files, tier }) {
-  const reasons = [];
-  if (tier === "high") reasons.push("the PR is high tier");
+export function behindRefusal({ gh, pinned, base, files }) {
   const r = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
     "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
   ]);
-  if (r.status !== 0) return [...reasons, `the files it lacks could not be read (gh exited ${r.status})`].join("; ");
+  if (r.status !== 0) return `the files it lacks could not be read (gh exited ${r.status})`;
   const [count, ...lacked] = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) {
-    return [...reasons, "the files it lacks could not all be read"].join("; ");
-  }
+  if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) return "the files it lacks could not all be read";
+  const reasons = [];
   const mine = new Set(files);
-  const units = new Set(files.map(unitOf).filter(Boolean));
   const same = lacked.filter((f) => mine.has(f));
-  const near = lacked.filter((f) => !mine.has(f) && units.has(unitOf(f)));
   const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
   if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
-  if (near.length) reasons.push(`those commits touch its package (${name(near)})`);
   const locks = lacked.filter(isLockfile);
   if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
   const secure = securityFiles(lacked);
