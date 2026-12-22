@@ -575,49 +575,75 @@ describe("a load's describes of many extracts at once", () => {
    }, 120_000);
 });
 
-describe("a load whose describes find something for every extract", () => {
-   it("translates none of their definitions again before its predictions", async () => {
-      // Four extracts, each over a source of its own, each described as
-      // unreachable at its origin: the describe pass translates each set of
-      // definitions once, and the scan's pass after it leaves them out.
-      const files: Record<string, string> = {};
-      for (let k = 0; k < 4; k++) {
-         files[`found_${k}.malloy`] = [
-            "##! experimental.persistence",
-            `source: found_base_${k} is pg.table('main.src') extend {`,
-            `  dimension: label_${k} is concat(name, '${k}')`,
-            "}",
-            `#(extract) into="credible.found_${k}"`,
-            `source: found_${k} is found_base_${k} -> { select: id, label_${k} }`,
-            "",
-         ].join("\n");
+describe("a load whose describes record a finding", () => {
+   const EXTRACTS = 4;
+   /** The translations of extracts' texts that `binder`'s scan starts, by text. */
+   const scanLoads = (binder: ExtractBinder) =>
+      loadsDuring(async () => {
+         await binder.scan();
+      });
+
+   it("does not translate again the definitions an origin that is down failed", async () => {
+      const lines: string[] = [];
+      for (let k = 0; k < EXTRACTS; k++) {
+         lines.push(
+            `source: down_${k} is pg.table('main.src') extend { dimension: tag_${k} is id + ${k} }`,
+            `#(extract) into="credible.down_${k}" freshness.window="1h"`,
+            `query: down_${k}_extract is down_${k} -> { select: id, tag_${k} }`,
+         );
       }
-      const binder = binderWith("described_findings", files, {
-         ...env,
-         describe: async () => ({
-            columns: [],
-            notices: [],
-            findings: [
-               {
-                  code: "extract-origin-unreachable",
-                  message: "the origin did not answer",
-                  why: "an extract's types are read from its origin",
-                  location: {},
-                  fix: [],
-               },
-            ],
-         }),
-      });
-      const loads = await loadsDuring(async () => {
-         await binder.scan().catch(() => undefined);
-      });
-      // A set of definitions alone: its text holds no query statement.
-      const definitions = [...loads.entries()]
-         .filter(([text]) => text.includes("source: found_base_"))
-         .filter(([text]) => !text.includes("query:"))
-         .map(([, count]) => count);
-      expect(definitions).toEqual([1, 1, 1, 1]);
-   }, 120_000);
+      const dir = path.join(tmp, "origin_down");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "m.malloy"), lines.join("\n") + "\n");
+      const binder = new ExtractBinder(
+         { packageName: "origin_down", packagePath: dir },
+         {
+            ...env,
+            describe: async () => ({ columns: [], notices: [], findings: [] }),
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+         },
+      );
+      const loads = await scanLoads(binder);
+      const definitions = [...loads].filter(
+         ([text]) => text.includes("source: down_") && !text.includes("query:"),
+      );
+      expect(definitions).toHaveLength(EXTRACTS);
+      expect(definitions.map(([, count]) => count)).toEqual(
+         Array(EXTRACTS).fill(1),
+      );
+   }, 30_000);
+
+   it("still shares the definitions that translated, when only the describe failed", async () => {
+      const lines = [
+         "source: shared is pg.table('main.src') extend { dimension: tag is id + 1 }",
+      ];
+      for (let k = 0; k < EXTRACTS; k++) {
+         lines.push(
+            `#(extract) into="credible.undescribed_${k}" freshness.window="1h"`,
+            `query: undescribed_${k}_extract is shared -> { select: id, tag; where: id > ${k} }`,
+         );
+      }
+      const binder = binderWith(
+         "undescribed",
+         { "m.malloy": lines.join("\n") + "\n" },
+         {
+            ...env,
+            describe: async () => {
+               throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+            },
+         },
+      );
+      const loads = [...(await scanLoads(binder))].filter(([text]) =>
+         text.includes("source: shared is"),
+      );
+      // Once for the describes and once for the scan that records their
+      // findings, and no extract's text translated whole.
+      expect(loads.map(([, count]) => count)).toEqual([2]);
+      expect(loads[0][0]).not.toContain("query:");
+   }, 30_000);
 });
 
 describe("an operation that leaves an async resource running", () => {

@@ -3959,13 +3959,17 @@ export class ExtractBinder {
          await this.describeEach(scan.declarations, scan, into, describes);
       }
       const derived = await this.describeHandWritten(scan, describes);
-      // Not an extract whose describe found something: its origin did not
-      // answer or its query does not compile there, so translating its
-      // definitions again would only repeat that, and its prediction
-      // compiles on its own.
+      // An extract whose definitions the describe pass could not translate (its
+      // origin is down) is left out: they would only fail again, one set at a
+      // time. One with a finding whose definitions did translate stays, so its
+      // prediction extends them rather than translating them on its own.
+      const translated = this.translationsOf(scan).ownText;
       await this.translateSharedDefinitions(
          derived,
-         derived.declarations.filter((d) => !d.originFinding),
+         derived.declarations.filter((d) => {
+            const parts = d.originFinding && ownTextParts(d);
+            return !parts || translated.has(parts.definitions);
+         }),
       );
       await this.assertLoadOutcomes(derived);
       if (!whatIf) this.loadDescribes = describes.memo;
