@@ -57,6 +57,17 @@ name the blocked step in your report.
 - **Size slots to memory.** A slot limits runs, not processes, and one run starts many. The default
   counts total memory less Docker's VM; before raising `SPEC_SLOTS`, count what is free, Docker included.
 
+## Shared pages
+
+- **On a release branch from 0.30, add your own entry file; never edit a shared list, table or
+  guide.** `docs/upgrading-to-<minor>.md` is generated from `docs/upgrading/<minor>/<pr>.md`; never
+  edit it, or commit it while the branch is open. A process decision is a file under
+  `docs/process-decisions/`, a release note a changeset
+  ([one file per entry](../../../docs/release-process.md#one-file-per-entry)).
+- **0.29.0 and older upgrade guides keep today's form**: add your row to the page itself. A shared
+  page with no entry form yet, such as `docs/api-overview.md`, is also edited in place, your own
+  lines only.
+
 ## Briefs
 
 - **Parallel rows.** When two parallel rows touch the same state (the same table, the same cache, the

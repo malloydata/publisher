@@ -69,7 +69,9 @@
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them), and an APPROVED review at the head by a member with write access who
+//        among them), the minor's upgrade guide assembled and current in the
+//        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
+//        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
 //        approval at the head with the independent review marker;
@@ -135,6 +137,7 @@ import {
   unregister as unregisterWatch,
 } from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
@@ -453,6 +456,19 @@ function defaultMergeExtra({ first, second, head }) {
   return syncMergeExtra({ first, second, head, git });
 }
 
+/** The files of a landing's pinned commit, fetched into the clone this runs in. */
+function defaultLandingTree(sha) {
+  const git = (args) => {
+    const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0) {
+      throw new Error(`git ${args[0]} at ${sha.slice(0, 10)}: ${(r.stderr ?? "").trim() || `exited ${r.status}`}; refused`);
+    }
+    return r.stdout;
+  };
+  git(["fetch", "-q", "origin", sha]);
+  return gitTree(sha, git);
+}
+
 /** The landing: this repository's `release/<minor>` into `main`. */
 export function isLanding({ baseRefName, headRefName, isCrossRepository }) {
   return isCrossRepository === false && baseRefName === "main" && isReleaseBranch(headRefName);
@@ -611,7 +627,7 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
   snap = null, derived = new Map(),
 }) {
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
@@ -695,7 +711,7 @@ export function decide({
   if (isReleaseBranch(now.baseRefName)) {
     return decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env, landingTree });
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
@@ -1106,8 +1122,15 @@ export function tipVerdict(checks) {
  * commit on the branch, or the maintainer's approval with the independent
  * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
  */
-function decideLanding({ gh, rules, pr, pinned, now, env }) {
+function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
   const short = pinned.slice(0, 10);
+  // Read from the commit, not from its checks: the PR's run fails without the
+  // guide, but the branch's push run at the same commit passes, and only the
+  // newer of the two counts.
+  const guide = checkUpgradeGuide(landingTree(pinned), now.headRefName).problems;
+  if (guide.length) {
+    return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
+  }
   const all = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
@@ -1291,7 +1314,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
   poller = null,
 }) {
   // A dry run decides each PR once, from GitHub: it never waits, so it never waits on the poller.
@@ -1371,7 +1394,7 @@ export async function mergeWhenGreen({
       try {
         const d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-          mergeExtra, snap: s.entry, platformMatch,
+          mergeExtra, snap: s.entry, platformMatch, landingTree,
         });
         return d.action === "wait" && !d.platform ? d.why : null;
       } catch {
@@ -1416,7 +1439,7 @@ export async function mergeWhenGreen({
         try {
           d = decide({
             gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-            mergeExtra, derived, platformMatch,
+            mergeExtra, derived, platformMatch, landingTree,
           });
         } catch (e) {
           if (e instanceof TransientError) {

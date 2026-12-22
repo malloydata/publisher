@@ -244,8 +244,8 @@ The draft, the dry run and the three design reviews are design review, so they r
    process decisions ([Decisions](#decisions)).
 4. **Kickoff.** The plan PR merges once, at kickoff, on the maintainer's review, and never earlier
    as a draft: a decision is folded into the open PR, not into a follow-up. A small PR adds
-   `docs/upgrading-to-<minor>.md` with its empty sections, so later PRs add rows instead of each
-   creating the file.
+   `docs/upgrading/<minor>/GUIDE.md`, the upgrade guide's fixed text
+   ([one file per entry](#one-file-per-entry)).
 5. **Generate the run.** On the merged plan, the coordinator runs
    `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md --generate` to see the run, then
    again with `--apply --ledger-dir <a worktree of release-state/<v>>`. That creates one tracking
@@ -666,8 +666,9 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 - Open the PR against `release/<minor>`, not `main`, unless it is a patch.
 - Give a new store migration the next number you see. It is settled when the PR merges
   ([section 2](#2-build-the-release-branch)).
-- Add upgrade rows under the existing sections of the release's upgrade guide. Never create the
-  file.
+- From 0.30, add your upgrade note as your own file under `docs/upgrading/<minor>/`, never to the
+  guide ([one file per entry](#one-file-per-entry)). 0.29.0 and older guides keep today's form: add
+  your row to `docs/upgrading-to-<minor>.md` itself, under its existing sections.
 - Keep a PR as a draft until its full review is done. A draft into `main` runs the quick tier
   only; a PR into a release branch runs none, so its reviewer's local run is the gate.
 - Run `bun run test:drift` before every push, beside the specs for what you changed. It runs the
@@ -683,6 +684,24 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 - A change to a wire field, reason value, message text or default needs a row in the plan's
   Consumers part, even when it looks harmless. A consumer may classify some failures by message text
   and forward only known reason values.
+
+### One file per entry
+
+**On a release branch from 0.30, add your own entry file. Never edit a shared list, table or guide.**
+Two PRs that edit one page conflict, so each merge would make every other one rebase and be reviewed
+again. A generator assembles the page. 0.29.0 and older guides keep today's form, edited by hand.
+
+| Page                                       | Add instead                                                                         | Assembled                                                                                       |
+| ------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `docs/upgrading-to-<minor>.md`, from 0.30  | `docs/upgrading/<minor>/<pr>.md` ([format](upgrading/README.md))                    | once, before the landing: `node scripts/release/upgrade-guide.mjs <minor> --write` ([section 3](#3-release)) |
+| the process-decision logs                  | `docs/process-decisions/<log>/<name>.md` ([format](process-decisions.md#adding-an-entry)) | never committed: `node scripts/release/process-decisions.mjs` prints them                       |
+| the release notes                          | a changeset in `.changeset/`                                                        | at release                                                                                      |
+
+Do not commit the assembled upgrade guide with your entry while the branch is open.
+`upgrade-guide.mjs --check`, in `test:drift` and the docs checks, refuses an entry it cannot read and
+a committed guide that differs from its entries. A shared
+page with no entry form yet, such as `docs/api-overview.md`, is still edited in place: change only
+your own lines.
 
 Unchanged: independent review, changesets deciding the version, the release gates and the
 `hold-release` label, and patch releases merging one PR at a time.
@@ -701,7 +720,11 @@ Every PR had its agent review, so a minor's second human review covers the relea
 once, as the review of the PR that lands it on `main`.
 
 1. **Open the landing PR**, `release/<minor>` into `main`, after a last sync merge of `main`, so
-   it has no conflict. Its body links the three things the review reads.
+   it has no conflict. Its body links the three things the review reads. First, from 0.30.0, a PR
+   into the release branch assembles the upgrade guide
+   (`node scripts/release/upgrade-guide.mjs <minor> --write`). `merge-when-green.mjs` reads the guide
+   and its entries from the landing's pinned commit, whatever the checks say, and refuses the landing
+   when the guide is missing or stale. An entry added after that runs `--write` in its own PR.
 2. **The surface report.**
    `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor> --out surface.md`,
    with `<prevTag>` the newest release the branch contains, attached to the PR. It opens with every
