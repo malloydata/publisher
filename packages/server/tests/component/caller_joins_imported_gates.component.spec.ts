@@ -64,11 +64,19 @@ async function answer(
 }
 
 let restore: () => void;
+const fixtures: Loaded[] = [];
+/** A fixture disposed after the suite, whatever its test did. */
+async function load(files: Record<string, string>): Promise<Loaded> {
+   const loaded = await loadFixture(files);
+   fixtures.push(loaded);
+   return loaded;
+}
 beforeAll(async () => {
    ({ restore } = installSettings({ env: {} }));
    await freshLoadPool();
 });
 afterAll(async () => {
+   for (const fixture of fixtures) await fixture.dispose();
    restore();
    await freshLoadPool();
 });
@@ -76,7 +84,7 @@ afterAll(async () => {
 describe("the queried file holds an ungated source of the gated one's name", () => {
    let pkg: Loaded["pkg"];
    beforeAll(async () => {
-      ({ pkg } = await loadFixture({
+      ({ pkg } = await load({
          "t.csv": CSV,
          "raw.malloy": RAW,
          "hr.malloy": HR,
@@ -115,7 +123,7 @@ import { locked is people, openp, GROUPS } from "raw.malloy"
 describe("the queried file declares no gate itself", () => {
    let pkg: Loaded["pkg"];
    beforeAll(async () => {
-      ({ pkg } = await loadFixture({
+      ({ pkg } = await load({
          "t.csv": CSV,
          "raw.malloy": RAW,
          "hr.malloy": HR,
@@ -164,7 +172,7 @@ describe("the queried file declares no gate itself", () => {
 
 describe("no file of the package declares a gate", () => {
    it("admits a join over an unexported source whose name the queried file reuses", async () => {
-      const { pkg } = await loadFixture({
+      const { pkg } = await load({
          "t.csv": CSV,
          "raw.malloy": "source: orders is duckdb.table('t.csv')\n",
          "totals.malloy": `import "raw.malloy"
@@ -184,7 +192,7 @@ ${PLAIN}export { totals, orders, plain }
 
 describe("a stored source joined to one gated through an unexported source", () => {
    it("answers as before the build", async () => {
-      const loaded = await loadFixture({
+      const loaded = await load({
          "t.csv": CSV,
          "defs.malloy": `${RAW}#(materialize)
 source: fact is duckdb.table('t.csv') -> { select: id, name }
@@ -204,15 +212,11 @@ query: sales_by is sales -> { group_by: id, region }
          ).toEqual(expected);
       }
       const bound = await loaded.bind({});
-      try {
-         expect(bound.built).toHaveLength(1);
-         for (const [query, groups, expected] of cases) {
-            expect(
-               await answer(bound.pkg, "index.malloy", query, groups),
-            ).toEqual(expected);
-         }
-      } finally {
-         await bound.dispose();
+      expect(bound.built).toHaveLength(1);
+      for (const [query, groups, expected] of cases) {
+         expect(await answer(bound.pkg, "index.malloy", query, groups)).toEqual(
+            expected,
+         );
       }
    });
 });

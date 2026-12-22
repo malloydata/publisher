@@ -101,7 +101,10 @@ import {
    type CallerRunnable,
    type CheckedRunnable,
 } from "./governed_runnable";
-import { derivedStructsReachable } from "../model/ir/source_graph";
+import {
+   resolveCompositeResolvedBase,
+   resolveQuerySourceBase,
+} from "../model/ir/source_graph";
 import { givenWhereCodes } from "../model/ir/compiled_model";
 import {
    arrayQueryJoinRefusal,
@@ -4330,7 +4333,7 @@ export class QueryGovernor {
  * Whether `modelDef` carries a gate annotation (`#(authorize)` or
  * `#(access_filter)`) anywhere: sources, fields and `annotations.inherits`
  * chains across `contents` and `sourceRegistry`, plus what a derivation hop
- * reaches outside both collections ({@link derivedStructsReachable}):
+ * reaches outside both collections:
  *  - a `query_source`'s base imported from another file is an INLINE
  *    `SourceDef` on `query.structRef`, not a name in `contents`;
  *  - a composite's resolved member (`query.compositeResolvedSourceDef`) is
@@ -4374,8 +4377,11 @@ function carriesGateNote(
    const structs = new Set(roots);
    // A `Set` iterates what is added while it runs.
    for (const struct of structs) {
-      for (const next of derivedStructsReachable([struct], modelDef)) {
-         structs.add(next);
+      for (const next of [
+         resolveQuerySourceBase(struct, modelDef),
+         resolveCompositeResolvedBase(struct),
+      ]) {
+         if (next) structs.add(next);
       }
       if (struct.type === "composite") {
          for (const member of struct.sources) structs.add(member);
