@@ -9259,24 +9259,21 @@ components:
             `filter-unparseable`: a `#(filter)` annotation that is read
             and applied as written, but is not tag properties (spelling
             advice: quote the value, as `dimension="a.b"`; `warn`).
-            `filter-unknown-key` and `filter-invalid`: a `#(filter)`
-            annotation that sets a parameter or flag the reader does not
-            know, has a missing or bad value, is written where nothing
-            reads it (anywhere but above a `source:` statement, the JSON
-            form on a field or a query's output included, which is a
-            notebook filter-bar setting), or is spelled another way than
-            a `#(filter)` line (a block `#|(filter) … |#`); it is ignored
-            and the source's other filters still apply (`warn`, while the
-            route's enforcement is `warn`). A malformed `required` or
-            `implicit` annotation also makes the source answer no query
-            that does not set `bypassFilters` until it is fixed, and says
-            so in a second `filter-invalid` (`error`, the package still
-            loads); one per annotation, `model` naming its file and
-            `subject` the source or field.
+            `filter-invalid` (`warn`): the JSON `#(filter) {…}` form on a
+            field or a query's output, a notebook filter-bar setting that
+            nothing reads; one per annotation, `model` naming its file and
+            `subject` the field. Since 0.29.0 any other `filter-invalid`
+            or `filter-unknown-key` (a parameter or flag the reader does
+            not know, a missing or bad value, a note anywhere but above a
+            `source:` statement, a block `#|(filter) … |#`) fails the load
+            instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn`); `index.malloy`
-            curation keeps a source from agents, and also makes it
-            unqueryable by name.
+            no effect and is ignored (one per mark; `warn` in 0.29.x,
+            failing the load in 0.30.0). Its 0.29.0 code is
+            `agent-hidden-deprecated`, which follows it in `codes`; through
+            0.29.x `code` stays `deprecated-agent-hidden`.
+            `index.malloy` curation keeps a source from agents, and also
+            makes it unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
@@ -9332,9 +9329,11 @@ components:
             `#(classification)` while some field in the package does (one
             per source, `model` naming its file and `subject` the source;
             `warn`; see docs/classification.md).
-            `classification-unread`: a `#(classification)` annotation
-            that names no single class (one per field, `subject` the
-            source; `warn`).
+            `classification-unread`: no longer written for a
+            `#(classification)` note in a package's files: since 0.29.0
+            one that cannot be read fails the load as
+            `classification-unparseable`, and a second on one field as
+            `classification-multi-declaration`.
             `classification-downgrade`: a field that declares a lower
             class than the fields its expression reads, which Publisher
             cannot tell from a real de-identification, so a review has
@@ -9387,9 +9386,22 @@ components:
             key other than `description=` is `dbmeta-unknown-key`; a
             retired route fails with `<route>-retired` and its rewrite
             (`text-retired`: a `##(text)` note, written `##(markdown)`
-            now); a route whose enforcement is `warn` (`#(filter)`,
-            `#(agent-hidden)`, `##(filters)`) reports these codes as
-            warnings instead;
+            now); a route whose enforcement is `warn` (`#(agent-hidden)`,
+            `##(filters)`) reports these codes as warnings instead.
+            Since 0.29.0 (annotation decision D1) a note that its reader
+            cannot read, or reads as something other than what was
+            written, fails the load with its line and the line to write:
+            `classification-unparseable`,
+            `classification-multi-declaration`, `secure-bad-value`,
+            `dbmeta-bad-value`, `materialize-multi-declaration`,
+            `rollup-multi-declaration`, `given-control-bad-value`, a
+            second route on one line as `<route>-bad-value`
+            (`materialize-bad-value`), an owned `#` tag where it does not
+            attach as `<tag>-misplaced` (`drill-misplaced`,
+            `artifact-misplaced`, `givens-misplaced`,
+            `given-control-misplaced`), any unread `#@` key as
+            `persist-unknown-key`, and a stage note nothing reads as the
+            route's `-invalid`; docs/annotation-rules.md lists them;
             docs/annotation-reference.md lists where each route attaches.
             A note written in a retired spelling of `#(rollup)`,
             `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
