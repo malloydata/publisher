@@ -56,7 +56,7 @@ export const SUSTAINED_PRESSURE_MS = 60_000;
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
 
 /**
- * The JS heap in use, read under back-pressure and at a metrics scrape; see
+ * This thread's JS heap in use, read under back-pressure and at a metrics scrape; see
  * {@link heapUsedBytes} for why it is not `v8.getHeapStatistics()`, nor
  * `heapUsed` under Bun.
  */
@@ -72,6 +72,12 @@ export const STUCK_RSS_FALL_FRACTION = 0.05;
 interface MemoryGovernorProbes {
    /** The JS heap in use, in bytes. */
    heapUsedSampler?: RssSampler;
+   /**
+    * The JS heap the package-load workers held at their last reading, which
+    * the native-memory gauge leaves out as it does this thread's heap. The
+    * stuck rule does not read it: it judges this thread's heap alone.
+    */
+   loadWorkerHeapUsed?: () => number;
    /**
     * A monotonic clock in ms (`performance.now()`), for the stuck rule's
     * waits: a wall clock that steps would cut a wait short or stretch it.
@@ -162,6 +168,7 @@ export class PackageMemoryGovernor {
    private readonly config: MemoryGovernorConfig;
    private readonly rssSampler: RssSampler;
    private readonly heapUsedSampler: RssSampler;
+   private readonly loadWorkerHeapUsed: () => number;
    private readonly now: () => number;
    private inFlight: () => number;
    private starting: () => number;
@@ -250,7 +257,7 @@ export class PackageMemoryGovernor {
          ),
          gauge(
             "publisher_memory_native_bytes",
-            "Process RSS less the JS heap in use: memory held by native allocators (DuckDB and the runtime). Under Bun, Buffer and ArrayBuffer memory counts here too. Compare with publisher_heap_used_bytes to tell native from heap pressure.",
+            "Process RSS less the JS heap in use on every thread: memory held by native allocators (DuckDB and the runtime). Under Bun, a Buffer's memory counts here until a garbage collection has seen it, and in the heap after. Compare with publisher_heap_used_bytes to tell native from heap pressure.",
             (g) => g.nativeBytesNow(),
             "By",
          ),
@@ -291,6 +298,7 @@ export class PackageMemoryGovernor {
       this.rssSampler = rssSampler ?? DEFAULT_RSS_SAMPLER;
       this.heapUsedSampler =
          probes.heapUsedSampler ?? DEFAULT_HEAP_USED_SAMPLER;
+      this.loadWorkerHeapUsed = probes.loadWorkerHeapUsed ?? (() => 0);
       this.now = probes.now ?? (() => performance.now());
       this.inFlight = probes.inFlight ?? (() => 0);
       this.starting = probes.starting ?? (() => 0);
@@ -616,10 +624,15 @@ export class PackageMemoryGovernor {
       return this.stuckSince !== null;
    }
 
-   /** RSS less the heap in use, sampled now (a metrics scrape). */
+   /** RSS less the heaps in use on every thread, sampled now (a metrics scrape). */
    private nativeBytesNow(): number {
       try {
-         return Math.max(0, this.rssSampler() - this.heapUsedSampler());
+         return Math.max(
+            0,
+            this.rssSampler() -
+               this.heapUsedSampler() -
+               this.loadWorkerHeapUsed(),
+         );
       } catch {
          return 0;
       }

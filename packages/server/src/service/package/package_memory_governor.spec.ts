@@ -790,6 +790,23 @@ describe("PackageMemoryGovernor stuck rule", () => {
       }
    });
 
+   it("leaves the load workers' heaps out of native memory, as out of the JS heap gauge", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         new PackageMemoryGovernor(makeConfig(), () => 0.9 * ONE_GB, {
+            heapUsedSampler: () => 0.1 * ONE_GB,
+            loadWorkerHeapUsed: () => 0.5 * ONE_GB,
+         });
+         expect(
+            await harness.collectGauge("publisher_memory_native_bytes"),
+         ).toBeCloseTo(0.3 * ONE_GB, 0);
+      } finally {
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
+   });
+
    it("reads the heap only under back-pressure", () => {
       let heapReads = 0;
       const gov = new PackageMemoryGovernor(

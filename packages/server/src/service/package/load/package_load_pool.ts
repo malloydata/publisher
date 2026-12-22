@@ -378,6 +378,10 @@ interface PoolWorker {
     * so the pool never runs more than `maxWorkers` threads.
     */
    retiring: boolean;
+   /** Its JS heap in use at the last reading (see workerHeapUsedBytes). */
+   heapUsedBytes?: number;
+   /** A heap reading it has not answered yet. */
+   heapReading?: Promise<void>;
 }
 
 /** The URL-reader shape the pool dispatches a worker's `read-url` requests to. */
@@ -690,6 +694,51 @@ export class PackageLoadPool {
 
    get size(): number {
       return this.workers.filter((w) => !w.exited).length;
+   }
+
+   /** What the live workers' JS heaps held at their last readings, summed. */
+   get lastWorkerHeapUsedBytes(): number {
+      return this.workers.reduce(
+         (sum, w) => sum + (w.exited ? 0 : (w.heapUsedBytes ?? 0)),
+         0,
+      );
+   }
+
+   /**
+    * The JS heap in use in the live workers, summed. Each worker answers for
+    * its own heap, which it cannot do while it compiles, so a reading waits at
+    * most `waitMs` and a busy worker counts at its last one. It is asked once
+    * until it answers, however often this is called.
+    */
+   async workerHeapUsedBytes(waitMs = 250): Promise<number> {
+      const readings = this.workers
+         .filter((w) => w.isReady && !w.exited)
+         .map(
+            (w) =>
+               (w.heapReading ??= w.worker
+                  .getHeapStatistics()
+                  .then(
+                     (heap) => {
+                        w.heapUsedBytes = heap.used_heap_size;
+                     },
+                     // It is exiting: its heap goes with it.
+                     () => {},
+                  )
+                  .finally(() => {
+                     w.heapReading = undefined;
+                  })),
+         );
+      if (readings.length > 0) {
+         let timer: ReturnType<typeof setTimeout> | undefined;
+         await Promise.race([
+            Promise.all(readings),
+            new Promise<void>((resolve) => {
+               timer = setTimeout(resolve, waitMs);
+            }),
+         ]);
+         clearTimeout(timer);
+      }
+      return this.lastWorkerHeapUsedBytes;
    }
 
    /** Test-only: whether shutdown() has been called. */
