@@ -30,6 +30,8 @@ import {
    type CatalogAdmin,
    CatalogAdminError,
 } from "../service/admin/catalog_admin";
+import { ISO_TIMESTAMP } from "../service/materialization/domain/extract_resolution";
+import { markDeprecated } from "../deprecations/deprecation_notes";
 import { BadRequestError } from "../errors";
 import { parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
@@ -71,8 +73,11 @@ function refuseQueryParameters(req: express.Request): void {
 
 const MAX_SNAPSHOT_IDS = 1000;
 
-function snapshotCutoff(raw: unknown): Date {
-   const at = typeof raw === "string" ? new Date(raw) : null;
+function snapshotCutoff(raw: unknown, shape?: RegExp): Date {
+   const at =
+      typeof raw === "string" && (shape?.test(raw) ?? true)
+         ? new Date(raw)
+         : null;
    if (!at || Number.isNaN(at.getTime())) {
       throw invalidRequest("'olderThan' is required: an ISO 8601 date-time.");
    }
@@ -92,7 +97,9 @@ function snapshotSelection(
          "The body takes exactly one of 'olderThan' and 'snapshotIds'.",
       );
    }
-   if (olderThan !== undefined) return snapshotCutoff(olderThan);
+   if (olderThan !== undefined) {
+      return snapshotCutoff(olderThan, ISO_TIMESTAMP);
+   }
    if (
       !Array.isArray(ids) ||
       ids.length === 0 ||
@@ -319,9 +326,10 @@ function registerAdminRoutes(
          c.listSnapshots(req.params.catalogName, listLimit(req)),
       ),
    );
-   // Deprecated: the expiration below, by cutoff only.
+   // The expiration below by cutoff only: register entry catalog-snapshots-delete.
    app.delete(
       `${catalog}/snapshots`,
+      markDeprecated("catalog_snapshots_delete"),
       adminRoute(catalogs, async (c, req) =>
          c.deleteSnapshots(
             req.params.catalogName,

@@ -1470,7 +1470,7 @@ export class ExtractBoundConnection implements Connection {
             destination: d!.name,
             generation: served.generation,
             dataAsOf: served.dataAsOf,
-            ...(served.incremental && served.snapshot !== undefined
+            ...(served.snapshot !== undefined
                ? { snapshot: served.snapshot }
                : {}),
             ...(expiresAt && !Number.isNaN(expiresAt.getTime())

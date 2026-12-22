@@ -16,7 +16,9 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { components } from "../../../api";
+import { errorCodeOf } from "../../../error_code";
 import { BadRequestError, StorageCatalogNotFoundError } from "../../../errors";
+import { logger } from "../../../logger";
 import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
@@ -462,16 +464,33 @@ export async function cleanupStorageFiles(
                                },
                        ),
                  );
-         // Counted only, and read whole: a limit would fail a cleanup that
-         // already ran.
-         const deletedFiles = resultRows(
-            await session.runSQL(
-               `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
-                  `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
-               { rowLimit: Number.MAX_SAFE_INTEGER },
-            ),
-         ).length;
-         return { ...expiry, deletedFiles };
+         // Each expiry above has committed: the only record of what went.
+         const gone = expiry.expired.length > 0;
+         if (gone) {
+            logger.info("Expired a catalog's snapshots", {
+               destination: destinationName,
+               snapshots: expiry.expired,
+            });
+         }
+         try {
+            // Counted only, and read whole: a limit would fail a cleanup that
+            // already ran.
+            const deletedFiles = resultRows(
+               await session.runSQL(
+                  `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
+                     `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
+                  { rowLimit: Number.MAX_SAFE_INTEGER },
+               ),
+            ).length;
+            return { ...expiry, deletedFiles };
+         } catch (error) {
+            if (!gone) throw error;
+            logger.warn(
+               "Could not delete a catalog's retired files after expiring snapshots; a later expiry deletes them",
+               { destination: destinationName, code: errorCodeOf(error) },
+            );
+            return { ...expiry, deletedFiles: 0 };
+         }
       },
    );
 }

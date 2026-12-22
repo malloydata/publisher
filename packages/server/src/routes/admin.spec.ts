@@ -533,6 +533,10 @@ describe("the admin listener", () => {
          { snapshotIds: [1], olderThan: "2026-01-01T00:00:00Z" },
          { snapshotIds: [1], dryRun: true },
          { olderThan: "yesterday" },
+         // `Date` reads these; a cutoff names its time and zone.
+         { olderThan: "1" },
+         { olderThan: "2026-01-01" },
+         { olderThan: "2026-01-01T00:00:00" },
          { olderThan: 5 },
          { snapshotIds: [] },
          { snapshotIds: [1.5] },
@@ -570,6 +574,9 @@ describe("the admin listener", () => {
          // A body is no selector there.
          .send({ snapshotIds: [5] });
       expect([post.status, alias.status]).toEqual([200, 200]);
+      expect(alias.headers.deprecation).toBe("true");
+      expect(alias.headers.link).toContain('rel="deprecation"');
+      expect(post.headers.deprecation).toBeUndefined();
       expect(alias.body).toEqual(post.body);
       expect(post.body.kept).toEqual([{ snapshotId: 9, reason: "latest" }]);
       expect(seen).toEqual([

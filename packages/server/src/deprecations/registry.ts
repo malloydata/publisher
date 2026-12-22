@@ -172,6 +172,25 @@ export const DEPRECATIONS = [
       docs: "docs/givens.md",
    },
    {
+      id: "catalog-snapshots-delete",
+      kind: "deprecation",
+      surface: "api-route",
+      oldForm: "`DELETE …/catalogs/{catalogName}/snapshots?olderThan=`",
+      replacement:
+         "`POST …/catalogs/{catalogName}/snapshot-expirations` with `olderThan`",
+      stage: "accepted",
+      deprecatedIn: "0.28.7",
+      removeIn: "1.0.0",
+      uses: [
+         {
+            feature: "catalog_snapshots_delete",
+            countedAt: "each request, whatever it answers (routes/admin.ts)",
+            link: "https://github.com/malloydata/publisher/blob/main/docs/ducklake.md",
+         },
+      ],
+      docs: "docs/ducklake.md",
+   },
+   {
       id: "package-patch",
       kind: "deprecation",
       surface: "api-route",

@@ -2528,6 +2528,8 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       const [recovered] = await held.bound.statuses();
       expect(recovered).toMatchObject({ state: "bound", generation: 2 });
       expect(recovered.problem).toBeUndefined();
+      // A full generation's too: a host spares what `/status` reports.
+      expect(recovered.snapshot).toBe(snapshots.get(`${held.address}__g2`)!);
       expect(
          (
             await held.bound.runSQL(

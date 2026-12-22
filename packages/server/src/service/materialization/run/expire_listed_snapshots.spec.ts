@@ -10,9 +10,10 @@
  * table's creation and its drop, whoever committed it.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { logger } from "../../../logger";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import {
@@ -20,6 +21,7 @@ import {
    dropStorageTable,
    type AdminListener,
 } from "./storage_admin";
+import { IsolatedSessionConnection } from "./materialization_build_session";
 
 let lake: FileLake;
 
@@ -265,6 +267,56 @@ describe("an expiry by id on an admin-only listener", () => {
       await commit("a", 2, create("a__x0123456789abcdef__g2", 2));
       await expect(expireIds([s1], "admin-only")).rejects.toThrow();
       expect(await snapshots()).toContain(s1);
+   });
+});
+
+describe("an expiry whose file cleanup fails after it committed", () => {
+   const failCleanup = () => {
+      const run = IsolatedSessionConnection.prototype.runSQL;
+      return spyOn(
+         IsolatedSessionConnection.prototype,
+         "runSQL",
+      ).mockImplementation(async function (
+         this: IsolatedSessionConnection,
+         ...args: Parameters<typeof run>
+      ) {
+         if (args[0].includes("ducklake_cleanup_old_files")) {
+            throw new Error("the bucket refused the delete");
+         }
+         return run.apply(this, args);
+      });
+   };
+
+   it("logs what was expired and still answers it", async () => {
+      await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+      const old = await untagged("INSERT INTO lake.main.t VALUES (2)");
+      await untagged("INSERT INTO lake.main.t VALUES (3)");
+      const cleanup = failCleanup();
+      const info = spyOn(logger, "info");
+      try {
+         const done = await expireIds([old], "serving");
+         expect([done.expired, done.deletedFiles]).toEqual([[old], 0]);
+         expect(info.mock.calls).toContainEqual([
+            "Expired a catalog's snapshots",
+            { destination: "lake", snapshots: [old] },
+         ] as never);
+      } finally {
+         cleanup.mockRestore();
+         info.mockRestore();
+      }
+      expect(await snapshots()).not.toContain(old);
+   });
+
+   it("fails as it did when nothing was expired", async () => {
+      const head = await commit("a", 1, create("a__x0123456789abcdef__g1", 1));
+      const cleanup = failCleanup();
+      try {
+         await expect(expireIds([head], "serving")).rejects.toThrow(
+            "the bucket refused the delete",
+         );
+      } finally {
+         cleanup.mockRestore();
+      }
    });
 });
 
