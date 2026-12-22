@@ -50,8 +50,6 @@ export interface StoredVersionContract {
    contentHash: string | null;
    /** The machine form, JSON. */
    contract: string | null;
-   contractsMalloy: string | null;
-   capturedAt: string | null;
    contractLocation: string | null;
 }
 
@@ -59,8 +57,6 @@ export interface StoredVersionContract {
 export interface CapturedVersionContract {
    /** The machine form, JSON. */
    contract: string;
-   contractsMalloy: string;
-   capturedAt: string;
 }
 
 /** The version contract store; a repository without one keeps none. */
@@ -77,8 +73,6 @@ export interface VersionContractStore {
       captured: {
          contentHash: string | null;
          contract: string;
-         contractsMalloy: string;
-         capturedAt: string;
       },
    ): Promise<void>;
    setVersionContractLocation(
