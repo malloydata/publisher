@@ -162,7 +162,8 @@ how you follow it.
   that names nobody is refused. In an unattended run the source is a
   convention of the set, by its id, that the question's golden cites or that
   is of the term, and nothing else. There an edit of any kind that adds a
-  field for a question with a term nobody defines is held to the same: leave
+  field for a question with a term nobody defines, by its golden or its
+  diagnosis, is held to the same: leave
   the term as it is, and the run proposes its definition at the end (below).
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script

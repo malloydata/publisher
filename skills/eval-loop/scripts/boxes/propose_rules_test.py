@@ -244,6 +244,21 @@ class ProposedDefinitions(unittest.TestCase):
                                                                  unattended=True)[2]], [False])
         self.assertEqual(pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL)[2], [])
 
+    def test_a_diagnosis_that_gives_a_missing_definition_counts_as_the_golden_saying_so(self):
+        diff = "diff --git a/m.malloy b/m.malloy\n+  measure: best_seller is max(x)\n"
+        sales = [{"id": "sales", "term": "best seller", "source": {"by": "the owner"}}]
+        held = lambda f, source="", kind="structure", **kw: [r["passable"] for r in pr.stated_edit(  # noqa: E731
+            kind, source, sales, unattended=True, diff=diff, goldens=[{"authority": "data", "value": 3}],
+            findings=[{"qids": ["q1"], **f}], **kw)[2]]
+        for code in (pr.MISSING_DEFINITION, pr.UNDEFINED_TERM):
+            self.assertEqual(held({"primary_code": code, "subject": "best seller"}), [False], code)
+            self.assertEqual(held({"primary_code": code}), [False], "a finding that names no term")
+            self.assertEqual(held({"primary_code": code, "subject": "orders:best_seller"}, "sales", "define"), [])
+        self.assertEqual(held({"primary_code": "WRONG-FIELD", "subject": "best seller"}), [])
+        # One a kept edit closed is no cause any more.
+        self.assertIsNone(pr.unattended_define("structure", "", sales, new_field=True, fixed=["q1"], findings=[
+            {"primary_code": pr.MISSING_DEFINITION, "subject": "best seller", "qids": ["q1"]}]))
+
     def test_an_edit_adds_a_field_when_it_names_one_it_does_not_take_away(self):
         for lines, adds in (("+  dimension: best is a > 3", True), ("+  dimension:\n+    ok is a\n+    b\n+      is 2", True),
                             ("-  measure: n is count()\n+  measure: n is count(id)", False),

@@ -471,7 +471,8 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True):
+    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True,
+                unattended=False):
         def agent(prompt, **kw):
             self.prompt = prompt
             self.helper = (self.model / improve.SYNC_HELPER).read_text()
@@ -483,7 +484,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             rest_url="http://x", environment="e", package="p", watch_mode=watch, server_root=None,
             model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
             mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
-            prior=list(prior), experiment=experiment, run=run)
+            prior=list(prior), experiment=experiment, run=run, unattended=unattended)
         a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
         with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
                 mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
@@ -621,6 +622,13 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         r = self.improve("  #(doc) Sales means net sales unless gross is asked for.",
                          reply={"editKind": "define", "attestedBy": "the question list, 2026-09-21"})
         self.assertEqual((r["attestedBy"], r["kindStops"]), ("the question list, 2026-09-21", []))
+
+    def test_unattended_a_new_field_for_a_cause_that_is_a_missing_definition_is_stopped(self):
+        for code, stops in (("MISSING", ["source_missing"]), ("WRONG-FIELD", [])):
+            r = self.improve("  measure: net is count()", reply={"editKind": "structure"}, unattended=True, issue={
+                "issue_id": "r:c1", "qids": ["q1"], "primary_code": code, "subject": "net sales"})
+            self.assertEqual([x["check"] for x in r["kindStops"]], stops)
+            shutil.rmtree(self.root / "run")
 
     def test_a_curate_edit_is_checked_on_the_served_model(self):
         import edit_checks

@@ -116,6 +116,7 @@ class OptimizeBase(record_test.Base):
     def setUp(self):
         super().setUp()
         self.fake = World(self.work)
+        self.fake.finding_code = "AMBIGUOUS"  # what the conductor's edit below fixes: a doc that names the default
         record.call = self.fake
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD}) + "\n" for q in QIDS))
@@ -1361,7 +1362,7 @@ class GitOptimizeBase(OptimizeBase):
         type(self.fake).serving = property(
             lambda w: "candidate" if (repo / "m.malloy").read_text() == "edit\n" else "baseline",
             lambda w, v: None)
-        self.edit_targets = ["q1"]
+        self.edit_targets, self.edit_text = ["q1"], "edit\n"
 
     def tearDown(self):
         del type(self.fake).serving
@@ -1372,7 +1373,7 @@ class GitOptimizeBase(OptimizeBase):
     def agent(self, words):
         req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
         if req.get("task") == "candidate" and not any(r.get("task") == "candidate" for r in self.agent_calls):
-            (self.repo / "m.malloy").write_text("edit\n")  # the conductor edits the model
+            (self.repo / "m.malloy").write_text(self.edit_text)  # the conductor edits the model
             self.agent_calls.append(req)
             pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
             pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
@@ -1409,6 +1410,18 @@ class GitOptimizeTest(GitOptimizeBase):
         self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertIn("candidate not opened", self.err)
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
+
+    def test_an_edit_that_defines_an_undefined_term_is_undone_and_the_run_goes_on(self):
+        # The diagnosis says q1 rests on a definition the model lacks, no convention gives it, and the edit adds a field.
+        self.edit_text = "dimension: best is a > 3\n"
+        self.fake.finding_code = "MISSING"
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("stopped before its answer run, with none paid for", self.err)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual(c["last"], "dropped")
+        self.assertIn("rests on a term nobody defines", (self.out / "notes" / f"{c['id']}.md").read_text())
+        self.assertGreater(sum(r.get("task") == "candidate" for r in self.agent_calls), 1)  # asked for another
         self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
 
     def test_a_restore_that_cannot_write_the_files_stops_the_run_cleanly(self):

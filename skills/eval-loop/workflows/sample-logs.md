@@ -65,8 +65,11 @@ last sample, each with a golden a separate agent derives.
    them, for a query over the served model that answers each question (a
    route), and runs each on the model server. Only that call sees the served
    model, so a term it defines moves its golden to that field. A step whose
-   only such goldens have an undefined term pays for the call for them; on a
-   model that is not merged they are not asked about. Then it re-runs
+   only such goldens have an undefined term pays for the call for them. On a
+   model that is not merged (your own uncommitted edits, say), nobody is
+   asked about those, nor about a golden that rests on the model with no
+   truth server to check it: it says why, and prints the commands to run
+   once the edits are merged. The goldens are kept as derived. Then it re-runs
    both derivations on the truth model (`verify_goldens.py --promote`) and
    stores each golden `verified`, or `needs_review`
    (`../reference/set-states.md`). A golden with the authority `data` is

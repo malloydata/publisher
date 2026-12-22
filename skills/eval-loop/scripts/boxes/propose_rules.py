@@ -309,21 +309,25 @@ def adds_field(diff: str | None) -> bool:
 
 
 def unattended_define(kind: str | None, source: str | None, conventions: Any = (), *,
-                      goldens: Iterable[dict[str, Any] | None] = (), new_field: bool = False) -> dict[str, Any] | None:
+                      goldens: Iterable[dict[str, Any] | None] = (), findings: Iterable[dict[str, Any]] = (),
+                      fixed: Iterable[str] = (), new_field: bool = False) -> dict[str, Any] | None:
     """The refusal of an edit that says what a term means in a run no person conducts, or None. It is one when
     its author calls it `define`, and, whatever its author calls it, when it adds a field (`new_field`,
-    adds_field) while a question it aims at rests on a term nobody defines (`goldens`, those of its targets).
+    adds_field) while a question it aims at rests on a term nobody defines: its golden says so (`goldens`, those
+    of its targets), or its diagnosis does (`findings`, the open ones that name a target; undefined_by, `fixed`).
 
     `source` is the attested source kept with the edit (`attested_source`, `attested_sources`). Every part of
-    it must be a convention of the set, named by its id, that such a golden cites or that is of a term it says
-    nobody defines: a person wrote that one down, about this, before the run. Another convention, a person or a
+    it must be a convention of the set, named by its id, that such a golden cites or that is of a term nobody
+    defines: a person wrote that one down, about this, before the run. Another convention, a person or a
     document in words is the agent's own word for it, and a reason is too, so none lets the edit through. An
     attended run never asks: there a person reads what the agent names."""
     goldens = [g for g in goldens if g]
     terms = {one_line(t).casefold() for g in goldens for t in golden_rules.undefined_terms(g)}
+    lacks = [t for t in (undefined_by(f, fixed) for f in findings) if t is not None]
     named = kind in NEEDS_ATTESTED_SOURCE
-    if not named and not (new_field and terms):
+    if not named and not (new_field and (terms or lacks)):
         return None
+    terms = (terms | {t.casefold() for t in lacks}) - {""}
     rest = " ".join((source or "").split())
     cited = {str(d.get("convention")) for g in goldens for d in g.get("definitions") or [] if isinstance(d, dict)}
     ids = [str(c["id"]) for c in conventions or () if isinstance(c, dict) and c.get("id")
@@ -339,7 +343,7 @@ def unattended_define(kind: str | None, source: str | None, conventions: Any = (
         if not rest:
             return None
     return refusal(UNATTESTED_GATE, ("" if named else f"this {kind} edit adds a field, and a question it aims at rests "
-                   f"on a term nobody defines, so it says what the term means. ")
+                   f"on a term nobody defines, by its golden or its diagnosis, so it says what the term means. ")
                    + "In an unattended run a define edit rests on a convention of the set, named by its id, that the "
                    "question's golden cites or that is of the term, and on nothing else: no person is here to "
                    "confirm any other source.",
@@ -350,7 +354,7 @@ def unattended_define(kind: str | None, source: str | None, conventions: Any = (
 
 def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (), *,
                 unattended: bool = False, goldens: Iterable[dict[str, Any] | None] = (),
-                **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
+                findings: Iterable[dict[str, Any]] = (), **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
     """(the kind, the attested source, every refusal) for an edit whose
     author states both with the finished edit (improve.py's improver, in its
     reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
@@ -358,13 +362,13 @@ def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any
     define edit that names no source asks for a reason and is then flagged; a
     source that names nobody is refused. `unattended`: nobody is here to give
     a reason, so `unattended_define` holds it instead; `goldens` are those of
-    the questions it aims at."""
+    the questions it aims at, and `findings` their diagnosis."""
     kind, why = edit_kind(kind_said)
     if why:
         return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
                                 + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
     source, why = attested_source(kind, source_said, conventions)
-    held = unattended_define(kind, source, conventions, goldens=goldens,
+    held = unattended_define(kind, source, conventions, goldens=goldens, findings=findings,
                              new_field=adds_field(found.get("diff"))) if unattended else None
     if held:
         return kind, source, [held, *edit_refusals(kind, **found)]
@@ -753,13 +757,20 @@ def undefined_terms(cases: Iterable[dict[str, Any]], findings: Iterable[dict[str
             if isinstance(d, dict) and d.get("source") == "nobody":
                 add(d.get("term"), [qid])
     for f in findings:
-        term, qids = one_line(f.get("subject")), f.get("qids") or []
-        if re.fullmatch(r"[\w:.]+", term):
-            term = re.split(r"[:.]", term)[-1].replace("_", " ")  # a field's name (`orders:net_revenue`), in words
-        if f.get("primary_code") == UNDEFINED_TERM or (
-                f.get("primary_code") == MISSING_DEFINITION and set(qids) - fixed):
-            add(term, qids)
+        add(undefined_by(f, fixed), f.get("qids") or [])
     return list(out.values())
+
+
+def undefined_by(finding: dict[str, Any], fixed: Iterable[str] = ()) -> str | None:
+    """The term whose missing definition an open finding gives as the cause ("" when it names none), None when
+    its cause is another. A missing definition whose questions are all in `fixed` is closed: a kept edit aimed
+    at them."""
+    code, term = finding.get("primary_code"), one_line(finding.get("subject"))
+    if code != UNDEFINED_TERM and not (code == MISSING_DEFINITION and set(finding.get("qids") or []) - set(fixed)):
+        return None
+    if re.fullmatch(r"[\w:.]+", term):
+        term = re.split(r"[:.]", term)[-1].replace("_", " ")  # a field's name (`orders:net_revenue`), in words
+    return term
 
 
 def proposal(said: dict[str, Any], term: dict[str, Any], *, docs: dict[str, str], queries: Iterable[str],

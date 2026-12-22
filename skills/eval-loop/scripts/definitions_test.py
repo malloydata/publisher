@@ -39,6 +39,7 @@ def define(term, field, **more):
 class DefinitionsTest(optimize_test.GitOptimizeBase):
     def setUp(self):
         super().setUp()
+        self.fake.finding_code = "MISSING"  # a definition the model lacks
         self.git("checkout", "-q", "-b", "work")
         for name, text in (("m.malloy", "source: s\nbase\n"), ("guide.md", "Here,  active is\n90 days.\n")):
             (self.repo / name).write_text(text)
@@ -181,6 +182,36 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.git("checkout", "--", "m.malloy")
         self.R(*begin)
         self.assertEqual((self.text(), self.state().get("owed")), ("source: s\nbase\n", None))
+
+    def test_a_kill_between_two_files_says_so_and_names_the_command_that_restores_them(self):
+        (self.repo / "n.malloy").write_text("source: z\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "n")
+        two = define("active user", "is_active")
+        two["edit"].append({"file": "n.malloy", "old": "source: z\n", "new": "source: z\n#(doc) z\ndimension: zz\n"})
+        self.reply = [two, {"term": "churn"}]
+        pid = os.fork()
+        if pid == 0:
+            real = pathlib.Path.write_bytes
+
+            def write(path, body):
+                if b"zz" in body:
+                    os.kill(os.getpid(), signal.SIGKILL)
+                return real(path, body)
+            pathlib.Path.write_bytes = write
+            try:
+                self.optimize()
+            finally:
+                os._exit(1)
+        self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
+        self.assertIn("is_active", self.text())
+        self.assertNotIn("zz", (self.repo / "n.malloy").read_text())
+        msg = self.refused("definitions")
+        self.assertIn("R was stopped between two files", msg)
+        self.assertNotIn("edit made since", msg)
+        subprocess.run(re.search(r"git -C .*?(?=, then R definitions again)", msg).group(), shell=True, check=True)
+        self.R("definitions")
+        self.back()
 
     def test_what_the_agent_and_the_pull_request_are_told(self):
         self.optimize()

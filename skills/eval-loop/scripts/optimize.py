@@ -479,11 +479,12 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             try:
                 check(run)
             except record.Refused as exc:
-                if exc.reason != propose_rules.SEARCH_REACH_GATE:
+                if exc.reason not in (propose_rules.SEARCH_REACH_GATE, propose_rules.UNATTESTED_GATE):
                     raise
                 # R measure stopped before the answer run, with none paid for: the searches already sent do not reach a
-                # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and
-                # the refusal is its note: the conductor's next edit reads which field and which searches.
+                # field the edit added, or the edit says what a term means and no convention does. Nobody here can
+                # give a reason to go past it, so the edit is undone and the refusal is its note, which the
+                # conductor reads before its next edit.
                 tried -= 1
                 run.say(f"{cid}: stopped before its answer run, with none paid for: {str(exc).splitlines()[0][:300]}")
                 run.R("reject", "--reason", "other", "--note", str(exc)[:500])

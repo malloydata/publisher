@@ -315,7 +315,9 @@ def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
 
     With [published] in eval.toml, or a git remote of the model's repository, the model served must be the one
     there, whoever wrote it. With neither, nothing can show a merge: any model is a person's, but one the loop
-    recorded as its own (`madeBy`)."""
+    recorded as its own (`madeBy`). Its limits: with neither, a loop edit a person changed, or checked by hand,
+    counts as the person's; and a server whose hidden files differ from the repository's, or a revert on the
+    remote not yet fetched, is not seen."""
     cfg = config.load(set_dir)
     model = server.content_hash()
     if not model:
@@ -348,12 +350,39 @@ def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
         return f"the text of the model served cannot be read ({exc}). Fix: check the server"
     # A server withholds the files a package's surface hides, so the repository's own are compared as well.
     files = ("--", "*.malloy", "*.malloynb")
-    if (served and all(not text or git("show", f"{branch}:./{path}") == text for path, text in served.items())
-            and git("diff", "--quiet", branch, *files) is not None
-            and not git("ls-files", "--others", "--exclude-standard", *files)):
+    changed = git("diff", "--name-only", "--relative", "-z", branch, *files)
+    new = git("ls-files", "--others", "--exclude-standard", "-z", *files)
+    if not served or changed is None or new is None:
+        return (f"the model served could not be compared with {branch}. Fix: check that the server serves the package, "
+                f"and git in {server.repo}")
+    other = {p for p, text in served.items() if text and git("show", f"{branch}:./{p}") != text}
+    other |= {p for p in (changed + new).split("\0") if p}
+    other = sorted(p for p in other if is_model_file(server.repo, set_dir, p))
+    if not other:
         return None
-    return (f"the model served, or a model file in {server.repo}, is not what {branch} holds. Fix: merge it there and "
-            f"git fetch, or check out and serve {branch}")
+    return (f"the model served is not what {branch} holds ({', '.join(other[:3])}{', ...' if other[3:] else ''}). Fix: "
+            f"commit it, merge it there and git fetch, or check out and serve {branch}")
+
+
+def is_model_file(repo: pathlib.Path, set_dir: pathlib.Path, path: str) -> bool:
+    """Whether a Malloy file under the model's folder is one of the model's own. The set's folder is not, nor are
+    an evals or a dot folder and another package's folder (a truth package): they hold what tests the model."""
+    p = pathlib.PurePath(path)
+    if any(x in ("node_modules", "evals", "publisher_data") or x.startswith(".") for x in p.parts):
+        return False
+    folders = [repo / d for d in p.parents if d.parts]
+    return not any((d / "publisher.json").is_file() or d.resolve() == set_dir.resolve() for d in folders)
+
+
+def awaits_merge(set_dir: pathlib.Path, golden: dict[str, Any] | None) -> bool:
+    """Whether only a merged model (`unmerged`) can settle this golden: it calls a term undefined, or it is not
+    verified yet, rests on the model's definition, and the set names no truth server to check its value on."""
+    g = golden or {}
+    if golden_rules.undefined_terms(g):
+        return True
+    cfg = config.load(set_dir)
+    return (golden_rules.status_of(g) == "provisional" and golden_rules.authority_of(g) == "model_definition"
+            and not (cfg.truth_publisher() and (cfg.set_meta or {}).get("truthPackage")))
 
 
 def _git(repo: pathlib.Path, *args: str) -> str | None:
@@ -1217,10 +1246,9 @@ def request(set_dir: pathlib.Path, server: Server, qids: list[str] | None, out_d
     out_dir.mkdir(parents=True, exist_ok=True)
     files = []
     for f in sorted(server.repo.rglob("*.malloy")):
-        if any(p in ("node_modules", "evals", "publisher_data") or p.startswith(".")
-               for p in f.relative_to(server.repo).parts):
-            continue
         rel = f.relative_to(server.repo)
+        if not is_model_file(server.repo, set_dir, rel.as_posix()):
+            continue
         (out_dir / "model" / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(f, out_dir / "model" / rel)
         files.append(f"model/{rel.as_posix()}")
@@ -1367,6 +1395,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "ask":
         work = a.out or (a.set_dir / ".golden-agent")
+        cases = cases_by_qid(a.set_dir)
+        waits = [q for q in a.qid or cases if q in cases and awaits_merge(a.set_dir, cases[q].get("golden"))]
+        why = unmerged(a.set_dir, server) if waits else None
+        if why:
+            # Before the call: what it gave for these could settle nothing.
+            print(f"! {len(waits)} golden(s) not asked about: {why}")
+            a.qid = [q for q in a.qid or cases if q not in waits]
+            if not a.qid:
+                return 1
         reply = ask(a.set_dir, server, a.qid, work, a.model)
         (work / "reply.json").write_text(json.dumps(reply, indent=1))
         return print_result(check(a.set_dir, reply, server), held)

@@ -329,7 +329,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       convention id of the set, or the person or document>"`): with none it
       asks for `--why`, and the edit is stored flagged (an unattended run
       takes only the id of a convention about that term, and holds any edit
-      that adds a field for a term nobody defines to the same); `R show`, `R end` and
+      that adds a field for a term nobody defines, by the golden or the
+      diagnosis, to the same); `R show`, `R end` and
       the change's page name it for a person to confirm. It runs Propose's
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).

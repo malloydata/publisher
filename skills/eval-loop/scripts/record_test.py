@@ -132,6 +132,7 @@ class FakeEval:
         self.unpicked: dict[str, set[str]] = {}
         self.returned: dict | None = None  # what every answer's one search got back, when no picker is set
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
+        self.finding_code = "MISSING"  # the cause diagnose gives q1 and q2
         self.accept_rc = 0
         self.accept_out = ""
         self.real_accept = False  # True: run accept.py itself over the fixture runs
@@ -379,7 +380,7 @@ class FakeEval:
             d = self.work / "runs" / flag("--run")
             with (d / "findings.jsonl").open("a") as f:
                 f.write(json.dumps({"kind": "issue", "issue_id": "i1", "qids": ["q1", "q2"],
-                                    "primary_code": "MISSING", "owner": "model", "subject": "orders:season"}) + "\n")
+                                    "primary_code": self.finding_code, "owner": "model", "subject": "orders:season"}) + "\n")
                 f.write(json.dumps({"kind": "issue_status", "issue_id": "i1", "status": "open"}) + "\n")
             return 0, ""
         return self.rc_for.get(words[0], 0), ""
@@ -2457,13 +2458,26 @@ class EditKindTest(ModelRepoBase):
             self.edit(text)
             runs = len(self.fake.calls)
             if held:
-                self.assertIn("rests on a term nobody defines, so it says what the term means", self.refused("measure"))
+                self.assertIn("so it says what the term means", self.refused("measure"))
                 self.assertEqual(len(self.fake.calls), runs)
             else:
                 self.assertEqual(self.R("measure")[0], 0)
                 self.R("check", "--abandon")
             self.R("reject", "--reason", "other")
             self.git("checkout", "-q", "--", ".")
+
+    def test_an_unattended_edit_that_adds_what_its_diagnosis_calls_undefined_is_held(self):
+        self.baseline()
+        self.state_set(lambda st: st.update(optimize=True))
+        self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "structure")
+        self.edit("dimension: best is a > 3")
+        finding = {"kind": "issue", "issue_id": "i1", "primary_code": "MISSING", "subject": "best", "qids": ["q1"]}
+        runs = len(self.fake.calls)
+        with mock.patch.object(record, "base_findings", lambda a, labels: [finding] if labels else None):
+            self.assertIn("by its golden or its diagnosis", self.refused("measure"))
+        self.assertEqual(len(self.fake.calls), runs)
+        with mock.patch.object(record, "base_findings", lambda a, labels: [{**finding, "qids": ["q2"]}]):
+            self.assertEqual(self.R("measure")[0], 0)
 
     def test_the_kind_is_kept_on_the_row_and_in_the_state(self):
         self.baseline()
@@ -6464,7 +6478,49 @@ class RoutesForKeysTest(Base):
         golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
         self.assertEqual(self.keys(), 0)
         self.assertEqual((self.asked, golden_routes.read_routes(self.set)), ([], []))
-        self.assertIn("stays so on the model served: the eval loop made the model served (w_c1)", self.err)
+        self.assertIn("1 golden(s) are kept as derived, and nobody was asked for their routes, so nothing was paid: "
+                      "the eval loop made the model served (w_c1)", self.err)
+        self.assertIn("after that, R measure asks about them", self.err)
+
+    def test_a_golden_only_a_merged_model_can_verify_is_not_paid_for_until_it_is_merged(self):
+        """The first user's case: no truth package, and a model served that no golden may rest on."""
+        import verify_goldens
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
+        golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((self.asked, self.rows("opt_spend__")), ([], []))
+        self.assertEqual(set(self.stored()), {"q-dev", "q-held"})
+        self.assertIn("2 golden(s) are kept as derived", self.err)
+        self.assertIn("Fix: name the server that serves what you published", self.err)
+        ask = ["ask", "--set", str(self.set), "--qid", "q-dev", "--qid", "q-held"]
+        self.assertIn(f"after that, have them written: R exec -- SCRIPT golden_routes.py {' '.join(ask)}", self.err)
+        # The command itself refuses before it pays, and works once the model is one a person let in.
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(golden_routes.main(ask), 1)
+            self.assertEqual(self.asked, [])
+            golden_routes.note_version(self.set, "hash-1", madeBy=None)
+            golden_routes.main(ask)
+            verify_goldens.verify(self.set, "", "e", promote=True)
+        self.assertIn("2 golden(s) not asked about: the eval loop made", said.getvalue())
+        self.assertEqual(self.asked, [["q-dev", "q-held"]])
+        self.assertEqual({c["golden"]["status"] for c in golden_routes.cases_by_qid(self.set).values()}, {"verified"})
+
+    def test_a_reply_paid_for_before_the_model_was_edited_is_checked_later_not_bought_again(self):
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
+        with mock.patch.object(golden_routes, "check", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.keys()
+        golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
+        self.assertEqual(self.keys(), 0)
+        self.assertIn("have them written: R exec -- SCRIPT golden_routes.py check --set", self.err)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_truth_server_checks_a_golden_on_a_model_that_is_not_merged(self):
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('[truth]\npublisher = "http://truth"\nenvironment = "e"\n')
+        golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})
 
     def test_a_definition_the_model_lacks_is_said_and_needs_review(self):
         self.reply = {"questions": [{"qid": q, "routes": [], "missing": [{"term": "x", "why": "no such field"}]}

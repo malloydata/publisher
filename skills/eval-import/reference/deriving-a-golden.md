@@ -138,7 +138,7 @@ What makes it verified depends on its authority: the framework's table "What ver
 
 A model is **merged** when a person let it in (`golden_routes.unmerged`, asked each time a golden is verified on
 the model alone or takes a definition from it): it equals the `[published]` version, or else the git remote's
-default branch. With neither, any version counts but one the loop made. A golden that
+default branch (the set's folder, `evals/` and another package's folder are not compared). With neither, any version counts but one the loop made. A golden that
 states no authority is never promoted. Two derivations agree when (`rows_agree` in the
 eval-loop skill's `scripts/boxes/golden_rules.py`):
 

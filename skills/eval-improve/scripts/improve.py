@@ -693,7 +693,7 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     again = attempts.same_edit(a.prior, diff)
     # The kind of edit the improver states, checked while the edit is still served.
     kind, source, kind_stops = edit_kind_stops(a, r.json or {}, diff, [
-        (cases.get(q) or {}).get("golden") for q in issue.get("qids") or []])
+        (cases.get(q) or {}).get("golden") for q in issue.get("qids") or []], [issue])
 
     helper.unlink(missing_ok=True)
     if a.isolate:
@@ -721,10 +721,12 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
 
 
 def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str,
-                    goldens: Iterable[dict[str, Any] | None] = ()) -> tuple[str, str, list[dict[str, Any]]]:
+                    goldens: Iterable[dict[str, Any] | None] = (),
+                    findings: Iterable[dict[str, Any]] = ()) -> tuple[str, str, list[dict[str, Any]]]:
     """(the kind of edit the improver stated, its attested source, what stops
     it): Propose's rules for an edit and its kind (propose_rules.stated_edit),
-    on the edit as it stands; `goldens` are those of the cluster's questions. Nothing for no edit. A curate edit is checked on
+    on the edit as it stands; `goldens` are those of the cluster's questions, `findings`
+    its diagnosis. Nothing for no edit. A curate edit is checked on
     the model server while the edit is still served (eval-loop's
     edit_checks.py): the package compiles, and the queries people ran compile.
     Served as an experiment it is another package, so that check is said to
@@ -745,7 +747,8 @@ def edit_kind_stops(a: argparse.Namespace, reply: dict[str, Any], diff: str,
             found["compile_errors"], found["workload"] = edit_checks.check(
                 a.set_dir, getattr(a, "workload", None), a.rest_url)
     return propose_rules.stated_edit(reply.get("editKind"), reply.get("attestedBy"), conventions,
-                                     unattended=bool(getattr(a, "unattended", False)), goldens=goldens, **found)
+                                     unattended=bool(getattr(a, "unattended", False)), goldens=goldens,
+                                     findings=findings, **found)
 
 
 def open_kind_stops(r: dict[str, Any]) -> list[dict[str, Any]]:

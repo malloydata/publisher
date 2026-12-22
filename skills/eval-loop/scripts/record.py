@@ -4787,8 +4787,8 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
                       f"were changed since. R will not write over them, so the run is not ended: nothing is "
                       f"recorded and the step stays open.",
                       f"make the model's files the model before the edit again"
-                      + (f" (git -C {repo} restore --source={want} -- {' '.join(map(shlex.quote, model_paths(a, repo)))}, after "
-                         f"putting aside any work of your own in them)" if repo and want else "")
+                      + (f" ({put_back_by_hand(a, on_disk, want)}, after putting aside any work of your own in them)"
+                         if repo and want else "")
                       + ", then R end again: it serves that model and records the change undecided")
     if on_disk and on_disk not in recorded and not serve_command(a):
         print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
@@ -5455,10 +5455,16 @@ def pay_owed(a, st: State, then: str) -> None:
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
     left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
     if now_tree and not serve_command(a) and now_tree not in recorded | left:
+        again = f"then {then} again: R serves that model first"
+        back = put_back_by_hand(a, now_tree, tree) if tree else ""
+        if half_written(a, now_tree, left):
+            raise Refused(f"{what} is not served. R was stopped between two files, while it wrote one model over "
+                          f"another: each of the model's files is as R left it, but they are not all of one model "
+                          f"(git tree {now_tree[:12]}).", f"{back or 'make them one model'}, {again}")
         raise Refused(f"{what} is not served, and the model's files have changed since (git tree "
                       f"{now_tree[:12]}), so R will not write it over them.",
-                      f"put aside the edit made since, so the files hold what R left, then {then} again: R serves "
-                      f"that model first")
+                      f"put aside the edit made since, so the files hold what R left"
+                      + (f" (keep a copy of it, then {back})" if back else "") + f", {again}")
     if now_tree and tree and now_tree == tree:
         st["unconfirmed_write"] = {"tree": tree}
         st.save()
@@ -5473,6 +5479,25 @@ def pay_owed(a, st: State, then: str) -> None:
     if owed["id"] and not owed.get("ahead"):
         event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
     print(f"# {what} is served now", file=sys.stderr)
+
+
+def half_written(a, now_tree: str, trees: set[str]) -> bool:
+    """Whether every file of `now_tree` is as one of `trees` has it, so a write of R's own that stopped between
+    two files left it, and nobody's edit is in it."""
+    files = lambda t: set((git(model_repo(a), "ls-tree", "-r", "-z", "--full-tree", t) or "").split("\0"))  # noqa: E731
+    return files(now_tree) <= set().union(*map(files, trees))
+
+
+def put_back_by_hand(a, now_tree: str, tree: str) -> str:
+    """The command that makes the model's files those of `tree` again, from what `now_tree` holds."""
+    repo = model_repo(a)
+    paths = model_paths(a, repo)
+    top = pathlib.Path((git(repo, "rev-parse", "--show-toplevel") or "").strip())
+    # git restore leaves a file git does not track, so one the other model added is named to remove.
+    extra = (git(repo, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=D", now_tree, tree, "--",
+                 *paths) or "").split("\0")
+    return (f"git -C {shlex.quote(str(repo))} restore --source={tree} -- {' '.join(map(shlex.quote, paths))}"
+            + "".join(f" && rm -f {shlex.quote(str(top / x))}" for x in extra if x))
 
 
 def owed_guard(st: State) -> None:
@@ -11268,10 +11293,12 @@ def unattended_guard(a, st: State, kind: str | None, source: str | None, targets
     if not st.get("optimize"):
         return
     import ledger
-    held = propose_rules.unattended_define(kind, source, set_conventions(a), new_field=new_field, goldens=[
-        c.get("golden") for c in ledger.read_cases(a.set_dir) if c.get("qid") in targets])
+    held = propose_rules.unattended_define(
+        kind, source, set_conventions(a), new_field=new_field,
+        goldens=[c.get("golden") for c in ledger.read_cases(a.set_dir) if c.get("qid") in targets],
+        findings=[f for f in run_findings(a, st) if set(f.get("qids") or []) & set(targets)], fixed=fixed_by_kept(st))
     if held:
-        raise Refused(who + held["said"], held["fix"])
+        raise Refused(who + held["said"], held["fix"], held["check"])  # optimize.py undoes the edit and goes on
 
 
 def stated_kind(a, st: State) -> tuple[str, str, list[str], str]:
@@ -11843,6 +11870,18 @@ def base_findings(a, labels: list[str]) -> list[dict] | None:
             [*by_id.values(), *({"kind": "issue_status", "issue_id": i, "status": x["status"]}
                                 for i, x in by_id.items())], kind="quality")
     return found if diagnosed else None
+
+
+def run_findings(a, st: State) -> list[dict]:
+    """The open quality findings of every check of this run (base_findings)."""
+    return base_findings(a, list(dict.fromkeys(x for ck in (st.get("checks") or {}).values()
+                                               for side in ("a", "b") for x in ck.get(side) or []))) or []
+
+
+def fixed_by_kept(st: State) -> set[str]:
+    """The questions a kept edit of this run aimed at."""
+    import definitions
+    return {q for c in st.cands().values() if c.get("last") in definitions.KEPT for q in c.get("targets") or []}
 
 
 def rejected_edits(a) -> list[dict]:
@@ -13875,12 +13914,14 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
     it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
     {qid: what golden_rules.after_change says of its earlier routes}, "moved": the goldens whose undefined
-    term the model now defines, "review": those of them a person must accept, "unmerged": why the model
-    served may not say what a term means, when a golden here calls one undefined}. Nothing that goes wrong here stops the step."""
+    term the model now defines, "review": those of them a person must accept, "waiting": the goldens only a
+    merged model can settle (golden_routes.awaits_merge) while the one served is not, "unmerged": why it is
+    not}. Nobody is asked about those that wait, so nothing is paid for them. Nothing that goes wrong here
+    stops the step."""
     from boxes import golden_rules
     import golden_routes
     out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "moved": [],
-                 "review": [], "unmerged": None}
+                 "review": [], "waiting": [], "unmerged": None}
     if not want:
         return out
     work = a.out / "golden-agent" / name
@@ -13893,9 +13934,13 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
 
         cases = golden_routes.cases_by_qid(a.set_dir)
         undefined = [q for q in want if q in cases and golden_rules.undefined_terms(cases[q].get("golden"))]
-        out["unmerged"] = golden_routes.unmerged(a.set_dir, server) if undefined else None
+        waiting = [q for q in want if q in cases and golden_routes.awaits_merge(a.set_dir, cases[q].get("golden"))]
+        out["unmerged"] = golden_routes.unmerged(a.set_dir, server) if waiting else None
         if out["unmerged"]:
-            want = out["want"] = [q for q in want if q not in undefined]
+            out["waiting"], want = waiting, [q for q in want if q not in waiting]
+            out["want"] = want
+            if saved.is_file():
+                out["reply"] = saved   # paid for before the model changed: it can still be checked, free
 
         def without() -> list[str]:
             have = golden_routes.routes_for(a.set_dir, out["model"])
@@ -13960,9 +14005,12 @@ def note_looked_fields(a, st: State, qids: list[str]) -> None:
 def first_routes_later(a, res: dict, qids: list[str]) -> str:
     """The command that has the routes of `qids` written or run later."""
     at = shlex.quote(str(a.set_dir))
+    paid = {q.get("qid") for q in json.loads(res["reply"].read_text()).get("questions") or []
+            if isinstance(q, dict)} if res["reply"] else set()
     # A saved reply is already paid for: `check` runs it for free.
     return "R exec -- SCRIPT golden_routes.py " + (
-        f"check --set {at} --reply {shlex.quote(str(res['reply']))}" if res["reply"] and res["why"] else
+        f"check --set {at} --reply {shlex.quote(str(res['reply']))}"
+        if set(qids) <= paid and (res["why"] or res["unmerged"]) else
         f"ask --set {at} " + " ".join(f"--qid {q}" for q in qids) + " (one paid call)")
 
 
@@ -14046,14 +14094,25 @@ def clip_line(text: str) -> str:
 def routes_for_keys_words(a, res: dict) -> list[str]:
     """What the routes of the new goldens gave, as counts (a held-out question's outcome is never named),
     and how to run the ones that could not be checked. Read after the promotion."""
-    waits = [f"a term a golden calls undefined stays so on the model served: {res['unmerged']}, then R measure"] \
-        if res["unmerged"] else []
-    if not res["want"]:
-        return waits
     import golden_routes
     import set_store
     from boxes import golden_rules
     goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
+    at = shlex.quote(str(a.set_dir))
+    verify = HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"
+
+    def later(qids: list[str]) -> str:
+        return (f"{first_routes_later(a, res, qids)}; then python3 {shlex.quote(str(verify))} --set {at} --promote; "
+                f"then R set-rows --from {at}")
+    waits = []
+    if res["waiting"]:
+        waits = [f"{len(res['waiting'])} golden(s) are kept as derived, and nobody was asked for their routes, so nothing "
+                 f"was paid: {res['unmerged']}",
+                 "after that, " + (f"have them written: {later(res['waiting'])}" if any(
+                     not golden_rules.undefined_terms(goldens.get(q)) for q in res["waiting"]) else
+                     "R measure asks about them")]
+    if not res["want"]:
+        return waits
     lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
     by: dict[str, list[str]] = {}
     for q in res["want"]:
@@ -14073,11 +14132,8 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
            + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
               f"above)" if n("held back") else "")]
     if by.get("unchecked"):
-        at = shlex.quote(str(a.set_dir))
-        verify = HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"
         out += [f"not checked: {res['why'] or 'no route the golden agent wrote runs on the served model'}",
-                f"to run them later: {first_routes_later(a, res, by['unchecked'])}; then python3 "
-                f"{shlex.quote(str(verify))} --set {at} --promote; then R set-rows --from {at}"]
+                f"to run them later: {later(by['unchecked'])}"]
     return out
 
 

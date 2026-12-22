@@ -440,6 +440,32 @@ class Unmerged(UndefinedBase):
         (repo / "new.malloy").unlink()
         self.assertEqual(self.look()["moved"], ["best"])
 
+    def test_what_tests_the_model_in_its_own_folder_is_not_the_model(self):
+        """The set may sit in the model's repository, with the golden agent's copy of the model in it."""
+        repo = self.root / "model"
+        (repo / "m.malloy").write_text("as merged\n")
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-qm", "x")
+        self.git(repo, "remote", "add", "origin", str(repo))
+        self.git(repo, "fetch", "-q")
+        self.git(repo, "remote", "set-head", "origin", "-a")
+        inside = repo / "goldens"
+        self.set.rename(inside)
+        self.set = inside
+        (inside / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = ".."\n')
+        self.server = gr.Server(inside, "http://model")
+        gr.request(inside, self.server, ["best"], inside / ".golden-agent")
+        self.assertEqual([p.name for p in (inside / ".golden-agent" / "model").iterdir()], ["m.malloy"])
+        for f in ("goldens/x.malloy", "truth/raw.malloy", "truth/publisher.json", "evals/raw.malloy"):
+            (repo / f).parent.mkdir(exist_ok=True)
+            (repo / f).write_text("{}")
+        self.served = {"m.malloy": "as merged\n", "truth/raw.malloy": "{}"}   # a server lists what is under it
+        self.assertIsNone(gr.unmerged(self.set, self.server))
+        (repo / "sub").mkdir()
+        (repo / "sub" / "new.malloy").write_text("an edit\n")
+        self.refused("is not what origin/main holds (sub/new.malloy)")
+
     def test_with_neither_only_a_version_the_loop_made_is_refused(self):
         gr.note_version(self.set, "hash-2", madeBy="w_c1")
         self.refused("the eval loop made the model served (w_c1)", "[published] in eval.toml", "a git remote")
