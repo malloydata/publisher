@@ -793,10 +793,11 @@ the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a p
 for this branch's minor and its shape (one commit of its own, a merge whose second parent is that
 main commit), and is clean when `git merge-tree` of its two parents gives its tree, the same check
 `merge-when-green.mjs` makes before it exempts one; the PR body is never read for this. A clean sync
-needs no review; any other needs a passing review marker at its head. A commit is a PR's squash
+needs no review; any other needs a passing review marker at its head.
+A batch record (below) stands in for both markers of the PRs it names. A commit is a PR's squash
 only when GitHub's merge commit for the PR its subject names (`(#N)`) is that commit; the subject
 alone is a claim. PR titles and commit subjects are escaped in the output, so none can plant a marker. The
-report exits 1 listing the gaps (a PR without its markers, a sync with an unreviewed resolution, a
+report exits 1 listing the gaps (a PR without its markers, a batch record refused, a sync with an unreviewed resolution, a
 sync whose merge into the branch is not the clean merge, a first-parent commit that is neither a
 PR's squash nor a sync's merge, a PR number two commits name, a PR merged into the release branch
 that no first-parent commit is the squash of, a commit without a DCO sign-off, a tip whose latest
@@ -807,6 +808,36 @@ landing PR, or says none is open, and says when the release gates have not been 
 tip. A gate run is never CI to the report: its verdict is its marks. The output is public. `--private-out <path>`
 writes a private appendix, the consumer rows (`--consumer-rows <path>`) and scan counts, to a local
 file only, never to GitHub.
+
+**The batch record.** PRs merged into a release branch as a batch are stacked on one another and checked once, together, on
+the combined commit, so no run exists at each PR's own head for a marker to name. One comment records
+the batch instead. It is the whole body of a comment on the batch's last PR, by an author whose marker
+would count, one line per PR in merge order (`formatBatchRecord` in `markers.mjs`):
+
+```text
+Batch record (release/<minor>): checks ran once, on the combined commit, not at each PR's head
+commit <full sha the checks ran on>
+tree <that commit's full tree sha>
+#<PR> reviewed <full head sha its review read> merged <full head sha it merged at> security <none|pass>
+#<PR> reviewed <full sha> merged <full sha> security <none|pass>
+checks drift=pass,typecheck=pass,lint=pass,spec:<path>=pass
+```
+
+Only the maintainer's main session posts one, as with markers, and only the landing report reads it:
+`merge-when-green.mjs` still needs each PR's own markers. The report counts it only when all of this
+holds, read from git and GitHub:
+
+- Each PR merged into this branch as a squash, at the head the record names, one straight after
+  another in the record's order.
+- The tested commit is on GitHub with the tested tree, and the branch's tree after the batch's last
+  squash is that same tree.
+- Each PR whose squash changes a [security path](#security-paths) says `security pass`.
+- The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed.
+- No review or security-review marker at a reviewed or merged head says anything but pass.
+
+Otherwise the record is a gap and covers no PR, so each one needs its own markers. The newest record
+on the PR decides, and one not in the exact form voids the older. That the reviews and the run
+concluded what the record says is the poster's word, as it is for a marker.
 
 **The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
 `release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the

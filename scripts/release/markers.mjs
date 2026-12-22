@@ -11,6 +11,7 @@
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
 //   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
 //   formatMarker                           the same, written
+//   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
 //                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
 //   exceptionLogged                        a named exception, docs/process-decisions/exceptions/<pr>.md
@@ -92,6 +93,16 @@ export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
   return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list} -->`;
 }
 
+/** The comments a gate reads: not hidden, by a trusted author (markerAuthorTrusted), and with the Apps on, never edited. */
+function* gateComments({ comments, canWrite, env }) {
+  for (const c of comments ?? []) {
+    if (c.isMinimized) continue;
+    if (appsOn(env) && (c.lastEditedAt || c.editor)) continue;
+    const { author, authorAssociation } = c;
+    if (markerAuthorTrusted({ author, authorAssociation, canWrite, env })) yield c;
+  }
+}
+
 /** Why a marker naming only a prefix of the head does not count. */
 export const SHORT_SHA = "marker names a short sha; post the full sha";
 
@@ -129,18 +140,7 @@ export function newestMarker({
     `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?$`,
   );
   let found = null;
-  for (const c of comments ?? []) {
-    if (c.isMinimized) continue;
-    if (appsOn(env) && (c.lastEditedAt || c.editor)) continue;
-    if (
-      !markerAuthorTrusted({
-        author: c.author,
-        authorAssociation: c.authorAssociation,
-        canWrite,
-        env,
-      })
-    )
-      continue;
+  for (const c of gateComments({ comments, canWrite, env })) {
     for (const near of String(c.body ?? "").matchAll(loose)) {
       const named = near[2].toLowerCase();
       if (named !== head) {
@@ -177,6 +177,62 @@ export function newestMarker({
 /** Whether the newest marker of `kind` naming `head` says pass. */
 export function markerAtHead(opts) {
   return newestMarker(opts)?.verdict === "pass";
+}
+
+// ---- Batch records ---------------------------------------------------------
+
+// One record for PRs merged as a batch: stacked on one another, reviewed each
+// at its own head, and checked once, together, on the combined commit. It is
+// a comment's whole body, on the batch's last PR, one line per PR in merge
+// order. Only landing-report.mjs reads it, and verifies it against the branch.
+const BATCH_CLAIM = "checks ran once, on the combined commit, not at each PR's head";
+const BATCH_NEAR = /^\W*batch\W*record\W*\(/im;
+const BATCH_HEADER = /^Batch record \((release\/[\d.]+)\): (.*)$/;
+const BATCH_PR = /^#([1-9]\d*) reviewed ([0-9a-f]{40}) merged ([0-9a-f]{40}) security (none|pass)$/;
+
+/** A batch record, written: `{ branch, commit, tree, prs: [{ number, reviewed, merged, security }], results }`. */
+export function formatBatchRecord({ branch, commit, tree, prs, results }) {
+  return [
+    `Batch record (${branch}): ${BATCH_CLAIM}`,
+    `commit ${commit}`,
+    `tree ${tree}`,
+    ...prs.map((p) => `#${p.number} reviewed ${p.reviewed} merged ${p.merged} security ${p.security}`),
+    `checks ${Object.entries(results).map(([c, r]) => `${c}=${r}`).join(",")}`,
+  ].join("\n");
+}
+
+/** The record a comment's whole body holds, exactly, or null. */
+function parseBatchRecord(body) {
+  const lines = String(body).trimEnd().split(/\r?\n/);
+  if (lines.length < 5) return null;
+  const header = lines[0].match(BATCH_HEADER);
+  const commit = lines[1].match(/^commit ([0-9a-f]{40})$/)?.[1];
+  const tree = lines[2].match(/^tree ([0-9a-f]{40})$/)?.[1];
+  const checks = lines.at(-1).match(/^checks (\S+)$/)?.[1].split(",");
+  if (!header || releaseMinor(header[1]) === null || header[2] !== BATCH_CLAIM) return null;
+  if (!commit || !tree || !checks?.every((c) => /^[^\s,=]+=pass$/.test(c))) return null;
+  const rows = lines.slice(3, -1).map((l) => l.match(BATCH_PR));
+  if (rows.length < 2 || rows.includes(null)) return null;
+  const prs = rows.map((m) => ({ number: Number(m[1]), reviewed: m[2], merged: m[3], security: m[4] }));
+  if (new Set(prs.map((p) => p.number)).size !== prs.length) return null;
+  const names = checks.map((c) => c.slice(0, -"=pass".length));
+  if (new Set(names).size !== names.length) return null;
+  return { branch: header[1], commit, tree, prs, results: Object.fromEntries(names.map((c) => [c, "pass"])) };
+}
+
+/**
+ * The newest batch record among a PR's comments, by the rules newestMarker
+ * reads a marker by, or null. A comment that looks like one and is not in the
+ * exact form is `{ malformed: true }`, so it never leaves an older one
+ * standing. What it says is only a claim until landing-report.mjs verifies it.
+ */
+export function newestBatchRecord({ comments, canWrite = () => true, env = process.env }) {
+  let found = null;
+  for (const c of gateComments({ comments, canWrite, env })) {
+    const body = String(c.body ?? "");
+    if (BATCH_NEAR.test(body)) found = parseBatchRecord(body) ?? { malformed: true };
+  }
+  return found;
 }
 
 // ---- Maintainer statements -------------------------------------------------
