@@ -2236,7 +2236,7 @@ function chainBelow(
  * does (`checkExtension`), so `GRAIN_TOO_COARSE`. The rule `inline=` and
  * the join branch apply (`argumentsOtherThanDefaults`).
  */
-export function boundArgumentsDecline(
+function boundArgumentsDecline(
    structs: readonly unknown[],
    baseDef: unknown,
    baseName: string,

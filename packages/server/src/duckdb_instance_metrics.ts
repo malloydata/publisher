@@ -115,7 +115,7 @@ export function recordPackageSandboxOpen(trigger: string): void {
 }
 
 /** What one memory read of the open DuckDB instances found (duckdb_instance_memory.ts). */
-export interface DuckDBMemoryReading {
+interface DuckDBMemoryReading {
    /** By owner; an owner whose memory is unknown (no instance has any reading) is absent. */
    bytesByOwner: Map<string, number>;
    /** Instances not read now, by owner, every owner present. */

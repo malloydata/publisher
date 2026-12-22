@@ -4,8 +4,10 @@
 name: Connection Integration Tests
 
 on:
+  # A push to a release branch runs it too, coalesced like build.yml's: it is
+  # part of the branch CI the branch watcher reads, so a red holds the branch.
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - "packages/server/src/service/connections/connection.ts"
       - "packages/server/src/service/connections/connection.spec.ts"
@@ -149,6 +151,9 @@ on:
   # "The draft tier"); `ready_for_review` starts the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above),
+    # where a red holds the branch's merges (scripts/release/branch-watch.mjs).
+    branches-ignore: ["release/**"]
     paths:
       - "packages/server/src/service/connections/connection.ts"
       - "packages/server/src/service/connections/connection.spec.ts"
@@ -308,7 +313,7 @@ permissions:
 # is never cancelled or replaced.
 # .github/workflows/CONTEXT.md, "Runner load", has the rule.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:

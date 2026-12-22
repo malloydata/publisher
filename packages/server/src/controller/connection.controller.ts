@@ -608,7 +608,7 @@ function metadataTablePath(
 
 /** The extra parts a table read may include (its `include` query parameter). */
 export const TABLE_INCLUDES = ["collations"] as const;
-export type TableInclude = (typeof TABLE_INCLUDES)[number];
+type TableInclude = (typeof TABLE_INCLUDES)[number];
 
 /**
  * `table` with a collation read merged in: each column the read names gains
@@ -732,7 +732,7 @@ function withUnlistedMember<C extends { name?: string }>(
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */
-export interface TableMetadataOptions {
+interface TableMetadataOptions {
    /**
     * False: a connection whose stats are counted (DuckDB) answers DuckDB's
     * row-group estimate, banded, rather than count, or `unsupported` for a

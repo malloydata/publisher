@@ -25,12 +25,11 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { Environment, holdsTableRefusal } from "../environment/environment";
 import {
-   Environment,
    holdsIncompleteUpstreamCheck,
-   holdsTableRefusal,
    refusedRecheckDelay,
-} from "../environment/environment";
+} from "../environment/refusal_recheck";
 import * as locations from "./contract_location";
 import { parsePackageName, VersionRef } from "../core/identity";
 import { withSettings } from "../../test_helpers/settings_env";

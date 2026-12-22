@@ -56,7 +56,7 @@ export type PackageLoadStatus =
    | "error";
 
 /** Phase timings a single package load reports (subset of the total). */
-export interface PackageLoadPhaseTimings {
+interface PackageLoadPhaseTimings {
    /**
     * Ceiling on Malloy compile CPU (compile region minus schema-fetch wait),
     * including the work the worker does for the main thread.
@@ -163,7 +163,7 @@ export function recordEntitiesFindings(reasons: readonly string[]): void {
  * `#(index)` dimension whose fingerprint query did not compile (it reports no
  * fingerprint).
  */
-export type EntitiesDegradation = "file_extract_failed" | "fingerprint_failed";
+type EntitiesDegradation = "file_extract_failed" | "fingerprint_failed";
 
 const entitiesDegraded = lazyCounter(
    "publisher_package_entities_degraded_total",

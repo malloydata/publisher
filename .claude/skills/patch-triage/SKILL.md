@@ -115,7 +115,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 
 1. **Patch plan.** Record the issues in scope, each fix, its regression test, and the rollout check
    that will confirm it, as steps in a `release-state/<version>` ledger (see the `release-run`
-   skill for the ledger loop). No plan review is needed unless a fix touches an ask category:
+   skill for the ledger loop). Start it with the "People do" list: each step only the maintainer
+   can take, when, and what the agents wait on, or `none`; add any you find later. No plan review is needed unless a fix touches an ask category:
    public behavior, public API shape, a removal, a security property, or a consumer contract.
 2. **Fix, test first.** One PR per issue. Write the test that reproduces the report first, and show
    it fails before the fix (bootstrap the worktree first, as in step 3 of triage). Each PR gets one full independent review and the PR test tier, plus
@@ -188,5 +189,5 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 Never wait on CI; the [ledger section](../../../docs/release-process.md#the-ledger) says who
 watches it. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
-[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
-never wait for it.
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. CodeRabbit is advisory:
+never request it or wait for it.

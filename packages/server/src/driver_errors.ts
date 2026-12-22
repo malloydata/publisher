@@ -523,8 +523,8 @@ export function isPostgresPrivilegeRefusal(err: unknown): boolean {
  * - 57014, the statement was canceled by its timeout: it already waited, and
  *   would only wait again.
  */
-export const PERMANENT_CODES = new Set(["3D000", "53100", "57014"]);
-export const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
+const PERMANENT_CODES = new Set(["3D000", "53100", "57014"]);
+const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
@@ -539,7 +539,7 @@ export const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
  * on those databases, and so is an Azure SQL database being moved, throttled
  * or not yet available (40197, 40501, 40613).
  */
-export const TRANSIENT_CODES = new Set([
+const TRANSIENT_CODES = new Set([
    "53300",
    "57P01",
    "57P02",
@@ -557,7 +557,7 @@ export const TRANSIENT_CODES = new Set([
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /** mysql2's `errno` and tedious's `number` for the codes above. */
-export const TRANSIENT_ERROR_NUMBERS = new Set([
+const TRANSIENT_ERROR_NUMBERS = new Set([
    1040, 10928, 10929, 10936, 40197, 40501, 40613,
 ]);
 
@@ -582,7 +582,7 @@ export const TRANSIENT_ERROR_NUMBERS = new Set([
  * codeless messages {@link isConnectionFailure} reads); what a caller does
  * with a kind (retry, answer 502, keep serving) is the caller's policy.
  */
-export type ConnectionErrorKind =
+type ConnectionErrorKind =
    | "unreachable"
    | "auth"
    | "busy"

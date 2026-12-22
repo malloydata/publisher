@@ -141,16 +141,14 @@ function validateBigQueryShape(connection: ApiConnection): void {
  * `defaultProjectId`, else the key's. Unset, Malloy's connection takes the
  * billing project, else the one the credential names.
  */
-export interface BigQueryCredentials {
+interface BigQueryCredentials {
    impersonateServiceAccount?: string;
    serviceAccountKey?: ServiceAccountKey;
    projectId?: string;
    billingProjectId?: string;
 }
 
-export function bigQueryCredentials(
-   connection: ApiConnection,
-): BigQueryCredentials {
+function bigQueryCredentials(connection: ApiConnection): BigQueryCredentials {
    const bigquery = connection.bigqueryConnection;
    const serviceAccountKey = parseServiceAccountKey(
       bigquery?.serviceAccountKeyJson as string | undefined,

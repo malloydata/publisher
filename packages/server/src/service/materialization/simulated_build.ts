@@ -230,7 +230,7 @@ interface SimulateBuildRequest {
 }
 
 /** One instruction's table in the compiled plan. */
-export interface PlannedInstruction {
+interface PlannedInstruction {
    address: string;
    sourceID: string;
    source: PersistSource;
@@ -434,7 +434,7 @@ async function noted<T>(
  * each read once per run. Never kept between runs: a read that failed stays
  * failed in the map, and the next save asks again.
  */
-export type RunReads = Map<string, Promise<unknown>>;
+type RunReads = Map<string, Promise<unknown>>;
 
 /**
  * BigQuery: the collation each of `columns` of `sql` would hold in the table

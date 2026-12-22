@@ -2824,6 +2824,14 @@ describe("a death returns the streams its holders left paused", () => {
       }
    }
 
+   /** Collect, then let the FinalizationRegistry's cleanup run, as a loaded runner can between a stream's pause and the death. */
+   async function collect() {
+      for (let i = 0; i < 5; i++) {
+         Bun.gc(true);
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+   }
+
    /** Kill the instance of `dir` from a wrapper of its own. */
    async function killFrom(dir: string) {
       const killer = await openIn(dir);
@@ -2885,12 +2893,15 @@ describe("a death returns the streams its holders left paused", () => {
          );
          await pausedStream(plain);
          disconnectsAtClose.length = 0;
+         // The dropped stream is held through its wrapper, which the reads after the death keep reachable: a wrapper nothing holds is collected with its stream, and the death then disconnects an orphan (#2956).
+         await collect();
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(plainDB))).toBe(true);
          expect(plainProbe.events).toContain("close");
          expect(disconnectsAtClose.length).toBeGreaterThan(0);
          expect(disconnectsAtClose.every((n) => n === 0)).toBe(true);
          expect(disconnects.disconnects).toBe(1);
+         expect(duckDBCallsInFlight(plain)).toBe(0);
       });
       await inTempDir(async (dir) => {
          const catalog = await openIn(dir);
@@ -2900,11 +2911,13 @@ describe("a death returns the streams its holders left paused", () => {
          failOn(catalog, "", () => false);
          const catalogProbe = spyOnHandle(catalog);
          await pausedStream(catalog);
+         await collect();
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(catalogDB))).toBe(true);
          expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
          // Nothing on an abandoned instance is touched natively.
          expect(catalogProbe.events).not.toContain("close");
+         expect(duckDBCallsInFlight(catalog)).toBe(0);
       });
    });
 

@@ -38,7 +38,7 @@ function newestTag(): Release | undefined {
    }
    return newest(
       out
-         .split("\n")
+         .split(/\r?\n/)
          .map((tag) => tag.trim().slice(1))
          .filter((v) => RELEASE.test(v)) as Release[],
    );

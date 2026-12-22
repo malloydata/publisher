@@ -531,7 +531,7 @@ interface RoutedRead {
 }
 
 /** A call of an extract's view target, as the run reads it. */
-export type ViewCall =
+type ViewCall =
    | {
         /** Re-rooted on its copy: the call's drill metadata as live gives it. */
         live: Promise<LiveCall | undefined>;

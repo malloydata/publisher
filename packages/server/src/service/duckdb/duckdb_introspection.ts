@@ -18,7 +18,7 @@
  * the lockdown's other refused names are: none is a plausible column or table
  * name.
  */
-export const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
+const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "duckdb_databases",
    "database_list",
    "duckdb_secrets",
@@ -90,7 +90,7 @@ export const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
  * Prefixes refused wherever a word starts with them: DuckLake's metadata
  * catalogs, and DuckDB's `pragma_` table functions.
  */
-export const INTROSPECTION_PREFIXES: readonly string[] = [
+const INTROSPECTION_PREFIXES: readonly string[] = [
    "__ducklake_metadata_",
    "pragma_",
 ];
@@ -122,7 +122,7 @@ export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
  * (`query_table('a' || 'b')`) is one no lexical check could see. `query` is the
  * exception, refused only where it is called ({@link CALL_ONLY_NAMES}).
  */
-export const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
+const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "enable_logging",
    "disable_logging",
    "truncate_duckdb_logs",
@@ -159,7 +159,7 @@ export const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
  * per-session `pg_temp_N` and `pg_toast_temp_N`. Postgres reserves the `pg_`
  * prefix for these, so no user schema shares a name with one.
  */
-export function isPostgresSystemSchema(schema: string): boolean {
+function isPostgresSystemSchema(schema: string): boolean {
    return (
       schema === "information_schema" ||
       schema === "pg_catalog" ||
@@ -186,7 +186,7 @@ export function isAttachedSystemSchema(
 }
 
 /** One part of SQL as {@link attachedSystemSchemaInParts} reads it. */
-export type NamePart = { kind: "word" | "dot" | "other"; value: string };
+type NamePart = { kind: "word" | "dot" | "other"; value: string };
 
 /**
  * The first `catalog.schema` in `parts` that names an attached database's

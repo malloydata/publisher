@@ -70,7 +70,7 @@ export interface RunTimers {
    now(): number;
 }
 
-export const realTimers: RunTimers = {
+const realTimers: RunTimers = {
    every(ms, fn) {
       const t = setInterval(fn, ms);
       t.unref?.();

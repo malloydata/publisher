@@ -50,7 +50,7 @@ const ALLOWED: Record<string, number> = {
    // unversioned slot's (`package@`, SD-P3).
    "service/connections/postgres_conninfo.ts": 2,
    "service/environment/package_node.ts": 2,
-   "service/versions/version_cache.ts": 5,
+   "service/versions/version_cache.ts": 4,
    "service/versions/version_service.ts": 8,
    "settings/reference.ts": 1,
    "storage/duckdb/MaterializationRepository.ts": 1,

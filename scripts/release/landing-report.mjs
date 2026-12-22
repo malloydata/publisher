@@ -14,6 +14,10 @@
 //   --consumer-rows <path>   the consumer rows the private appendix quotes
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
+//   --dry-run                a release branch's landing dry run: exit 1 only for
+//                            what blocks the landing now (see below)
+//   --skip-run <id>          leave this workflow run out of the tip's CI (the
+//                            dry run's own run, still going while it reports)
 //
 // `<minor>` (`0.30`, or a patch line such as `0.28.6`) reports `release/<minor>` against its merge base with
 // `origin/main`; `--patch` reports the range on `main`, or, when its tip is
@@ -59,12 +63,20 @@
 // is still recorded before a patch releases (docs/release-process.md, the
 // patch flow); the flagged section is what that read covers. Exit 2 is a usage
 // error. docs/release-process.md has the comment conventions.
+//
+// A release branch's report also names its open landing PR, if any, and says
+// whether the tip merges into `origin/main` cleanly (`git merge-tree`); a
+// conflict is a gap, resolved by a sync merge. With `--dry-run`
+// (landing-dry-run.yml, on each push to the branch) the gaps are reported but
+// only a conflict with main exits 1; any other gap, or anything flagged,
+// exits 3, and nothing at all exits 0.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LANDING_DRY_RUN } from "./branch-watch.mjs";
 import { repo } from "./github.mjs";
 import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
@@ -142,10 +154,16 @@ function parseArgs(argv) {
     else if (a === "--consumer-rows") opts.consumerRows = value();
     else if (a === "--exception") opts.exceptions.push(value());
     else if (a === "--ledger") opts.ledger = value();
-    else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
+    else if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--skip-run") {
+      const id = value();
+      if (!/^\d+$/.test(id)) throw new Error("--skip-run takes a run id");
+      opts.skipRun = Number(id);
+    } else if (a.startsWith("--")) throw new Error(`unknown option ${a}`);
     else rest.push(a);
   }
   if (opts.patch) {
+    if (opts.dryRun) throw new Error("--dry-run reports a release branch");
     if (!/^\d+\.\d+\.\d+$/.test(opts.patch)) {
       throw new Error("--patch takes a version, such as 0.29.3");
     }
@@ -529,7 +547,12 @@ export function collect(opts, io) {
     "100",
     "--json",
     "databaseId,workflowName,event,status,conclusion,url,createdAt",
-  ]);
+  ]).filter(
+    // The landing dry run is advisory, never the tip's CI (branch-watch.mjs).
+    (r) =>
+      r.workflowName !== LANDING_DRY_RUN &&
+      (opts.skipRun === undefined || r.databaseId !== opts.skipRun),
+  );
   // The gate marks on the tip. A patch reads the commit statuses the gates
   // post on main. The gates post none off main (release-gates.yml records
   // them only), so a release branch reads the record of the newest completed
@@ -539,6 +562,7 @@ export function collect(opts, io) {
   // say what failed, a cancelled one has none, and an older passing run never
   // stands in for it (gate-reuse.mjs's rule). Re-run the gates instead.
   let gateRun = null;
+  let gateRunIds = [];
   let statuses;
   if (branch === "main") {
     statuses = json(io, [
@@ -560,7 +584,34 @@ export function collect(opts, io) {
       "--json",
       "databaseId,event,status,conclusion,url,createdAt",
     ]);
+    gateRunIds = gateRuns
+      .map((r) => r.databaseId)
+      .filter((id) => id !== undefined);
     ({ run: gateRun, marks: statuses } = gateRecordMarks(io, gateRuns, tip));
+  }
+
+  // What the landing itself will meet: the open landing PR, and whether the
+  // tip merges into main cleanly (a conflict is resolved by a sync merge
+  // before the landing, which must be a clean merge).
+  let landingPr = null;
+  let mainMerge = null;
+  if (branch !== "main") {
+    landingPr =
+      json(io, [
+        "pr",
+        "list",
+        "--repo",
+        fullRepo,
+        "--base",
+        "main",
+        "--head",
+        branch,
+        "--state",
+        "open",
+        "--json",
+        "number,url,headRefOid",
+      ])[0] ?? null;
+    mainMerge = mergeIntoMain(io, tip);
   }
 
   let waivers = [];
@@ -591,11 +642,50 @@ export function collect(opts, io) {
     upgradeDoc,
     upgradeRows,
     surfacePatterns: codeownersPatterns(codeowners),
-    runs,
+    // A gate run's verdict is its marks, never CI.
+    runs: runs.filter((r) => !gateRunIds.includes(r.databaseId)),
     gateRun,
     statuses,
+    landingPr,
+    mainMerge,
     exceptions: [...opts.exceptions, ...waivers],
   };
+}
+
+/**
+ * Whether `tip` merges into origin/main with no conflict, and the files that
+ * conflict. `git merge-tree` exits 1 on a conflict; any other failure is an
+ * error, reported as one (`error`), never as a conflict.
+ */
+function mergeIntoMain(io, tip) {
+  try {
+    io.git([
+      "merge-tree",
+      "--write-tree",
+      "--name-only",
+      "--no-messages",
+      "origin/main",
+      tip,
+    ]);
+    return { clean: true, conflicts: [] };
+  } catch (e) {
+    const lines = String(e.stdout ?? "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // On a conflict git prints the tree, then each conflicted file.
+    if (e.status === 1 && lines.length > 1) {
+      return { clean: false, conflicts: lines.slice(1) };
+    }
+    const why =
+      String(e.stderr ?? "")
+        .trim()
+        .split("\n")
+        .pop() ||
+      e.message ||
+      "git merge-tree failed";
+    return { clean: false, conflicts: [], error: why };
+  }
 }
 
 /**
@@ -755,6 +845,15 @@ export function assess(data) {
             .join(", ")})`,
     );
   }
+  if (data.mainMerge?.error) {
+    gaps.push(
+      `${short(data.tip)}: could not check the merge into main (${data.mainMerge.error})`,
+    );
+  } else if (data.mainMerge && !data.mainMerge.clean) {
+    gaps.push(
+      `${short(data.tip)}: does not merge cleanly into main (${data.mainMerge.conflicts.join(", ")}); merge main into the branch with a sync PR`,
+    );
+  }
   const gateRun = data.gateRun;
   if (gateRun && gateRun.conclusion !== "success") {
     gaps.push(
@@ -824,11 +923,27 @@ export function renderMarkdown(r) {
     ...r.flagged.infra.map((f) => `- Infrastructure: ${code(f)}`),
     ...r.flagged.exceptions.map((e) => `- Named exception: ${mdText(e)}`),
   ];
+  const landing =
+    r.branch === "main"
+      ? []
+      : [
+          r.landingPr
+            ? `Landing PR: [#${r.landingPr.number}](${r.landingPr.url}) at \`${short(r.landingPr.headRefOid)}\`${r.landingPr.headRefOid === r.tip ? "" : ` (not the tip, \`${short(r.tip)}\`)`}.`
+            : `No landing PR is open: this is \`${r.branch}\`'s tip against \`main\`.`,
+          "",
+          r.mainMerge?.error
+            ? `Could not check whether the tip merges into \`main\`: ${code(r.mainMerge.error)}.`
+            : r.mainMerge?.clean
+              ? "The tip merges into `main` cleanly."
+              : `The tip does not merge into \`main\` cleanly: ${(r.mainMerge?.conflicts ?? []).map((f) => code(f)).join(", ")}.`,
+          "",
+        ];
   const out = [
     title,
     "",
     verdict,
     "",
+    ...landing,
     "## Flagged for the maintainer",
     "",
     list(flaggedLines, "- Nothing flagged."),
@@ -916,7 +1031,12 @@ export function renderMarkdown(r) {
           `Gate marks from the newest gate run on the tip: ${r.gateRun.conclusion || r.gateRun.status}${r.gateRun.url ? ` ([run](${r.gateRun.url}))` : ""}.`,
           "",
         ]
-      : []),
+      : r.branch === "main"
+        ? []
+        : [
+            `The release gates have not been dispatched for this tip: \`gh workflow run release-gates.yml --ref ${r.branch}\` when it is the candidate.`,
+            "",
+          ]),
     list(Object.entries(r.marks).map(([g, s]) => `- \`${g}\`: ${s}`)),
     "",
   );
@@ -972,7 +1092,7 @@ export function run(argv, io) {
     return {
       code: 2,
       out: "",
-      err: `${e.message}\nUsage: landing-report.mjs <minor or patch> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
+      err: `${e.message}\nUsage: landing-report.mjs <minor or patch> [--dry-run] [--skip-run <id>] | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
     };
   }
   const report = assess(collect(opts, io));
@@ -1002,6 +1122,8 @@ export function run(argv, io) {
           upgradeRows: report.upgradeRows,
           ci: report.ci.list,
           marks: report.marks,
+          landingPr: report.landingPr,
+          mainMerge: report.mainMerge,
           syncs: report.syncs.map((x) => ({
             number: x.number,
             mainSha: x.mainSha,
@@ -1024,6 +1146,21 @@ export function run(argv, io) {
   }
   let code = 0;
   let err = "nothing flagged";
+  if (opts.dryRun) {
+    // Only a conflict with main blocks the landing now; every other gap is
+    // closed before the landing, so the dry run reports it and passes.
+    if (report.mainMerge?.error) {
+      code = 1;
+      err = `landing report error: could not check the merge into main (${report.mainMerge.error})`;
+    } else if (report.mainMerge && !report.mainMerge.clean) {
+      code = 1;
+      err = `landing blocked: the tip does not merge cleanly into main (${report.mainMerge.conflicts.join(", ")})`;
+    } else if (report.gaps.length || report.anyFlagged) {
+      code = 3;
+      err = `landing dry run: ${report.gaps.length} gap(s) to close before the landing${report.anyFlagged ? ", flagged for the maintainer" : ""}`;
+    }
+    return { code, out, err };
+  }
   if (report.gaps.length) {
     code = 1;
     err = `landing blocked:\n${report.gaps.map((g) => `  ${g}`).join("\n")}`;

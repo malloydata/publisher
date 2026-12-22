@@ -14,8 +14,6 @@ import {
    EVENTS_LOGGER,
 } from "./tables";
 
-export type { EventName } from "./tables";
-
 /** The attribute value a column of each type takes. A `json` column takes its JSON text. */
 interface ColumnValue {
    varchar: string;

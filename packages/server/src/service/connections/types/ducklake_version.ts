@@ -16,7 +16,7 @@
 // (major, minor).
 
 /** A parsed DuckLake catalog format version, e.g. `1.0` or `0.3-dev1`. */
-export interface CatalogFormat {
+interface CatalogFormat {
    major: number;
    minor: number;
    /** e.g. `dev1` in `0.3-dev1`; a pre-release sorts BELOW the same release. */
@@ -24,7 +24,7 @@ export interface CatalogFormat {
 }
 
 /** The inclusive `[min, max]` catalog-format range for a given engine. */
-export interface CatalogFormatRange {
+interface CatalogFormatRange {
    min: string;
    max: string;
    /** The engine minor line the range was derived from (for error messages). */

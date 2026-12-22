@@ -22,6 +22,10 @@ import {
   SHORT_SHA,
   syncBranch,
   syncBranchName,
+  PLATFORM_CHECK,
+  PLATFORM_LABEL,
+  hasLabel,
+  platformAtHead,
 } from "./markers.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 
@@ -155,11 +159,11 @@ describe("maintainer statements", () => {
 });
 
 describe("named exceptions and the quarantine line", () => {
-  it("finds a PR in the Exceptions log section only", () => {
-    const text = "## Decisions\n#7 elsewhere\n## Exceptions log\n| 2026-12-21 | #12 | reason |\n## Later\n#7\n";
-    expect(exceptionLogged(text, 12)).toBe(true);
-    expect(exceptionLogged(text, 7)).toBe(false);
-    expect(exceptionLogged(text, 1)).toBe(false);
+  it("finds a PR's exception in its own entry only", () => {
+    const entry = "---\ndate: 2026-12-21\npr: 12\nexception: e\nwhy: w\nevidence: v\n---\n";
+    expect(exceptionLogged(entry, 12)).toBe(true);
+    expect(exceptionLogged(entry, 1)).toBe(false);
+    expect(exceptionLogged("## Exceptions log\n| 2026-12-21 | #12 | reason |\n", 12)).toBe(false);
   });
   it("reads the quarantine approval line exactly, from a trusted reviewer", () => {
     expect(approvesQuarantine("Read it.\nSecurity-review: approved\n")).toBe(true);
@@ -170,11 +174,34 @@ describe("named exceptions and the quarantine line", () => {
   });
 });
 
+describe("the macOS and Windows suite at one head", () => {
+  const run = (status: string, conclusion: string, startedAt = "2026-12-21T10:00:00Z") => ({ status, conclusion, startedAt });
+  it("passes, fails and waits through the shared status logic", () => {
+    expect(platformAtHead([run("completed", "success")])).toBe("pass");
+    expect(platformAtHead([run("completed", "failure")])).toBe("fail");
+    expect(platformAtHead([run("in_progress", "")])).toBe("pending");
+  });
+  it("the newest run decides: a rerun's pass replaces a failure, a cancelled rerun fails", () => {
+    expect(platformAtHead([run("completed", "failure", "2026-12-21T09:00:00Z"), run("completed", "success")])).toBe("pass");
+    expect(platformAtHead([run("completed", "success", "2026-12-21T09:00:00Z"), run("completed", "cancelled")])).toBe("fail");
+  });
+  it("has no verdict from nothing, or from a skipped or neutral run", () => {
+    expect(platformAtHead([])).toBe("none");
+    expect(platformAtHead([run("completed", "skipped"), run("completed", "neutral")])).toBe("none");
+  });
+  it("names the label and the check once", () => {
+    expect(PLATFORM_LABEL).toBe("cross-platform");
+    expect(PLATFORM_CHECK).toBe("Cross Platform Tests / Platform: (macOS, Windows)");
+    expect(hasLabel([{ name: "bug" }, { name: PLATFORM_LABEL }], PLATFORM_LABEL)).toBe(true);
+    expect(hasLabel(undefined, PLATFORM_LABEL)).toBe(false);
+  });
+});
+
 // ---- Drift ------------------------------------------------------------------
 
 const SCRIPTS = path.resolve(import.meta.dir, "..");
-/** The files allowed to define these: markers.mjs and the list itself. */
-const OWNERS = new Set(["release/markers.mjs", "release/security-paths.mjs"]);
+/** The files allowed to define these: markers.mjs, the list itself and the decision logs' reader. */
+const OWNERS = new Set(["release/markers.mjs", "release/security-paths.mjs", "release/process-decisions.mjs"]);
 
 function sources(dir: string, out: string[] = []): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -200,7 +227,11 @@ export function ownDefinitions(text: string): string[] {
   if (/<!--\\s\*/.test(text) || /<!--\\\\s\*/.test(text)) found.push("a gate-marker regex");
   if (/Maintainer (review|read) \\\\?\(/.test(text)) found.push("a maintainer-statement regex");
   if (/["']Security-review: approved["']/.test(text)) found.push("the quarantine approval line");
-  if (/Exceptions log\\b/.test(text)) found.push("an exceptions-log reader");
+  // A string holding the exceptions' directory; a path in a comment is prose.
+  if (/Exceptions log\\b|["'`][^"'`\n]*process-decisions\/exceptions\//.test(text)) found.push("an exceptions-log reader");
+  // Quoted only: a backticked name in a comment is prose.
+  if (/["']Cross Platform Tests \/ Platform: \(macOS, Windows\)["']/.test(text)) found.push("the platform check name");
+  if (/["']cross-platform["']/.test(text)) found.push("the platform label");
   // A string or regex holding the prefix; a backticked name in a comment is prose.
   if (/["']sync\/|`sync\/\$\{|sync\\\/|["']forward\/|`forward\/\$\{|forward\\\//.test(text)) found.push("a sync-branch prefix");
   return found;
@@ -216,12 +247,16 @@ describe("one definition (drift)", () => {
     expect(ownDefinitions("new RegExp(`^Maintainer review \\\\(`)")).toEqual(["a maintainer-statement regex"]);
     expect(ownDefinitions('const L = "Security-review: approved";')).toEqual(["the quarantine approval line"]);
     expect(ownDefinitions('const b = "sync/0.29";')).toEqual(["a sync-branch prefix"]);
+    expect(ownDefinitions('const C = "Cross Platform Tests / Platform: (macOS, Windows)";')).toEqual(["the platform check name"]);
+    expect(ownDefinitions('const L = "cross-platform";')).toEqual(["the platform label"]);
     expect(ownDefinitions("const re = /^forward\\//;")).toEqual(["a sync-branch prefix"]);
     expect(ownDefinitions("const b = `sync/${minor}-${sha}`;")).toEqual(["a sync-branch prefix"]);
     expect(ownDefinitions('log(`needs "Maintainer review (YYYY-MM-DD): approved at head x"`)')).toEqual([]);
     expect(ownDefinitions("// a `sync/<minor>` branch, a `Security-review: approved` line")).toEqual([]);
+    expect(ownDefinitions('const p = `docs/process-decisions/exceptions/${pr}.md`;')).toEqual(["an exceptions-log reader"]);
+    expect(ownDefinitions("// logged in docs/process-decisions/exceptions/<pr>.md on main")).toEqual([]);
   });
-  it("finds none outside markers.mjs and security-paths.mjs", () => {
+  it("finds none outside markers.mjs, security-paths.mjs and process-decisions.mjs", () => {
     const offenders: string[] = [];
     for (const file of sources(SCRIPTS)) {
       const rel = path.relative(SCRIPTS, file).split(path.sep).join("/");

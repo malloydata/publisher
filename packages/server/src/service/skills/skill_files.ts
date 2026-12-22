@@ -46,7 +46,7 @@ export interface SkillFilesResult {
 }
 
 /** How many more entries a walk may take. */
-export interface EntryBudget {
+interface EntryBudget {
    left: number;
 }
 
@@ -76,7 +76,7 @@ export const newWalkBudget = (
    owner,
 });
 
-export interface SkillFilesOptions {
+interface SkillFilesOptions {
    /** Shared by the walks of every skill a reader reads. Omitted, one fresh budget bounds this skill alone. */
    budget?: WalkBudget;
    /** Given a root `reference/` or `references/` that is a link, the directory to read its Markdown from, or undefined to leave the link a plain candidate. */
@@ -109,7 +109,7 @@ export const isCredible = (relative: string): boolean =>
  * or directory) and `npm-debug.log`, which npm strips from every tarball
  * whatever "files" says.
  */
-export function isNeverShipped(relative: string): boolean {
+function isNeverShipped(relative: string): boolean {
    const segments = segmentsOf(relative);
    return (
       isCredible(relative) ||
@@ -237,7 +237,7 @@ function skillignoreRefusal(stat: fs.Stats): string | undefined {
 }
 
 /** Reads a descriptor from its start until `bytes` is full or the file ends, which one `read` does not promise; the length read. */
-export function readFilledSync(fd: number, bytes: Buffer): number {
+function readFilledSync(fd: number, bytes: Buffer): number {
    let length = 0;
    while (length < bytes.length) {
       const read = fs.readSync(

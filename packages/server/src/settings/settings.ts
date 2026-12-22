@@ -26,10 +26,10 @@ import {
    type RetiredSetting,
 } from "./registry/retired";
 
-export type Env = Readonly<Record<string, string | undefined>>;
+type Env = Readonly<Record<string, string | undefined>>;
 
 /** One startup's sources. Settings never read anything else. */
-export interface LoadInput {
+interface LoadInput {
    /** Command-line arguments, without the runtime and script. */
    argv?: readonly string[];
    /** The variables; this process's by default. */
@@ -41,7 +41,7 @@ export interface LoadInput {
 }
 
 /** Something to say at startup about how a setting was read. */
-export interface SettingWarning {
+interface SettingWarning {
    key?: string;
    /**
     * `deprecated`: a deprecated name in use, an old variable, flag or file
@@ -63,7 +63,7 @@ type Slot =
    | { error: Error; source: SettingSource };
 
 /** The settings a package-load worker thread receives from the thread that started it. */
-export interface SerializedSettings {
+interface SerializedSettings {
    slots: Array<
       [
          string,
@@ -256,7 +256,7 @@ interface FlagName {
 type Parsed = { value: unknown } | { error: Error };
 
 /** A name a setting is read under; `old` marks a deprecated one. */
-export interface SettingName {
+interface SettingName {
    name: string;
    old: boolean;
 }
@@ -1579,7 +1579,6 @@ function valueAt(
 }
 
 /** How a source reads in a message; re-exported for the config code's notices. */
-export { describeSource };
 
 /** Whether a command-line argument names `flag`: alone, or as `flag=value`. */
 function namesFlag(arg: string): (flag: string) => boolean {

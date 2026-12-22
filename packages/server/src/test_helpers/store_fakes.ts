@@ -7,7 +7,7 @@
  * checked against the role; a method may return a partial stand-in (an
  * environment with only the methods the code under test calls).
  */
-export type StoreStub<T> = {
+type StoreStub<T> = {
    [K in keyof T]?: T[K] extends (...args: infer A) => unknown
       ? (...args: A) => unknown
       : T[K];
