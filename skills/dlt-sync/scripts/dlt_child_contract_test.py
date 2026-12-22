@@ -40,332 +40,262 @@ except ImportError:
     DLT_AT_PINS = False
 
 SCRIPTS = Path(__file__).resolve().parent
-SCRIPT = SCRIPTS / "dlt_sync.py"
 CONTRACT = SCRIPTS.parents[2] / "docs" / "dlt-child-protocol.yaml"
 UTC = timezone.utc
 ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "UV_CACHE_DIR", "XDG_CACHE_HOME", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
 
-SHOP = '''
+# Every test built-in starts with this: its manifest of one stream, its plan, and the window it keeps its rows to.
+PREAMBLE = '''
+import dlt_sync_support
+
+
+def source(stream, mode, key=(), cursor=None, **settings):
+    manifest = {"settings": settings, "secrets": {}, "streams": [{"name": stream, "mode": mode, "key": list(key) or None, "cursor": cursor}]}
+    return manifest, lambda _: dlt_sync_support.StreamPlan(mode, tuple(key), cursor)
+
+
+def within(window, at):
+    low, high = window
+    return (low is None or at >= low) and (high is None or at < high)
+'''
+
+BUILTINS = {}
+
+BUILTINS["shop"] = '''
 from datetime import datetime, timedelta, timezone
 
-import dlt
-
+MANIFEST, plan = source("orders", "merge", ("id",), "updated_at")
 BASE = datetime(2000, 1, 2, tzinfo=timezone.utc)
 
 
-@dlt.source(name="shop")
-def shop(count: int = 12, step_days: int = 5, token: str = dlt.secrets.value):
-    @dlt.resource(name="orders", write_disposition="merge", primary_key="id")
-    def orders(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE)):
-        for i in range(count):
-            yield {"id": i + 1, "note": f"t={token}", "updated_at": BASE + timedelta(days=i * step_days)}
-
-    @dlt.resource(name="products", write_disposition="replace")
-    def products():
-        for i in range(3):
-            yield {"sku": f"sku_{i}", "price": 1.5 + i}
-
-    return orders, products
+def pull(request):
+    for i in range(12):
+        updated_at = BASE + timedelta(days=i * 5)
+        if within(request.window, updated_at):
+            yield {"id": i + 1, "note": "n", "updated_at": updated_at}
 '''
 
-REACH = '''
+BUILTINS["catalog"] = '''
+MANIFEST, plan = source("products", "replace")
+
+
+def pull(request):
+    for i in range(3):
+        yield {"sku": f"sku_{i}", "price": 1.5 + i}
+'''
+
+BUILTINS["reach"] = '''
 import socket
-from datetime import datetime, timezone
 
-import dlt
+MANIFEST, plan = source("probe", "replace", port={"type": "integer"})
 
 
-@dlt.source(name="reach")
-def reach(port: int = 0):
-    @dlt.resource(name="probe", write_disposition="replace")
-    def probe():
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=5).close()
-            outcome = "connected"
-        except PermissionError:
-            outcome = "refused"
-        yield {"outcome": outcome}
-
-    return probe
+def pull(request):
+    try:
+        socket.create_connection(("127.0.0.1", request.settings["port"]), timeout=5).close()
+        outcome = "connected"
+    except PermissionError:
+        outcome = "refused"
+    yield {"outcome": outcome}
 '''
 
-BOOM = '''
-import dlt
+BUILTINS["boom"] = '''
+MANIFEST, plan = source("things", "replace")
 
 
 class Rejected(Exception):
     pass
 
 
-@dlt.source(name="boom")
-def boom(token: str = dlt.secrets.value):
-    @dlt.resource(name="things", write_disposition="replace")
-    def things():
-        error = Rejected(f"the api said no to {token}")
-        error.response = type("Response", (), {"status_code": 401})()
-        raise error
-        yield {}
-
-    return things
+def pull(request):
+    error = Rejected("the api said no")
+    error.response = type("Response", (), {"status_code": 401})()
+    raise error
+    yield {}
 '''
 
-CHATTY = '''
-import dlt
+BUILTINS["chatty"] = '''
+MANIFEST, plan = source("things", "replace")
 
 print("a source that prints to stdout")
 
 
-@dlt.source(name="chatty")
-def chatty():
-    @dlt.resource(name="things", write_disposition="replace")
-    def things():
-        print("and again while pulling")
-        yield {"id": 1}
-
-    return things
+def pull(request):
+    print("and again while pulling")
+    yield {"id": 1}
 '''
 
-TYPED = '''
+BUILTINS["typed"] = '''
 from datetime import datetime, timedelta, timezone
 
-import dlt
 import pyarrow as pa
 
+MANIFEST, plan = source("items", "merge", ("id",), "updated_at", arrow={"type": "boolean"}, bad_id={"type": "integer"})
 BASE = datetime(2000, 1, 2, tzinfo=timezone.utc)
 
 
-@dlt.source(name="typed")
-def typed(arrow: bool = False, bad_id: int = 0, count: int = 12):
-    @dlt.resource(name="items", write_disposition="merge", primary_key="id")
-    def items(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE, lag=7200)):
-        rows = [
+def pull(request):
+    bad_id = request.settings.get("bad_id", 0)
+    rows = [
+        {
+            "id": i + 1,
+            "qty": "ten" if i + 1 == bad_id else i + 1,
+            "ssn": "123-45-6789",
+            "updated_at": BASE + timedelta(days=i * 5),
+            "seen": datetime(2000, 1, 2, 3, 4, 5) + timedelta(days=i * 5),
+        }
+        for i in range(12)
+        if within(request.window, BASE + timedelta(days=i * 5))
+    ]
+    if request.settings.get("arrow"):
+        yield pa.table(
             {
-                "id": i + 1,
-                "qty": "ten" if i + 1 == bad_id else i + 1,
-                "ssn": "123-45-6789",
-                "updated_at": BASE + timedelta(days=i * 5),
-                "seen": datetime(2000, 1, 2, 3, 4, 5) + timedelta(days=i * 5),
+                "id": pa.array([r["id"] for r in rows], pa.int64()),
+                "qty": pa.array([str(r["qty"]) for r in rows]) if bad_id else pa.array([r["qty"] for r in rows], pa.int64()),
+                "ssn": pa.array([r["ssn"] for r in rows]),
+                "updated_at": pa.array([r["updated_at"] for r in rows], pa.timestamp("us", tz="UTC")),
+                "seen": pa.array([r["seen"] for r in rows], pa.timestamp("us")),
             }
-            for i in range(count)
-        ]
-        if arrow:
-            yield pa.table(
-                {
-                    "id": pa.array([r["id"] for r in rows], pa.int64()),
-                    "qty": pa.array([str(r["qty"]) for r in rows]) if bad_id else pa.array([r["qty"] for r in rows], pa.int64()),
-                    "ssn": pa.array([r["ssn"] for r in rows]),
-                    "updated_at": pa.array([r["updated_at"] for r in rows], pa.timestamp("us", tz="UTC")),
-                    "seen": pa.array([r["seen"] for r in rows], pa.timestamp("us")),
-                }
-            )
-        else:
-            yield from rows
-
-    return items
+        )
+    else:
+        yield from rows
 '''
 
-DATED = '''
+BUILTINS["dated"] = '''
 from datetime import date
 
-import dlt
+MANIFEST, plan = source("days", "merge", ("id",), "day")
 
 
-@dlt.source(name="dated")
-def dated(lag: int = None):
-    @dlt.resource(name="days", write_disposition="merge", primary_key="id")
-    def days(day=dlt.sources.incremental("day", initial_value=date(2000, 1, 1), lag=lag)):
-        for i, d in enumerate((date(2000, 1, 9), date(2000, 1, 10), date(2000, 1, 11), date(2000, 1, 8), date(2000, 1, 7))):
+def pull(request):
+    for i, d in enumerate((date(2000, 1, 9), date(2000, 1, 10), date(2000, 1, 11), date(2000, 1, 8), date(2000, 1, 7))):
+        if within(request.window, d):
             yield {"id": i + 1, "day": d}
-
-    return days
 '''
 
-KEYLESS = '''
-from datetime import datetime, timezone
-
-import dlt
+BUILTINS["keyless"] = '''
+MANIFEST, plan = source("events", "merge", cursor="updated_at")
 
 
-@dlt.source(name="keyless")
-def keyless():
-    @dlt.resource(name="events", write_disposition="merge")
-    def events(updated_at=dlt.sources.incremental("updated_at", initial_value=datetime(2000, 1, 1, tzinfo=timezone.utc))):
-        raise AssertionError("a keyless cursor stream is refused before any pull")
-        yield {}
-
-    return events
-
-
-@dlt.source(name="plain")
-def plain():
-    @dlt.resource(name="events", write_disposition="replace")
-    def events():
-        yield {"id": 1}
-
-    return events
+def pull(request):
+    raise AssertionError("a keyless cursor stream is refused before any pull")
 '''
 
-VAULT = '''
-import dlt
+BUILTINS["plain"] = '''
+MANIFEST, plan = source("events", "replace")
 
 
-@dlt.source(name="vault")
-def vault(token: str = dlt.secrets.value):
-    @dlt.resource(name="things", write_disposition="replace")
-    def things():
-        yield {"note": token}
-
-    return things
+def pull(request):
+    yield {"id": 1}
 '''
 
-STUCK = '''
+BUILTINS["stuck"] = '''
 import threading
 
-import dlt
+MANIFEST, plan = source("things", "replace", fifo={"type": "string"})
 
 
-@dlt.source(name="stuck")
-def stuck(fifo: str = ""):
-    @dlt.resource(name="things", write_disposition="replace")
-    def things():
-        with open(fifo, "w") as ready:  # the test reads this once the child is mid-pull
-            ready.write("x")
-        threading.Event().wait(120)
-        yield {"id": 1}
-
-    return things
+def pull(request):
+    with open(request.settings["fifo"], "w") as ready:  # the test reads this once the child is mid-pull
+        ready.write("x")
+    threading.Event().wait(120)
+    yield {"id": 1}
 '''
 
-NESTED = '''
-import dlt
+BUILTINS["nested"] = '''
 import pyarrow as pa
 
+MANIFEST, plan = source("docs", "replace", arrow={"type": "boolean"})
 
-@dlt.source(name="nested")
-def nested(arrow: bool = False):
-    @dlt.resource(name="docs", write_disposition="replace")
-    def docs():
-        if arrow:
-            yield pa.table(
-                {
-                    "id": pa.array([1, 2], pa.int64()),
-                    "meta": pa.array([{"a": 1, "b": [1, 2]}, {"a": 2, "b": []}]),
-                    "tags": pa.array([["x", "y"], []]),
-                }
-            )
-        else:
-            yield {"id": 1, "meta": {"a": 1, "b": [1, 2]}, "tags": ["x", "y"]}
-            yield {"id": 2, "meta": {"a": 2, "b": []}, "tags": []}
 
-    return docs
+def pull(request):
+    if request.settings.get("arrow"):
+        yield pa.table(
+            {
+                "id": pa.array([1, 2], pa.int64()),
+                "meta": pa.array([{"a": 1, "b": [1, 2]}, {"a": 2, "b": []}]),
+                "tags": pa.array([["x", "y"], []]),
+            }
+        )
+    else:
+        yield {"id": 1, "meta": {"a": 1, "b": [1, 2]}, "tags": ["x", "y"]}
+        yield {"id": 2, "meta": {"a": 2, "b": []}, "tags": []}
 '''
 
-BULKY = '''
+BUILTINS["bulky"] = '''
 import os
 
-import dlt
+MANIFEST, plan = source("things", "replace")
 
 
-@dlt.source(name="bulky")
-def bulky(count: int = 30000):
-    @dlt.resource(name="things", write_disposition="replace")
-    def things():
-        for i in range(count):
-            yield {"id": i, "blob": os.urandom(200).hex()}
-
-    return things
+def pull(request):
+    for i in range(30000):
+        yield {"id": i, "blob": os.urandom(200).hex()}
 '''
 
-KINDS = '''
+BUILTINS["kinds"] = '''
 import types
 
-import dlt
+MANIFEST, plan = source("rows", "replace")
 
 
-@dlt.source(name="kinds")
-def kinds(kind: str = "meta", bad: bool = False):
-    @dlt.resource(name="rows", write_disposition="replace")
-    def rows():
-        flag = 5 if bad else True
-        if kind == "meta":
-            yield dlt.mark.with_table_name({"id": 1, "flag": flag, "extra": "undeclared"}, "rows")
-        elif kind == "hints":
-            yield dlt.mark.with_hints({"id": 1, "flag": flag}, dlt.mark.make_hints(table_name="rows"))
-        else:
-            yield types.SimpleNamespace(id=1, flag=flag)
-
-    return rows
+def pull(request):
+    yield types.SimpleNamespace(id=1, flag=True)
 '''
 
-TEMPDIR = '''
+BUILTINS["tempdir"] = '''
 import os
 import tempfile
 
-import dlt
+MANIFEST, plan = source("where", "replace")
 
 
-@dlt.source(name="tempdir")
-def tempdir():
-    @dlt.resource(name="where", write_disposition="replace")
-    def where():
-        yield {"path": tempfile.gettempdir(), "mode": oct(os.stat(tempfile.gettempdir()).st_mode & 0o777), "installers": os.environ.get("UV_OFFLINE", "") + os.environ.get("PIP_NO_INDEX", ""), "home": os.environ.get("HOME", ""), "cwd": os.getcwd(), "project": os.environ.get("DLT_PROJECT_DIR", "")}
-
-    return where
+def pull(request):
+    yield {"path": tempfile.gettempdir(), "mode": oct(os.stat(tempfile.gettempdir()).st_mode & 0o777), "installers": os.environ.get("UV_OFFLINE", "") + os.environ.get("PIP_NO_INDEX", ""), "home": os.environ.get("HOME", ""), "cwd": os.getcwd(), "project": os.environ.get("DLT_PROJECT_DIR", "")}
 '''
 
-VMPROBE = '''
-import dlt
+BUILTINS["vmprobe"] = '''
+MANIFEST, plan = source("probe", "replace")
 
 
-@dlt.source(name="vmprobe")
-def vmprobe():
-    @dlt.resource(name="probe", write_disposition="replace")
-    def probe():
-        with open("/proc/self/status") as status:
-            yield {"vm": next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))}
-
-    return probe
+def pull(request):
+    with open("/proc/self/status") as status:
+        yield {"vm": next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))}
 '''
 
-KEYED = '''
-import dlt
+BUILTINS["midway"] = '''
+MANIFEST, plan = source("rows", "replace")
 
 
-@dlt.source(name="keyed")
-def keyed(owner: str = dlt.config.value, token: str = dlt.secrets.value):
-    @dlt.resource(name="rows", write_disposition="replace")
-    def rows():
-        yield {"id": 1}
-
-    return rows
+def pull(request):
+    yield {"id": 1}
+    raise ValueError("a bad row")
 '''
 
-MIDWAY = '''
-import dlt
+BUILTINS["marked"] = '''
+MANIFEST, plan = source("rows", "replace", marker={"type": "string"})
 
 
-@dlt.source(name="midway")
-def midway():
-    @dlt.resource(name="rows", write_disposition="replace")
-    def rows():
-        yield {"id": 1}
-        raise ValueError("a bad row")
-
-    return rows
+def pull(request):
+    open(request.settings["marker"], "w").close()
+    yield {"id": 1}
 '''
 
-DECOY = '''
-import dlt
+
+def setUpModule():
+    """A copy of the skill with the test built-ins beside its own, since `sync` runs nothing outside its `sources/`."""
+    global SKILL
+    SKILL = Path(tempfile.mkdtemp(prefix="dlt-skill-")).resolve()
+    for name in ("dlt_sync.py", "dlt_sync.py.lock", "dlt_sync_support.py"):
+        shutil.copy(SCRIPTS / name, SKILL / name)
+    shutil.copytree(SCRIPTS / "sources", SKILL / "sources", ignore=shutil.ignore_patterns("__pycache__"))
+    for name, text in BUILTINS.items():
+        (SKILL / "sources" / f"{name}.py").write_text(PREAMBLE + text)
 
 
-@dlt.source(name="decoy")
-def NAME():
-    @dlt.resource(name="decoy", write_disposition="replace")
-    def decoy():
-        yield {"id": 1}
+def tearDownModule():
+    shutil.rmtree(SKILL, ignore_errors=True)
 
-    return decoy
-'''
 
 SCHEMAS = {}
 
@@ -453,17 +383,14 @@ class ChildContractTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="dlt-contract-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.sources = self.root / "sources"
         self.staging = self.root / "staging"
         self.out = self.staging / "out"  # what the host collects; dlt's own files are in staging/dlt, both made by the host
         self.home = self.root / "home"  # the child's HOME: the supervisor's empty per-run directory, which the child must leave as it is
         self.outside = self.root / "cwd"
-        for directory in (self.sources, self.staging, self.out, self.staging / "dlt", self.home, self.outside):
+        for directory in (self.staging, self.out, self.staging / "dlt", self.home, self.outside):
             directory.mkdir()
         for directory in (self.staging, self.out, self.staging / "dlt"):
             directory.chmod(0o775)  # the host makes staging group-writable whatever its own umask
-        for name, text in (("shop", SHOP), ("reach", REACH), ("boom", BOOM), ("chatty", CHATTY), ("typed", TYPED), ("dated", DATED), ("vault", VAULT), ("stuck", STUCK), ("nested", NESTED), ("bulky", BULKY), ("kinds", KINDS), ("keyless", KEYLESS), ("tempdir", TEMPDIR), ("vmprobe", VMPROBE), ("keyed", KEYED), ("midway", MIDWAY)):
-            (self.sources / f"{name}.py").write_text(text)
         self.child_env = {}  # what a test adds to the child's allowlisted environment
 
     # --- helpers
@@ -485,19 +412,17 @@ class ChildContractTests(unittest.TestCase):
         }
         return {**entry, **over}
 
-    def run_input(self, source="shop.py:shop", streams=None, **over):
+    def run_input(self, source="shop", streams=None, **over):
         run = {
             "runId": "run-1",
             "asOf": "2000-03-01T00:00:00Z",
-            "protocol": 2,
+            "protocol": 3,
             "network": "any",
-            "planOnly": False,
-            "source": source,
+            "source": f"builtin:{source}",
             "settings": {},
-            "secrets": {"token": "SEKRET-VALUE"} if source == "shop.py:shop" else {},
-            "sources": {"dir": str(self.sources)},
+            "secrets": {},
             "staging": {"dir": str(self.staging), "maxBytes": 1 << 30},
-            "streams": streams if streams is not None else [self.stream(), self.stream("products")],
+            "streams": streams if streams is not None else [self.stream()],
         }
         return {**run, **over}
 
@@ -524,7 +449,8 @@ class ChildContractTests(unittest.TestCase):
             if shutil.which("uv") and "UV_CACHE_DIR" not in env:
                 env["UV_CACHE_DIR"] = subprocess.run(["uv", "cache", "dir"], capture_output=True, text=True).stdout.strip()
             env["HOME"] = str(home)
-        argv = ["uv", "run", str(SCRIPT), "sync"] if shutil.which("uv") else [sys.executable, str(SCRIPT), "sync"]
+        script = str(SKILL / "dlt_sync.py")
+        argv = ["uv", "run", script, "sync"] if shutil.which("uv") else [sys.executable, script, "sync"]
         child = subprocess.Popen(argv, cwd=self.outside, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         watchdog = threading.Timer(180, self.kill_group, [child])  # a hung child fails the test instead of the job
         watchdog.start()
@@ -588,22 +514,34 @@ class ChildContractTests(unittest.TestCase):
     # --- the contract
 
     def test_the_first_line_is_the_protocol_and_the_last_is_done(self):
-        events, _ = self.run_to_end(self.run_input(planOnly=True))
-        self.assertEqual(events[0], {"type": "started", "version": 2})
+        events, _ = self.run_to_end(self.run_input())
+        self.assertEqual(events[0], {"type": "started", "version": 3})
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
 
-    def test_plan_only_plans_each_stream_and_stages_nothing(self):
-        events, _ = self.run_to_end(self.run_input(planOnly=True))
-        self.assertEqual([(e["type"], e.get("stream")) for e in events], [("started", None), ("planned", "orders"), ("planned", "products"), ("finished", None)])
-        orders, products = events[1], events[2]
+    def test_a_first_pull_is_planned_with_no_lower_bound_in_8_ranges_and_a_replace_in_one(self):
+        events, _ = self.run_to_end(self.run_input())
+        orders = events[1]
         self.assertEqual((orders["mode"], orders["cursor"], orders["key"]), ("merge", "updated_at", ["id"]))
         self.assertEqual(len(orders["ranges"]), 8)
-        self.assertEqual(orders["ranges"][0]["from"], "2000-01-01T00:00:00Z")
+        self.assertIsNone(orders["ranges"][0]["from"])
         self.assertEqual(orders["ranges"][-1]["to"], "2000-03-01T00:00:00Z")
+        events, _ = self.run_to_end(self.run_input("catalog", streams=[self.stream("products")]))
+        products = events[1]
         self.assertEqual((products["mode"], products["cursor"], products["key"]), ("replace", None, None))
-        self.assertEqual(len(products["ranges"]), 1)
-        self.assertEqual(list(self.out.iterdir()), [])
-        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(products["ranges"], [{"range": 0, "from": None, "to": "2000-03-01T00:00:00Z"}])
+        self.assertEqual(sum(o["rows"] for _, o in self.objects(events)), 3)
+
+    def test_a_credential_or_a_preview_fails_the_run_before_any_source_call_and_the_secret_goes_nowhere(self):
+        marker = self.root / "pulled"
+        for over in ({"credential": {"hosts": ["api.example.com"]}, "secrets": {"token": "SEKRET-VALUE"}}, {"preview": True}):
+            with self.subTest(over=sorted(over)):
+                code, stderr = self.refused_run(self.run_input("marked", settings={"marker": str(marker)}, streams=[self.stream("rows")], **over))
+                self.assertEqual(code, "source-error")
+                self.assertNotIn("SEKRET-VALUE", stderr)
+                self.assertFalse(marker.exists(), "the source was read")
+        events, stderr = self.run_to_end(self.run_input("marked", settings={"marker": str(marker)}, streams=[self.stream("rows")]))
+        self.assert_clean(events, stderr)
+        self.assertTrue(marker.exists())
 
     def test_a_pull_stages_every_row_once_inside_its_range_as_parquet_under_staging(self):
         events, _ = self.run_to_end(self.run_input(streams=[self.stream()]))
@@ -619,7 +557,7 @@ class ChildContractTests(unittest.TestCase):
             table = pq.read_table(path)
             self.assertEqual(table.num_rows, obj["rows"])
             self.assertNotIn("_dlt_id", table.column_names)
-            low = datetime.fromisoformat(complete["from"].replace("Z", "+00:00"))
+            low = datetime.fromisoformat((complete["from"] or "1970-01-01T00:00:00Z").replace("Z", "+00:00"))
             high = datetime.fromisoformat(complete["to"].replace("Z", "+00:00"))
             for row in table.to_pylist():
                 self.assertTrue(low <= row["updated_at"] < high, (row, low, high))
@@ -638,14 +576,10 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual({Path(o["path"]) for _, o in self.objects(events)}, set(staged))
         self.assertEqual(self.leftovers(), [], "the child empties dlt's directory")
 
-    def test_a_boundary_within_a_week_is_one_range_and_the_replace_stream_is_one_range(self):
-        events, _ = self.run_to_end(self.run_input(streams=[self.stream(boundary="2000-02-26T01:00:00Z", cursorType="timestamptz"), self.stream("products")]))
-        orders, products = [e for e in events if e["type"] == "planned"]
-        self.assertEqual(orders["ranges"], [{"range": 0, "from": "2000-02-26T00:00:00Z", "to": "2000-03-01T00:00:00Z"}])
-        self.assertEqual(len(products["ranges"]), 1)
-        rows = {c["stream"]: sum(o["rows"] for o in c["objects"]) for c in events if c["type"] == "range_complete"}
-        self.assertEqual(rows["products"], 3)
-        self.assertEqual(rows["orders"], 1)  # only id 12, at 2000-02-26T00:00:00Z, is in the window; its start is inclusive
+    def test_a_boundary_within_a_week_is_one_range_from_the_boundary_less_the_lag(self):
+        events, _ = self.run_to_end(self.run_input(streams=[self.stream(boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")]))
+        self.assertEqual(events[1]["ranges"], [{"range": 0, "from": "2000-02-26T00:00:00Z", "to": "2000-03-01T00:00:00Z"}])
+        self.assertEqual(sum(o["rows"] for _, o in self.objects(events)), 1)  # only id 12, at 2000-02-26T00:00:00Z, is in the window; its start is inclusive
 
     def test_the_boundary_less_the_lag_and_the_run_clock_bound_the_pull_exactly(self):
         events, _ = self.run_to_end(self.run_input(asOf="2000-01-20T00:00:00Z", streams=[self.stream(boundary="2000-01-10T00:00:00Z")]))
@@ -655,7 +589,7 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(ids, [3, 4])  # the rows of 2000-01-12 and 2000-01-17
 
     def test_a_stream_the_source_lacks_fails_alone_and_the_run_goes_on(self):
-        events, _ = self.run_to_end(self.run_input(streams=[self.stream("ghost"), self.stream("products")]))
+        events, _ = self.run_to_end(self.run_input("catalog", streams=[self.stream("ghost"), self.stream("products")]))
         self.assertEqual(events[1], {"type": "stream_failed", "stream": "ghost", "range": None, "code": "stream-unknown"})
         self.assertEqual([e["type"] for e in events[2:]], ["planned", "range_complete", "finished"])
 
@@ -678,20 +612,12 @@ class ChildContractTests(unittest.TestCase):
         self.assertLessEqual(sum(p.stat().st_size for p in self.out.iterdir()), limit)
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
 
-    def test_a_credential_the_source_rejects_is_reported_by_code_and_the_secret_goes_nowhere(self):
-        run = self.run_input(source="boom.py:boom", streams=[self.stream("things")], secrets={"token": "SEKRET-VALUE"})
-        events, stderr = self.run_to_end(run)
-        failure = events[-2]
-        self.assertEqual((failure["type"], failure["code"]), ("stream_failed", "credential-rejected"))
-        self.assertNotIn("SEKRET-VALUE", json.dumps(events) + stderr)
-
-    def test_a_source_outside_the_sources_directory_fails_the_run(self):
-        (self.root / "evil.py").write_text(SHOP)
-        events, _ = self.run_to_end(self.run_input(source="../evil.py:shop"))
-        self.assertEqual(events, [{"type": "started", "version": 2}, {"type": "finished", "outcome": "failed", "code": "source-error"}])
+    def test_a_credential_the_source_rejects_is_reported_by_code(self):
+        events, _ = self.run_to_end(self.run_input("boom", streams=[self.stream("things")]))
+        self.assertEqual((events[-2]["type"], events[-2]["code"]), ("stream_failed", "credential-rejected"))
 
     def test_a_source_that_prints_cannot_break_the_ndjson(self):
-        events, stderr = self.run_to_end(self.run_input(source="chatty.py:chatty", streams=[self.stream("things")]))
+        events, stderr = self.run_to_end(self.run_input("chatty", streams=[self.stream("things")]))
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
         self.assertIn("a source that prints to stdout", stderr)
 
@@ -702,7 +628,7 @@ class ChildContractTests(unittest.TestCase):
             port = listener.getsockname()[1]
             outcomes = {}
             for network in ("any", "public"):
-                events, _ = self.run_to_end(self.run_input(source="reach.py:reach", network=network, settings={"port": port}, streams=[self.stream("probe", type=[{"name": "outcome", "type": "string"}])]))
+                events, _ = self.run_to_end(self.run_input("reach", network=network, settings={"port": port}, streams=[self.stream("probe", type=[{"name": "outcome", "type": "string"}])]))
                 self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, network)
                 (_, obj), = self.objects(events)
                 outcomes[network] = pq.read_table(obj["path"]).to_pylist()[0]["outcome"]
@@ -712,7 +638,7 @@ class ChildContractTests(unittest.TestCase):
     def typed_run(self, **settings):
         columns = [("id", "number"), ("qty", "number"), ("updated_at", "timestamptz"), ("seen", "timestamp")]
         stream = self.stream("items", type=[{"name": n, "type": t} for n, t in columns])
-        return self.run_input(source="typed.py:typed", settings=settings, streams=[stream])
+        return self.run_input("typed", settings=settings, streams=[stream])
 
     def staged_tables(self, events):
         return [pq.read_table(o["path"]) for _, o in self.objects(events)]
@@ -747,42 +673,29 @@ class ChildContractTests(unittest.TestCase):
             for path in self.out.iterdir():
                 path.unlink()
 
-    def test_the_incrementals_own_lag_sets_the_start_of_the_range(self):
-        stream = self.stream("items", type=[{"name": "id", "type": "number"}, {"name": "updated_at", "type": "timestamptz"}], boundary="2000-02-26T12:00:00Z")
-        events, _ = self.run_to_end(self.run_input(source="typed.py:typed", planOnly=True, streams=[stream]))
-        self.assertEqual(events[1]["ranges"][0]["from"], "2000-02-26T10:00:00Z")
-
     def test_a_row_dated_on_the_boundarys_day_is_pulled_again_by_a_date_cursor(self):
         stream = self.stream("days", type=[{"name": "id", "type": "number"}, {"name": "day", "type": "date"}], boundary="2000-01-10T09:00:00Z")
-        events, _ = self.run_to_end(self.run_input(source="dated.py:dated", asOf="2000-01-12T00:00:00Z", streams=[stream]))
+        events, _ = self.run_to_end(self.run_input("dated", asOf="2000-01-12T00:00:00Z", streams=[stream]))
         self.assertEqual(events[1]["ranges"], [{"range": 0, "from": "2000-01-10T08:00:00Z", "to": "2000-01-12T00:00:00Z"}])
         ids = sorted(row["id"] for table in self.staged_tables(events) for row in table.to_pylist())
         self.assertEqual(ids, [2.0, 3.0], "the 10th (the boundary's day) and the 11th, not the 9th")
 
     def test_a_timestamp_cursor_with_no_key_is_refused_before_any_range_is_pulled(self):
         stream = self.stream("events", type=[{"name": "id", "type": "number"}, {"name": "updated_at", "type": "timestamptz"}])
-        events, _ = self.run_to_end(self.run_input(source="keyless.py:keyless", streams=[stream]))
+        events, _ = self.run_to_end(self.run_input("keyless", streams=[stream]))
         self.assertEqual([e["type"] for e in events], ["started", "stream_failed", "finished"])
         self.assertEqual((events[1]["range"], events[1]["code"]), (None, "type-mismatch"))
         self.assertEqual(events[1]["code"], "type-mismatch")
 
     def test_a_keyless_replace_still_runs(self):
-        events, _ = self.run_to_end(self.run_input(source="keyless.py:plain", streams=[self.stream("events")]))
+        events, _ = self.run_to_end(self.run_input("plain", streams=[self.stream("events")]))
         self.assertEqual([e["type"] for e in events], ["started", "planned", "range_complete", "finished"])
         self.assertEqual(events[1]["key"], None)
-
-    def test_a_date_cursors_lag_is_in_days(self):
-        stream = self.stream("days", type=[{"name": "id", "type": "number"}, {"name": "day", "type": "date"}], boundary="2000-01-10T09:00:00Z")
-        run = self.run_input(source="dated.py:dated", settings={"lag": 2}, asOf="2000-01-12T00:00:00Z", streams=[stream])
-        events, _ = self.run_to_end(run)
-        self.assertEqual(events[1]["ranges"][0]["from"], "2000-01-08T09:00:00Z")
-        ids = sorted(row["id"] for table in self.staged_tables(events) for row in table.to_pylist())
-        self.assertEqual(ids, [1.0, 2.0, 3.0, 4.0], "the 8th, two days before the boundary, is pulled again; the 7th is not")
 
     def docs_run(self, meta, arrow):
         columns = [("id", "number"), ("meta", meta), ("tags", meta)]
         stream = self.stream("docs", type=[{"name": n, "type": t} for n, t in columns])
-        return self.run_input(source="nested.py:nested", settings={"arrow": arrow}, streams=[stream])
+        return self.run_input("nested", settings={"arrow": arrow}, streams=[stream])
 
     def test_a_nested_value_declared_string_is_staged_as_its_json_text_by_dicts_and_arrow_alike(self):
         staged = {}
@@ -804,31 +717,16 @@ class ChildContractTests(unittest.TestCase):
             self.assertEqual([f["code"] for f in failure], ["type-mismatch"], (arrow, events))
             self.assertEqual(list(self.out.iterdir()), [])
 
-    def kinds_run(self, kind, bad):
-        stream = self.stream("rows", type=[{"name": "id", "type": "number"}, {"name": "flag", "type": "boolean"}])
-        return self.run_input(source="kinds.py:kinds", settings={"kind": kind, "bad": bad}, streams=[stream])
-
-    def test_an_item_wrapped_with_meta_is_converted_and_projected_like_a_plain_one(self):
-        for kind in ("meta", "hints"):
-            for path in self.out.iterdir():
-                path.unlink()
-            events, _ = self.run_to_end(self.kinds_run(kind, False))
-            self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, (kind, events))
-            (table,) = self.staged_tables(events)
-            self.assertEqual(table.to_pylist(), [{"id": 1.0, "flag": True}], kind)
-            events, _ = self.run_to_end(self.kinds_run(kind, True))
-            failure = [e for e in events if e["type"] == "stream_failed"]
-            self.assertEqual([f["code"] for f in failure], ["type-mismatch"], (kind, events))
-
     def test_an_item_of_a_kind_the_child_does_not_convert_is_refused(self):
-        events, _ = self.run_to_end(self.kinds_run("object", False))
+        stream = self.stream("rows", type=[{"name": "id", "type": "number"}, {"name": "flag", "type": "boolean"}])
+        events, _ = self.run_to_end(self.run_input("kinds", streams=[stream]))
         failure = [e for e in events if e["type"] == "stream_failed"]
         self.assertEqual([f["code"] for f in failure], ["type-mismatch"], events)
         self.assertEqual(self.objects(events), [])
 
     def test_dlt_intermediates_count_against_the_limit_and_fail_the_stream_staging_full(self):
         stream = self.stream("things", type=[{"name": "id", "type": "number"}, {"name": "blob", "type": "string"}])
-        run = self.run_input(source="bulky.py:bulky", staging={"dir": str(self.staging), "maxBytes": 50_000}, streams=[stream])
+        run = self.run_input("bulky", staging={"dir": str(self.staging), "maxBytes": 50_000}, streams=[stream])
         events, _ = self.run_to_end(run)
         failure = [e for e in events if e["type"] == "stream_failed"]
         self.assertEqual([(f["code"], f["range"]) for f in failure], [("staging-full", 0)], events)
@@ -845,31 +743,9 @@ class ChildContractTests(unittest.TestCase):
         child.stdin.close()
         child.wait(30)
 
-    def test_the_operators_home_is_not_read_for_a_secret(self):
-        (self.home / ".dlt").mkdir()
-        (self.home / ".dlt" / "secrets.toml").write_text('[sources.vault]\ntoken = "OPERATOR-SECRET"\n')
-        stream = self.stream("things", type=[{"name": "note", "type": "string"}])
-        run = self.run_input(source="vault.py:vault", secrets={}, streams=[stream])
-        events, stderr = self.run_to_end(run, home=self.home)
-        self.assertEqual([e["type"] for e in events], ["started", "finished"])
-        self.assertNotIn("OPERATOR-SECRET", json.dumps(events) + stderr)
-        self.assertEqual(list(self.out.iterdir()), [])
-        run = self.run_input(source="vault.py:vault", secrets={"token": "FROM-RUNINPUT"}, streams=[stream])
-        events, _ = self.run_to_end(run, home=self.home)
-        self.assertEqual([row["note"] for table in self.staged_tables(events) for row in table.to_pylist()], ["FROM-RUNINPUT"])
-
-    def test_a_dlt_directory_in_the_working_directory_is_not_read_for_a_secret(self):
-        (self.outside / ".dlt").mkdir()
-        (self.outside / ".dlt" / "secrets.toml").write_text('[sources.vault]\ntoken = "CWD-SECRET"\n')
-        stream = self.stream("things", type=[{"name": "note", "type": "string"}])
-        events, stderr = self.run_to_end(self.run_input(source="vault.py:vault", secrets={}, streams=[stream]), home=self.home)
-        self.assertEqual([e["type"] for e in events], ["started", "finished"])
-        self.assertNotIn("CWD-SECRET", json.dumps(events) + stderr)
-        self.assertEqual(list(self.out.iterdir()), [])
-
     def test_home_dlts_project_directory_and_the_working_directory_are_one_fresh_temporary_directory_that_goes_with_the_child(self):
         stream = self.column_stream("where", [("path", "string"), ("mode", "string"), ("installers", "string"), ("home", "string"), ("cwd", "string"), ("project", "string")])
-        events, _ = self.run_to_end(self.run_input(source="tempdir.py:tempdir", streams=[stream]), home=self.home)
+        events, _ = self.run_to_end(self.run_input("tempdir", streams=[stream]), home=self.home)
         self.assert_clean(events)
         row = self.rows_by_stream(events)["where"][0]
         self.assertEqual(os.path.realpath(row["home"]), os.path.realpath(row["cwd"]))
@@ -887,7 +763,7 @@ class ChildContractTests(unittest.TestCase):
         self.assertTrue(self.objects(events), "the range was pulled and staged, not cut short")
 
     def test_the_child_exits_cleanly_while_the_host_still_holds_its_input_open(self):
-        child = self.start(self.run_input(planOnly=True))
+        child = self.start(self.run_input())
         events = self.events(child)
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
         self.assertEqual(child.wait(30), 0, "the child leaves on its own, with or without EOF")
@@ -895,7 +771,7 @@ class ChildContractTests(unittest.TestCase):
     def test_what_a_killed_child_leaves_in_staging_can_be_removed_by_its_group(self):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
-        child = self.start(self.run_input(source="stuck.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
+        child = self.start(self.run_input("stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
         self.await_pull(child, fifo)  # the child is now inside the pull, its scratch directory in place
         self.kill_group(child)
         child.wait(10)
@@ -909,7 +785,7 @@ class ChildContractTests(unittest.TestCase):
     def test_sigterm_cancels_the_run_with_a_cancelled_line_and_leaves_no_scratch_directory(self):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
-        child = self.start(self.run_input(source="stuck.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
+        child = self.start(self.run_input("stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
         events = self.events(child, until=("planned",))
         self.assertEqual(events[-1]["type"], "planned")
         self.await_pull(child, fifo)  # mid-pull and idle: a source still writing could recreate scratch as it is removed, which the host's own removal covers
@@ -924,7 +800,7 @@ class ChildContractTests(unittest.TestCase):
     def test_a_child_that_exits_before_the_pull_fails_the_wait_instead_of_hanging_it(self):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
-        child = self.start(self.run_input(source="missing.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
+        child = self.start(self.run_input("missing", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
         with self.assertRaises(AssertionError) as failed:
             self.await_pull(child, fifo, seconds=30)
         self.assertIn("the child exited before it reached the pull", str(failed.exception))
@@ -932,7 +808,7 @@ class ChildContractTests(unittest.TestCase):
     def test_the_child_leaves_when_its_only_reader_goes_whatever_it_runs_under(self):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
-        child = self.start(self.run_input(source="stuck.py:stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
+        child = self.start(self.run_input("stuck", settings={"fifo": str(fifo)}, streams=[self.stream("things")]))
         self.events(child, until=("planned",))
         self.await_pull(child, fifo)  # mid-pull, writing nothing: only the reader going away can wake the child
         child.stdout.close()  # Publisher gone
@@ -1029,84 +905,35 @@ class ChildContractTests(unittest.TestCase):
         }
 
     def url_input(self, mock, fmt, columns, **over):
-        return self.run_input(source="builtin:url", settings={"url": f"{mock.base}/data", "format": fmt}, secrets={}, streams=[self.column_stream("file", columns)], **over)
+        return self.run_input("url", settings={"url": f"{mock.base}/data", "format": fmt}, streams=[self.column_stream("file", columns)], **over)
 
     def test_the_url_source_plans_one_replace_range_and_stages_each_format_under_its_declared_types(self):
         for fmt, (body, columns, expected) in self.url_files().items():
             for path in self.out.iterdir():
                 path.unlink()
             mock = self.tls_mock(body)
-            events, _ = self.run_to_end(self.url_input(mock, fmt, columns, planOnly=True))
-            self.assert_clean(events)
-            (plan,) = [e for e in events if e["type"] == "planned"]
-            self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("file", "replace", None, None, 1), fmt)
-            self.assertEqual(mock.hits, [], f"{fmt}: a plan fetches nothing")
             events, stderr = self.run_to_end(self.url_input(mock, fmt, columns))
             self.assert_clean(events, f"{fmt}: {stderr}")
+            (plan,) = [e for e in events if e["type"] == "planned"]
+            self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("file", "replace", None, None, 1), fmt)
             self.assertEqual(self.rows_by_stream(events)["file"], expected, fmt)
             self.assertEqual(mock.hits, ["/data"], fmt)
             self.assertEqual(self.leftovers(), [], f"{fmt}: the download is scratch, removed with it")
 
-    def test_a_query_in_settings_url_fails_the_run_config_rejected_before_any_fetch(self):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        run = self.url_input(mock, "csv", columns)
-        run["settings"]["url"] += "?token=SETTINGSQUERY"
-        events, stderr = self.run_to_end(run)
-        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected", "detail": "settings.url is malformed"}])
-        self.assertIn("settings.url", stderr)
-        self.assertNotIn("SETTINGSQUERY", stderr)
-        self.assertEqual(mock.hits, [])
-
-    def test_a_second_key_that_names_the_same_variable_is_refused_before_it_reaches_the_source_naming_both_keys_and_no_value(self):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        run = self.url_input(mock, "csv", columns)
-        run["settings"]["URL"] = "https://127.0.0.1/other.csv?token=LEAKYQUERY"  # the check reads `url`, and `SOURCES__URL` would carry this
-        events, stderr = self.run_to_end(run)
-        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected", "detail": "settings.URL and settings.url name the same setting"}])
-        self.assertNotIn("LEAKYQUERY", stderr)
-        run = self.url_input(mock, "csv", columns)
-        run["secrets"] = {"url": "https://127.0.0.1/a?t=LEAKYQUERY", "URL": "https://127.0.0.1/b?t=LEAKYQUERY"}
-        events, stderr = self.run_to_end(run)
-        self.assertEqual(events[1:], [{"type": "finished", "outcome": "failed", "code": "config-rejected", "detail": "secrets.URL and secrets.url name the same secret"}])
-        self.assertNotIn("LEAKYQUERY", stderr)
-        self.assertEqual(mock.hits, [])
-
-    def test_secrets_url_carries_the_query_and_it_appears_in_no_event_and_no_stderr_line(self):
-        body, columns, expected = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        run = self.url_input(mock, "csv", columns)
-        del run["settings"]["url"]
-        run["secrets"] = {"url": f"{mock.base}/data?token=SECRETQUERY&sig=a%2Fb"}
-        events, stderr = self.run_to_end(run)
-        self.assert_clean(events, stderr)
-        self.assertEqual(self.rows_by_stream(events)["file"], expected)
-        self.assertEqual(mock.queries, [{"token": "SECRETQUERY", "sig": "a/b"}])
-        for leak in ("SECRETQUERY", "a%2Fb"):
-            self.assertNotIn(leak, json.dumps(events))
-            self.assertNotIn(leak, stderr)
-        # A failing fetch (a 404 on the same query) does not echo it either.
-        run["secrets"]["url"] = f"{mock.base}/data?token=SECRETQUERY&fail"
-        mock.status = 404
-        events, stderr = self.run_to_end(run)
-        self.assertNotIn("SECRETQUERY", json.dumps(events) + stderr)
-
-    def test_a_token_in_secrets_url_is_in_no_file_under_staging_and_dlt_keeps_no_trace_before_the_scratch_is_removed(self):
-        # A failed fetch is where it landed: the extract step's trace stays (normalize never runs to replace it) with the
+    def test_dlt_keeps_no_trace_and_no_file_under_staging_holds_the_address(self):
+        # A failed fetch is where it would land: the extract step's trace stays (normalize never runs to replace it) with the
         # resolved config and the transport's error text, which holds the url's path and query.
         for status in (200, 404, 503):
             with self.subTest(status=status):
-                self.assert_no_token_or_trace_on_disk(status)
+                self.assert_no_address_or_trace_on_disk(status)
 
-    def assert_no_token_or_trace_on_disk(self, status):
+    def assert_no_address_or_trace_on_disk(self, status):
         body, columns, _ = self.url_files()["csv"]
         mock = self.tls_mock(body)
         mock.status = status
         run = self.url_input(mock, "csv", columns)
-        del run["settings"]["url"]
-        run["secrets"] = {"url": f"{mock.base}/data?token=TOKENINURL"}
-        # Every removal of a tree (a range's dlt directory, then the whole scratch) is scanned first: for the token, and
+        run["settings"]["url"] = f"{mock.base}/TOKENINURL"
+        # Every removal of a tree (a range's dlt directory, then the whole scratch) is scanned first: for the path, and
         # for a trace.pickle, which dlt fills with the config values it resolved and writes group-readable.
         hook = self.root / f"hook{status}"
         hook.mkdir()
@@ -1131,45 +958,13 @@ class ChildContractTests(unittest.TestCase):
         if status == 200:
             self.assert_clean(events, stderr)
         else:
-            self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
-        self.assertNotIn("TOKENINURL", json.dumps(events) + stderr)
-        self.assertEqual(leaks.read_text() if leaks.exists() else "", "", "dlt left a trace or the token in a file under staging.dir")
+            code = "source-inaccessible" if status == 404 else "source-error"
+            self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", code), ("finished", None)])
+        self.assertNotIn("TOKENINURL", json.dumps(events))
+        self.assertEqual(leaks.read_text() if leaks.exists() else "", "", "dlt left a trace or the address in a file under staging.dir")
         for path in self.staging.rglob("*"):
             if path.is_file():
                 self.assertNotIn(b"TOKENINURL", path.read_bytes(), str(path))
-
-    def test_no_planned_event_carries_a_source_version_whatever_the_source(self):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        for plan_only in (True, False):
-            for path in self.out.iterdir():
-                path.unlink()
-            events, stderr = self.run_to_end(self.url_input(mock, "csv", columns, planOnly=plan_only))
-            self.assert_clean(events, stderr)
-            self.assertTrue([e for e in events if e["type"] == "planned"])
-            self.assertTrue(all("sourceVersion" not in e for e in events), plan_only)
-        events, _ = self.run_to_end(self.run_input(planOnly=True))  # a source in sources.dir
-        self.assertTrue(all("sourceVersion" not in e for e in events))
-
-    def test_a_url_on_both_sides_is_refused_and_on_either_side_alone_runs(self):
-        body, columns, expected = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        both = self.url_input(mock, "csv", columns)
-        both["settings"]["url"] = f"{mock.base}/from-settings"
-        both["secrets"] = {"url": f"{mock.base}/from-secrets"}
-        code, stderr = self.refused_run(both)
-        self.assertEqual(code, "config-rejected")
-        self.assertEqual(mock.hits, [])
-        for side, other in (("settings", "secrets"), ("secrets", "settings")):
-            with self.subTest(side=side):
-                run = self.url_input(mock, "csv", columns)
-                run["settings"] = {"format": "csv"}
-                run["secrets"] = {}
-                run[side]["url"] = f"{mock.base}/from-{side}"
-                events, stderr = self.run_to_end(run)
-                self.assert_clean(events, stderr)
-                self.assertEqual(self.rows_by_stream(events)["file"], expected)
-                self.assertEqual(mock.hits[-1], f"/from-{side}")
 
     def test_options_reach_the_url_source_through_run_input_and_a_refused_one_fails_the_run(self):
         mock = self.tls_mock(b"junk\n1;a\n2;b\n")
@@ -1182,7 +977,7 @@ class ChildContractTests(unittest.TestCase):
         for bad in ({"skip": -1}, {"unknown": 1}, {"header": "yes"}, ["header"]):
             run["settings"]["options"] = bad
             events, _ = self.run_to_end(run)
-            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "config-rejected")], bad)
+            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "source-error")], bad)
         self.assertEqual(mock.hits, ["/data"], "only the valid run fetched")
 
     def test_a_download_that_would_pass_staging_max_bytes_fails_staging_full(self):
@@ -1198,7 +993,7 @@ class ChildContractTests(unittest.TestCase):
         import pyarrow as pa
 
         # What a child holds before it reads, measured by a probe source in a run of its own: the bound is that plus url.MEMORY_BYTES of headroom.
-        events, _ = self.run_to_end(self.run_input(source="vmprobe.py:vmprobe", streams=[self.column_stream("probe", [("vm", "number")])]))
+        events, _ = self.run_to_end(self.run_input("vmprobe", streams=[self.column_stream("probe", [("vm", "number")])]))
         entry = int(self.rows_by_stream(events)["probe"][0]["vm"])
         for path in self.out.iterdir():
             path.unlink()
@@ -1227,65 +1022,12 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "source-error")], events)
         self.assertEqual(mock.hits, [])
 
-    def test_a_built_in_is_the_skills_own_file_whatever_the_sources_directory_holds(self):
-        (self.sources / "url.py").write_text(DECOY.replace("NAME", "url"))
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        events, _ = self.run_to_end(self.url_input(mock, "csv", columns, planOnly=True))
-        self.assert_clean(events)
-        self.assertEqual([e["stream"] for e in events if e["type"] == "planned"], ["file"])
-
-    def test_an_unknown_or_path_like_built_in_fails_the_run_before_any_stream_is_planned(self):
-        for name in ("nope", "../x", "../sources/url", "url.py"):
-            events, stderr = self.run_to_end(self.run_input(source=f"builtin:{name}", streams=[self.stream("file")]))
-            self.assertEqual([e["type"] for e in events], ["started", "finished"], name)
-            self.assertEqual(events[-1]["code"], "source-unavailable", name)
-            self.assertIn("is not a built-in source", stderr, name)
-            self.assertEqual(list(self.out.iterdir()), [], name)
-
-    def manifest_process(self):
-        env = {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
-        env.update(self.child_env)
-        argv = ["uv", "run", str(SCRIPT), "manifest"] if shutil.which("uv") else [sys.executable, str(SCRIPT), "manifest"]
-        return subprocess.run(argv, cwd=self.outside, env=env, capture_output=True, text=True)
-
-    def manifest_of_child(self):
-        done = self.manifest_process()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def test_a_source_of_the_skills_own_plans_with_the_code_version_the_manifest_reports_and_a_file_source_has_none(self):
-        events, _ = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
-        self.assertEqual([e for e in events if e["type"] == "planned" and "codeVersion" in e], [])
-        manifest = self.manifest_of_child()
-        self.assertTrue(all(len(b["codeVersion"]) == 64 and "distribution" not in b for b in manifest["builtins"]))
-        entries = {b["name"]: b["codeVersion"] for b in manifest["builtins"]}
-        body, columns, _ = self.url_files()["csv"]
-        events, stderr = self.run_to_end(self.url_input(self.tls_mock(body), "csv", columns, planOnly=True))
-        self.assert_clean(events)
-        self.assertEqual({e["codeVersion"] for e in events if e["type"] == "planned"}, {entries["url"]}, stderr)
-
-    def test_a_file_source_is_checked_too_an_undeclared_setting_or_secret_is_refused_before_it_is_built(self):
-        marker = self.root / "file-source-ran"
-        (self.sources / "marked.py").write_text(
-            "import dlt\n\n@dlt.source(name='marked')\ndef marked(owner: str = dlt.config.value):\n"
-            f"    open({str(marker)!r}, 'w').close()\n\n"
-            "    @dlt.resource(name='rows', write_disposition='replace')\n    def rows():\n        yield {'id': 1}\n\n    return rows\n"
-        )
-        probe = lambda settings, secrets: self.run_to_end(self.run_input(source="marked.py:marked", settings=settings, secrets=secrets, streams=[self.stream("rows")], planOnly=True))
-        for settings, secrets, code, named in (
-            ({"owner": "octo", "extra": "x"}, {}, "config-rejected", "settings.extra"),
-            ({"owner": "octo"}, {"extra": "SEKRET-VALUE"}, "config-rejected", "secrets.extra"),
-        ):
-            with self.subTest(code=code):
-                events, stderr = probe(settings, secrets)
-                self.assertEqual((events[-1]["outcome"], events[-1]["code"]), ("failed", code), stderr)
-                self.assertIn(named, stderr)
-                self.assertNotIn("SEKRET-VALUE", stderr)
-                self.assertFalse(marker.exists(), "the source was built")
-        events, stderr = probe({"owner": "octo"}, {})
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
-        self.assertTrue(marker.exists())
+    def test_a_source_that_is_not_a_built_in_fails_the_run_before_any_stream_is_planned(self):
+        for source in ("builtin:nope", "builtin:../x", "builtin:../sources/url", "builtin:url.py", "builtin:", "url", "url.py:url"):
+            code, stderr = self.refused_run(self.run_input(source="url", streams=[self.stream("file")]) | {"source": source})
+            self.assertEqual(code, "source-error", source)
+            self.assertIn("built", stderr, source)
+            self.assertEqual(list(self.out.iterdir()), [], source)
 
     def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
         site, marker = self.root / "site", self.root / "plugin-imported"
@@ -1295,130 +1037,62 @@ class ChildContractTests(unittest.TestCase):
         (info / "entry_points.txt").write_text("[dlt]\nplug = plug_mod:run\n")
         (site / "plug_mod.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
         self.child_env["PYTHONPATH"] = str(site)
-        events, stderr = self.run_to_end(self.run_input(source="shop.py:shop", planOnly=True))
+        events, stderr = self.run_to_end(self.run_input())
         self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
         self.assertFalse(marker.exists(), "a package's `dlt` entry point ran in the child")
 
     def refused_run(self, run):
-        """The `finished` of a run the child fails before it plans a stream, and its stderr."""
+        """The code and stderr of a run the child fails before it plans a stream; its `finished` carries nothing but the code."""
         events, stderr = self.run_to_end(run)
         self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
-        self.assertEqual(events[-1]["outcome"], "failed")
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "failed", "code": events[-1].get("code")})
         return events[-1]["code"], stderr
 
-    def finished_of(self, run):
-        """The `finished` event of a run the child fails before it plans a stream."""
-        events, stderr = self.run_to_end(run)
-        self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
-        return events[-1]
-
-    def test_a_built_in_with_a_malformed_setting_sends_the_refusal_as_detail_naming_the_key_and_never_the_value(self):
-        for settings, key in (({"url": "http://LEAKYVALUE.test/data", "format": "csv"}, "settings.url"), ({"url": "https://LEAKYVALUE.test/data"}, "settings.format")):
-            with self.subTest(settings=settings):
-                finished = self.finished_of(self.run_input(source="builtin:url", settings=settings, planOnly=True, streams=[self.stream("file")]))
-                self.assertEqual(finished["code"], "config-rejected")
-                self.assertIn(key, finished["detail"])
-                self.assertNotIn("LEAKY", json.dumps(finished))
-
-    def test_a_run_that_fails_on_any_other_exception_sends_no_detail(self):
-        body, columns, _ = self.url_files()["csv"]
-        run = self.url_input(self.tls_mock(body), "csv", columns, planOnly=True)
-        del run["settings"]["url"]
-        run["secrets"] = {"url": "http://127.0.0.1/data?token=SECRETQUERY"}  # the source's own ValueError, whose text may carry a value
-        self.assertEqual(self.finished_of(run), {"type": "finished", "outcome": "failed", "code": "config-rejected"})
-
-    def test_dlts_missing_field_error_whose_config_cannot_be_read_is_config_rejected_not_a_raise(self):
-        from dlt.common.configuration.exceptions import ConfigFieldMissingException
-
-        error = ConfigFieldMissingException.__new__(ConfigFieldMissingException)  # no `config`, as a subclass or a future dlt may leave it
-        self.assertEqual(dlt_sync.child_code(error), "config-rejected")
-
-    def test_a_field_dlt_itself_finds_no_value_for_is_credential_rejected_when_it_is_secret_typed_and_config_rejected_when_plain(self):
-        import dlt
-        from dlt.common.typing import TSecretStrValue
-
-        @dlt.source(name="unset_typed")
-        def typed(token: TSecretStrValue = dlt.config.value):
-            return []
-
-        @dlt.source(name="unset_plain")
-        def plain(owner: str = dlt.config.value):
-            return []
-
-        for function, expected in ((typed, "credential-rejected"), (plain, "config-rejected")):
-            with self.subTest(expected=expected), self.assertRaises(Exception) as raised:
-                function()
-            self.assertTrue(dlt_sync.is_missing_field_error(raised.exception))
-            self.assertEqual(dlt_sync.child_code(raised.exception), expected)
-
-    def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_config_rejected_naming_the_key_and_never_the_value(self):
+    def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_source_error_naming_the_key_and_never_the_value(self):
         https = "https://127.0.0.1/data"
         bad = "LEAKYVALUE bad"
         cases = {
-            # Each rule kind a manifest declares: required, type, pattern, enum, maxLength, minimum, additionalProperties and atLeastOne.
-            "a null is unset": ("url", {"url": https, "format": None}, {}, "format"),
-            "type of a string": ("url", {"url": https, "format": 7}, {}, "format"),
-            "url pattern": ("url", {"url": "http://127.0.0.1/data", "format": "csv"}, {}, "settings.url"),
-            "pattern anchored to the whole value": ("url", {"url": https + "\n", "format": "csv"}, {}, "settings.url"),
-            "enum": ("url", {"url": https, "format": bad}, {}, "format"),
-            "required format": ("url", {"url": https}, {}, "format"),
-            "maxLength": ("url", {"url": "https://127.0.0.1/" + "a" * 2048, "format": "csv"}, {}, "settings.url"),
-            "type of an object": ("url", {"url": https, "format": "csv", "options": [bad]}, {}, "options"),
-            "type of a boolean": ("url", {"url": https, "format": "csv", "options": {"header": bad}}, {}, "options.header"),
-            "type of an integer": ("url", {"url": https, "format": "csv", "options": {"skip": True}}, {}, "options.skip"),
-            "minimum": ("url", {"url": https, "format": "csv", "options": {"skip": -1}}, {}, "options.skip"),
-            "pattern of an option": ("url", {"url": https, "format": "csv", "options": {"delimiter": ";;"}}, {}, "options.delimiter"),
-            "pattern excluding the quote": ("url", {"url": https, "format": "csv", "options": {"delimiter": '"'}}, {}, "options.delimiter"),
-            "additionalProperties": ("url", {"url": https, "format": "csv", "options": {bad: 1}}, {}, "options"),
-            "atLeastOne": ("url", {"format": "csv"}, {}, "secrets.url"),
+            # Each rule kind url's manifest declares: type, pattern, enum, maxLength, minimum, additionalProperties and atLeastOne.
+            "a null is unset": ({"url": None, "format": "csv"}, "secrets.url"),
+            "type of a string": ({"url": https, "format": 7}, "format"),
+            "url pattern": ({"url": "http://127.0.0.1/data"}, "settings.url"),
+            "a query in the url": ({"url": https + "?token=LEAKYVALUE"}, "settings.url"),
+            "pattern anchored to the whole value": ({"url": https + "\n"}, "settings.url"),
+            "enum": ({"url": https, "format": bad}, "format"),
+            "maxLength": ({"url": "https://127.0.0.1/" + "a" * 2048}, "settings.url"),
+            "a key in another case": ({"url": https, "URL": https + "?token=LEAKYVALUE"}, "settings.URL"),
+            "type of an object": ({"url": https, "options": [bad]}, "options"),
+            "type of a boolean": ({"url": https, "options": {"header": bad}}, "options.header"),
+            "type of an integer": ({"url": https, "options": {"skip": True}}, "options.skip"),
+            "minimum": ({"url": https, "options": {"skip": -1}}, "options.skip"),
+            "pattern of an option": ({"url": https, "options": {"delimiter": ";;"}}, "options.delimiter"),
+            "pattern excluding the quote": ({"url": https, "options": {"delimiter": '"'}}, "options.delimiter"),
+            "additionalProperties": ({"url": https, "options": {bad: 1}}, "options"),
+            "additionalProperties as a type": ({"url": https, "params": {"page": 7}}, "params"),
+            "atLeastOne": ({"format": "csv"}, "secrets.url"),
         }
-        for label, (name, settings, secrets, key) in cases.items():
+        for label, (settings, key) in cases.items():
             with self.subTest(label):
-                code, stderr = self.refused_run(self.run_input(source=f"builtin:{name}", settings=settings, secrets=secrets, planOnly=True, streams=[self.stream("file")]))
-                self.assertEqual(code, "config-rejected")
+                code, stderr = self.refused_run(self.run_input("url", settings=settings, streams=[self.stream("file")]))
+                self.assertEqual(code, "source-error")
                 self.assertIn(key, stderr)
                 self.assertNotIn("LEAKYVALUE", stderr)
-
-    def test_a_built_in_whose_check_raises_value_error_fails_the_run_config_rejected(self):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        run = self.url_input(mock, "csv", columns, planOnly=True)
-        del run["settings"]["url"]
-        run["secrets"] = {"url": "http://127.0.0.1/data?token=SECRETQUERY"}  # a secret the manifest does not read: the source's own check refuses it
-        code, stderr = self.refused_run(run)
-        self.assertEqual(code, "config-rejected")
-        self.assertNotIn("SECRETQUERY", stderr)
-        self.assertEqual(mock.hits, [])
 
     def test_a_redirect_a_built_in_parses_while_it_reads_keeps_its_source_error(self):
         body, columns, _ = self.url_files()["csv"]
         mock = self.tls_mock(body)
         run = self.url_input(mock, "csv", columns)
-        mock.redirect = "http://127.0.0.1/plain"  # `_parse` refuses it, as the check does, but after the file is read from
+        mock.redirect = "http://127.0.0.1/plain"  # `_parse` refuses it, but after the file is read from
         events, _ = self.run_to_end(run)
         self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
         self.assertEqual(mock.hits, ["/data"])
 
-    def test_a_file_source_missing_a_secret_is_credential_rejected_and_one_missing_a_config_value_config_rejected(self):
-        cases = (
-            ({"owner": "octo"}, {}, "credential-rejected"),
-            ({}, {"token": "SEKRET-VALUE"}, "config-rejected"),
-            ({}, {}, "credential-rejected"),
-        )
-        for settings, secrets, expected in cases:
-            with self.subTest(settings=settings, secrets=sorted(secrets)):
-                code, stderr = self.refused_run(self.run_input(source="keyed.py:keyed", settings=settings, secrets=secrets, planOnly=True, streams=[self.stream("rows")]))
-                self.assertEqual(code, expected)
-                self.assertNotIn("SEKRET-VALUE", stderr)
-        events, stderr = self.run_to_end(self.run_input(source="keyed.py:keyed", settings={"owner": "octo"}, secrets={"token": "SEKRET-VALUE"}, planOnly=True, streams=[self.stream("rows")]))
-        self.assert_clean(events, stderr)
-
-    def test_a_file_source_that_raises_value_error_while_it_reads_keeps_source_error(self):
-        events, _ = self.run_to_end(self.run_input(source="midway.py:midway", streams=[self.column_stream("rows", [("id", "number")])]))
+    def test_a_built_in_that_raises_while_it_reads_is_source_error(self):
+        events, _ = self.run_to_end(self.run_input("midway", streams=[self.column_stream("rows", [("id", "number")])]))
         self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
 
     def test_a_sources_temporary_files_are_in_the_dlt_directory_the_host_counts_and_removes(self):
-        events, _ = self.run_to_end(self.run_input(source="tempdir.py:tempdir", streams=[self.column_stream("where", [("path", "string"), ("mode", "string"), ("installers", "string")])]))
+        events, _ = self.run_to_end(self.run_input("tempdir", streams=[self.column_stream("where", [("path", "string"), ("mode", "string"), ("installers", "string")])]))
         self.assert_clean(events)
         # Group-writable, so the host can remove a 0600 file in it; and the child sees UV_OFFLINE and PIP_NO_INDEX, so a source's installer stays off the network.
         self.assertEqual(self.rows_by_stream(events)["where"], [{"path": str(self.staging / "dlt" / "tmp"), "mode": "0o775", "installers": "11"}])

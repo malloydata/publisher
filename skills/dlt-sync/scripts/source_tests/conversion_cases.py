@@ -16,11 +16,27 @@ import pyarrow.parquet as pq
 from dlt.common.data_types import coerce_value, py_type_to_sc_type
 
 import dlt_sync
-from dlt_builtin_testing import Support
+from dlt_builtin_testing import SCRIPTS, Support
 from dlt_check_test import DIRECT, SERVED_FILE, run_check, scratch_dirs
 from source_tests.url_cases import DURATIONS_THAT_ARE_REFUSED, DURATIONS_THAT_CONVERT
 
 MISMATCH = "type-mismatch"
+# `check` takes a file's source and `sync` only a built-in, so the built-in's pull is wrapped to have its types inferred.
+WRAPPER = f"""import os, sys
+sys.path.insert(0, {str(SCRIPTS / "sources")!r})
+import dlt
+import dlt_sync_support
+import url
+
+@dlt.source(name="wrapped")
+def wrapped():
+    @dlt.resource(name="file", write_disposition="replace")
+    def file():
+        settings = {{"url": "https://example.test/data", "format": os.environ["URL_FORMAT"]}}
+        yield from url.pull(dlt_sync_support.PullRequest(settings, {{}}, None))
+
+    return file
+"""
 class Checked:
     """What `check` printed: its exit code, and each stream's inferred types."""
 
@@ -42,14 +58,12 @@ class BuiltinConversionTests(Support):
         self.assertNotIn("error:", checked.err)
         self.assertNotIn(MISMATCH, checked.out + checked.err)
 
-    # --- stripe
-
-    # --- github
-
-    def url_check(self, fmt: str, body: bytes, *flags: str, **settings: str) -> Checked:
-        path = self.tmp_path() / "fixture"
-        path.write_bytes(body)
-        return self.check("builtin:url", *flags, bootstrap=SERVED_FILE, URL_FIXTURE=str(path), SOURCES__URL="https://example.test/data", SOURCES__FORMAT=fmt, **settings)
+    def url_check(self, fmt: str, body: bytes, *flags: str) -> Checked:
+        directory = self.tmp_path()
+        fixture, source = directory / "fixture", directory / "wrapped_url.py"
+        fixture.write_bytes(body)
+        source.write_text(WRAPPER)
+        return self.check(f"{source}:wrapped", *flags, bootstrap=SERVED_FILE, URL_FIXTURE=str(fixture), URL_FORMAT=fmt)
 
     def test_a_csv_converts_under_the_types_check_infers_and_an_id_a_double_cannot_hold_is_text(self):
         body = (

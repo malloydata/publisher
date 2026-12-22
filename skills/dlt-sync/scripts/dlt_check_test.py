@@ -114,7 +114,6 @@ class CheckTests(unittest.TestCase):
         self.assertIn(f"error: stream orders: type-mismatch: {MISMATCH}", err)
         self.assertIn("'customer_0' is not a number", err)
         self.assertEqual(sum(self.rows(out, "products")), 5)  # the other stream goes on
-        self.assertEqual(self.sync_code("customer"), "type-mismatch")
 
     def test_a_cursor_declared_a_type_that_cannot_be_one_is_a_type_mismatch(self):
         code, _, err = self.check(EXAMPLE, "--type", "orders.updated_at=string")
@@ -159,20 +158,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 1)
         cause = "stream things: Refusal: column 'rowid' is a name Publisher's keyed merge reserves (fix: rename the field in the source)"
         self.assertIn(f"{cause}\nerror: stream things: type-mismatch: {MISMATCH}", err)
-
-    def test_a_built_in_with_a_check_of_its_settings_gets_past_it(self):
-        (self.root / "orders.csv").write_bytes(b"id,name\n1,a\n2,b\n")
-        code, out, err = self.check("builtin:url", bootstrap=SERVED_FILE, URL_FIXTURE=str(self.root / "orders.csv"), SOURCES__URL__URL="https://example.test/orders.csv", SOURCES__URL__FORMAT="csv")
-        self.assertEqual((code, err), (0, ""), out)
-        self.assertIn("stream file: replace, keyless, 1 range(s)", out)
-        self.assertEqual(self.rows(out, "file"), [2])
-
-    def test_a_built_in_the_settings_refuse_prints_an_error_line_and_no_traceback(self):
-        code, out, err = self.check("builtin:url", SOURCES__URL__URL="http://127.0.0.1:1/orders.csv", SOURCES__URL__FORMAT="csv")
-        self.assertEqual((code, out), (1, ""))
-        self.assertNotIn("Traceback", err)
-        self.assertIn("error: the source could not be built: a url source needs an https url", err)
-        self.assertIn("fix:", err)
 
     def test_a_bug_in_an_authors_source_is_reported_with_its_file_and_line(self):
         source = self.root / "broken.py"
@@ -250,20 +235,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn("CONFIGURED-TOKEN-VALUE", out + err)
         self.assertIn("upstream refused ***", err)
-
-    def test_a_source_sync_refuses_at_derivation_is_refused_by_check_and_its_secret_never_printed(self):
-        source = self.root / "dropped.py"
-        source.write_text(
-            "import dlt, os\n"
-            "from typing import Callable\n"
-            "@dlt.source(name='dropped')\n"
-            "def dropped(token: Callable = dlt.secrets.value):\n"
-            "    raise RuntimeError('built with ' + os.environ['SOURCES__DROPPED__TOKEN'])\n"
-        )
-        code, out, err = self.check(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
-        self.assertEqual(code, 1, out)
-        self.assertIn("the parameter 'token' of the source function cannot be set by a sync", err)
-        self.assertNotIn("DROPPED-TOKEN-VALUE", out + err)
 
     def local_source(self, answers):
         """A source that GETs a server on loopback, which answers `answers` as JSON: its source file's path."""
@@ -373,45 +344,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("products", err)
         self.assertIn("not run", err)
-
-    def sync_code(self, column):
-        """The code the `sync` child gives the example's orders stream when `column` is declared a number and the rest as `check` infers them."""
-        staging = self.root / "staging"
-        for directory in (staging, staging / "out", staging / "dlt"):
-            directory.mkdir()
-        types = {"id": "number", "customer": "string", "status": "string", "total": "number", "lines": "string", "updated_at": "timestamptz", column: "number"}
-        run = {
-            "runId": "run-1",
-            "asOf": "2026-12-01T00:00:00Z",
-            "protocol": 2,
-            "network": "any",
-            "planOnly": False,
-            "source": "example_source.py:shop",
-            "settings": {},
-            "secrets": {},
-            "sources": {"dir": str(Path(EXAMPLE.rpartition(":")[0]).parent)},
-            "staging": {"dir": str(staging), "maxBytes": 1 << 30},
-            "streams": [
-                {
-                    "name": "orders",
-                    "type": [{"name": name, "type": kind} for name, kind in types.items()],
-                    "cursorType": None,
-                    "boundary": None,
-                }
-            ],
-        }
-        child = subprocess.Popen([sys.executable, str(SCRIPT), "sync"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            stdout, _ = child.communicate(json.dumps(run) + "\n", timeout=120)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
-            self.fail("the child neither finished nor left within 120s")
-        events = [json.loads(line) for line in stdout.splitlines()]
-        failed = [event for event in events if event["type"] == "stream_failed"]
-        self.assertEqual([event["code"] for event in failed], ["type-mismatch"], events)
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, events)  # one stream's failure is not the run's
-        return failed[0]["code"]
 
 
 if __name__ == "__main__":

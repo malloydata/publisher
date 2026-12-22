@@ -365,7 +365,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # The manifest golden rule below reads the merge base.
+          # The default check below reads the merge base.
           fetch-depth: 0
       - name: Setup uv
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
@@ -384,28 +384,17 @@ jobs:
         run: >-
           uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
           python -m unittest dlt_child_contract_test dlt_run_test dlt_builtin_sources_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
-      # A break in the built-ins' manifest against the merge base's golden fails the pull request unless its title carries `!`, as RELEASING.md calls a breaking change.
-      - name: The manifest golden rule
+      # A stored sync leans on the defaults it did not write, so none may change under it.
+      - name: No setting's default changed
         if: github.event_name == 'pull_request'
         working-directory: skills/dlt-sync/scripts
         env:
           BASE_REF: ${{ github.base_ref }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          golden=skills/dlt-sync/scripts/source_tests/manifest_golden.json
+          manifest=skills/dlt-sync/scripts/sources/manifest.json
           base="$(git merge-base HEAD "origin/$BASE_REF")"
-          if git cat-file -e "$base:$golden" 2>/dev/null; then
-            git show "$base:$golden" > "$RUNNER_TEMP/manifest_base.json"
-            status=0
-            uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2 python dlt_sync.py manifest --against "$RUNNER_TEMP/manifest_base.json" || status=$?
-            # Exit 1 is a break, which a breaking title (scripts/release/titles.mjs) declares; 2 is a comparison that failed.
-            if [ "$status" -eq 1 ] && [[ "$PR_TITLE" =~ ^[a-z]+(\([^()]+\))?!:\  ]]; then
-              echo "The title carries '!': these breaks are declared."
-            elif [ "$status" -ne 0 ]; then
-              exit "$status"
-            fi
-          else
-            echo "No manifest golden at the merge base: nothing to compare."
+          if git cat-file -e "$base:$manifest" 2>/dev/null; then
+            git show "$base:$manifest" | python3 -c 'import json, sys, dlt_sync_support; changed = dlt_sync_support.changed_defaults(json.load(sys.stdin), json.load(open("sources/manifest.json"))); sys.exit(f"setting defaults changed: {changed}" if changed else 0)'
           fi
   # Smoke-tests the built server under two invocation scenarios.
   #

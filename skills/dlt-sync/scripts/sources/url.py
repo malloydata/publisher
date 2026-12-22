@@ -1,11 +1,12 @@
 """A file at an https URL: downloaded under caps, then converted to arrow batches by pyarrow and openpyxl, as one replace stream `file`.
 
     settings: url       the https address of the file, with no user or password and no query string or fragment in it
-              format    csv, parquet, xlsx or json (a JSON array, or one object per line)
+              format    optional: csv, parquet, xlsx or json (a JSON array, or one object per line); else the path's extension, else the content type
               options   optional: header (bool), delimiter (one ASCII character but NUL, CR, LF or the quote), sheet (str, not blank), skip (int, rows to skip first)
-    secrets:  url       optional: the address when it needs a token in its query; the address is in this or in `settings.url`, and a sync that sends both is refused
+              params    optional: names to strings, added to the query string of the first request, never of a redirect's
+    secrets:  url       optional: the address when it needs a token in its query; the address is in this or in `settings.url`, and a run that sends both is refused
 
-The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
+`MANIFEST` states the settings and their defaults, `plan` the stream's and `pull` reads it. The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
 
 The child parses internet bytes so the Publisher server never does; a source parquet is read and re-written, never
 passed through. Which hosts it may reach is the child's `network` setting, which guards every connect, redirects included.
@@ -29,15 +30,14 @@ import os
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from pathlib import Path
-from typing import Any, Optional
-from urllib.parse import urljoin
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import urljoin, urlsplit
 
-import dlt
 import dlt_sync_support
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -52,10 +52,47 @@ from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 from urllib3.util.retry import Retry
 
-FORMATS = ("csv", "parquet", "xlsx", "json")
+# What `dlt_sync.py manifest` prints and a run's settings are checked against; every default the read applies is stated here.
+# The address is in `settings.url` or, when it needs a token in its query, `secrets.url`.
+MANIFEST: dict[str, Any] = {
+    "auth": ["url"],
+    "settings": {
+        # https, a host with no userinfo, backslash, control character or space, and no query or fragment, either of which can carry a credential.
+        "url": {"type": "string", "required": False, "pattern": r"^https://[^\s\x00-\x1f\x7f/?#@\\]+(/[^\s\x00-\x1f\x7f?#]*)?$", "maxLength": 2048},
+        "format": {"type": "string", "required": False, "enum": ["csv", "parquet", "xlsx", "json"]},
+        "options": {
+            "type": "object",
+            "required": False,
+            "properties": {
+                "header": {"type": "boolean", "default": True},
+                # pyarrow takes one ASCII character but NUL, CR and LF as the delimiter, and the csv module (the width probe) refuses the quote.
+                "delimiter": {"type": "string", "pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x21\x23-\x7f]$", "default": ","},
+                "sheet": {"type": "string", "pattern": r"^[\s\S]+$"},  # a blank one names no sheet
+                "skip": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "additionalProperties": False,
+        },
+        "params": {"type": "object", "required": False, "additionalProperties": {"type": "string"}},
+    },
+    "secrets": {"url": {"required": False}},
+    "atLeastOne": [["settings.url", "secrets.url"]],
+    "streams": [{"name": "file", "mode": "replace", "key": None, "cursor": None}],
+}
+_DEFAULTS = {name: rule["default"] for name, rule in MANIFEST["settings"]["options"]["properties"].items() if "default" in rule}
+_SUFFIXES = {".csv": "csv", ".parquet": "parquet", ".xlsx": "xlsx", ".json": "json", ".ndjson": "json", ".jsonl": "json"}
+_CONTENT_TYPES = {
+    "text/csv": "csv",
+    "application/csv": "csv",
+    "application/json": "json",
+    "application/x-ndjson": "json",
+    "application/ndjson": "json",
+    "application/jsonl": "json",
+    "application/vnd.apache.parquet": "parquet",
+    "application/x-parquet": "parquet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+}
 # dlt's default naming, which its arrow extractor normalises each column with and refuses two that normalise alike.
 _NAMING = NamingConvention()
-MAX_URL_LENGTH = 2048
 # The runner's urlMaxBytes: the cap on the wire bytes and on the decoded bytes of one file.
 URL_MAX_BYTES = 512 << 20
 # The child's MAX_COLUMNS, which it checks again on the staged file.
@@ -88,28 +125,6 @@ XLSX_MAX_ROWS = 1_048_576
 XLSX_MAX_CELLS = 1 << 25
 SHARED_STRINGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
 TIMEOUT = (10, 60)
-OPTION_TYPES = {"header": bool, "delimiter": str, "sheet": str, "skip": int}
-# A settings url: https, a host with no userinfo, backslash, control character or space, and no query or fragment, either of which can carry a credential.
-SETTINGS_URL_PATTERN = r"^https://[^\s\x00-\x1f\x7f/?#@\\]+(/[^\s\x00-\x1f\x7f?#]*)?$"
-# pyarrow takes one ASCII character but NUL, CR and LF as the delimiter, and the csv module (the width probe) refuses the quote; a blank sheet names none.
-OPTION_RULES: dict[str, dict[str, Any]] = {"delimiter": {"pattern": r"^[\x01-\x09\x0b\x0c\x0e-\x21\x23-\x7f]$"}, "sheet": {"pattern": r"^[\s\S]+$"}, "skip": {"minimum": 0}}
-_JSON_TYPES = {bool: "boolean", str: "string", int: "integer"}
-# What `dlt_sync.py manifest` takes from this module beside the signature: the settings' rules, generated from the constants above, `atLeastOne` and the stream.
-# The address is in `settings.url` or, when it needs a token in its query, `secrets.url`.
-MANIFEST: dict[str, Any] = {
-    "settings": {
-        "url": {"pattern": SETTINGS_URL_PATTERN, "maxLength": MAX_URL_LENGTH},
-        "format": {"enum": list(FORMATS)},
-        "options": {
-            "properties": {name: {"type": _JSON_TYPES[kind], **OPTION_RULES.get(name, {})} for name, kind in OPTION_TYPES.items()},
-            "additionalProperties": False,
-        },
-    },
-    "atLeastOne": [["settings.url", "secrets.url"]],
-    "streams": [{"name": "file", "mode": "replace", "key": None, "cursor": None}],
-}
-# What the manifest says `options` is, which `check` holds a read to.
-OPTIONS_RULE = {"type": "object", **MANIFEST["settings"]["options"]}
 
 
 # A number written in at most this many characters is at most 15 digits, which a double always prints back as written.
@@ -119,8 +134,8 @@ EXACT_CHARS = 15
 # at most 15 significant digits, which a double always keeps, so only a count at or past it is tested one value at a time.
 _EXACT_TICKS = 10**15
 _EXPONENT = {"s": 0, "ms": 3, "us": 6, "ns": 9}
-# What the child reports for each reason: a size, and a width past the column cap, park, and a 401 is a rejected token; an unreadable or unreachable file backs off as source-error.
-CHILD_CODES = {"stream-too-large": "stream-too-large", "CREDENTIAL_REJECTED": "credential-rejected"}
+# What the child reports for each reason: a size, and a width past the column cap, park, as do a refused credential and a file the source will not serve; an unreadable or unreachable one backs off as source-error.
+CHILD_CODES = {"stream-too-large": "stream-too-large", "CREDENTIAL_REJECTED": "credential-rejected", "SOURCE_INACCESSIBLE": "source-inaccessible"}
 
 
 class StreamFailure(Exception):
@@ -157,23 +172,17 @@ def _parse(url: str) -> Any:
     return parsed
 
 
-def _options(settings: dict[str, Any]) -> Any:
-    options = settings.get("options")
-    if options is None:
-        return {}
-    # A null option is unset, as the Sync stored it; a non-dict, a falsy one included, passes through for `check` to refuse.
-    return {k: v for k, v in options.items() if v is not None} if isinstance(options, dict) else options
+def _options(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The read options over the manifest's defaults; a null one is unset, as the sync stored it."""
+    return {**_DEFAULTS, **{k: v for k, v in (settings.get("options") or {}).items() if v is not None}}
 
 
-def check(settings: dict[str, Any]) -> None:
-    url = settings.get("url")
-    if not (isinstance(url, str) and 0 < len(url) <= MAX_URL_LENGTH):
-        raise ValueError("a url source needs an https url")
-    _parse(url)
-    if settings.get("format") not in FORMATS:
-        raise ValueError("a url source needs a known format")
-    if fault := dlt_sync_support.rule_breach(OPTIONS_RULE, _options(settings), "options"):
-        raise ValueError(f"a url source's {fault}")
+def file_format(url: str, content_type: str) -> str:
+    """The format a file with no `settings.format` is read as: by its path's extension, else its content type."""
+    kind = _SUFFIXES.get(PurePosixPath(urlsplit(url).path).suffix.lower()) or _CONTENT_TYPES.get(content_type.partition(";")[0].strip().lower())
+    if kind is None:
+        raise StreamFailure("SOURCE_UNREADABLE", "the file's format is not in its url or its content type", "set settings.format")
+    return kind
 
 
 def check_url(url: str) -> str:
@@ -193,19 +202,22 @@ def _session() -> requests.Session:
     return session
 
 
-def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
-    """GET `url` into `dest`, following redirects only to https urls, over neither cap.
+_REFUSALS = {"credential-rejected": "CREDENTIAL_REJECTED", "source-inaccessible": "SOURCE_INACCESSIBLE"}
+
+
+def download(url: str, dest: Path, max_bytes: int, session: Any = None, params: Mapping[str, str] | None = None) -> str:
+    """GET `url`, with `params` in its query, into `dest`, following redirects only to https urls, over neither cap; the file's content type is returned.
 
     Both the wire bytes and the decoded bytes are held to `max_bytes`, so a compressed bomb stops as early as a
     plain large file.
     """
     session = session or _session()
     current = url
-    for _ in range(MAX_REDIRECTS + 1):
+    for hop in range(MAX_REDIRECTS + 1):
         current = check_url(current)
         try:
             # Through the adapter: `Session.send` reads a redirect's body whole before it returns, which no cap would have bounded.
-            prepared = session.prepare_request(requests.Request("GET", current))
+            prepared = session.prepare_request(requests.Request("GET", current, params=None if hop else params))
             settings = session.merge_environment_settings(prepared.url, {}, True, None, None)
             with session.get_adapter(current).send(prepared, timeout=TIMEOUT, **settings) as response:
                 if response.is_redirect:
@@ -216,13 +228,11 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                     requests.cookies.extract_cookies_to_jar(session.cookies, prepared, response.raw)
                     current = urljoin(current, location)
                     continue
-                if response.status_code == 401:
-                    raise StreamFailure("CREDENTIAL_REJECTED")
-                if response.status_code == 429 or response.status_code >= 500:
-                    raise StreamFailure("TRANSIENT_UPSTREAM")
                 # A 206 or any other success that is not a 200 is not the whole file.
                 if response.status_code != 200:
-                    raise StreamFailure("SOURCE_UNREADABLE")
+                    code = dlt_sync_support.http_code(response.status_code, response.headers)
+                    transient = response.status_code in (403, 429) or response.status_code >= 500  # a 403 that is no refusal is a rate limit
+                    raise StreamFailure(_REFUSALS.get(code, "TRANSIENT_UPSTREAM" if transient else "SOURCE_UNREADABLE"))
                 declared = response.headers.get("Content-Length") or "0"
                 # A length that is no count of bytes is ignored, as urllib3 does; the byte count below still holds the cap.
                 if declared.isascii() and declared.isdigit() and int(declared) > max_bytes:
@@ -239,7 +249,7 @@ def download(url: str, dest: Path, max_bytes: int, session: Any = None) -> None:
                             checked = written
                             dlt_sync_support.staging_check()
                 dlt_sync_support.staging_check()  # the bytes since the last check
-                return
+                return response.headers.get("Content-Type", "")
         except requests.RequestException:
             raise StreamFailure("TRANSIENT_UPSTREAM") from None
     raise StreamFailure("SOURCE_UNREADABLE")
@@ -277,23 +287,29 @@ def memory_bound() -> Iterator[None]:
         resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
 
 
-def pull(settings: dict[str, Any], limits: Limits = Limits()) -> Iterator[pa.RecordBatch]:
+def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
+    return dlt_sync_support.StreamPlan("replace")
+
+
+def pull(request: dlt_sync_support.PullRequest, limits: Limits = Limits()) -> Iterator[pa.RecordBatch]:
     """The file's batches: downloaded to a 0600 file straight in the temp directory (the group can remove it, as it cannot a 0700 directory), read, and removed."""
+    settings = request.settings
     fd, name = tempfile.mkstemp(prefix="url-")
     os.close(fd)
     path = Path(name)
     try:
         with memory_bound():
             try:
-                download(settings["url"], path, limits.urlMaxBytes)
-                yield from batches(path, settings, limits)
+                content_type = download(settings["url"], path, limits.urlMaxBytes, params=settings.get("params"))
+                kind = settings.get("format") or file_format(settings["url"], content_type)
+                yield from batches(path, {**settings, "format": kind}, limits)
             except MemoryError:
                 raise StreamFailure("stream-too-large") from None
     finally:
         path.unlink(missing_ok=True)
 
 
-def batches(path: Path, settings: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
+def batches(path: Path, settings: Mapping[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
     """The file's arrow batches, columns named by `_names`; decoded bytes past `limits.urlMaxBytes` are stream-too-large."""
     options = _options(settings)
     decoded = 0
@@ -305,7 +321,7 @@ def batches(path: Path, settings: dict[str, Any], limits: Limits) -> Iterator[pa
 
 
 def _csv(path: Path, options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
-    header, skip, delimiter = options.get("header", True), options.get("skip", 0), options.get("delimiter", ",")
+    header, skip, delimiter = options["header"], options["skip"], options["delimiter"]
     if _csv_width(path, skip, delimiter) > limits.maxColumns:
         raise StreamFailure("stream-too-large")
     read = pacsv.ReadOptions(block_size=READ_BLOCK, skip_rows=skip, autogenerate_column_names=not header, use_threads=False)
@@ -709,7 +725,7 @@ def _xlsx_rows(path: Path, options: dict[str, Any]) -> Iterator[tuple[dict[str, 
             # A stated <dimension> is untrusted: a stale one cuts data and a huge one widens every row.
             sheet.reset_dimensions()
             rows = _bounded_rows(sheet.iter_rows(values_only=True))
-            for _ in range(options.get("skip", 0)):
+            for _ in range(options["skip"]):
                 if next(rows, None) is None:
                     break
             # openpyxl yields `()` for a row number the sheet skips and Nones for styled empty cells; neither is the header nor data.
@@ -717,7 +733,7 @@ def _xlsx_rows(path: Path, options: dict[str, Any]) -> Iterator[tuple[dict[str, 
             first = next(rows, None)
             if first is None:
                 raise ValueError("the sheet has no rows")
-            has_header = options.get("header", True)
+            has_header = options["header"]
             header = list(first) if has_header else []
             names = _names(header)
             if not has_header:
@@ -799,19 +815,3 @@ def _names(header: Iterable[Any], assigned: dict[str, str] | None = None) -> lis
 
 
 _READERS = {"csv": _csv, "parquet": _parquet, "xlsx": _xlsx, "json": _json}
-
-
-@dlt.source(name="url")
-def url(
-    url: str = dlt.config.value,  # noqa: A002
-    format: str = dlt.config.value,  # noqa: A002
-    options: Optional[dict[str, Any]] = None,
-) -> Any:
-    settings = {"url": url, "format": format, "options": options}
-    check(settings)
-
-    @dlt.resource(name="file", write_disposition="replace")
-    def file() -> Iterator[pa.RecordBatch]:
-        yield from pull(settings)
-
-    return file

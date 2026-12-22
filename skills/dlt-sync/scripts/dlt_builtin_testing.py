@@ -38,7 +38,7 @@ except ImportError:
 
 
 def builtin(name: str) -> Any:
-    """The skill's `sources/<name>.py` under the module name `load_source` gives it."""
+    """The skill's `sources/<name>.py` under the module name `load_builtin` gives it."""
     key = f"dlt_sync_builtin_{name}"
     if key not in sys.modules:
         spec = importlib.util.spec_from_file_location(key, SCRIPTS / "sources" / f"{name}.py")

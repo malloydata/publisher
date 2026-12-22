@@ -12,7 +12,7 @@ from dlt_builtin_testing import AT_PINS, PIN_MODULES
 
 if AT_PINS:
     from source_tests.conversion_cases import BuiltinConversionTests, CoercionTableTests  # noqa: F401
-    from source_tests.manifest_cases import ManifestAgainstTests, ManifestTests  # noqa: F401
+    from source_tests.manifest_cases import ManifestTests  # noqa: F401
     from source_tests.url_cases import UrlSourceTests  # noqa: F401
 
 

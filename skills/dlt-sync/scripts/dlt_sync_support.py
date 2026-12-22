@@ -1,4 +1,4 @@
-"""What the skill's own sources share with the runner: the refusal a value that breaks its type raises, the staging check, the number rule, the manifest's rule check and the JSON helpers for nested columns.
+"""What the skill's own sources share with the runner: what a source's `plan` returns and its `pull` is given, the refusal a value that breaks its type raises, the staging check, the number rule, the manifest's rules, the code of an HTTP answer and the JSON helpers for nested columns.
 
 Internal to the skill. `dlt_sync.py` runs as `__main__`, so a source cannot import it: it loads this file by path and registers it in
 `sys.modules`, and the skill's sources `import dlt_sync_support`. Nothing here imports `dlt_sync`, and dlt and pyarrow load inside the functions that need them.
@@ -10,6 +10,7 @@ import json
 import math
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable
 
@@ -18,7 +19,7 @@ HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
 DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 MAX_EXACT_INT = 2**53
 # The JSON types a manifest rule's `type` names.
-MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int}
+MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int, "array": list}
 # Arrow bytes of nested values converted to Python objects at once: those objects run from 4 to over 100 times the arrow size.
 NESTED_SLICE_BYTES = 1 << 20
 # Arrow bytes of the nested values of one row that can be converted.
@@ -32,6 +33,37 @@ class Refusal(Exception):
         super().__init__(message)
         self.fix = fix
         self.code = code
+
+
+@dataclass(frozen=True)
+class StreamPlan:
+    """What a source's `plan` says of its stream."""
+
+    mode: str
+    key: tuple[str, ...] = ()
+    cursor: str | None = None
+    ends: bool = True  # whether the source can be asked for an end
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    """What a source's `pull` is given."""
+
+    settings: Mapping[str, Any]
+    columns: Mapping[str, str]  # the stream's declared columns, name to Malloy type
+    window: tuple[Any, Any] | None  # [from, to) of a cursor stream; an end that is None is not sent
+    preview: bool = False
+    session: Any = None  # the session that carries the run's credential, None without one
+
+
+def http_code(status: int, headers: Mapping[str, str]) -> str:
+    """The code of an HTTP answer that failed; a 403 that says to wait, or that a rate limit is spent, is no refusal of access."""
+    if status == 401:
+        return "credential-rejected"
+    limited = any(name.lower() == "retry-after" or (name.lower().endswith("ratelimit-remaining") and value == "0") for name, value in headers.items())
+    if status == 404 or (status == 403 and not limited):
+        return "source-inaccessible"
+    return "source-error"
 
 
 def _no_staging_check() -> None:
@@ -156,10 +188,12 @@ def nested_to_json(item: Any) -> Iterator[Any]:
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
-    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties), as text that names `path` and never quotes the value."""
+    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties, additionalProperties and valueKey), as text that names `path` and never quotes the value or a key the rule does not name."""
     kind = MANIFEST_TYPES.get(rule.get("type", ""))
     if kind and (not isinstance(value, kind) or (kind is not bool and isinstance(value, bool))):
         return f"{path} must be of type {rule['type']}"
+    if kind is list and not all(isinstance(item, str) for item in value):
+        return f"{path} must be a list of strings"
     if "enum" in rule and value not in rule["enum"]:
         return f"{path} is not one of its allowed values"
     if isinstance(value, str):
@@ -170,10 +204,33 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
     if isinstance(value, int) and not isinstance(value, bool) and value < rule.get("minimum", value):
         return f"{path} is under {rule['minimum']}"
     if isinstance(value, dict):
-        known = rule.get("properties", {})
-        if rule.get("additionalProperties") is False and set(value) - set(known):
+        known, others = rule.get("properties", {}), rule.get("additionalProperties")
+        if others is False and set(value) - set(known):
             return f"{path} holds a key the source does not read"
+        if "valueKey" in rule and value.get(rule["valueKey"]) in (None, ""):
+            return f"{path}.{rule['valueKey']} is missing"
         for name, inner in known.items():
             if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset, as the sync stored it
                 return fault
+        if isinstance(others, Mapping):
+            for name, item in value.items():
+                if name not in known and item is not None and (fault := rule_breach(others, item, f"a value of {path}")):
+                    return fault
     return None
+
+
+def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
+    """Each setting, nested ones included, that both manifests have and whose default differs, as `<source>.<setting>`."""
+
+    def defaults(manifest: Mapping[str, Any]) -> dict[str, str]:
+        found: dict[str, str] = {}
+        pending = [(entry["name"], entry.get("settings", {})) for entry in manifest["builtins"]]
+        while pending:
+            path, settings = pending.pop()
+            for name, rule in settings.items():
+                found[f"{path}.{name}"] = json.dumps(rule.get("default"), sort_keys=True)  # as text, so False is not 0
+                pending.append((f"{path}.{name}", rule.get("properties", {})))
+        return found
+
+    before, after = defaults(older), defaults(current)
+    return sorted(path for path in before.keys() & after.keys() if before[path] != after[path])

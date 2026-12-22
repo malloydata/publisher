@@ -36,20 +36,24 @@
                "size": 33993
             },
             "scripts/dlt_sync.py": {
-               "digest": "sha256:16e47f2eeca44debee5b9364e2fced1269ba4d53eeff23fe03f2e0224f6317b9",
-               "size": 171818
+               "digest": "sha256:51fc877f9c39c33a7df4dd67b4dfaebe17b81b2351e045d1688b7306c9d96f87",
+               "size": 147313
             },
             "scripts/dlt_sync.py.lock": {
                "digest": "sha256:fd9ff9fb8504d1fb1ec4c1d189750ccb1618097aad058b3f86618d015d1a0221",
                "size": 192005
             },
             "scripts/dlt_sync_support.py": {
-               "digest": "sha256:622a1424897db8313c5b53bf8fb37edb5882533ebb1aae38558e490ae9904390",
-               "size": 8278
+               "digest": "sha256:fb24d7e92323302f893db91b6e8b683b6847484d6af06c09067014b6e30c94d7",
+               "size": 11078
+            },
+            "scripts/sources/manifest.json": {
+               "digest": "sha256:c028340b9ca5ecd3b87537364a364f4ae5df93baf413cde775850a516f3bad17",
+               "size": 1729
             },
             "scripts/sources/url.py": {
-               "digest": "sha256:99975d14a37e37dc750082ce865bc5c5b18ba5b2f6abd076fa0017b716e1d019",
-               "size": 41600
+               "digest": "sha256:4ae6cd4b09b031a8b05d5c4d06cb377d8930993b18c7652d03e2e7deefcde783",
+               "size": 42664
             }
          },
          "bodies": {

@@ -7,6 +7,9 @@
           "secrets.url"
         ]
       ],
+      "auth": [
+        "url"
+      ],
       "name": "url",
       "secrets": {
         "url": {
@@ -21,17 +24,19 @@
             "xlsx",
             "json"
           ],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "options": {
           "additionalProperties": false,
           "properties": {
             "delimiter": {
+              "default": ",",
               "pattern": "^[\\x01-\\x09\\x0b\\x0c\\x0e-\\x21\\x23-\\x7f]$",
               "type": "string"
             },
             "header": {
+              "default": true,
               "type": "boolean"
             },
             "sheet": {
@@ -39,9 +44,17 @@
               "type": "string"
             },
             "skip": {
+              "default": 0,
               "minimum": 0,
               "type": "integer"
             }
+          },
+          "required": false,
+          "type": "object"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
           },
           "required": false,
           "type": "object"

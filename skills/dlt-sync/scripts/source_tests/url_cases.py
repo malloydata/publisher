@@ -38,6 +38,7 @@ sys.path.insert(0, sys.argv[1])
 import pyarrow as pa
 import pyarrow.parquet as pq
 from dlt_builtin_testing import builtin
+from dlt_sync_support import PullRequest
 
 url = builtin("url")
 big = pa.array(["x" * (100 << 20)])
@@ -45,9 +46,9 @@ pq.write_table(pa.table({name: big for name in "abcd"}), "big.parquet", compress
 del big
 before = resource.getrlimit(resource.RLIMIT_AS)
 url.MEMORY_BYTES = 150 << 20  # what a read may add to the process's virtual size
-url.download = lambda target, dest, max_bytes, session=None: shutil.copy("big.parquet", dest)
+url.download = lambda target, dest, max_bytes, session=None, params=None: shutil.copy("big.parquet", dest)
 try:
-    list(url.pull({"url": "https://example.test/x", "format": "parquet"}, url.Limits(urlMaxBytes=1 << 30)))
+    list(url.pull(PullRequest({"url": "https://example.test/x", "format": "parquet"}, {}, None), url.Limits(urlMaxBytes=1 << 30)))
 except url.StreamFailure as failure:
     assert failure.code == "stream-too-large", failure.code
 else:
@@ -66,6 +67,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 from dlt_builtin_testing import builtin
+from dlt_sync_support import PullRequest
 
 url = builtin("url")
 assert pa.cpu_count() == 64, pa.cpu_count()
@@ -83,8 +85,8 @@ if not cold:
 before = resource.getrlimit(resource.RLIMIT_AS)
 size = vm()
 for fmt, name in (("parquet", "wide.parquet"), ("csv", "rows.csv")):
-    url.download = lambda target, dest, max_bytes, session=None, name=name: shutil.copy(name, dest)
-    rows = sum(batch.num_rows for batch in url.pull({"url": "https://example.test/x", "format": fmt}))
+    url.download = lambda target, dest, max_bytes, session=None, params=None, name=name: shutil.copy(name, dest)
+    rows = sum(batch.num_rows for batch in url.pull(PullRequest({"url": "https://example.test/x", "format": fmt}, {}, None)))
     assert rows == 200_000, rows
 assert resource.getrlimit(resource.RLIMIT_AS) == before, "the limit was not put back"
 # Cold, nothing has started Arrow's pools: a threaded read would spin up 64 threads, each with a stack and an arena (about 3 GiB here), a single-threaded one adds about 150 MiB.
@@ -101,6 +103,15 @@ def tmp_script(directory: Path, text: str = BOUND_SCRIPT) -> Path:
 
 def _settings(**overrides) -> dict:
     return {"url": "https://example.test/data", "format": "csv", **overrides}
+
+
+def _request(settings: dict) -> dlt_sync_support.PullRequest:
+    return dlt_sync_support.PullRequest(settings, {}, None)
+
+
+def _check(settings: dict) -> None:
+    """The settings against the source's manifest, as a run checks them before it reads anything."""
+    dlt_sync.check_manifest(url.MANIFEST, settings, {})
 
 
 class _Reply:
@@ -355,31 +366,34 @@ class UrlSourceTests(Support):
             _settings(options={"delimiter": ";;"}),
             _settings(options={"delimiter": "\u00e9"}),
             _settings(options={"sheet": ""}),
+            _settings(params={"page": 1}),
+            _settings(params=["page"]),
         ],
     )
     def test_settings_that_are_not_a_public_https_file_in_a_known_format_are_refused(self, settings):
-        with self.assertRaises(ValueError):
-            url.check(settings)
+        with self.assertRaises(dlt_sync.Refusal):
+            _check(settings)
 
-    @parametrize("options", [False, [], 0, ""])
+    @parametrize("options", [False, [], 0])
     def test_options_that_are_not_an_object_are_refused_whatever_their_truth(self, options):
-        with self.assertRaises(ValueError):
-            url.check(_settings(options=options))
+        with self.assertRaises(dlt_sync.Refusal):
+            _check(_settings(options=options))
 
     def test_absent_or_null_options_are_the_defaults(self):
-        url.check(_settings(options=None))
-        url.check(_settings())
+        _check(_settings(options=None))
+        _check(_settings(options=""))
+        _check(_settings())
 
     def test_a_null_option_is_unset_not_malformed(self):
-        url.check(_settings(options={"header": True, "skip": None}))
+        _check(_settings(options={"header": True, "skip": None}))
 
     def test_any_ascii_delimiter_but_nul_cr_lf_and_the_quote_is_taken_and_a_sheet_need_only_be_non_blank(self):
         for delimiter in ("\t", "\x01", "\x1f", "\x7f"):
-            url.check(_settings(options={"delimiter": delimiter}))
+            _check(_settings(options={"delimiter": delimiter}))
         for delimiter in ("\x00", "\r", "\n", '"'):
-            with self.assertRaises(ValueError):
-                url.check(_settings(options={"delimiter": delimiter}))
-        url.check(_settings(options={"sheet": "a\nb"}))
+            with self.assertRaises(dlt_sync.Refusal):
+                _check(_settings(options={"delimiter": delimiter}))
+        _check(_settings(options={"sheet": "a\nb"}))
 
     def test_a_csv_read_with_null_options_reads_as_the_defaults(self):
         tmp_path = self.tmp_path()
@@ -390,7 +404,7 @@ class UrlSourceTests(Support):
         self.assertEqual(table.column("id").to_pylist(), [1])
 
     def test_a_well_formed_setting_is_accepted(self):
-        url.check(_settings(format="xlsx", options={"sheet": "Data", "skip": 2, "header": False, "delimiter": ";"}))
+        _check(_settings(format="xlsx", options={"sheet": "Data", "skip": 2, "header": False, "delimiter": ";"}, params={"page": "1"}))
 
     def test_http_is_refused(self):
         with self.assertRaises(StreamFailure):
@@ -418,20 +432,64 @@ class UrlSourceTests(Support):
             url.download("https://example.test/a", tmp_path / "f", 1000, session)
         self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
 
-    @parametrize(("status", "code"), [(401, "CREDENTIAL_REJECTED"), (404, "SOURCE_UNREADABLE"), (403, "SOURCE_UNREADABLE"), (429, "TRANSIENT_UPSTREAM"), (503, "TRANSIENT_UPSTREAM")])
-    def test_a_status_maps_to_a_code(self, status, code):
-        tmp_path = self.tmp_path()
+    @parametrize(
+        ("status", "headers", "code", "child_code"),
+        [
+            (401, {}, "CREDENTIAL_REJECTED", "credential-rejected"),
+            (403, {}, "SOURCE_INACCESSIBLE", "source-inaccessible"),
+            (404, {}, "SOURCE_INACCESSIBLE", "source-inaccessible"),
+            (403, {"Retry-After": "60"}, "TRANSIENT_UPSTREAM", "source-error"),
+            (403, {"X-RateLimit-Remaining": "0"}, "TRANSIENT_UPSTREAM", "source-error"),
+            (400, {}, "SOURCE_UNREADABLE", "source-error"),
+            (429, {}, "TRANSIENT_UPSTREAM", "source-error"),
+            (503, {}, "TRANSIENT_UPSTREAM", "source-error"),
+        ],
+    )
+    def test_a_status_maps_to_a_code_of_the_source_and_one_of_the_childs(self, status, headers, code, child_code):
         with self.assertRaises(StreamFailure) as raised:
-            url.download("https://example.test/a", tmp_path / "f", 1000, _Session(_Reply(status)))
-        self.assertEqual(raised.exception.code, code)
+            url.download("https://example.test/a", self.tmp_path() / "f", 1000, _Session(_Reply(status, requests.structures.CaseInsensitiveDict(headers))))
+        self.assertEqual((raised.exception.code, dlt_sync.child_code(raised.exception)), (code, child_code))
 
-    @parametrize(("status", "child_code"), [(401, "credential-rejected"), (403, "source-error"), (404, "source-error"), (503, "source-error")])
-    def test_a_401_from_the_server_is_the_childs_credential_rejected_and_the_other_failures_are_source_errors(self, status, child_code):
-        import dlt_sync
+    def test_params_go_on_the_first_request_and_never_on_a_redirects(self):
+        class Preparing(_Session):
+            def prepare_request(self, request):
+                return requests.Session().prepare_request(request)
 
+        session = Preparing(_Reply(302, {"Location": "/moved?x=1"}), _Reply(200, {}, [b"a"]))
+        url.download("https://example.test/a", self.tmp_path() / "f", 1000, session, params={"page": "1 2"})
+        self.assertEqual(session.urls, ["https://example.test/a?page=1+2", "https://example.test/moved?x=1"])
+
+    @parametrize(
+        ("target", "content_type", "kind"),
+        [
+            ("https://example.test/a.CSV", "", "csv"),
+            ("https://example.test/a.ndjson", "", "json"),
+            ("https://example.test/a.jsonl", "", "json"),
+            ("https://example.test/a.parquet?page=1", "text/csv", "parquet"),
+            ("https://example.test/a", "Application/JSON; charset=utf-8", "json"),
+            ("https://example.test/a.bin", "text/csv", "csv"),
+        ],
+    )
+    def test_the_format_of_a_file_is_its_paths_extension_else_its_content_type(self, target, content_type, kind):
+        self.assertEqual(url.file_format(target, content_type), kind)
+
+    def test_a_pull_with_no_format_infers_it_and_one_that_cannot_is_a_source_error(self):
+        monkeypatch = self.monkeypatch()
+        replies = []
+
+        def download(target, dest, max_bytes, session=None, params=None):
+            dest.write_bytes(b"id,name\n1,a\n")
+            replies.append(params)
+            return "text/csv"
+
+        monkeypatch.setattr(url, "download", download)
+        batches = list(url.pull(_request({"url": "https://example.test/data", "params": {"page": "1"}})))
+        self.assertEqual(pa.Table.from_batches(batches).column("id").to_pylist(), [1])
+        self.assertEqual(replies, [{"page": "1"}])
+        monkeypatch.setattr(url, "download", lambda *_, **__: "application/octet-stream")
         with self.assertRaises(StreamFailure) as raised:
-            url.download("https://example.test/a", self.tmp_path() / "f", 1000, _Session(_Reply(status)))
-        self.assertEqual(dlt_sync.child_code(raised.exception), child_code)
+            list(url.pull(_request({"url": "https://example.test/data"})))
+        self.assertEqual(dlt_sync.child_code(raised.exception), "source-error")
 
     def test_a_failed_status_with_a_body_that_never_ends_fails_at_once_and_is_not_retried_or_drained(self):
         held = Held({"/busy": (503, {})})
@@ -699,8 +757,8 @@ class UrlSourceTests(Support):
         ],
     )
     def test_a_url_the_two_parsers_could_read_differently_is_refused_by_the_check(self, target):
-        with self.assertRaises(ValueError):
-            url.check(_settings(url=target))
+        with self.assertRaises(dlt_sync.Refusal):
+            _check(_settings(url=target))
         with self.assertRaises(StreamFailure) as raised:
             url.check_url(target)
         self.assertEqual(raised.exception.code, "SOURCE_UNREADABLE")
@@ -1770,12 +1828,12 @@ class UrlSourceTests(Support):
         monkeypatch = self.monkeypatch()
         seen = {}
 
-        def download(target, dest, max_bytes, session=None):
+        def download(target, dest, max_bytes, session=None, params=None):
             seen.update(mode=dest.stat().st_mode & 0o777, parent=dest.parent, dest=dest)
             dest.write_bytes(b"id,name\n1,a\n")
 
         monkeypatch.setattr(url, "download", download)
-        batches = list(url.pull(_settings()))
+        batches = list(url.pull(_request(_settings())))
         self.assertEqual(pa.Table.from_batches(batches).column("id").to_pylist(), [1])
         self.assertEqual((seen["mode"], seen["parent"]), (0o600, Path(tempfile.gettempdir())))
         self.assertFalse(seen["dest"].exists())
@@ -1784,14 +1842,14 @@ class UrlSourceTests(Support):
         monkeypatch = self.monkeypatch()
         seen = {}
 
-        def download(target, dest, max_bytes, session=None):
+        def download(target, dest, max_bytes, session=None, params=None):
             seen["dest"] = dest
             dest.write_bytes(b"not,a\n")
 
         monkeypatch.setattr(url, "download", download)
         monkeypatch.setattr(url, "batches", lambda *_: (_ for _ in ()).throw(ValueError("unreadable")))
         with self.assertRaises(ValueError):
-            list(url.pull(_settings()))
+            list(url.pull(_request(_settings())))
         self.assertFalse(seen["dest"].exists())
 
     def test_the_staging_check_runs_once_per_chunk_of_the_download_and_a_refusal_stops_it(self):
@@ -1890,13 +1948,3 @@ class UrlSourceTests(Support):
         for reason in ("SOURCE_UNREADABLE", "TRANSIENT_UPSTREAM"):
             self.assertEqual(dlt_sync.child_code(StreamFailure(reason)), "source-error")
         self.assertEqual(dlt_sync.child_code(MemoryError()), "source-error")  # only the url path, which says so itself, is too large
-
-    def test_the_stream_is_always_file(self):
-        import dlt_sync
-
-        monkeypatch = self.monkeypatch()
-        monkeypatch.setenv("SOURCES__URL", "https://example.test/data")
-        monkeypatch.setenv("SOURCES__FORMAT", "csv")
-        self.assertEqual(list(dlt_sync.load_source("builtin:url").resources), ["file"])
-        monkeypatch.setenv("SOURCES__STREAM", "orders")  # no longer a setting: an unknown key is ignored, not a stream name
-        self.assertEqual(list(dlt_sync.load_source("builtin:url").resources), ["file"])

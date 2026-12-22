@@ -183,7 +183,7 @@ def inherited_env(**env):
 
 
 def child_run(root, streams, as_of=NOW, secrets=None):
-    return dlt_sync.ChildRun(as_of, "any", False, "shop.py:shop", {}, secrets or {"token": "SEKRET-VALUE"}, os.path.join(root, "sources"), os.path.join(root, "staging"), 10**9, tuple(streams))
+    return dlt_sync.ChildRun(as_of, "any", "shop.py:shop", {}, secrets or {"token": "SEKRET-VALUE"}, os.path.join(root, "sources"), os.path.join(root, "staging"), 10**9, tuple(streams))
 
 
 class Namespace:
@@ -831,21 +831,6 @@ class RunTypeFlagTests(unittest.TestCase):
             cwd=self.tmp.name,
         )
         return done.returncode, done.stdout, done.stderr
-
-    def test_a_source_sync_refuses_at_derivation_is_refused_by_run_before_any_publisher_call_and_its_secret_never_printed(self):
-        source = Path(self.tmp.name, "dropped.py")
-        source.write_text(
-            "import dlt, os\n"
-            "from typing import Callable\n"
-            "@dlt.source(name='dropped')\n"
-            "def dropped(token: Callable = dlt.secrets.value):\n"
-            "    raise RuntimeError('built with ' + os.environ['SOURCES__DROPPED__TOKEN'])\n"
-        )
-        code, out, err = self.run_cli(f"{source}:dropped", SOURCES__DROPPED__TOKEN="DROPPED-TOKEN-VALUE")
-        self.assertEqual(code, 1, out)
-        self.assertIn("the parameter 'token' of the source function cannot be set by a sync", err)
-        self.assertNotIn("DROPPED-TOKEN-VALUE", out + err)
-        self.assertEqual((self.publisher.loads, self.publisher.sql), ([], []))
 
     def test_a_merge_typed_in_one_column_keeps_the_values_of_every_other(self):
         code, out, err = self.run_cli(f"{EXAMPLE}:shop", "--type", "orders.total=number")
