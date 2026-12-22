@@ -37,6 +37,16 @@ import {
 } from "../model/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 import { columnNamed } from "../materialization/domain/column_diff";
+import {
+   isFailedRead,
+   type UnreadReason,
+} from "../materialization/domain/types";
+import {
+   upstreamTableKey,
+   type UpstreamSchemaReading,
+   type UpstreamSchemaReadings,
+   type UpstreamTable,
+} from "../materialization/domain/upstream_schemas";
 import { canonicalJson } from "../address/digest";
 
 /**
@@ -103,6 +113,16 @@ export interface VersionContract {
    /** The release that captured it; absent before 0.26.0. */
    capturedBy?: ContractRelease;
    inputs: InputContract[];
+   /**
+    * The native column types of the upstream tables the version's build plan
+    * reads, as its publish read them, by `upstreamTableKey`: what the tables'
+    * addresses fold, so a plan compiled later, or by a run, names the same
+    * addresses with no catalog read. Only what a catalog said, never a read
+    * that failed. Absent before 0.30.0, and for a version that stores
+    * nothing: a table it does not hold is read live, once
+    * ({@link withUpstreamReadings}).
+    */
+   upstreamSchemas?: UpstreamSchemaReadings;
 }
 
 /** One field of a Malloy schema, as far as this module reads it. */
@@ -737,6 +757,11 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       if (release) r.capturedBy = release;
       else delete r.capturedBy;
    }
+   if (r.upstreamSchemas !== undefined) {
+      const readings = upstreamReadingsOf(r.upstreamSchemas);
+      if (readings) r.upstreamSchemas = readings;
+      else delete r.upstreamSchemas;
+   }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];
    const kept: {
@@ -822,6 +847,99 @@ export function decodeContract(raw: unknown): VersionContract {
       );
    }
    return contract;
+}
+
+/** `value` as a reading a catalog gave, or undefined when it is not one. */
+function readingOf(value: unknown): UpstreamSchemaReading | undefined {
+   if (!isRecord(value)) return undefined;
+   if (value.unread !== undefined) {
+      // Only what a catalog holds is kept, never a failed read.
+      return typeof value.unread === "string" &&
+         !isFailedRead(value.unread as UnreadReason)
+         ? { unread: value.unread as UnreadReason }
+         : undefined;
+   }
+   if (
+      !Array.isArray(value.columns) ||
+      !value.columns.every(
+         (c) =>
+            isRecord(c) &&
+            typeof c.name === "string" &&
+            typeof c.nativeType === "string",
+      ) ||
+      (value.dialect !== undefined && typeof value.dialect !== "string")
+   ) {
+      return undefined;
+   }
+   return {
+      columns: (value.columns as { name: string; nativeType: string }[]).map(
+         ({ name, nativeType }) => ({ name, nativeType }),
+      ),
+      ...(value.dialect !== undefined
+         ? { dialect: value.dialect as string }
+         : {}),
+   };
+}
+
+/**
+ * A contract's `upstreamSchemas` as decoded: one that does not read as a
+ * catalog's reading is left out, so that table is read live, never a reason
+ * to refuse the contract.
+ */
+function upstreamReadingsOf(
+   raw: unknown,
+): Record<string, UpstreamSchemaReading> | undefined {
+   if (!isRecord(raw)) return undefined;
+   const readings = Object.entries(raw).flatMap(([key, value]) => {
+      const reading = readingOf(value);
+      return reading ? [[key, reading] as const] : [];
+   });
+   return readings.length > 0 ? Object.fromEntries(readings) : undefined;
+}
+
+/**
+ * `contract` with those of `readings` it does not hold: a capture's plan
+ * readings, or what an older version's contract lacks, read once. A reading
+ * it holds is never changed, and a failed read is never kept. `contract`
+ * itself when nothing is added.
+ */
+export function withUpstreamReadings(
+   contract: VersionContract,
+   readings: UpstreamSchemaReadings,
+): VersionContract {
+   const held = contract.upstreamSchemas ?? {};
+   const added = Object.entries(readings).flatMap(([key, value]) => {
+      const reading = Object.hasOwn(held, key) ? undefined : readingOf(value);
+      return reading ? [[key, reading] as const] : [];
+   });
+   return added.length === 0
+      ? contract
+      : {
+           ...contract,
+           upstreamSchemas: { ...held, ...Object.fromEntries(added) },
+        };
+}
+
+/**
+ * The reading of each of `tables`: the contract's where it holds one, and
+ * `read`'s of the rest, which is not called when there is none.
+ */
+export async function readingsThroughContract(
+   contract: Pick<VersionContract, "upstreamSchemas"> | undefined,
+   tables: UpstreamTable[],
+   read: (tables: UpstreamTable[]) => Promise<UpstreamSchemaReadings>,
+): Promise<UpstreamSchemaReadings> {
+   const held = contract?.upstreamSchemas ?? {};
+   const missing = tables.filter(
+      (t) => !Object.hasOwn(held, upstreamTableKey(t)),
+   );
+   const live = missing.length > 0 ? await read(missing) : {};
+   return Object.fromEntries(
+      tables.map((t) => {
+         const key = upstreamTableKey(t);
+         return [key, Object.hasOwn(held, key) ? held[key] : live[key]];
+      }),
+   );
 }
 
 /** `skipped` as one line, for a finding's `detail.reason` and a log. */

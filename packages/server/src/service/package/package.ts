@@ -34,7 +34,9 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   readingsThroughContract,
    skippedInputsText,
+   withUpstreamReadings,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -871,6 +873,8 @@ export class Package implements LoadGatedPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
+   /** Whether this load read readings the contract it was handed lacked ({@link completeInputContract}). */
+   private completedContract = false;
    /**
     * Whether a binding check has run on this copy: on its load when it was
     * handed its contract, or on a later manifest bind when it captured it.
@@ -2684,6 +2688,7 @@ export class Package implements LoadGatedPackage {
 
          enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
+         pkg.completeInputContract();
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.binding.pushServedCopyContextToModels();
          // The generation each extract's readers read, and its dataAsOf,
@@ -3313,6 +3318,32 @@ export class Package implements LoadGatedPackage {
    /** Whether this load captured its contract (a strict load), rather than being handed one. */
    public capturedInputContract(): boolean {
       return this.capturedContract;
+   }
+
+   /**
+    * Whether this load read what the whole contract it was handed lacked (one
+    * captured before 0.30.0), which its store then keeps. Never one this
+    * release left inputs out of: writing it back would lose them.
+    */
+   public completedInputContract(): boolean {
+      return this.completedContract && !this.leftContractInputsOut();
+   }
+
+   /**
+    * Add the upstream types the plan in force read to the version's contract,
+    * so every later plan of it, a run's included, names the same addresses.
+    * What the contract holds already is never changed.
+    */
+   private completeInputContract(): void {
+      const contract = this.inputs?.contract;
+      if (!contract) return;
+      const completed = withUpstreamReadings(
+         contract,
+         this.mz.plan.upstreamSchemas,
+      );
+      if (completed === contract) return;
+      this.inputs = { ...this.inputs, contract: completed };
+      this.completedContract = !this.capturedContract;
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -5182,13 +5213,19 @@ export class Package implements LoadGatedPackage {
       const extractBound = async (name: string) =>
          isExtractBound(await this.getMalloyConnection(name));
       if (use === "load") {
-         return readUpstreamSchemas({
+         // What the version's contract holds is never read again.
+         return readingsThroughContract(
+            this.inputs?.contract,
             tables,
-            connection,
-            refresh: this.refreshesUpstreamSchemas,
-            extractBound,
-            packageName: this.packageName,
-         });
+            (missing) =>
+               readUpstreamSchemas({
+                  tables: missing,
+                  connection,
+                  refresh: this.refreshesUpstreamSchemas,
+                  extractBound,
+                  packageName: this.packageName,
+               }),
+         );
       }
       // A run addresses each source as the plan in force does: its load's
       // readings, and a reading only of a table that plan did not read.

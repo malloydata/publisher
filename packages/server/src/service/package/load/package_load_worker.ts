@@ -194,6 +194,7 @@ import {
    ContractTypeUncheckedError,
    decodeContract,
    nativeTypeOf,
+   readingsThroughContract,
 } from "../../inputs/contract";
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
@@ -3061,6 +3062,7 @@ async function finishWorkerBuildPlan(
       | "version"
       | "overlay"
       | "replacement"
+      | "inputs"
    >,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
@@ -3090,18 +3092,24 @@ async function finishWorkerBuildPlan(
             extractReaderStored,
             // Read on the main thread, which holds the connections; refetched
             // there under a refreshing load.
-            readUpstreamSchemas: async (tables) =>
-               (
-                  await callMain<UpstreamSchemasResponse>((requestId) => {
-                     const req: UpstreamSchemasRequest = {
-                        type: "upstream-schemas",
-                        requestId,
-                        jobId,
-                        tables,
-                     };
-                     port.postMessage(req);
-                  })
-               ).readings,
+            // What the version's contract holds is not read.
+            readUpstreamSchemas: (tables) =>
+               readingsThroughContract(
+                  job.inputs?.contract,
+                  tables,
+                  async (missing) =>
+                     (
+                        await callMain<UpstreamSchemasResponse>((requestId) => {
+                           const req: UpstreamSchemasRequest = {
+                              type: "upstream-schemas",
+                              requestId,
+                              jobId,
+                              tables: missing,
+                           };
+                           port.postMessage(req);
+                        })
+                     ).readings,
+               ),
             // Read on the main thread too, each container once.
             readTargetContainers: async (containers) =>
                (

@@ -7100,7 +7100,12 @@ export class Environment {
             return;
          }
          const contract = loaded.getInputContract();
-         if (!contract || !loaded.capturedInputContract()) return;
+         if (
+            !contract ||
+            !(loaded.capturedInputContract() || loaded.completedInputContract())
+         ) {
+            return;
+         }
          await store.putCapturedVersionContract(
             environmentId,
             packageName,
