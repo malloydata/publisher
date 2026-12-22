@@ -182,7 +182,8 @@ conformance fixture's extract variant, each on a Postgres of its own. A final `C
 Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every gated spec
 runs in exactly one job, except that the `Postgres store` job runs the crash matrix, and the version and
 run route specs, again with the server's store in Postgres (`store.backend=postgres`); a new Postgres-gated spec goes in the job whose step it
-fits, and a part that again nears 15 minutes is split the same way.
+fits, and a part that again nears 15 minutes is split the same way. The `Postgres store` job names
+its specs one by one: add a new version or run route spec to its list, or it runs on `publisher.db` only.
 
 **A red scheduled or `main` run opens an issue.** `red-run-issue.yml` runs on `workflow_run` when a
 watched workflow's run completes: every workflow with a schedule, and `build`. For a run on this
@@ -287,7 +288,7 @@ or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `
 `hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
 start on it without re-initializing and serve the same, and the pull request's build then reopens it
 without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
-request's build: a server stopped, its store read and edited, moved to another mount path and started on other
+request's build, with the store in `publisher.db` and again in Postgres: a server stopped, its store read and edited, moved to another mount path and started on other
 ports, refused and repaired. Together they are the release-to-release half of `docs/migrations.md`;
 the in-process half (every migration against every release's schema, three released stores upgraded by
 a second process) runs on every pull request in `test:unit` and `test:integration`.

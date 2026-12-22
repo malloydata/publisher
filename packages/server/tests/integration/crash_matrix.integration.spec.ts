@@ -1351,7 +1351,8 @@ beforeAll(async () => {
          ],
       }),
    );
-   server = new Server(root, armFile, await storeEnv("matrix"));
+   const store = await storeEnv("matrix");
+   server = new Server(root, armFile, store);
    await bumpDeltaWatermark();
 
    // ---- Setup boot: what the boundaries start from, then a clean stop. ----
@@ -1387,6 +1388,22 @@ beforeAll(async () => {
    }
    asideBefore = await fileDbValue("aside_t");
    await server.stop();
+   if (STORE_ON_POSTGRES) {
+      // The server used the Postgres store it was given, not publisher.db.
+      const { Client } = await import("pg");
+      const client = new Client({
+         connectionString: store.PUBLISHER_STORE_POSTGRES_URL,
+      });
+      await client.connect();
+      try {
+         const { rows } = await client.query(
+            "SELECT count(*)::int AS n FROM versions",
+         );
+         expect(rows[0].n).toBeGreaterThan(0);
+      } finally {
+         await client.end();
+      }
+   }
    for (const [name, n] of UNVERSIONED) layDownUnversionedTree(name, n);
 
    // ---- One held boot per boundary; each also recovers from the last. ----

@@ -1016,6 +1016,23 @@ jobs:
           cd packages/server
           bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts
 
+      # A spec that stopped passing PUBLISHER_STORE_* to its server would pass
+      # on publisher.db; only a server that opened a store migrates it. The crash matrix checks its own databases, which it drops.
+      - name: Check the route and restart specs used their Postgres stores
+        run: |
+          cd packages/server
+          for db in malloy_test postgres; do
+            STORE_URL="postgresql://postgres:postgres@localhost:5432/$db" bun -e '
+              import { Client } from "pg";
+              const client = new Client({ connectionString: process.env.STORE_URL });
+              await client.connect();
+              const { rows } = await client.query("SELECT count(*)::int AS n FROM schema_migrations");
+              console.log(client.database, rows[0].n, "migrations");
+              if (rows[0].n === 0) process.exitCode = 1;
+              await client.end();
+            '
+          done
+
   # The one result for the whole suite, under the name the single job had.
   # A part that failed or was cancelled fails it; parts skipped on a fork PR
   # pass it, as the single job did.
