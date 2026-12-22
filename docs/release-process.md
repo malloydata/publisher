@@ -344,8 +344,10 @@ its PR needs the review of a resolution.
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
 `Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
-`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; deletion and
-non-fast-forward stay blocked, and no approving review is required.
+`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; non-fast-forward
+stays blocked, and no approving review is required. A landed release branch may be deleted on merge
+(the ruleset's admin bypass lets an admin merge delete it), so tooling must not assume it exists
+afterwards.
 
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
