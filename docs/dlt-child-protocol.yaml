@@ -140,7 +140,7 @@ components:
         network:
           description: >-
             `public`: the child refuses connections to non-public addresses that are made through Python's `socket`
-            module (requests, urllib3, the Stripe SDK, dlt's REST client, asyncio), checked on each connect and each
+            module (requests, urllib3, dlt's REST client, asyncio), checked on each connect and each
             redirect hop. It defends against untrusted data steering a connection (a URL, a redirect, a name that
             rebinds), not against the source's own code: Python or native, that code can reach any address, by
             calling `_socket.socket.connect` directly, by assigning it back over `socket.socket.connect`, or through
