@@ -5,7 +5,7 @@
 // mode: a fake `gh` answers from recorded JSON, so nothing touches the network.
 
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeWhenGreen, parseArgs as mwgArgs, parseCodeowners } from "./merge-when-green.mjs";
@@ -15,6 +15,7 @@ import {
   mapPullRequest,
   mapResponse,
   parseArgs,
+  pollLoop,
   pollOnce,
   readState,
   register,
@@ -22,6 +23,7 @@ import {
   snapshot,
   statePath,
   unregister,
+  untrusted,
   watchers,
   writeAtomic,
 } from "./pr-poller.mjs";
@@ -31,6 +33,7 @@ const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const MOVED = "0000000000ffffffffffffffffffffffffffffff";
 const T0 = Date.parse("2026-12-21T12:00:00Z");
 const tmp = () => mkdtempSync(join(tmpdir(), "pr-poller-"));
+const posix = process.platform !== "win32";
 const rules = parseCodeowners("/.github/CODEOWNERS @kylenesbit\n");
 
 /** A pull request node as the poller's query returns it. */
@@ -168,8 +171,36 @@ describe("the state file", () => {
     const entry = mapPullRequest(prNode());
     expect(snapshot(dir, 7, { now: T0, state: state(T0 - 60_000, { 7: entry }) }).entry).toEqual(entry);
     expect(snapshot(dir, 7, { now: T0, state: state(T0 - 181_000, { 7: entry }) }).why).toContain("stale");
+    // A time ahead of the clock never ages, so beyond a small skew it is stale too.
+    expect(snapshot(dir, 7, { now: T0, state: state(T0 + 10_000, { 7: entry }) }).entry).toEqual(entry);
+    expect(snapshot(dir, 7, { now: T0, state: state(T0 + 60_000, { 7: entry }) }).why).toContain("stale");
     expect(snapshot(dir, 7, { now: T0, state: state(T0, {}) }).why).toBe("not polled yet");
     expect(snapshot(dir, 7, { now: T0, state: state(T0, { 7: { ...entry, complete: false, incomplete: ["labels"] } }) }).why).toContain("incomplete");
+  });
+});
+
+describe.if(posix)("a state directory that must not be trusted", () => {
+  it("is created with mode 0700, and its state file 0600", () => {
+    const dir = join(tmp(), "poller");
+    register(dir, { pr: 7, pid: 1 });
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    writeAtomic(statePath(dir), "{}");
+    expect(statSync(statePath(dir)).mode & 0o777).toBe(0o600);
+  });
+  it("is refused when owned by another user or writable by group or others", () => {
+    const dir = tmp();
+    writeAtomic(statePath(dir), JSON.stringify({ interval: 60, polledAt: new Date(T0).toISOString(), prs: {} }));
+    expect(untrusted(dir)).toBeNull();
+    expect(snapshot(dir, 7, { now: T0, uid: process.getuid!() + 1 }).why).toMatch(/^poller state refused: .* is owned by uid/);
+    expect(register(dir, { pr: 7, pid: 1, uid: process.getuid!() + 1 })).toBeNull();
+    chmodSync(statePath(dir), 0o666);
+    expect(snapshot(dir, 7, { now: T0 }).why).toContain("writable by group or others");
+    expect(readState(dir)).toBeNull();
+    chmodSync(statePath(dir), 0o600);
+    chmodSync(dir, 0o777);
+    expect(snapshot(dir, 7, { now: T0 }).why).toContain("writable by group or others");
+    expect(register(dir, { pr: 7, pid: 1 })).toBeNull();
+    expect(() => pollOnce({ dir, gh: () => { throw new Error("no call"); }, repo: { owner: "o", name: "n" } })).toThrow("refusing");
   });
 });
 
@@ -238,6 +269,35 @@ describe("pollOnce", () => {
     expect(s.polledAt).toBe(new Date(T0).toISOString());
     expect(s.error).toContain("502");
     expect(snapshot(dir, 7, { now: T0 + 600_000 }).why).toContain("stale");
+  });
+});
+
+describe("the poll loop", () => {
+  it("logs an error in a round, backs off, and keeps polling", async () => {
+    let n = 0;
+    const waits: number[] = [];
+    const errors: string[] = [];
+    const lines: string[] = [];
+    const poll = () => {
+      if (++n <= 4) throw new Error(`boom ${n}`);
+      return { polledAt: "t", prs: {}, cost: 1 };
+    };
+    const code = await pollLoop({
+      dir: "/unused", repo: { owner: "o", name: "n" }, interval: 60, poll, rounds: 6,
+      sleep: async (ms: number) => { waits.push(ms / 1000); }, logLine: (l: string) => lines.push(l), logError: (l: string) => errors.push(l),
+    });
+    expect(code).toBe(0);
+    expect(n).toBe(6);
+    expect(waits).toEqual([60, 120, 240, 480, 60, 60]);
+    expect(errors[0]).toBe("poll failed: boom 1; polling again in 60s");
+    expect(lines).toHaveLength(2);
+  });
+  it("caps the back-off, and with --once exits 1 on an error", async () => {
+    const waits: number[] = [];
+    const poll = () => { throw new Error("down"); };
+    await pollLoop({ dir: "/unused", repo: { owner: "o", name: "n" }, interval: 10, poll, rounds: 6, sleep: async (ms: number) => { waits.push(ms / 1000); }, logError: () => {} });
+    expect(waits).toEqual([10, 20, 40, 80, 80, 80]);
+    expect(await pollLoop({ dir: "/unused", repo: { owner: "o", name: "n" }, once: true, poll, logError: () => {} })).toBe(1);
   });
 });
 
@@ -379,6 +439,43 @@ describe("merge-when-green --poller", () => {
     const r = await watch(dir, { checks: passing });
     expect(r.result.merged).toEqual([7]);
     expect(r.lines).toContain("poller state is stale");
+  });
+  it("falls back to GitHub when the poller's state is corrupt", async () => {
+    const dir = tmp();
+    writeFileSync(statePath(dir), '{"interval": 60, "polledAt": "2026-12-21T1');
+    const r = await watch(dir, { checks: passing });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toContain("7: poller state unavailable (poller state is unreadable); reading GitHub");
+  });
+  it("falls back to GitHub when the poller's state is dated in the future", async () => {
+    const dir = tmp();
+    putState(dir, entry("pending"), T0 + 3_600_000);
+    const fx: Fx = { checks: pendingCheck };
+    const r = await watch(dir, fx, () => { fx.checks = passing; });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toContain("poller state is stale");
+    expect(r.lines).not.toContain("(poller)");
+  });
+  it.if(posix)("falls back to GitHub when the poller's state is group- or world-writable", async () => {
+    const dir = tmp();
+    putState(dir, entry("pending"), T0);
+    chmodSync(statePath(dir), 0o666);
+    const r = await watch(dir, { checks: passing });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toMatch(/is writable by group or others \(mode \d+\)\); reading GitHub/);
+    chmodSync(statePath(dir), 0o600);
+    chmodSync(dir, 0o777);
+    const r2 = await watch(dir, { checks: passing });
+    expect(r2.result.merged).toEqual([7]);
+    expect(r2.lines).toMatch(/is writable by group or others \(mode \d+\)\); reading GitHub/);
+  });
+  it.if(posix && process.getuid?.() !== 0)("falls back to GitHub when the poller's directory is another user's", async () => {
+    // The root directory is root's: nothing is registered there and nothing read.
+    expect(untrusted("/")).toContain("is owned by uid");
+    const r = await watch("/", { checks: passing });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.lines).toMatch(/7: poller state unavailable \(poller state refused: \/ is owned by uid \d+, not \d+\); reading GitHub/);
+    expect(existsSync("/watch")).toBe(false);
   });
   it("is chosen by --poller or --poller-dir", () => {
     expect(mwgArgs(["7"]).poller).toBeNull();

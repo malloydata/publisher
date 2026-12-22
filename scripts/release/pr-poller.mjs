@@ -20,6 +20,9 @@
 //     file renamed over it), so a reader sees the previous state or the next,
 //     never half of one;
 //   - `poller.pid`: the running poller, so a second one refuses to start.
+// The directory is created with mode 0700. A directory or state file owned by
+// another user, or writable by group or others, is not read (the default
+// `<tmpdir>` is the shared `/tmp` on Linux): watchers read GitHub directly.
 //
 // Each interval the poller reads every watched PR in one GraphQL query (pages
 // of `--page-size` PRs): head oid, draft, mergeable and merge state, labels,
@@ -38,7 +41,7 @@
 // with `--head` it exits 4 with "head moved from X to Y" and unregisters when
 // the PR's head is no longer the pinned one.
 
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,6 +56,12 @@ export const PAGE_SIZE = 25;
 /** A state older than this many intervals, or MIN_MAX_AGE seconds, is not read. */
 const STALE_INTERVALS = 3;
 const MIN_MAX_AGE = 180;
+
+/** A polledAt more than this many milliseconds ahead of the reader's clock is stale. */
+const CLOCK_SKEW = 30_000;
+
+/** The longest wait, in intervals, after the poller's own errors in a row. */
+const MAX_BACKOFF_INTERVALS = 8;
 
 /** Associations that mean write access, as the CodeRabbit-thread check reads them. */
 const WRITE_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -76,7 +85,7 @@ const watchFile = (dir, pr, pid) => join(watchDir(dir), `${pr}.${pid}.json`);
  */
 export function writeAtomic(file, text) {
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  const fd = openSync(tmp, "w");
+  const fd = openSync(tmp, "w", 0o600);
   try {
     writeSync(fd, text);
     fsyncSync(fd);
@@ -91,6 +100,35 @@ export function writeAtomic(file, text) {
   }
 }
 
+/**
+ * Why `path` must not be trusted, or null: it is owned by another user, or
+ * writable by group or others. A path that does not exist is null; the reader
+ * finds it missing. Windows has no owner or mode bits here, so nothing is
+ * refused there (its temporary directory is per user).
+ */
+export function untrusted(path, { uid = process.getuid?.() } = {}) {
+  if (uid === undefined) return null;
+  let st;
+  try {
+    st = statSync(path);
+  } catch (e) {
+    return e.code === "ENOENT" ? null : `${path} cannot be read (${e.code ?? e.message})`;
+  }
+  if (st.uid !== uid) return `${path} is owned by uid ${st.uid}, not ${uid}`;
+  if (st.mode & 0o022) return `${path} is writable by group or others (mode ${(st.mode & 0o777).toString(8)})`;
+  return null;
+}
+
+/** Create `dir` (mode 0700) and return why it must not be used, or null. */
+function ensureDir(dir, opts) {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch (e) {
+    return `${dir} cannot be created (${e.code ?? e.message})`;
+  }
+  return untrusted(dir, opts);
+}
+
 const isAlive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -100,9 +138,13 @@ const isAlive = (pid) => {
   }
 };
 
-/** Register a watcher of `pr`: `{ pr, head, base, pid, since }` in the watch directory. */
-export function register(dir, { pr, head = null, base = null, pid = process.pid, now = Date.now() }) {
-  mkdirSync(watchDir(dir), { recursive: true });
+/**
+ * Register a watcher of `pr`: `{ pr, head, base, pid, since }` in the watch
+ * directory. Returns the file, or null in a directory that must not be used,
+ * where the watcher reads GitHub directly.
+ */
+export function register(dir, { pr, head = null, base = null, pid = process.pid, now = Date.now(), uid } = {}) {
+  if (ensureDir(dir, { uid }) || ensureDir(watchDir(dir), { uid })) return null;
   const file = watchFile(dir, pr, pid);
   writeAtomic(file, JSON.stringify({ pr: Number(pr), head, base, pid, since: new Date(now).toISOString() }) + "\n");
   return file;
@@ -142,13 +184,31 @@ export function watchers(dir, { alive = isAlive } = {}) {
   return out;
 }
 
-/** The state file, or null when there is none or it does not parse. */
-export function readState(dir) {
+/**
+ * The state file as `{ state }`, or `{ why }` when there is none, it does not
+ * parse, or it or its directory must not be trusted.
+ */
+export function loadState(dir, opts = {}) {
+  const refused = untrusted(dir, opts) ?? untrusted(statePath(dir), opts);
+  if (refused) return { why: `poller state refused: ${refused}` };
+  let text;
   try {
-    return JSON.parse(readFileSync(statePath(dir), "utf8"));
+    text = readFileSync(statePath(dir), "utf8");
   } catch {
-    return null;
+    return { why: "no poller state" };
   }
+  try {
+    const state = JSON.parse(text);
+    if (state && typeof state === "object" && !Array.isArray(state)) return { state };
+  } catch {
+    // Reported below.
+  }
+  return { why: "poller state is unreadable" };
+}
+
+/** The state file, or null when there is none, it does not parse, or it is not trusted. */
+export function readState(dir, opts) {
+  return loadState(dir, opts).state ?? null;
 }
 
 /**
@@ -156,11 +216,20 @@ export function readState(dir) {
  * `{ why }` naming why it cannot be read (no poller, a stale state, the PR not
  * polled yet, a connection cut short, an error).
  */
-export function snapshot(dir, pr, { now = Date.now(), state = readState(dir) } = {}) {
+export function snapshot(dir, pr, { now = Date.now(), state, uid } = {}) {
+  if (state === undefined) {
+    const loaded = loadState(dir, { uid });
+    if (!loaded.state) return { why: loaded.why };
+    state = loaded.state;
+  }
   if (!state) return { why: "no poller state" };
-  const at = Date.parse(state.polledAt ?? "");
-  const maxAge = Math.max(STALE_INTERVALS * (state.interval ?? DEFAULT_INTERVAL), MIN_MAX_AGE) * 1000;
-  if (!Number.isFinite(at) || now - at > maxAge) return { why: `poller state is stale (${state.polledAt ?? "no time"})` };
+  const at = typeof state.polledAt === "string" ? Date.parse(state.polledAt) : NaN;
+  const interval = Number(state.interval);
+  const maxAge = Math.max(STALE_INTERVALS * (interval > 0 ? interval : DEFAULT_INTERVAL), MIN_MAX_AGE) * 1000;
+  // A time ahead of the reader's clock would never age: stale, as one too old is.
+  if (!Number.isFinite(at) || now - at > maxAge || at - now > CLOCK_SKEW) {
+    return { why: `poller state is stale (${state.polledAt ?? "no time"})` };
+  }
   const entry = state.prs?.[String(pr)];
   if (!entry) return { why: "not polled yet" };
   if (entry.error) return { why: `poller error: ${entry.error}` };
@@ -353,7 +422,8 @@ export function pollOnce({ dir, gh = ghRun, repo, pageSize = PAGE_SIZE, interval
     repo: `${repo.owner}/${repo.name}`, interval, polledAt: new Date(now()).toISOString(),
     watchers: regs.map(({ pr, pid, head }) => ({ pr, pid, head })), prs: {}, bases: {}, required: {}, cost: 0,
   };
-  mkdirSync(dir, { recursive: true });
+  const refused = ensureDir(dir);
+  if (refused) throw new Error(`refusing the poller directory: ${refused}`);
   cache.required ??= {};
   const bases = new Set();
   for (let i = 0; i < prs.length; i += pageSize) {
@@ -404,7 +474,8 @@ export function pollOnce({ dir, gh = ghRun, repo, pageSize = PAGE_SIZE, interval
 
 /** Take the poller lock, or throw naming the poller that holds it. */
 function lock(dir) {
-  mkdirSync(dir, { recursive: true });
+  const refused = ensureDir(dir);
+  if (refused) throw new Error(`refusing the poller directory: ${refused}`);
   const file = join(dir, "poller.pid");
   let other = 0;
   try {
@@ -505,16 +576,46 @@ async function main() {
   process.on("SIGTERM", stop);
   const cache = {};
   try {
-    for (;;) {
-      const s = pollOnce({ dir: args.dir, repo, pageSize: args.pageSize, interval: args.interval, cache });
-      const n = Object.keys(s.prs ?? {}).length;
-      log(`${s.polledAt} polled ${n} PR${n === 1 ? "" : "s"}, cost ${s.cost ?? 0}${s.error ? `; GitHub unreachable: ${s.error}` : ""}`);
-      if (args.once) return 0;
-      await new Promise((r) => setTimeout(r, args.interval * 1000));
-    }
+    return await pollLoop({ dir: args.dir, repo, pageSize: args.pageSize, interval: args.interval, once: args.once, cache });
   } finally {
     release();
   }
+}
+
+/**
+ * Poll every `interval` seconds until stopped, or once with `once`. An error in
+ * a round is logged and the next round waits longer, doubling up to
+ * MAX_BACKOFF_INTERVALS intervals, so the poller keeps polling; its state
+ * ages meanwhile and watchers read GitHub directly. Returns the exit code of
+ * `once`: 0, or 1 when that round failed.
+ */
+export async function pollLoop({
+  dir, repo, pageSize = PAGE_SIZE, interval = DEFAULT_INTERVAL, once = false, cache = {}, poll = pollOnce,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), logLine = log, logError = (l) => console.error(l),
+  rounds = Infinity,
+}) {
+  let failures = 0;
+  for (let round = 0; round < rounds; round++) {
+    try {
+      const s = poll({ dir, repo, pageSize, interval, cache });
+      failures = 0;
+      const n = Object.keys(s.prs ?? {}).length;
+      logLine(`${s.polledAt} polled ${n} PR${n === 1 ? "" : "s"}, cost ${s.cost ?? 0}${s.error ? `; GitHub unreachable: ${s.error}` : ""}`);
+      if (once) return 0;
+    } catch (e) {
+      failures++;
+      if (once) {
+        logError(`poll failed: ${e?.message ?? e}`);
+        return 1;
+      }
+      const wait = interval * Math.min(2 ** (failures - 1), MAX_BACKOFF_INTERVALS);
+      logError(`poll failed: ${e?.message ?? e}; polling again in ${wait}s`);
+      await sleep(wait * 1000);
+      continue;
+    }
+    await sleep(interval * 1000);
+  }
+  return 0;
 }
 
 function log(line) {
