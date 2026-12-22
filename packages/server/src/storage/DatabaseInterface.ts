@@ -421,6 +421,14 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       packageName: string,
       version?: string,
    ): Promise<Date | null>;
+   /**
+    * The newest host fence a run of the package carried, or
+    * undefined when none was fenced.
+    */
+   newestMaterializationHostFence(
+      environmentId: string,
+      packageName: string,
+   ): Promise<number | undefined>;
    getMaterializationById(id: string): Promise<Materialization | null>;
    /**
     * The active run holding the package's slot, or with `lockVersion` that

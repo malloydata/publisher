@@ -14,6 +14,7 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import { FENCE_KEY, runFence, withRunFence } from "../domain/fence";
 import {
    extractTargetOf,
    RunTargets,
@@ -45,6 +46,7 @@ import {
    MaterializationNotFoundError,
    PackageVersionError,
    UnconfiguredConnectionError,
+   FenceStaleError,
 } from "../../../errors";
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
@@ -293,6 +295,12 @@ interface CreateMaterializationOptions {
     * run, and its swapped tables are kept rather than built.
     */
    resumeOf?: string;
+   /**
+    * The host's epoch (`buildInstructions.fence`): checked at each
+    * in-place write and extract claim, and echoed in `metadata.fence`.
+    * Absent, the run is not fenced.
+    */
+   fence?: number;
 }
 
 /** One run's arguments, as each stage of the build reads them. */
@@ -1192,6 +1200,11 @@ export class MaterializationService {
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
          ...(options.resumeOf ? { [RESUME_OF_KEY]: options.resumeOf } : {}),
+         // The host's epoch, echoed so the host can refuse a stale run's
+         // commit; only on a run that sent one.
+         ...(orchestrated && options.fence !== undefined
+            ? { [FENCE_KEY]: options.fence }
+            : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -1209,6 +1222,13 @@ export class MaterializationService {
               }
             : {}),
       };
+
+      // A fence older than one this server already recorded for the package:
+      // a newer owner exists, so refused before anything is recorded. The
+      // write-time checks are the guard; this answers early.
+      if (orchestrated && options.fence !== undefined) {
+         await this.refuseStaleFence(environmentId, packageName, options.fence);
+      }
 
       const start = (): Promise<Materialization> =>
          this.startRun({
@@ -1616,36 +1636,62 @@ export class MaterializationService {
                      : "auto",
                },
                () =>
-                  this.collaborators.runBuild(
-                     created.id,
-                     environmentName,
-                     packageName,
-                     {
-                        sourceNames: options.sourceNames,
-                        forceRefresh,
-                        reseed,
-                        buildInstructions,
-                        // Orchestrated-only: an auto-run reads its
-                        // boundaries off its own committed manifests.
-                        ledger: orchestrated ? options.ledger : undefined,
-                        ...(orchestrated && options.malformedLedger?.length
-                           ? { malformedLedger: options.malformedLedger }
-                           : {}),
-                        referenceManifest: options.referenceManifest,
-                        trigger,
-                        runContext: options.runContext ?? undefined,
-                        version,
-                        ...(options.resumeOf
-                           ? { resumeOf: options.resumeOf }
-                           : {}),
-                     },
-                     signal,
+                  // The run's epoch reaches each write it fences.
+                  withRunFence(orchestrated ? options.fence : undefined, () =>
+                     this.collaborators.runBuild(
+                        created.id,
+                        environmentName,
+                        packageName,
+                        {
+                           sourceNames: options.sourceNames,
+                           forceRefresh,
+                           reseed,
+                           buildInstructions,
+                           // Orchestrated-only: an auto-run reads its
+                           // boundaries off its own committed manifests.
+                           ledger: orchestrated ? options.ledger : undefined,
+                           ...(orchestrated && options.malformedLedger?.length
+                              ? { malformedLedger: options.malformedLedger }
+                              : {}),
+                           referenceManifest: options.referenceManifest,
+                           trigger,
+                           runContext: options.runContext ?? undefined,
+                           version,
+                           ...(options.resumeOf
+                              ? { resumeOf: options.resumeOf }
+                              : {}),
+                        },
+                        signal,
+                     ),
                   ),
             ),
          release,
          { environmentName, packageName },
       );
       return created;
+   }
+
+   /**
+    * Refuse a run whose host fence is older than the newest this server has
+    * recorded on a run of the package (FENCE_STALE, 422): a newer owner
+    * exists. Per worker; the write-time checks hold across workers.
+    */
+   private async refuseStaleFence(
+      environmentId: string,
+      packageName: string,
+      fence: number,
+   ): Promise<void> {
+      const newest = await this.repository.newestMaterializationHostFence(
+         environmentId,
+         packageName,
+      );
+      if (newest !== undefined && newest > fence) {
+         throw new FenceStaleError(
+            `This run's fence ${fence} is older than fence ${newest}, which a run of package ${packageName} on this server already carried: a newer owner of the package exists. Send the current epoch.`,
+            fence,
+            newest,
+         );
+      }
    }
 
    /**
@@ -2921,6 +2967,8 @@ export class MaterializationService {
             ...(uniquenessChecks
                ? { [INLINE_UNIQUENESS_KEY]: uniquenessChecks }
                : {}),
+            // The host's epoch, echoed again for the same reason.
+            ...(runFence() !== undefined ? { [FENCE_KEY]: runFence() } : {}),
             // commitManifest replaces the metadata, so the version is set again.
             ...(versionId !== undefined
                ? {

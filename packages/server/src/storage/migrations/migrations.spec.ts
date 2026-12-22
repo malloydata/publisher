@@ -518,7 +518,7 @@ describe("0033: the retired tables", () => {
             cols.map((c) => sample(c.data_type)),
          );
       }
-      expect((await migrate(db)).applied).toEqual([
+      expect((await migrate(db, MIGRATIONS.slice(0, 33))).applied).toEqual([
          "0033_empty_retired_tables",
       ]);
       for (const table of RETIRED_TABLES) {
@@ -535,7 +535,7 @@ describe("0033: the retired tables", () => {
       const db = await store();
       await migrate(db, MIGRATIONS.slice(0, 32));
       await db.run("DROP TABLE entity_keyphrases");
-      expect((await migrate(db)).applied).toEqual([
+      expect((await migrate(db, MIGRATIONS.slice(0, 33))).applied).toEqual([
          "0033_empty_retired_tables",
       ]);
    });

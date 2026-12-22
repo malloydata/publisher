@@ -5089,6 +5089,18 @@ paths:
                 $ref: "#/components/schemas/Error"
         "410":
           $ref: "#/components/responses/Gone"
+        "422":
+          description: >-
+            `reason: FENCE_STALE` (from 0.29.0), only for a request whose
+            `buildInstructions` carries a `fence`: the epoch is older than one
+            a run of the package that this server still records carried, so a newer
+            owner of the package exists. Permanent, not a conflict: the same
+            epoch fails the same way, so do not retry it; send the current
+            one. Nothing is recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: >-
             `reason: BUILD_PLAN_REFRESHING`, with a `Retry-After` header: the
@@ -14893,7 +14905,7 @@ components:
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
-            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
+            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID, FENCE_STALE,
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
@@ -16979,6 +16991,37 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BuildInstruction"
+        fence:
+          x-audience: host
+          type: ["integer", "null"]
+          minimum: 1
+          description: >-
+            Optional, from 0.29.0: the host's epoch for this package, for a
+            host that runs several workers and moves a package between them.
+            Absent or null, nothing about the run changes. Present, an
+            integer of 1 or more (400 `BUILD_INSTRUCTIONS_INVALID`
+            otherwise), it is checked where a newer owner's write could be
+            overwritten: at create, against the newest epoch a run of the
+            package on this server carried (422 `FENCE_STALE`); at an
+            extract's generation claim, inside its DuckLake transaction,
+            against the epochs the address's commits carry; and at an
+            in-place write on Postgres or DuckDB (an incremental delta, the
+            swap of a full refresh onto the table's name), inside the write's
+            transaction, against the epoch recorded for the table in the
+            `publisher_fences` table Publisher keeps in the table's schema.
+            Under a fence, an instruction whose `generation` is older than
+            the one its address's table already holds is refused too. A
+            write refused there fails its source with `code: fence_stale`,
+            nothing written, not `retryable`. An equal epoch is the same
+            owner and passes. A stored table on another warehouse has no
+            epoch check at its write: it relies on its fresh generation, and
+            the generation check above still applies. The run echoes the
+            epoch in `metadata.fence`; refuse to commit or advance a ledger
+            from a run whose echo is older than your current epoch. A server
+            that does not know the field (0.28.x or older, or after a rollback to one)
+            ignores it and echoes nothing: a run with no `metadata.fence`
+            was not fenced. A run without a fence over a table a fenced run
+            wrote is not checked.
         referenceManifest:
           type: array
           description: >-
@@ -17748,6 +17791,11 @@ components:
             runner cut short at its table, and could neither put the previous
             table back nor prove the table at the name is a committed build;
             nothing was written; `retryable`).
+            `fence_stale` (from 0.29.0, only on a run whose
+            `buildInstructions` carried a `fence`: a newer epoch wrote the
+            table or the extract's address, or, under the fence, the
+            instruction's generation is older than the one its table holds;
+            nothing was written; not `retryable`).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered
             since its build). It
