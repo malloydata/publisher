@@ -16,7 +16,9 @@ import {
    surfaceOf,
    currentSurfaceRule,
    type SurfaceRule,
-   withHeldSources,
+   withHiddenSourcesBack,
+   fullModelIndex,
+   type FullModelIndex,
 } from "./surface_view";
 import type { QueryBoundaryPolicy } from "../model/model_policy";
 import {
@@ -488,6 +490,16 @@ export class QueryGovernor {
    }
    private get modelDef(): ModelDef | undefined {
       return this.host.modelDef();
+   }
+   /** The model last indexed for restoring hidden sources, and its index. */
+   private hiddenIndex?: { of: ModelDef; index: FullModelIndex };
+   /** The index of the model the request is governed by, rebuilt only when that model changes. */
+   private hiddenSourcesIndex(): FullModelIndex | undefined {
+      const full = this.modelDef;
+      if (!full) return undefined;
+      if (this.hiddenIndex?.of !== full)
+         this.hiddenIndex = { of: full, index: fullModelIndex(full) };
+      return this.hiddenIndex.index;
    }
    private get modelMaterializer(): ModelMaterializer | undefined {
       return this.host.modelMaterializer();
@@ -3330,7 +3342,9 @@ export class QueryGovernor {
       try {
          const view = await readPreparedQuery(runnable);
          const modelDef = view.modelDef
-            ? withHeldSources(view.modelDef as ModelDef, this.modelDef)
+            ? withHiddenSourcesBack(view.modelDef as ModelDef, () =>
+                 this.hiddenSourcesIndex(),
+              )
             : this.modelDef;
          if (!modelDef)
             return {
