@@ -298,7 +298,7 @@ So agent commits keep the maintainer as the git author and carry the maintainer'
 
 ```text
 Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude <model> <noreply@anthropic.com>
 ```
 
 The maintainer is the legal signer of the Developer Certificate of Origin for these changes; the

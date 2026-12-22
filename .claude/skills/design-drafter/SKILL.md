@@ -21,7 +21,7 @@ Read it first; a row the brief does not list is a question for the maintainer, n
 **One job:** turn the plan's PR rows into draft design sections (2.1 to 2.5) the reviewer can mark,
 with every assumption and every disagreement between the code and the design docs listed.
 
-**Model:** Fable 5.2 (`claude-fable-5-2`), design review, per [Models](../../../docs/release-process.md#models). A draft written on another
+**Model:** Fable, design review, per [Models](../../../docs/release-process.md#models). A draft written on another
 model does not count and is drafted again on Fable.
 
 ## Trigger
