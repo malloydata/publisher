@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { gitHubTreeRef } from "../package_sources/github_url";
+import type { LastCompile } from "../../storage/DatabaseInterface";
 import type { FetchedManifest } from "../materialization";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
@@ -430,6 +431,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { failedCompile, findingLines } from "../core/last_compile";
 import { plansProxiesAsHost } from "../core/simulation";
 import {
    inheritSessionCapConnections,
@@ -2396,6 +2398,7 @@ export class Package implements LoadGatedPackage {
       adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
+      if (outcome.compiledFromContract) inputs?.onCompiledFromContract?.();
       if (outcome.refused) {
          await Package.refuseLoad(
             packageName,
@@ -2578,6 +2581,11 @@ export class Package implements LoadGatedPackage {
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.inputsChecked = !pkg.capturedContract;
+      pkg.compile =
+         modelRefusals.length > 0
+            ? failedCompile(findingLines(modelRefusals))
+            : { result: "succeeded", finishedAt: detectedAt };
+      pkg.compiledFromContract = outcome.compiledFromContract === true;
       pkg.checkedInputs = checkedInputsOf(outcome.inputs?.checked);
       // The binding check's findings (docs/inputs.md, §4), and each model
       // file the load refused: reported on the load's answer and /status.
@@ -3329,6 +3337,25 @@ export class Package implements LoadGatedPackage {
     */
    public leftContractInputsOut(): boolean {
       return this.skippedInputsFinding !== undefined;
+   }
+
+   private compile: LastCompile | undefined;
+   private compiledFromContract = false;
+
+   /**
+    * How the compile that made this copy ended: `failed` when it refused a
+    * model file that does not compile, though the rest serves.
+    */
+   public getLastCompile(): LastCompile | undefined {
+      return this.compile;
+   }
+
+   /**
+    * Whether this copy's compile says something of its version: every schema
+    * it read came from the version's contract, or became it.
+    */
+   public compiledAgainstContract(): boolean {
+      return this.compiledFromContract || this.capturedContract;
    }
 
    /** Whether this load captured its contract (a strict load), rather than being handed one. */

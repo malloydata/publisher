@@ -558,6 +558,8 @@ export interface LoadPackageOutcome {
    refused?: LoadPackageResult["refused"];
    /** See {@link LoadPackageResult.inputs}. */
    inputs?: LoadPackageResult["inputs"];
+   /** See {@link LoadPackageResult.compiledFromContract}. */
+   compiledFromContract?: true;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -2883,6 +2885,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
          : {}),
       ...(result.refused ? { refused: result.refused } : {}),
       ...(result.inputs ? { inputs: result.inputs } : {}),
+      ...(result.compiledFromContract ? { compiledFromContract: true } : {}),
    };
 }
 

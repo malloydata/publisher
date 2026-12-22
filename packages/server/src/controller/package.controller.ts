@@ -81,6 +81,7 @@ import {
 } from "../service/core/identity";
 
 type ApiPackage = components["schemas"]["Package"];
+type PackageListEntry = components["schemas"]["PackageListEntry"];
 type ApiPackageMaterializationSchedule =
    components["schemas"]["PackageMaterializationSchedule"];
 type ApiModelEntities = components["schemas"]["ModelEntities"];
@@ -263,12 +264,14 @@ export class PackageController {
       this.retrieval = retrieval;
    }
 
-   public async listPackages(environmentName: string): Promise<ApiPackage[]> {
+   public async listPackages(
+      environmentName: string,
+   ): Promise<PackageListEntry[]> {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
       );
-      return environment.listPackages();
+      return environment.packageEntries();
    }
 
    public async getPackage(

@@ -384,6 +384,8 @@ class JobInputs {
    readonly reads = new ColumnReads();
    /** Why a model's reads could not be walked; the contract then is not captured. */
    readError?: string;
+   /** A read the load's enforced contract does not hold was fetched live. */
+   readPastContract = false;
 
    /** Add one compiled model's reads; a failure is recorded, never thrown. */
    addModel(...args: Parameters<ColumnReads["addModel"]>): void {
@@ -601,10 +603,11 @@ class ProxyConnection {
       const toFetch = Object.fromEntries(
          Object.entries(tables).filter(([key]) => !heldKeys.has(key)),
       );
-      const answer =
-         Object.keys(toFetch).length > 0
-            ? await this.fetchTables(toFetch, options)
-            : { schemas: {}, errors: {} };
+      const pastContract = Object.keys(toFetch).length > 0;
+      if (pastContract && this.inputs) this.inputs.readPastContract = true;
+      const answer = pastContract
+         ? await this.fetchTables(toFetch, options)
+         : { schemas: {}, errors: {} };
       this.inputs?.noteAnsweredElsewhere(
          this.name,
          toFetch,
@@ -836,6 +839,7 @@ class ProxyConnection {
    > {
       const contract = this.contract;
       if (!contract?.holdsSql(this.name, sentence.selectStr)) {
+         if (contract && this.inputs) this.inputs.readPastContract = true;
          const answer = await this.fetchSql(sentence, options);
          if (answer.structDef) {
             this.inputs?.recordSql(this.name, answer.structDef);
@@ -2146,6 +2150,11 @@ async function loadPackage(
    };
    // In the package's model order, as the main thread reads them.
    const models = await Promise.all(modelPaths.map(compile));
+   // Read before the binding check, whose own reads are always live.
+   const compiledFromContract =
+      job.inputs?.contract !== undefined &&
+      job.inputs.mode === "enforce" &&
+      jobInputs?.readPastContract === false;
 
    const compileEnd = performance.now();
    const schemaFetchDurationMs = schemaWait.waitMs;
@@ -2239,6 +2248,7 @@ async function loadPackage(
          timings,
          buildPlan,
          refused,
+         ...(compiledFromContract ? { compiledFromContract: true } : {}),
       };
    }
    const indexReach = workerIndexReach(
@@ -2284,6 +2294,7 @@ async function loadPackage(
       ...(indexReach ? { indexReach } : {}),
       ...(indexFreshness ? { indexFreshness } : {}),
       ...(inputs ? { inputs } : {}),
+      ...(compiledFromContract ? { compiledFromContract: true } : {}),
    };
 }
 

@@ -1,27 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { components } from "../api";
 import { redactSecrets } from "../redaction";
 import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
 import { logger } from "../logger";
 import { parseEnvironmentName } from "../service/core/identity";
 
-/** One package as the catalog reports it. */
+/** One package as the catalog reports it: its stored record, never what is in memory. */
 interface CatalogPackage {
    name: string;
    description?: string;
-   /**
-    * Set when the package is not queryable as its files say: with `stale`, it
-    * serves the model compiled before its last failed reload; without, it
-    * failed to load and is not served at all.
-    */
-   error?: string;
-   stale?: true;
-   /**
-    * On its first load: registered, not serving yet. Listed only when the
-    * catalog is read with `includeLoading`.
-    */
-   loading?: true;
+   /** How its last compile ended; absent when none has a result yet. */
+   lastCompile?: components["schemas"]["PackageLastCompile"];
+   /** Its first publish failed, so it has nothing to serve. */
+   neverPublished: boolean;
 }
 
 /** One environment and its packages. */
@@ -33,19 +26,13 @@ export interface CatalogEnvironment {
 }
 
 /**
- * Every environment this server serves and the packages in each, with the
- * health facts a plain listing hides: a package that failed to load (absent
- * otherwise) and one serving a stale model. `list_packages` returns it as is;
- * `get_context` lists from it when a call names no package.
+ * Every environment this server serves and the packages in each, as the REST
+ * package lists answer them, a package that does not compile included.
+ * `list_packages` returns it; `get_context` lists from it when a call names
+ * no package. `get_status` reports what is loaded, loading or stale.
  */
 export async function readPackageCatalog(
    environmentStore: EnvironmentCatalog,
-   /**
-    * Also list packages on their first load, marked `loading`. `get_context`
-    * asks for them, so "the only package" is never said while another is
-    * still loading; `list_packages` does not, and its output is unchanged.
-    */
-   { includeLoading = false }: { includeLoading?: boolean } = {},
 ): Promise<CatalogEnvironment[]> {
    const environments = await environmentStore.listEnvironments();
    const results: CatalogEnvironment[] = [];
@@ -57,34 +44,16 @@ export async function readPackageCatalog(
             parseEnvironmentName(name),
             false,
          );
-         const staleErrors = environment.getStaleCompileErrors();
-         const packages: CatalogPackage[] = [];
-         for (const pkg of await environment.listPackages({
-            includeLoading,
-         })) {
-            if (!pkg.name) continue;
-            // A first load: a reload is `loading` too, but its copy serves.
-            if (pkg.status?.loading && pkg.status.serving === false) {
-               packages.push({ name: pkg.name, loading: true });
-               continue;
-            }
-            const stale = staleErrors.get(pkg.name);
-            packages.push({
-               name: pkg.name,
-               ...(pkg.description ? { description: pkg.description } : {}),
-               // A load error can quote a storage URL: never in an answer.
-               ...(stale
-                  ? {
-                       error: redactSecrets(stale.message),
-                       stale: true as const,
-                    }
-                  : {}),
-            });
-         }
-         for (const [failed, message] of environment.getFailedPackages()) {
-            packages.push({ name: failed, error: redactSecrets(message) });
-         }
-         results.push({ name, packages });
+         const records = await environment.packageRecords();
+         results.push({
+            name,
+            packages: records.map(({ entry, neverPublished }) => ({
+               name: entry.name,
+               ...(entry.description ? { description: entry.description } : {}),
+               ...(entry.lastCompile ? { lastCompile: entry.lastCompile } : {}),
+               neverPublished,
+            })),
+         });
       } catch (error) {
          // One unreachable environment must not hide the others, but must be
          // reported too: an empty list would read as an empty environment.
@@ -101,10 +70,4 @@ export async function readPackageCatalog(
       }
    }
    return results;
-}
-
-/** A package that serves queries: loaded, stale or not. One that failed or is on its first load does not. */
-export function isServed(pkg: CatalogPackage): boolean {
-   if (pkg.loading) return false;
-   return !pkg.error || pkg.stale === true;
 }

@@ -23,13 +23,11 @@ import {
 
 const LIST_ENVIRONMENTS_DESCRIPTION = `List what this Publisher serves: every environment, and the packages in each, alphabetically.
 
-Call this when you do not already know an environment and package name, or to see a package that failed to load. get_context with no arguments lists the same names; never guess them.
+Call this when you do not already know an environment and package name, or to see a package that does not compile. get_context with no arguments lists the same names; never guess them.
 
-Each package reports \`name\`, its \`description\` where it has one, and two health facts that are otherwise invisible:
-- \`error\` with no \`stale\`: the package FAILED to load. It is not queryable, and it would otherwise simply be missing, which reads as "does not exist".
-- \`error\` with \`stale: true\`: the package IS serving and answering, but its most recent reload failed to compile, so its names and any numbers you get from it come from the model compiled BEFORE that save. Fix the model and call reload_package.
+Each package reports \`name\`, its \`description\` where it has one, and \`lastCompile\`: \`result\` (\`succeeded\` or \`failed\`), \`finishedAt\` and, when it failed, \`error\` with the \`message\` and any \`codes\`. No \`lastCompile\` means there is no result yet. A failed package may still answer from the model compiled before; fix the model and call reload_package. This list is the stored record: get_status says what is loaded, loading or serving an older model now, and names a package whose files could not be fetched.
 
-An environment carries \`error\` on the same terms: its packages could not be listed at all (an unreachable store, expired credentials), so its \`packages\` is empty because the listing FAILED, not because the environment is empty. Without that field the two are the same payload. Report the error rather than telling the user there is nothing there.
+An environment carries \`error\` when its packages could not be listed at all, so its \`packages\` is empty because the listing FAILED, not because the environment is empty. Without that field the two are the same payload. Report the error rather than telling the user there is nothing there.
 
 Takes no arguments.`;
 
@@ -37,15 +35,13 @@ Takes no arguments.`;
  * The environment and package catalog, which supplies the names `get_context`'s
  * required `scopes` need.
  *
- * A package that failed to load is absent from a plain listing, which reads as
- * "does not exist"; reporting it with its error is the only place outside
- * get_status that shows it is broken.
+ * It answers the stored record, a package that does not compile included, so
+ * it never varies with what is loaded; get_status reports that.
  *
  * Alphabetical, ignoring case, as get_context lists: environments by name,
- * and each environment's packages by name, those that failed among the rest.
+ * and each environment's packages by name.
  *
- * With `scope` (a package URL), it lists only that package, marked
- * `loading: true` on its first load. It answers not found only when neither
+ * With `scope` (a package URL), it lists only that package. It answers not found only when neither
  * the catalog nor `get_status`'s check (`scopedPackageKnown`) knows the
  * package, so the two tools answer not found alike.
  */
@@ -64,11 +60,7 @@ export function registerListPackagesTool(
       identifier: () => "environments",
       errorPayload: { environments: [] },
       run: async (_params, uri) => {
-         // On a package URL, loading packages too: one on its first load is
-         // listed with `loading: true`, not answered as an empty environment.
-         const catalog = await readPackageCatalog(environmentStore, {
-            includeLoading: scope !== undefined,
-         });
+         const catalog = await readPackageCatalog(environmentStore);
          if (scope && !scopedPackageListed(catalog, scope)) {
             const status = await environmentStore.getStatus({
                includeLoading: true,
@@ -92,7 +84,8 @@ export function registerListPackagesTool(
                   ...env,
                   packages: env.packages
                      .filter((pkg) => inPackageScope(scope, env.name, pkg.name))
-                     .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
+                     .sort((a, b) => compareNamesIgnoringCase(a.name, b.name))
+                     .map(({ neverPublished: _, ...pkg }) => pkg),
                }))
                .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
          });

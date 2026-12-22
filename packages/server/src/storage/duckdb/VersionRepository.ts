@@ -19,6 +19,10 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
 import { retiredManifestPath } from "./PackageRepository";
+import {
+   compileColumns,
+   forgetFailedFirstPublish,
+} from "./PackageListRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
@@ -165,10 +169,10 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files, last_compile_result, last_compile_at, last_compile_error)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
-                        'publish', NULL, false, ?)
+                        'publish', NULL, false, ?, CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR))
                 RETURNING *`,
                [
                   versionId,
@@ -190,6 +194,9 @@ export class VersionRepository {
                   environmentId,
                   packageName,
                   version.fileManifest ?? null,
+                  ...(version.lastCompile
+                     ? compileColumns(version.lastCompile)
+                     : [null, null, null]),
                ],
             );
          } catch (err) {
@@ -284,6 +291,7 @@ export class VersionRepository {
          if (promoted && current !== null) {
             await stampDemoted(tx, environmentId, packageName, current, now);
          }
+         await forgetFailedFirstPublish(tx, environmentId, packageName);
          return { version: mapRow(row!), promoted };
       });
    }
@@ -513,6 +521,7 @@ export class VersionRepository {
             key,
          );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         await forgetFailedFirstPublish(tx, pkg.environment_id, pkg.name);
          // Last, in the same commit: what the caller keyed by this package
          // (retrieval's rows) goes with the row, or stays with it.
          await within?.(tx);
@@ -735,4 +744,5 @@ async function deletePackageRows(
       environmentId,
       packageName,
    ]);
+   await forgetFailedFirstPublish(tx, environmentId, packageName);
 }

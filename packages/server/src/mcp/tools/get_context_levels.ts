@@ -31,7 +31,6 @@ import type { GetContextParams, ScopedParams } from "./get_context_request";
 import type { PackageInfo } from "../../retrieval/model/types";
 import { oneLineSummary } from "../../retrieval/model/package_entities";
 import {
-   isServed,
    readPackageCatalog,
    type CatalogEnvironment,
 } from "../package_catalog";
@@ -95,22 +94,14 @@ function incompleteness(envs: readonly CatalogEnvironment[]): string[] {
          `${unreadable.length === 1 ? "environment" : "environments"} ${names(unreadable)} could not be listed`,
       );
    }
-   const loading = envs.flatMap((env) =>
-      env.packages.filter((p) => p.loading).map((p) => `${env.name}/${p.name}`),
-   );
-   if (loading.length > 0) {
-      out.push(
-         `${names(loading)} ${loading.length === 1 ? "is" : "are"} still loading`,
-      );
-   }
    return out;
 }
 
-/** Warnings for packages a listing leaves out or that serve an old model. */
+/** Warnings for packages a listing leaves out or whose last compile failed. */
 function healthWarnings(
    envs: readonly CatalogEnvironment[],
-   stale: boolean,
-   /** `env/package` left out of the stale list: an entered package, whose own stale note the response already carries. */
+   compiles: boolean,
+   /** `env/package` left out of the failed compiles: an entered package, whose own answer says what it serves. */
    except?: string,
 ): string[] {
    const out: string[] = [];
@@ -123,32 +114,26 @@ function healthWarnings(
    }
    const failed = envs.flatMap((env) =>
       env.packages
-         .filter((p) => !isServed(p) && !p.loading)
+         .filter((p) => p.neverPublished)
          .map((p) => `${env.name}/${p.name}`),
    );
    if (failed.length > 0) {
       out.push(
-         `${failed.length === 1 ? "A package" : `${failed.length} packages`} failed to load and ${failed.length === 1 ? "is" : "are"} not listed: ${names(failed)}. list_packages and get_status say why.`,
+         `${failed.length === 1 ? "A package" : `${failed.length} packages`} failed to publish and ${failed.length === 1 ? "is" : "are"} not listed: ${names(failed)}. list_packages says why.`,
       );
    }
-   const loading = envs.flatMap((env) =>
-      env.packages.filter((p) => p.loading).map((p) => `${env.name}/${p.name}`),
-   );
-   if (loading.length > 0) {
-      out.push(
-         `${names(loading)} ${loading.length === 1 ? "is" : "are"} still loading and not listed yet. Ask again in a moment.`,
-      );
-   }
-   if (stale) {
-      const old = envs.flatMap((env) =>
+   if (compiles) {
+      const broken = envs.flatMap((env) =>
          env.packages
-            .filter((p) => p.stale)
+            .filter(
+               (p) => !p.neverPublished && p.lastCompile?.result === "failed",
+            )
             .map((p) => `${env.name}/${p.name}`)
             .filter((name) => name !== except),
       );
-      if (old.length > 0) {
+      if (broken.length > 0) {
          out.push(
-            `${names(old)} ${old.length === 1 ? "serves" : "serve"} the model compiled before a reload that failed, not the files on disk. get_status says why.`,
+            `The last compile of ${names(broken)} failed, so ${broken.length === 1 ? "it answers" : "they answer"} from an earlier model or not at all. list_packages says why, and get_status what is served.`,
          );
       }
    }
@@ -259,11 +244,9 @@ export async function resolveLevel(
       };
    }
 
-   const catalog = await readPackageCatalog(environmentStore, {
-      includeLoading: true,
-   });
+   const catalog = await readPackageCatalog(environmentStore);
    const served = (env: CatalogEnvironment) =>
-      env.packages.filter(isServed).map((p) => p.name);
+      env.packages.filter((p) => !p.neverPublished).map((p) => p.name);
    const searching = (params.search_targets ?? []).length > 0;
    const ranked = (params.search_targets ?? []).some((t) =>
       Boolean(t.search_text?.trim()),
@@ -276,11 +259,10 @@ export async function resolveLevel(
     * or of its sources).
     *
     * A search is entered only when the catalog is complete: with an
-    * environment that could not be listed, or a package still on its first
-    * load, the lone package that loaded may not be the one meant, and a miss
-    * there would read as "not modelled". So such a search searches nothing
-    * and is answered like one with several packages in reach: with the
-    * package that loaded, and warnings naming what is missing. A listing is
+    * environment that could not be listed, the lone package may not be the
+    * one meant, and a miss there would read as "not modelled". So such a
+    * search searches nothing and is answered like one with several packages
+    * in reach: with that package, and warnings naming what is missing. A listing is
     * entered either way, since its warnings say what is missing.
     */
    const enter = (
@@ -308,8 +290,8 @@ export async function resolveLevel(
          },
          warnings: [
             `${why}, so this call entered ${env.name}/${pkgName}${what}. Name it in scopes from now on.`,
-            // A package that failed or is loading would otherwise read as not
-            // there: "the only package" is only true of the ones that loaded.
+            // A package that never published would otherwise read as not
+            // there: "the only package" is only true of the rest.
             ...healthWarnings(seen, true, `${env.name}/${pkgName}`),
          ],
          ...(!params.search_targets ? { withPackageInfo: true as const } : {}),
@@ -363,16 +345,18 @@ export async function resolveLevel(
       if (refused) return refused;
       const all = envs
          .flatMap((env) =>
-            env.packages.filter(isServed).map((p) => {
-               const line = p.description
-                  ? oneLineSummary(p.description)
-                  : undefined;
-               return {
-                  environment: env.name,
-                  package: p.name,
-                  ...(line ? { one_line_summary: line } : {}),
-               };
-            }),
+            env.packages
+               .filter((p) => !p.neverPublished)
+               .map((p) => {
+                  const line = p.description
+                     ? oneLineSummary(p.description)
+                     : undefined;
+                  return {
+                     environment: env.name,
+                     package: p.name,
+                     ...(line ? { one_line_summary: line } : {}),
+                  };
+               }),
          )
          .sort(
             (a, b) =>
@@ -455,28 +439,28 @@ export async function resolveLevel(
             ),
          };
       }
-      // One scope naming a package that failed or is still loading is an
-      // error, so several naming only such packages are one too, rather
-      // than an empty list.
+      // One scope naming a package that never published is an error, so
+      // several naming only such packages are one too, rather than an empty
+      // list.
       const why = params.scopes!.map((s) => {
          const env = catalog.find((e) => e.name === s.environment)!;
          if (env.error)
             return `${s.environment}/${s.package}'s environment could not be read`;
          const p = env.packages.find((x) => x.name === s.package)!;
-         if (isServed(p)) return undefined;
-         return `${s.environment}/${s.package} ${p.loading ? "is still loading" : "failed to load"}`;
+         if (!p.neverPublished) return undefined;
+         return `${s.environment}/${s.package} failed to publish`;
       });
       if (why.every((w) => w !== undefined)) {
          return {
             kind: "error",
             ...(environment ? { environment } : {}),
             error: new InvalidArgumentError(
-               `Invalid scopes: no package these scopes name is serving: ${why.join("; ")}. list_packages and get_status say why. Fix: name one package list_packages lists as loaded, e.g. [{"environment": "<environment>", "package": "<package>"}].`,
+               `Invalid scopes: no package these scopes name is serving: ${why.join("; ")}. list_packages says why. Fix: name one published package, e.g. [{"environment": "<environment>", "package": "<package>"}].`,
             ),
          };
       }
-      // Every named package's environment, failed and loading packages
-      // included, so the warnings say why one is not listed.
+      // Every named package's environment, one that never published
+      // included, so the warnings say why it is not listed.
       const envs = catalog
          .map((env) => ({
             ...env,
@@ -517,9 +501,7 @@ export async function resolveLevel(
          }
          const why = env.error
             ? `its packages could not be listed: ${env.error}`
-            : env.packages.some((p) => p.loading)
-              ? "its packages are still loading"
-              : "it serves no package that loaded";
+            : "it has no published package";
          return {
             kind: "error",
             environment,
@@ -558,7 +540,7 @@ export async function resolveLevel(
    if (choices.length === 1) {
       const env = choices[0];
       return listPackages([env], catalog, {
-         entered: `Only environment ${env.name} has packages that loaded, so this lists its packages. Name it in environment from now on.`,
+         entered: `Only environment ${env.name} has published packages, so this lists its packages. Name it in environment from now on.`,
       });
    }
 

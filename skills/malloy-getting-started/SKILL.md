@@ -84,7 +84,7 @@ that start failing auth after a long session mean the token expired, not that th
 
 Two tools, in this order.
 
-`list_packages` takes no arguments and returns every environment with its packages. That is where the environment and package names come from. It is also the only place a package that failed to load shows up, with the reason; a package missing from a plain listing looks like one that does not exist.
+`list_packages` takes no arguments and returns every environment with its packages. That is where the environment and package names come from. It also shows how each package's last compile ended (`lastCompile`), so a package that does not compile is listed with the reason.
 
 `get_context` retrieves against one package. Give it a `search_targets` entry per concept the question needs, and a `scopes` entry naming the environment and package:
 

@@ -85,6 +85,8 @@ The main entry points, by group:
    - [`deadline.ts`](./deadline.ts): `within`, the one timer race.
    - [`durable_file.ts`](./durable_file.ts): `writeFileDurably`,
      `syncDirectory`, `flushDirectory`, `flushTree`, `makeDirectoryDurably`.
+   - [`last_compile.ts`](./last_compile.ts): which errors are a compile's
+     result (`failedCompileOf`), and `lastCompile` as a package list answers it.
    - [`simulation.ts`](./simulation.ts): the simulated-materialization guard
      (`materialize.simulate`), `refuseUnderSimulation`. See
      [`docs/materialization.md`](../../../../../docs/materialization.md).

@@ -1184,6 +1184,11 @@ export interface PackageLoadInputs {
     * the files they read. Absent: none was kept, and they fold its id.
     */
    versionFiles?: VersionFiles;
+   /**
+    * Called when the load compiled from `contract` alone, whatever it found:
+    * its result, a failure included, is then the version's own.
+    */
+   onCompiledFromContract?: () => void;
 }
 
 /**

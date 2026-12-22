@@ -30,6 +30,7 @@ import type { ManifestPreread } from "../materialization/domain/types";
 import { isHttpsArchiveURL } from "../package_sources/https_archive_source";
 import {
    CapturedVersionContract,
+   LastCompile,
    PromoteRule,
    ResourceRepository,
    Version,
@@ -54,6 +55,11 @@ import {
    resolvePackageScope,
    type PackageScope,
 } from "../core/package_manifest";
+import {
+   failedCompile,
+   type FailedCompile,
+   failedCompileOf,
+} from "../core/last_compile";
 import { refuseUnderSimulation, simulationActive } from "../core/simulation";
 import { requestedVersionId } from "../core/version_id";
 import type { BindingRecord } from "../inputs/binding_record";
@@ -75,6 +81,10 @@ export type VersionRegistry = Pick<
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
    | "setVersionFiles"
+   | "listPackageEntries"
+   | "recordPackageCompile"
+   | "recordVersionCompile"
+   | "recordFailedFirstPublish"
    | "deleteVersion"
    | "deletePackageIfNoVersions"
 >;
@@ -342,6 +352,17 @@ export interface VersionHost<P> {
     * keeps no contracts.
     */
    capturedContractOf?(loaded: P): CapturedVersionContract | undefined;
+   /**
+    * How `loaded`'s compile ended, for a publish's commit to write with the
+    * version's row; undefined when it says nothing of the version (it was not
+    * compiled against the version's contract).
+    */
+   lastCompileOf?(loaded: P): LastCompile | undefined;
+   /**
+    * The compile `error` failed, when it was thrown by `loadVersion`'s
+    * compile and is the package's own fault.
+    */
+   failedCompileOf?(error: unknown): FailedCompile | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
    /**
@@ -1281,6 +1302,9 @@ export class VersionService<P = unknown> {
          let committed: { version: Version; promoted: boolean };
          // Set when the commit itself lost its connection, and only then.
          let commitOutcomeUnknown = false;
+         // Why a package's first publish is refused, when the package is at
+         // fault: listed, though it has no version.
+         let failed: FailedCompile | undefined;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
             const placing = async (): Promise<void> => {
@@ -1343,8 +1367,17 @@ export class VersionService<P = unknown> {
                   options.bindingRecord,
                );
             }
-            const refusal = options.validate?.(loaded);
-            if (refusal) throw new BadRequestError(refusal);
+            let refusal: string | undefined;
+            try {
+               refusal = options.validate?.(loaded);
+            } catch (error) {
+               failed = failedCompileOf(error);
+               throw error;
+            }
+            if (refusal) {
+               failed = failedCompile(refusal);
+               throw new BadRequestError(refusal);
+            }
             // Inside the rollback below: a load cancelled by now removes its
             // placement, and one that passes commits.
             commitLoad();
@@ -1384,6 +1417,9 @@ export class VersionService<P = unknown> {
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
                      hostOwned: host.hostMarked?.(loaded) ?? false,
+                     ...((lastCompile) => (lastCompile ? { lastCompile } : {}))(
+                        host.lastCompileOf?.(loaded),
+                     ),
                      ...(gitRef !== undefined ? { gitRef } : {}),
                   },
                   promoteOnPublish(versionId, options.promotion),
@@ -1450,6 +1486,22 @@ export class VersionService<P = unknown> {
                         { packageName, error: restoreErr },
                      ),
                   );
+            }
+            failed ??= host.failedCompileOf?.(err);
+            if (first && failed) {
+               try {
+                  await this.registry.recordFailedFirstPublish(
+                     this.environmentId,
+                     packageName,
+                     failed,
+                     options.sourceLocation,
+                  );
+               } catch (error) {
+                  logger.warn(
+                     "Could not record a package's failed first publish; it is not listed",
+                     { packageName, code: errorCodeOf(error) },
+                  );
+               }
             }
             throw err;
          }

@@ -1970,9 +1970,9 @@ paths:
       operationId: list-packages
       summary: List environment packages
       description: |
-        Retrieves a list of all Malloy packages within the specified environment. Each package
-        contains models, notebooks, databases, and other resources. This endpoint is useful
-        for discovering available packages and their basic metadata.
+        Lists every package of the environment, by name, one short entry each. The list is read
+        from the server's database: it loads no package, answers the same whether or not one is
+        loaded, and includes a package that does not compile (`lastCompile.result` is `failed`).
 
         This endpoint does not reload. A `reload` query parameter is rejected with 400 rather
         than ignored, because answering 200 here reads as a reload that worked. Reload is
@@ -1996,7 +1996,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Package"
+                  $ref: "#/components/schemas/PackageListEntry"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -7104,7 +7104,7 @@ components:
           type: array
           description: List of Malloy packages in this environment
           items:
-            $ref: "#/components/schemas/Package"
+            $ref: "#/components/schemas/PackageListEntry"
         theme:
           $ref: "#/components/schemas/Theme"
           description: Reserved for a per-environment theme override. Not yet
@@ -7217,8 +7217,8 @@ components:
         A package that is loading for the first time, so is not yet
         serving, is listed only where a caller asks for it:
         `GET /status?includeLoading=true` includes it as its name and
-        `status`. Every other listing, the environment resources included,
-        shows packages that can be queried.
+        `status`. The package lists do not report this
+        (`PackageListEntry`).
       required: [serving, loading]
       properties:
         serving:
@@ -8734,6 +8734,169 @@ components:
           items:
             $ref: "#/components/schemas/PackageStatusEntry"
 
+    PackageListEntry:
+      type: object
+      description: >-
+        One package in a list: `GET …/packages`, and `Environment.packages`.
+        It is the package's stored record, the same whether or not the package
+        is loaded, and a package that does not compile is listed too. For what
+        this server is doing with a package now, read `GET /status`; for
+        everything else, `GET …/packages/{packageName}`. Entries are ordered by
+        name. In a request to create an environment, each entry gives a
+        package's `name` and `location`.
+      properties:
+        name:
+          type: string
+          description: Package name
+        resource:
+          type: string
+          description: Resource path to the package
+        versionId:
+          oneOf:
+            - $ref: "#/components/schemas/VersionIdPattern"
+            - type: "null"
+          readOnly: true
+          description: >-
+            The package's `latest` version, which the entry describes. Null
+            while none of its versions is `latest` (under `versionPromotion:
+            explicit`, before `PUT .../latest`). Absent for a package with no
+            published versions.
+        latestVersion:
+          x-audience: host
+          oneOf:
+            - $ref: "#/components/schemas/VersionIdPattern"
+            - type: "null"
+          readOnly: true
+          description: The same value as `versionId`.
+        description:
+          type: string
+          description: Package description. Absent when it has none.
+        location:
+          type: string
+          description: >-
+            Where the package was installed from, without credentials. Absent
+            when it is not known.
+        lastCompile:
+          readOnly: true
+          $ref: "#/components/schemas/PackageLastCompile"
+        status:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET /status`.
+        scope:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        explores:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        exploresWarnings:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        queryableSources:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        warnings:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        queryMetadata:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        manifestLocation:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        materialization:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        materializationSchedule:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        materializationSummary:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        buildPlan:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        inputFindings:
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        serveVerdicts:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        inferredContracts:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        inputs:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        contract:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        contractLocation:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        bindingRecord:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        reloadMode:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        servedRevision:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+        sourceContentSha:
+          x-audience: host
+          deprecated: true
+          description: Not sent since 0.30.0. Read `GET …/packages/{packageName}`.
+
+    PackageLastCompile:
+      type: object
+      readOnly: true
+      description: >-
+        How the package's last compile ended: of its `latest` version, or of its
+        files when it has no versions. Added in 0.30.0. Absent when there is no
+        result yet. A version's result comes only from a compile against the
+        contract it was published with, so a change in the warehouse never
+        changes it. A database that did not answer, a timeout or a cancel
+        records nothing. A package whose first publish failed is listed with its
+        failure; a failed publish of a further version leaves the entry as it
+        was. After a `failed` compile the package may still answer from the model
+        compiled before: `GET /status` says.
+      required: [result, finishedAt]
+      properties:
+        result:
+          type: string
+          enum: [succeeded, failed]
+          description: How the compile ended.
+        finishedAt:
+          type: string
+          format: date-time
+          description: When it ended.
+        error:
+          type: object
+          description: Why it failed. Present only when `result` is `failed`.
+          required: [message]
+          properties:
+            message:
+              type: string
+              description: What failed. It names no server path or credential.
+            codes:
+              type: array
+              items:
+                type: string
+              description: >-
+                The codes of the message's coded lines, as
+                `ServerStatus.loadErrors[].codes`. Absent when there are none.
+
     Package:
       type: object
       description: Represents a Malloy package containing models, notebooks, and
@@ -8754,9 +8917,7 @@ components:
             The published version this response describes. Absent for a package
             that has no published versions. A request that names no `versionId`
             is answered with the package's `latest` version, so this is how a
-            caller learns which version it got. In a package listing it is null
-            for a package none of whose versions is `latest` yet (under
-            `versionPromotion: explicit`, before `PUT .../latest`). Set from the
+            caller learns which version it got. Set from the
             version's publisher.json at publish; never sent by a client.
         latestVersion:
           x-audience: host
@@ -9186,10 +9347,8 @@ components:
             - $ref: "#/components/schemas/PackageStatus"
           readOnly: true
           description: >-
-            On a package listing's entry for a package that is not loaded:
-            whether it is serving or loading. A single-package read does not
-            carry it (0.27.0 removed it there, with the other fields that
-            moved): read `GET …/packages/{packageName}/status`
+            Not sent since 0.30.0: a package list was the last response to
+            carry it. Read `GET …/packages/{packageName}/status`
             (`PackageServingState.status`).
         contractLocation:
           x-audience: host
@@ -10562,7 +10721,16 @@ components:
           description: The run its last fire created, or the run that held it.
         lastOutcome:
           type: string
-          enum: [fired, committed, failed, cancelled, held, create_failed, host_owned]
+          enum:
+            [
+              fired,
+              committed,
+              failed,
+              cancelled,
+              held,
+              create_failed,
+              host_owned,
+            ]
           description: >-
             How its last fire in this process ended. `fired`: it created
             `lastRunId`, which has not settled yet; `committed`, `failed` or

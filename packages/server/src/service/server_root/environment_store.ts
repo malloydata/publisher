@@ -3088,6 +3088,11 @@ export class EnvironmentStore
       );
 
       if (!existingPackage) {
+         // No row, but its first publish may have failed and be listed.
+         await repository.deleteFailedFirstPublish(
+            dbEnvironment.id,
+            packageName,
+         );
          await purgeAlone();
          return [];
       }
@@ -4062,7 +4067,10 @@ export class EnvironmentStore
 
       environment?.packages?.forEach((_package) => {
          if (_package.name) {
-            newEnvironment.registerConfiguredPackage(_package.name);
+            newEnvironment.registerConfiguredPackage(
+               _package.name,
+               _package.location ?? undefined,
+            );
          }
       });
 

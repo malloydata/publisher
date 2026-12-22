@@ -15,11 +15,11 @@ import { convergedContextShape } from "./get_context_request";
 type Pkg = { name: string; description?: string };
 type EnvSpec = {
    packages: Pkg[];
+   /** Packages whose first publish failed. */
    failed?: Record<string, string>;
-   stale?: Record<string, string>;
-   /** Packages on their first load: listed only under includeLoading. */
-   loading?: string[];
-   /** The environment's packages cannot be listed: listPackages throws this. */
+   /** Packages that published, whose last compile failed. */
+   broken?: Record<string, string>;
+   /** The environment's packages cannot be listed: packageRecords throws this. */
    throws?: string;
 };
 
@@ -60,26 +60,34 @@ function storeOf(
       getEnvironment: async (name: string) => {
          const spec = envs[name];
          return {
-            listPackages: async (options?: { includeLoading?: boolean }) => {
+            packageRecords: async () => {
                if (spec.throws) throw new Error(spec.throws);
+               const failedCompile = (message: string) => ({
+                  lastCompile: {
+                     result: "failed",
+                     finishedAt: "2026-11-04T00:00:00.000Z",
+                     error: { message },
+                  },
+               });
                return [
-                  ...spec.packages,
-                  ...(options?.includeLoading
-                     ? (spec.loading ?? []).map((n) => ({
-                          name: n,
-                          status: { serving: false, loading: true },
-                       }))
-                     : []),
+                  ...spec.packages.map((pkg) => ({
+                     entry: {
+                        ...pkg,
+                        ...(spec.broken?.[pkg.name]
+                           ? failedCompile(spec.broken[pkg.name])
+                           : {}),
+                     },
+                     neverPublished: false,
+                  })),
+                  ...Object.entries(spec.failed ?? {}).map(
+                     ([name, message]) => ({
+                        entry: { name, ...failedCompile(message) },
+                        neverPublished: true,
+                     }),
+                  ),
                ];
             },
-            getFailedPackages: () => new Map(Object.entries(spec.failed ?? {})),
-            getStaleCompileErrors: () =>
-               new Map(
-                  Object.entries(spec.stale ?? {}).map(([k, message]) => [
-                     k,
-                     { message, failedAt: "2026-11-04T00:00:00Z" },
-                  ]),
-               ),
+            getStaleCompileErrors: () => new Map(),
             getPackage: async (pkgName: string) => ({
                ...servedPackage,
                getPackageMetadata: () => ({
@@ -181,9 +189,9 @@ describe("get_context with no package named", () => {
          total_available: 2,
          returned: 2,
       });
-      // A package that failed to load is not counted, and is named instead.
+      // A package that never published is not counted, and is named instead.
       expect(payload.warnings).toEqual([
-         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
       ]);
    });
 
@@ -215,7 +223,7 @@ describe("get_context with no package named", () => {
          payload.packages.map((p: { package: string }) => p.package),
       ).toEqual(["a", "b"]);
       expect(payload.warnings).toEqual([
-         "Only environment prod has packages that loaded, so this lists its packages. Name it in environment from now on.",
+         "Only environment prod has published packages, so this lists its packages. Name it in environment from now on.",
       ]);
    });
 
@@ -321,7 +329,7 @@ describe("get_context with no package named", () => {
       );
       // A failed package is still named, as on any listing.
       expect(payload.warnings.slice(1)).toEqual([
-         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
       ]);
       // Nothing was searched: no index was read, so no embedding or judge
       // call could have been made.
@@ -509,7 +517,7 @@ describe("get_context with no package named", () => {
          expect.objectContaining({ environment: "prod", package: "sales" }),
       ]);
       expect(failed.payload.warnings).toContain(
-         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
       );
    });
 
@@ -518,19 +526,22 @@ describe("get_context with no package named", () => {
          prod: {
             packages: [{ name: "sales" }],
             failed: { broken: "Compile failed" },
-            loading: ["warming"],
+         },
+         dev: {
+            packages: [{ name: "scratch" }],
+            failed: { gone: "Compile failed" },
          },
       });
       const out = await call(store, {
          search_targets: [{ target_type: "measure", search_text: "revenue" }],
          scopes: [
             { environment: "prod", package: "broken" },
-            { environment: "prod", package: "warming" },
+            { environment: "dev", package: "gone" },
          ],
       });
       expect(out.isError).toBe(true);
       expect(out.payload.error).toBe(
-         'Invalid scopes: no package these scopes name is serving: prod/broken failed to load; prod/warming is still loading. list_packages and get_status say why. Fix: name one package list_packages lists as loaded, e.g. [{"environment": "<environment>", "package": "<package>"}].',
+         'Invalid scopes: no package these scopes name is serving: prod/broken failed to publish; dev/gone failed to publish. list_packages says why. Fix: name one published package, e.g. [{"environment": "<environment>", "package": "<package>"}].',
       );
    });
 
@@ -631,24 +642,23 @@ describe("get_context with no package named", () => {
       const outcome = await resolveLevel({}, store);
       expect(outcome.kind === "scoped" && outcome.warnings).toEqual([
          "This server serves one package, so this call entered prod/sales, and lists its sources. Name it in scopes from now on.",
-         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
       ]);
    });
 
    it("enters the lone package for a listing when the rest of the server could not be read, and names what is missing", async () => {
       const store = storeOf({
-         prod: { packages: [{ name: "sales" }], loading: ["fresh"] },
+         prod: { packages: [{ name: "sales" }] },
          bad: { packages: [], throws: "bucket unreachable" },
       });
       const outcome = await resolveLevel({}, store);
       expect(outcome.kind === "scoped" && outcome.warnings).toEqual([
          "This server serves one package, so this call entered prod/sales, and lists its sources. Name it in scopes from now on.",
          "Environment bad's packages could not be listed: bucket unreachable. Its packages are not missing; the read failed.",
-         "prod/fresh is still loading and not listed yet. Ask again in a moment.",
       ]);
    });
 
-   it("does not search the lone package that loaded while the rest of the server is unread or loading: it lists it, searching nothing", async () => {
+   it("does not search the lone package while the rest of the server is unread: it lists it, searching nothing", async () => {
       const search = {
          search_targets: [{ target_type: "measure", search_text: "revenue" }],
       };
@@ -664,7 +674,7 @@ describe("get_context with no package named", () => {
          return JSON.parse(out.content[0].resource!.text);
       };
       // Another environment could not be read: the same answer as a search
-      // with several packages in reach, with the one that loaded.
+      // with several packages in reach, with the one that was read.
       const unreadable = await answer(
          storeOf({
             prod: { packages: [{ name: "sales" }] },
@@ -683,47 +693,16 @@ describe("get_context with no package named", () => {
          'Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package from this list that holds the data, e.g. [{"environment": "prod", "package": "sales"}]. Nothing was searched: this server serves 1 package.',
          "Environment bad's packages could not be listed: bucket unreachable. Its packages are not missing; the read failed.",
       ]);
-      // A package still on its first load, server-wide and in a named
-      // environment.
-      const loadingStore = () =>
-         storeOf({
-            prod: { packages: [{ name: "sales" }], loading: ["fresh"] },
-         });
-      const loading = await answer(loadingStore(), search);
-      expect(loading.listing).toBe("packages");
-      expect(loading.warnings).toEqual([
-         'Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package from this list that holds the data, e.g. [{"environment": "prod", "package": "sales"}]. Nothing was searched: this server serves 1 package.',
-         "prod/fresh is still loading and not listed yet. Ask again in a moment.",
-      ]);
-      const inEnvironment = await answer(loadingStore(), {
-         ...search,
-         environment: "prod",
-      });
-      expect(inEnvironment.listing).toBe("packages");
-      expect(inEnvironment.warnings[0]).toEndWith(
-         'Nothing was searched: environment "prod" serves 1 package.',
-      );
-      // The same answer as with two packages loaded and one loading.
-      const two = await answer(
-         storeOf({
-            prod: {
-               packages: [{ name: "sales" }, { name: "finance" }],
-               loading: ["fresh"],
-            },
-         }),
-         search,
-      );
-      expect(two.listing).toBe("packages");
-      expect(two.warnings.slice(1)).toEqual([
-         "prod/fresh is still loading and not listed yet. Ask again in a moment.",
-      ]);
       // Named in scopes, the same search runs.
       const named = await resolveLevel(
          {
             ...search,
             scopes: [{ environment: "prod", package: "sales" }],
          } as never,
-         loadingStore(),
+         storeOf({
+            prod: { packages: [{ name: "sales" }] },
+            bad: { packages: [], throws: "bucket unreachable" },
+         }),
       );
       expect(named.kind).toBe("scoped");
    });
@@ -745,10 +724,28 @@ describe("get_context with no package named", () => {
       );
    });
 
-   it("does not repeat the stale note for the package it entered", async () => {
+   it("lists a package whose last compile failed, since an earlier model may serve, and names it", async () => {
+      const { payload } = await call(
+         storeOf({
+            prod: {
+               packages: [{ name: "a" }, { name: "b" }],
+               broken: { b: "boom" },
+            },
+         }),
+         { environment: "prod" },
+      );
+      expect(
+         payload.packages.map((p: { package: string }) => p.package),
+      ).toEqual(["a", "b"]);
+      expect(payload.warnings).toEqual([
+         "The last compile of prod/b failed, so it answers from an earlier model or not at all. list_packages says why, and get_status what is served.",
+      ]);
+   });
+
+   it("does not name the failed compile of the package it entered", async () => {
       const store = storeOf({
-         prod: { packages: [{ name: "sales" }], stale: { sales: "boom" } },
-         dev: { packages: [], stale: {} },
+         prod: { packages: [{ name: "sales" }], broken: { sales: "boom" } },
+         dev: { packages: [] },
       });
       const outcome = await resolveLevel({}, store);
       expect(outcome.kind === "scoped" && outcome.warnings).toEqual([
@@ -764,19 +761,19 @@ describe("get_context with no package named", () => {
       const { payload } = await call(store, {});
       expect(payload.listing).toBe("packages");
       expect(payload.warnings).toEqual([
-         "Only environment prod has packages that loaded, so this lists its packages. Name it in environment from now on.",
-         "A package failed to load and is not listed: other/gone. list_packages and get_status say why.",
+         "Only environment prod has published packages, so this lists its packages. Name it in environment from now on.",
+         "A package failed to publish and is not listed: other/gone. list_packages says why.",
       ]);
    });
 
-   it("refuses a search naming an environment with no package that loaded, rather than listing it", async () => {
+   it("refuses a search naming an environment with no published package, rather than listing it", async () => {
       const { isError, payload } = await call(TWO_ENVS, {
          environment: "empty",
          search_targets: [{ target_type: "measure", search_text: "revenue" }],
       });
       expect(isError).toBe(true);
       expect(payload.error).toContain(
-         'A search needs one package, and environment "empty" has none to search: it serves no package that loaded.',
+         'A search needs one package, and environment "empty" has none to search: it has no published package.',
       );
    });
 });

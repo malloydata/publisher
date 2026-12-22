@@ -142,6 +142,7 @@ export class EnvironmentRepository {
             "storage_destinations",
             "versions",
             "packages",
+            "failed_first_publishes",
          ]) {
             await tx.run(`DELETE FROM ${table} WHERE environment_id = ?`, [id]);
          }
