@@ -232,8 +232,13 @@ The draft, the dry run and the three design reviews are design review, so they r
    and the ledger is written after each, so a re-run reuses issues rather than duplicating them: an issue the ledger or the plan names is read
    back first and must be an open issue, not a PR, that the same account opened; if it is not, or
    is gone, the run stops (exit 2) naming the issue and row, with nothing edited or created for it.
-   The search then takes only such issues with the marker. It
-   prints the commit command; it never pushes.
+   The search then takes only such issues with the marker. Apply never overwrites an issue body:
+   it owns only the brief's section between `<!-- plan-brief: <release> <order> begin -->` and
+   `… end -->` markers, in every issue. A new issue starts as that section alone; an existing one
+   gets it appended once and replaced in place after that, and every byte outside the markers is
+   kept. Markers that are not exactly one begin before one end (doubled, a second pair, one
+   alone) are refused: the issue is not edited, the row stays blocked and the run exits 1 naming
+   it, to fix by hand. It prints the commit command; it never pushes.
 
 **Kickoff is gated per PR row, not per plan.** `plan-check.mjs` reports each row of part 4:
 
@@ -261,10 +266,10 @@ release (section 3).
 
 1. **Draft the PRs** against the release branch. A design-doc PR merges first when there is one. A
    PR is stacked on another only when it needs that code. A PR into a release branch runs no CI
-   (only `DCO` and the cheap `Release` title check, plus any path-filtered advisory suite it
-   touches); the branch's push runs test it once merged.
+   (only `DCO` and the cheap `Release` title check); the branch's push runs test it once merged,
+   the path-filtered suites included.
 2. **Get each PR ready on its own:** one independent review by a fresh agent (`pr-review`), with
-   fixes until no major finding remains, and CodeRabbit requested once. **The reviewer, not the
+   fixes until no major finding remains; CodeRabbit is advisory and not waited for. **The reviewer, not the
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
    module's own spec; and the specs that import a changed module, one hop out (a static scan of
@@ -295,12 +300,13 @@ release (section 3).
    ruleset requires `DCO` only and no approving review. A PR whose head is behind the branch merges
    behind, and branch CI and the watcher catch the combination, unless the commits it lacks could
    change what its marker's checks ran on. The merge check then refuses it ("rebase onto
-   release/<minor>", naming the reason) when those commits touch a file it touches or a file in the
-   same unit (its `packages/<name>/`, or `scripts/`, `.github/` or `docs/`), a lockfile (`bun.lock`,
-   `package-lock.json`, any `package.json`) or a security path, or when the PR is high tier; a
-   compare it cannot read is a refusal too. A sync merge must sit on the branch's tip. Conflicts are
-   resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
-   it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
+   release/<minor>", naming the reason) when those commits touch a file it touches, a lockfile
+   (`bun.lock`, `package-lock.json`, any `package.json`) or a security path; a compare it cannot
+   read, or one at GitHub's 300-file cap, is a refusal too. A lacked commit to another file in the
+   same package, or a high-tier PR, merges behind: a red branch holds every merge but the fix until
+   it lands ([decision of 2026-12-22](process-decisions.md)). A sync merge must sit on the branch's
+   tip. Conflicts are resolved on the PR, while the change is fresh. Retargeting a PR to a release
+   branch means rebasing it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
    from its merge base with the branch, and warns when the head lacks the branch's tip. While the
    branch is red, only a
    `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).
@@ -344,8 +350,10 @@ its PR needs the review of a resolution.
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
 `Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
-`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; deletion and
-non-fast-forward stay blocked, and no approving review is required.
+`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; non-fast-forward
+stays blocked, and no approving review is required. A landed release branch may be deleted on merge
+(the ruleset's admin bypass lets an admin merge delete it), so tooling must not assume it exists
+afterwards.
 
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
@@ -433,7 +441,7 @@ describes, never on a release branch.
 | Quick    | Lint, typecheck, unit tests                                             | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
 | PR       | Full Linux CI, path-filtered, and the security scans                    | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
 | Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
-| Branch   | Full Linux CI, Playwright and the security scans                        | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
+| Branch   | Full Linux CI, Playwright, the security scans, path-filtered suites     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Nightly  | Windows and macOS                                                       | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
 | Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
@@ -441,9 +449,25 @@ describes, never on a release branch.
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
 every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
-cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). The `Release` title check and the path-filtered advisory
-suites (`store-migrations.yml`, `main-thread-regression.yml` and the like) still run on such a PR,
-and nothing waits on them. `cross-platform-nightly.yml` dispatches itself nightly on each open
+cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). Only the `Release`
+title check (and a labelled platform run) still runs on such a PR, and nothing waits on it. The
+path-filtered suites (`connection-integration-tests.yml`, `main-thread-regression.yml`,
+`store-migrations.yml`, `skills-npm.yml`) run on the branch's push instead, on the same paths and
+coalesced the same way, so the branch watcher reads them and their red holds the branch like
+`build`'s. A red one of them left behind newer merges that never ran it is still held: the watcher
+carries the failed check onto those merges until the suite reports again (`stickyFailures` in
+`scripts/release/branch-watch.mjs`). It does this for every workflow that runs on only some of a
+release branch's pushes (`PATH_FILTERED_WORKFLOWS`: these four, `upgrade-test.yml` and
+`image-scan.yml`, which take `paths-ignore`, and `cross-platform-nightly.yml`, whose suite runs only on
+a merge `scripts/ci/cross-platform-rules.json` matches); `release-branch-ci.spec.ts` fails when a path-filtered one is left
+out. It reads each suite's runs on its own, page by page. A re-run in progress of a red run keeps the
+red; a re-run of a green or cancelled run is no verdict until it finishes. It reaches 100 merges back
+for a red one. A verdict out of reach, a red commit past that, or a re-run going reads as pending with
+`held`: merges wait, a `branch-fix` PR included (telling whether one fixes the held suite is not
+worth the machinery). The watcher prints each held suite, the commit it waits on and the command
+that clears it (`gh workflow run <file> --ref <branch>`), and after 60 minutes held it opens an issue
+for the branch with those lines, commenting when they change. `warehouse-conformance.yml` runs on neither, and no
+automatic run covers a release branch until the release gates take it (#2952). `cross-platform-nightly.yml` dispatches itself nightly on each open
 release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
 off while new nightly automation is paused. The landing does not wait on it: it needs the release
 gates on the tip ([section 3](#3-release)). `scripts/release/release-branch-ci.spec.ts` holds all of this. The
@@ -688,7 +712,9 @@ once, as the review of the PR that lands it on `main`.
    (`gate-reuse.mjs`); a gate whose tip result cannot be reused (the upgrade gate, when npm's
    `latest` moved since) runs again. Once the three marks pass, the maintainer lifts the hold and
    dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch
-   is kept afterwards (its ruleset forbids deleting it).
+   may be deleted on merge, so the planner does not need it: it reads the landed commits from the
+   merge itself (`<merge>^1..<merge>^2`), and with the branch gone it accepts the landing only when
+   the landing PR's head (`refs/pull/<n>/head`) is exactly the merge's second parent.
 
 **The landing report.** `node scripts/release/landing-report.mjs <minor or patch>` builds the landing PR's
 body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`
@@ -1031,8 +1057,8 @@ A factory PR changes only the factory the agents run on, never the product: CI w
 `REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
 in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
 `patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
-`fix-scan-finding`). A PR that also touches anything else is not one. Factory PRs into `main` do not
-wait for CodeRabbit ([Costs](#costs)).
+`fix-scan-finding`). A PR that also touches anything else is not one. No PR waits for CodeRabbit
+([Costs](#costs)).
 
 ### Standing reviews
 
@@ -1143,10 +1169,9 @@ Most of the cost was in waiting and in re-running work nobody needed.
   narrows behavior (fails closed); a change to a gate's decision (what passes, holds or merges)
   always counts. Every round still gets a delta review, and each delta summary says
   `Round counts: yes|no (<why>)`, a `no` listing the code changes it relies on. Security-path and
-  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is requested once and never
-  waited for. A [factory PR](#factory-prs) into `main` whose reviews passed merges once CI is green and every
-  CodeRabbit thread is answered; when CodeRabbit did not review it, `@coderabbitai review` is posted
-  after the merge and any finding becomes a follow-up.
+  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is advisory: it is never
+  requested or waited for, and its threads need no answer before a merge; a real defect it reports
+  is fixed like any other finding ([CLAUDE.md](../CLAUDE.md#coderabbit)).
 - **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
   with no model run the watchers, gate checks and merges.
 

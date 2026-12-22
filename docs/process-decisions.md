@@ -15,6 +15,17 @@ Below them is the log of exceptions the process allows only on the record.
 One line per decision, newest first. The tables below carry the reasons and what would reopen the
 larger ones.
 
+- 2026-12-22: CodeRabbit is advisory. Nobody waits for its review or its check, requests a review
+  from it, or has to answer its threads; a real defect it reports is fixed like any other finding.
+  The independent review, and the maintainer's approval where required, stay the gates. The free
+  tier's rate limit stalled merges while PRs waited on it. Supersedes the 2026-12-21 factory-PR
+  entry's thread and post-merge-review steps (Kyle).
+- 2026-12-22: a PR into a release branch merges behind it unless the commits it lacks touch a file
+  it touches, a lockfile or a security path; a lacked commit elsewhere in its package, or a high
+  tier, no longer refuses it. Nearly every row of a minor is a server change, so the package rule
+  made each merge send every other row back to rebase and re-review in series. Branch push CI and
+  the watcher catch a combination that breaks, and the fix goes forward. Reopen if a behind-merge
+  breaks the branch more than once in a release (Kyle).
 - 2026-12-21: agents optimize for throughput and latency: parallel by default, start work when its
   inputs are ready (Kyle).
 - 2026-12-21: only the maintainer's main session posts review markers and approvals, everywhere the
@@ -28,12 +39,19 @@ larger ones.
   maintainer at the end (retro, Kyle).
 - 2026-12-21: posting a review marker on a release-branch PR also marks the PR ready
   (`gh pr ready`), in the same step, so a marked PR is never left as a draft (retro, Kyle).
-- 2026-12-21: [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
+- 2026-12-21 (superseded 2026-12-22): [factory PRs](release-process.md#factory-prs) (into `main`) no longer wait for CodeRabbit. One whose independent
   review and delta reviews passed merges once CI is green and every CodeRabbit thread is answered.
   When CodeRabbit did not review it (its quota), `@coderabbitai review` is posted after the merge
   and any finding becomes a follow-up PR (retro, Kyle).
 - 2026-12-21: one cross-platform matcher (rules file) for both lanes; suite runs once per flagged PR
   on its final reviewed head (Kyle).
+- 2026-12-21: `plan-check.mjs --generate --apply` never overwrites an issue body. In every issue,
+  the ones it created included, apply owns only the row's brief section between
+  `<!-- plan-brief: <release> <order> begin/end -->` markers: a new issue starts as that section,
+  an existing one gets it appended once and replaced in place on later applies, and text outside
+  the markers is kept byte for byte. Any other arrangement of markers is refused, not guessed. A
+  marked section rather than a marked comment, because every reader already takes the brief from
+  the issue body (Kyle).
 - 2026-12-21, planning decision 8: design reviews run on Fable (`claude-fable-5-2`), and the whole
   model split is one table, [Models](release-process.md#models): Sonnet 5.5 for mechanical work
   (watchers, rebases, ledger updates, doc moves, triage data gathering, cutting branches, the
@@ -76,7 +94,7 @@ larger ones.
 - 2026-12-21: Workflow files are linted with actionlint on change; startup failures on main open a
   red-run issue; the scheduled startup-failure watch is removed (maintainer).
 - 2026-12-21: a release-branch PR behind its base is refused only on overlap (files or package),
-  lockfiles, security paths or high tier (Kyle).
+  lockfiles, security paths or high tier (Kyle; superseded 2026-12-22).
 - 2026-12-21: no release window; one patch-release rule (Kyle).
 - 2026-12-21: #2912 owns the sync-branch name (`sync/<minor>-<main sha10>`), the gate's comment
   markers (`scripts/release/markers.mjs`) and the one security-path list; #2909 imports them (Kyle).
@@ -179,6 +197,7 @@ Each exception to the process, logged before it is used. `merge-when-green.mjs` 
 on `main` and lands a release branch on the maintainer's own approval only when its PR is named
 here (`#<number>`), with the independent review's marker at the head.
 
-| Date       | PR    | Exception                              | Why no other way                                                                                | Evidence                                       |
-| ---------- | ----- | -------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| 2026-12-21 | #3002 | Maintainer approves the 0.28.6 landing | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve | Landing report and independent review on #3002 |
+| Date       | PR    | Exception                                                 | Why no other way                                                                                | Evidence                                       |
+| ---------- | ----- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| 2026-12-21 | #3002 | Maintainer approves the 0.28.6 landing                    | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.6 can approve | Landing report and independent review on #3002 |
+| 2026-12-21 | #3026 | Maintainer approves the 0.28.7 landing                    | Agents push as the maintainer, so no engineer who wrote no commit on release/0.28.7 can approve | Landing report and independent review on #3026 |

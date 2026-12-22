@@ -321,8 +321,8 @@ sequenceDiagram
     pipeline record for both paths. DuckLake itself protects neither. Other snapshots may expire, since it keeps every
     file a remaining snapshot references.
   - The host alone decides what is in use, and its list must not race a publish or a bind.
-  - The route has no paging, so once 1,000 snapshots of a database must stay, cleanup stops progressing. Publisher logs
-    and counts that.
+  - The snapshot list pages with `before=<snapshot id>` (proposed), so the host reaches every snapshot and not only the
+    newest 1,000.
 - **No reclaim drops a pipeline table,** unlike an extract generation (`table_ledger.ts`), since its data cannot be
   rebuilt. Deleting the owning package or its last version leaves the table and its mark, for the schema's next owner
   (§3).
@@ -362,10 +362,9 @@ Anyone who can publish a package may name any credential of its environment, so 
 - **At run,** a check in the child's HTTP session refuses a request to another host, plain `http` with a credential in
   play, and a redirect to another host: `ingest-credential-host-refused`, naming the host, never the URL. It stops a
   wrong address, a redirect and a next link, not hostile code, and every source is Publisher's own.
-- **Behind a host with a credential proxy,** both, and the child never holds the secret: the value it is given is a
-  placeholder the proxy swaps in on a request to a bound host; how the child reaches it is Appendix F's egress proxy.
-  Publisher passes a secret's value unread, so nothing in it changes. Where that proxy fills only headers, a secret that
-  is itself an address (`url`'s secret form) does not work, so the host refuses it.
+- **What the run check doesn't stop.** It runs in the process that holds the secret, so a bug in a source or in dlt
+  could still send that run's secret elsewhere. A host that runs customers' own sources needs a boundary outside the
+  child first; that is not in this design.
 
 The socket guard is not that check: it sees an address and a port, not a host (Appendix F).
 
@@ -414,6 +413,10 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
    source alone, at load.
 8. **D24: the settings digest guards reads too.** The alternative stops only the pull, and a new version serves the old
    settings' rows until its reload.
+9. **The commit's catalog credential under `role: build`.** An ingest commits through the admin load primitive, which
+   reads `PUBLISHER_ADMIN_CATALOG_DATABASE`, and a build process refuses to start with it set
+   ([build runner, Decision 1](build-runner.md#9-open-decisions)). Allow it for a process that builds ingests, or give
+   the commit a credential limited to its destination first? The first lets a runner reach every catalog.
 
 **Proposals on the shared pages,** each under its decision there: Divergence 8 (no reclaim drops a pipeline table) and a
 kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the schema's ownership record;
@@ -583,18 +586,6 @@ Windows refuses startup; one child runs at a time per Publisher process.
   link-local and cloud metadata addresses. A refusal ends the stream `source-address-refused` (proposed; the released
   child sends `source-error`): the author reads that the source's address is not public, and only the operator's
   `detail` names the host. It covers Python sockets, not a native driver's own.
-- **The egress proxy** (proposed; the released child does none of it). A build runner's supervisor passes
-  `DLT_EGRESS_PROXY`, `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` from its own environment to the child, each when set.
-  - `DLT_EGRESS_PROXY` is a loopback IP literal and a port, never `localhost`; any other value fails the run before the
-    source loads. The guard admits exactly that address and port.
-  - With it set, under `public` and `any` alike, the child deletes every proxy variable it finds, then sets
-    `HTTPS_PROXY` only.
-  - A 403 to `CONNECT` is `source-address-refused`, as the guard's own refusal of a direct connection is. A 502, or no
-    proxy there, is an unreachable source, retryable.
-  - **The cost:** for proxied https the address check moves from the child to the proxy. So a host that sets this must
-    run a proxy that refuses private and metadata addresses on the address it dials, and should keep its own network
-    rules beneath it.
-  - **The limit:** a source whose client ignores `HTTPS_PROXY` goes direct.
 - The host moves each completed object out of `staging.dir` into a directory the child cannot reach, by a rename, and
   both the type check and the commit read only the moved file. It then refuses an object that is not a regular file or
   has other links (`st_nlink != 1`), failing its range `ingest-path-outside-staging`, so a child cannot hard-link a
@@ -619,7 +610,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the credential missing at run start; a request to a host outside its `hosts` | `ingest-credential-missing`; `ingest-credential-host-refused` | false |
-| the source's address is not public, refused by the child's guard or by the egress proxy's 403 (proposed, Appendix F) | `ingest-source-address-refused` | false |
+| the source's address is not public, refused by the child's guard (proposed, Appendix F) | `ingest-source-address-refused` | false |
 | the table's rows came from another source, stream, settings or credential name (§4) | `ingest-settings-changed` | false |
 | another package owns the schema, at the plan or by the commit (§3) | `pipeline-owned-elsewhere` | false |
 | standalone, the run's version is not the package's latest (§3) | `ingest-version-not-latest` | false |
@@ -782,8 +773,7 @@ Pending the maintainer's sign-off, in one list:
   `rest_api` and its keys, `credential_header` included; `url`'s optional `format` and its `params`.
 - **The environment and the store:** `credentials` (`name`, `hosts`, `headers`, `secrets`); the schema-ownership table;
   the code of a refused credential write and its `details {credential, field}`.
-- **Launch:** `dlt.command`, `dlt.workDir`, `dlt.stagingMaxBytes`; the `-dlt` image; `DLT_SECRET_<n>`;
-  `DLT_EGRESS_PROXY`.
+- **Launch:** `dlt.command`, `dlt.workDir`, `dlt.stagingMaxBytes`; the `-dlt` image; `DLT_SECRET_<n>`.
 - **The wire:** the `dlt` block's fields, `source`, `stream`, `settings`, `credential`, `digest`, `landing` and
   `previousOwner` included; `maxDroppedRows` and the run route's `sources` field; the load record's `pipeline` member;
   the address's scheme tag; the manifest entry's top-level `snapshot`; the snapshot delete's list and its `kept`.

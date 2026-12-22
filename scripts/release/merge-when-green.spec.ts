@@ -991,6 +991,48 @@ describe("mergeWhenGreen into a release branch", () => {
     expect(merges).toHaveLength(1);
     expect(lines.filter((l) => l.includes("waiting"))).toHaveLength(2);
   });
+  it("holds merges while a path-filtered suite's red is out of the watcher's reach", async () => {
+    const branch = { state: "pending", tip: "c9", held: ["store-migrations.yml: no verdict within reach"] };
+    const held = await run({ ...into, files: ["README.md"], comments: [reviewed], branch }, { dryRun: true });
+    expect(held.merges).toEqual([]);
+    expect(held.lines).toContain("store-migrations.yml: no verdict within reach");
+    expect(held.lines).toContain("merges held");
+    // A plain pending (no finished run yet) holds nothing.
+    const plain = await run({ ...into, files: ["README.md"], comments: [reviewed], branch: { state: "pending", tip: "c9" } });
+    expect(plain.result.merged).toEqual([7]);
+  });
+  it("reads the branch's state once a round, not once per PR", async () => {
+    const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
+    const fx = { ...into, files: ["README.md"], comments: [reviewed] };
+    const { gh } = fakeGh(fx);
+    const reads: number[] = [];
+    let round = 0;
+    await mergeWhenGreen({
+      prs: [7, 8, 9], gh, rules, base: "release/0.29", log: () => {}, interval: 0,
+      sleep: async () => { round++; },
+      branchState: () => { reads.push(round); return round ? { state: "green" } : red; },
+      repoAt: () => fakeRepo(),
+    });
+    expect(reads.filter((r) => r === 0)).toHaveLength(1);
+  });
+  it("reads the branch again after a merge into it", async () => {
+    const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
+    const fx = { ...into, files: ["README.md"], comments: [reviewed] };
+    const { gh } = fakeGh(fx);
+    // Green for #7; red by the time #8 is decided, after #7 merged.
+    const states: object[] = [{ state: "green" }, red];
+    const lines: string[] = [];
+    await mergeWhenGreen({
+      prs: [7, 8], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), interval: 0,
+      sleep: async () => {},
+      branchState: () => states.shift() ?? { state: "green" },
+      repoAt: () => fakeRepo(),
+    });
+    expect(lines.findIndex((l) => l.startsWith("7 MERGED"))).toBeLessThan(
+      lines.findIndex((l) => l.startsWith("8 waiting")),
+    );
+    expect(lines.findIndex((l) => l.startsWith("7 MERGED"))).toBeGreaterThanOrEqual(0);
+  });
   it("merges a branch-fix PR or a sync merge into a red branch", async () => {
     const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
     const fix = await run({ ...into, files: ["README.md"], comments: [reviewed], branch: red, labels: ["branch-fix"] });
@@ -1447,10 +1489,15 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses when those commits touch a file it touches", async () => {
     await held({ lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
   });
-  it("refuses when those commits touch its package, or its scripts/, .github/ or docs/ unit", async () => {
-    await held({ lackedFiles: ["packages/sdk/src/other.ts"] }, "touch its package (packages/sdk/src/other.ts)");
-    for (const [mine, theirs] of [["scripts/a.mjs", "scripts/b.mjs"], [".github/a.yml", ".github/b.yml"], ["docs/a.md", "docs/b.md"]]) {
-      await held({ files: [mine], lackedFiles: [theirs] }, `touch its package (${theirs})`);
+  it("merges behind when what it lacks touches other files of its package, or its scripts/, .github/ or docs/", async () => {
+    for (const [mine, theirs] of [
+      ["packages/sdk/src/a.ts", "packages/sdk/src/other.ts"],
+      ["scripts/a.mjs", "scripts/b.mjs"],
+      [".github/a.yml", ".github/b.yml"],
+      ["docs/a.md", "docs/b.md"],
+    ]) {
+      const r = await run({ ...into, files: [mine], lackedFiles: [theirs] });
+      expect(r.result.merged).toEqual([7]);
     }
   });
   it("refuses when those commits touch a lockfile", async () => {
@@ -1461,8 +1508,14 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses when those commits touch a security path", async () => {
     await held({ lackedFiles: ["Dockerfile"] }, "touch a security path (Dockerfile)");
   });
-  it("refuses a high-tier PR behind its branch, whatever it lacks", async () => {
-    await held({ lackedFiles: ["README.md"], comments: [reviewedAt("high"), secReviewed], noPatch: files }, "the PR is high tier");
+  it("merges a high-tier PR behind its branch when what it lacks touches only other files", async () => {
+    const high = { comments: [reviewedAt("high"), secReviewed], noPatch: files };
+    const r = await run({ ...into, ...high, lackedFiles: ["README.md", "packages/sdk/src/other.ts"] });
+    expect(r.result.merged).toEqual([7]);
+    await held({ ...high, lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
+  });
+  it("refuses when the compare lists GitHub's maximum of 300 files", async () => {
+    await held({ lackedFiles: Array.from({ length: 300 }, (_, i) => `README${i}.md`) }, "the files it lacks could not all be read");
   });
   it("refuses when the files it lacks cannot be read", async () => {
     await held({ lackedFiles: null }, "the files it lacks could not be read");

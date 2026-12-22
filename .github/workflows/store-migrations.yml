@@ -33,10 +33,28 @@
 name: store migrations
 
 on:
+  # A push to a release branch, with the same paths: part of the branch CI the
+  # branch watcher reads, so a red holds the branch's merges
+  # (scripts/release/branch-watch.mjs). Coalesced, never cancelled.
+  push:
+    branches: ["release/**"]
+    paths:
+      - "packages/server/src/storage/**"
+      - "packages/server/tests/fixtures/stores/**"
+      - "packages/server/tests/integration/store_migrations/**"
+      - "hammer/store/**"
+      - "hammer/upgrade/**"
+      - "hammer/lib/**"
+      - "hammer/run.ts"
+      - "hammer/scenarios/framework.ts"
+      - "hammer/scenarios/store-migrations/**"
+      - ".github/workflows/store-migrations.yml"
   # A draft runs none of these (build.yml, "The draft tier"); `ready_for_review`
   # starts them.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above).
+    branches-ignore: ["release/**"]
     paths:
       - "packages/server/src/storage/**"
       - "packages/server/tests/fixtures/stores/**"
@@ -63,7 +81,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

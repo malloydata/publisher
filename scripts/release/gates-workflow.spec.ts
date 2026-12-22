@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { GATE_CHECKS } from "./merge-when-green.mjs";
 import { GATES } from "./statuses.mjs";
@@ -13,6 +14,11 @@ import { GATES } from "./statuses.mjs";
 // release, so they are read side by side here.
 
 const ROOT = path.resolve(import.meta.dir, "..", "..");
+
+// A native temp dir, with forward slashes so it can also be written into a
+// shell script: mktemp on Windows answers an MSYS /tmp path node:fs cannot open.
+const scratch = (prefix: string) =>
+  mkdtempSync(path.join(tmpdir(), prefix)).replaceAll("\\", "/");
 
 type Job = {
   name?: string;
@@ -253,7 +259,7 @@ describe("release-gates.yml runs on release candidates", () => {
   it("refuses a commit that is not a full sha, or not on the ref's history", () => {
     const run =
       gates.jobs.reuse.steps?.find((s) => s.id === "commit")?.run ?? "";
-    const dir = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+    const dir = scratch("gates-commit-");
     const git = (...args: string[]) =>
       Bun.spawnSync(["git", "-C", dir, ...args], {
         env: {
@@ -348,7 +354,7 @@ describe("release-gates.yml runs on release candidates", () => {
     // Each is the roll-up the mark step requires for that gate.
     for (const m of marks) expect(names).toContain(m.required[0]);
     // Run it with a gh that records its calls.
-    const bin = Bun.spawnSync(["mktemp", "-d"]).stdout.toString().trim();
+    const bin = scratch("gates-gh-");
     const log = `${bin}/calls`;
     writeFileSync(`${bin}/gh`, `#!/bin/sh\necho "$@" >> "${log}"\n`, {
       mode: 0o755,
@@ -359,7 +365,7 @@ describe("release-gates.yml runs on release candidates", () => {
       const r = Bun.spawnSync(["bash", "-c", run], {
         env: {
           ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
           GITHUB_REPOSITORY: "o/r",
           SHA: "s".repeat(40),
           CROSS_PLATFORM: "success",
