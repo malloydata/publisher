@@ -1,6 +1,6 @@
 ---
 name: factory-agent-rules
-description: The working rules every delegated agent follows when it changes this repository - a scratch worktree, explicit-refspec pushes, no stash, force-push only as a pinned lease on your own PR branch, local review before the first push, one fresh independent review, neutral public wording, and who merges and approves. Read it before the first edit of any task that will commit, push or open a PR, and point a brief here instead of restating the rules. Not for reviewing (pr-review) or running a release (release-run).
+description: The working rules every delegated agent follows when it changes this repository - a scratch worktree, explicit-refspec pushes, no stash, force-push only as a pinned lease on a PR branch you opened, local review before the first push, one fresh independent review, neutral public wording, and who merges and approves. Read it before the first edit of any task that will commit, push or open a PR, and point a brief here instead of restating the rules. Not for reviewing (pr-review) or running a release (release-run).
 ---
 
 <!--
@@ -27,7 +27,8 @@ name the blocked step in your report.
   every worktree of the clone, so another fetch can point it at an unrelated commit. Before editing,
   check that `git rev-parse HEAD` equals the sha you expect.
 - **Stop on the first failed step.** A script that edits and pushes runs under `set -euo pipefail`,
-  and checks that its edit changed something (`git diff --quiet` fails) before it commits.
+  and checks that its edit changed something (`git status --porcelain` is not empty) before it
+  commits.
 - **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
   release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
   `release/<minor>`. Do not stack a draft on an unmerged release PR unless the code cannot compile
@@ -35,8 +36,9 @@ name the blocked step in your report.
 
 ## Pushing
 
-- **Never push to `main`**, and never force-push, except a rewrite of your own PR branch (a rebase,
-  or a fix to a commit). That one uses
+- **Never push to `main`**, and never force-push, except a rewrite of the branch of a PR you opened
+  for the maintainer in this task (a rebase, or a fix to a commit); never a colleague's PR or a
+  release branch. That one uses
   `git push --force-with-lease=refs/heads/<branch>:<expected sha> origin HEAD:refs/heads/<branch>`,
   never a bare `--force` or an unpinned `--force-with-lease`. Every other force-push stays forbidden.
   Push with an explicit refspec: `git push origin HEAD:refs/heads/<branch>`.
