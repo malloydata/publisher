@@ -2749,7 +2749,9 @@ describe("a death is DuckDB's verdict", () => {
                env: { ...process.env, HARD_CLOSE_DROPPED_STREAM_CHILD: "1" },
                stdout: "pipe",
                stderr: "pipe",
-               timeout: 120_000,
+               // Under the parent's own 100 s test timeout, so a hung child
+               // is killed before the parent gives up on it.
+               timeout: 90_000,
             },
          );
          const [stdout, stderr, exitCode] = await Promise.all([
