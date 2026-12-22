@@ -1431,10 +1431,10 @@ export class CatalogAdmin {
    /**
     * Expires the snapshots older than a date (an extract generation's aside),
     * or those listed that the listener's rule allows (`cleanupStorageFiles`),
-    * never the latest either way; then deletes the data files that have been retired for longer than
-    * the catalog's file-deletion grace. Files this call retires are deleted by
-    * a later call, once their grace has passed, so a reader still scanning one
-    * is not cut off.
+    * never the latest either way; then deletes the data files that have been
+    * retired for longer than the catalog's file-deletion grace. Files this call
+    * retires are deleted by a later call, once their grace has passed, so a
+    * reader still scanning one is not cut off.
     */
    async deleteSnapshots(
       name: string,

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A snapshot expiration from the admin route down to a real DuckLake catalog,
- * sparing what this server holds, in process and on a booted server.
+ * A snapshot expiration from the admin route down to a real DuckLake catalog:
+ * what each listener spares, in process and on a booted server.
  *
  *   PUBLISHER_TEST_ADMIN_SUPERUSER="host=127.0.0.1 port=5432 user=postgres password=…"
  *

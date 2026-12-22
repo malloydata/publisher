@@ -79,7 +79,10 @@ function snapshotCutoff(raw: unknown, shape?: RegExp): Date {
          ? new Date(raw)
          : null;
    if (!at || Number.isNaN(at.getTime())) {
-      throw invalidRequest("'olderThan' is required: an ISO 8601 date-time.");
+      throw invalidRequest(
+         "'olderThan' is required: an ISO 8601 date-time" +
+            (shape ? " with a zone." : "."),
+      );
    }
    return at;
 }
