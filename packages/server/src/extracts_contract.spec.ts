@@ -461,7 +461,7 @@ describe("the extracts contract", () => {
             "any generation on that table included: an incremental generation shares its base's table",
          );
          expect(flat(fields.description)).toContain(
-            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
+            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires (the admin API's `POST …/snapshot-expirations` with `snapshotIds`) an explicit list of every snapshot of the catalog that none of them names, not only the dropped generation's",
          );
          // Every generation, a full one included, carries its snapshot. Its
          // generation is the entry's own (D-A).
@@ -1261,7 +1261,7 @@ describe("the extracts contract", () => {
          "### Incremental extracts",
          "Readers read `<table> AT (VERSION => <snapshot>)`",
          "`extract.snapshot` (required on every generation)",
-         "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
+         "and expires (the admin API's `POST …/snapshot-expirations` with `snapshotIds`) an explicit list of every snapshot of the catalog that none of them names, not only the dropped generation's",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
@@ -1822,7 +1822,7 @@ describe("the extracts contract", () => {
          "and it then expires the snapshots of the generations it dropped, since a drop alone frees no files. Deltas superseded within a still-loaded version's table are kept.",
          // 2
          "**Every generation is read at its snapshot**, a full one included.",
-         "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
+         "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires (the admin API's `POST …/snapshot-expirations` with `snapshotIds`) an explicit list of every snapshot of the catalog that none of them names, not only the dropped generation's",
          // 5
          "In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing.",
          // 6
@@ -1952,7 +1952,7 @@ describe("the extracts contract", () => {
          );
          // M1, M2: expiry spares what manifests and serving replicas name.
          expect(fields).toContain(
-            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
+            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires (the admin API's `POST …/snapshot-expirations` with `snapshotIds`) an explicit list of every snapshot of the catalog that none of them names, not only the dropped generation's",
          );
          expect(fields).toContain(
             "Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas.",

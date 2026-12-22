@@ -132,8 +132,8 @@ describe.skipIf(!SUPERUSER)(
             },
             true,
          );
-      const ids = async (): Promise<number[]> =>
-         (await request(app).get(`${SNAPSHOTS}?limit=1000`)).body.map(
+      const ids = async (limit = 1000): Promise<number[]> =>
+         (await request(app).get(`${SNAPSHOTS}?limit=${limit}`)).body.map(
             (s: { id: number }) => s.id,
          );
       const files = (table: string): string[] =>
@@ -176,6 +176,27 @@ describe.skipIf(!SUPERUSER)(
          expect(again.body.filesDeleted).toBeGreaterThan(0);
          expect(files("orders__x__g1")).toEqual([]);
          expect(files("orders__x__g2")).toEqual(live);
+      });
+
+      it("reaches the oldest snapshot by listing again, unless a whole page has to stay", async () => {
+         for (const table of ["p1", "p2", "p3", "p4"]) await put(table);
+         const [head, newestHeld, ...older] = await ids();
+         bound = [newestHeld];
+         expect(older.length).toBeGreaterThan(3);
+         const expirePage = async (limit: number): Promise<number[]> => {
+            const done = await request(app)
+               .post(EXPIRATIONS)
+               .send({ snapshotIds: await ids(limit) });
+            expect(done.status).toBe(200);
+            return done.body.expired;
+         };
+
+         // Both on a page of two stay, so it never shows an older one.
+         expect(await expirePage(2)).toEqual([]);
+         expect(await ids(2)).toEqual([head, newestHeld]);
+         for (const next of older) expect(await expirePage(3)).toEqual([next]);
+
+         expect(await ids()).toEqual([head, newestHeld]);
       });
 
       it("expires nothing by id while a holder cannot be read, and still expires by cutoff", async () => {

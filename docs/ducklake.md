@@ -568,7 +568,12 @@ body is exactly one of two selectors:
   every one this server holds, and says why in `kept` (`latest`, `bound`, `stored`, `not-found`; an open
   set). If anything that may hold a snapshot cannot be read, or a materialization run is active in an
   environment using the catalog, nothing is expired (`409 SNAPSHOT_HOLDERS_UNREADABLE`). The holds are
-  this server's alone, and an admin-only listener has none, so there the list is the only guard.
+  this server's alone, and an admin-only listener has none, so there the list is the only guard. While a
+  list expires, the environments using the catalog load and publish no package, so a host whose list is
+  complete should call an admin-only listener, which has no environments.
+
+`GET …/snapshots` answers the newest 1000 and has no cursor. Expired snapshots leave it, so expire what
+nothing names and list again to reach older ones; that gets there while fewer than 1000 have to stay.
 
 A dropped table's files go once no surviving snapshot falls in that table's lifetime, from the commit that
 created it up to the one that dropped it, whoever committed that snapshot. Deleting the newest

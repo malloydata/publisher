@@ -1122,7 +1122,8 @@ paths:
         name. If any of that cannot be read, or a materialization run is active
         in such an environment, nothing is expired (`409
         SNAPSHOT_HOLDERS_UNREADABLE`). While it runs, those environments load
-        and publish no package.
+        and publish no package, so a host with a complete list of its own should
+        call an admin-only listener (`role: admin`), which has no environments.
 
         Dropping a table frees no storage by itself. A dropped table's files go
         once no surviving snapshot falls in that table's lifetime, from the
@@ -1134,7 +1135,9 @@ paths:
         their snapshots, so the host must own the catalog's retention. And a
         build in flight has committed a snapshot no manifest names yet, so take
         the list from the snapshots older than any running build. `GET
-        …/snapshots` answers the newest 1000 and has no cursor.
+        …/snapshots` answers the newest 1000 and has no cursor. Expired
+        snapshots leave it, so expire what nothing names and list again to reach
+        older ones; that gets there while fewer than 1000 have to stay.
 
         The holds above are this server's alone. Another server's, or anything a
         host reads at a snapshot, is protected only by not being listed. A
