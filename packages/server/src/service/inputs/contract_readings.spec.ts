@@ -16,10 +16,13 @@ import {
 } from "../../test_helpers/temp_package";
 import { recordConnectionsAsConfigured } from "../connections/connection_type";
 import { compileRunPlan } from "../materialization/run/run_plan";
+import * as schemaReads from "../materialization/run/upstream_schema_read";
 import { Package } from "../package/package";
 import {
    decodeContract,
    readingsThroughContract,
+   tablesLackingNativeTypes,
+   withNativeTypes,
    withUpstreamReadings,
    type PackageLoadInputs,
    type VersionContract,
@@ -209,6 +212,115 @@ describe("the upstream types a contract holds", () => {
          skippedInputs: [{ index: 9, why: "a later kind" }],
       });
       expect(partly.completedInputContract()).toBe(false);
+   });
+});
+
+describe("the native types a capture's catalog read did not get", () => {
+   /** `contract` as captured when the catalog read failed. */
+   const without = (contract: VersionContract): VersionContract => {
+      const { upstreamSchemas: _none, ...rest } = contract;
+      return {
+         ...rest,
+         inputs: rest.inputs.map((i) => ({
+            ...i,
+            columns: i.columns.map(({ nativeType: _type, ...c }) => c),
+         })),
+      };
+   };
+
+   it("are read again by the load that captures it", async () => {
+      restart();
+      const whole = (await load()).getInputContract()!;
+      restart();
+      const real = schemaReads.readUpstreamSchemas;
+      // The plan's read and the capture's fail; the next one answers.
+      let failing = 2;
+      const read = spyOn(schemaReads, "readUpstreamSchemas").mockImplementation(
+         async (args) =>
+            failing-- > 0
+               ? Object.fromEntries(
+                    args.tables.map((t) => [
+                       JSON.stringify([t.connectionName, t.table]),
+                       { unread: "catalog_query_failed" as const },
+                    ]),
+                 )
+               : real(args),
+      );
+      try {
+         const captured = (await load()).getInputContract()!;
+         expect(read).toHaveBeenCalledTimes(3);
+         expect(captured.inputs).toEqual(whole.inputs);
+         expect(captured.upstreamSchemas).toEqual(whole.upstreamSchemas);
+      } finally {
+         read.mockRestore();
+      }
+   });
+
+   it("are read once by a later load of a contract this server keeps, and never by a host's", async () => {
+      restart();
+      const whole = (await load()).getInputContract()!;
+      restart();
+      const completed = await load({
+         contract: without(whole),
+         completes: true,
+      });
+      expect(completed.completedInputContract()).toBe(true);
+      expect(completed.getInputContract()).toEqual(whole);
+
+      const hosts = await load({ contract: without(whole) });
+      expect(hosts.getInputContract()!.inputs).toEqual(without(whole).inputs);
+   });
+
+   it("are not taken from a table that changed since", async () => {
+      restart();
+      const whole = (await load()).getInputContract()!;
+      await table("'x' AS k, 1::INTEGER AS v");
+      restart();
+      const drifted = await load({
+         contract: without(whole),
+         completes: true,
+      });
+      expect(drifted.getInputContract()!.inputs).toEqual(without(whole).inputs);
+      await table();
+   });
+
+   it("fill only a column with none, from a reading the contract holds", () => {
+      const held = {
+         formatVersion: 1 as const,
+         capturedAt: "2026-01-01T00:00:00.000Z",
+         inputs: [
+            {
+               connectionName: "lake",
+               handle: "t",
+               kind: "table" as const,
+               origin: "inferred" as const,
+               columns: [
+                  { name: "k", type: "number", nativeType: "INTEGER" },
+                  { name: "v", type: "number" },
+               ],
+            },
+         ],
+         upstreamSchemas: {
+            [T]: {
+               columns: [
+                  { name: "k", nativeType: "BIGINT" },
+                  { name: "v", nativeType: "DOUBLE" },
+               ],
+            },
+         },
+      };
+      expect(withNativeTypes(held).inputs[0].columns).toEqual([
+         { name: "k", type: "number", nativeType: "INTEGER" },
+         { name: "v", type: "number", nativeType: "DOUBLE" },
+      ]);
+      expect(withNativeTypes(held, () => true)).toBe(held);
+      // A table no catalog can describe is not asked for again.
+      expect(
+         tablesLackingNativeTypes({
+            ...held,
+            upstreamSchemas: { [T]: { unread: "not_found" } },
+         }),
+      ).toEqual([]);
    });
 });
 

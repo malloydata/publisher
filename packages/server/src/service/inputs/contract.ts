@@ -921,6 +921,60 @@ export function withUpstreamReadings(
 }
 
 /**
+ * The tables `contract` holds a column of with no native type, that no
+ * reading it holds says it cannot have: the capture's catalog read failed, or
+ * ran out of time.
+ */
+export function tablesLackingNativeTypes(
+   contract: VersionContract,
+): UpstreamTable[] {
+   const held = contract.upstreamSchemas ?? {};
+   return contract.inputs
+      .filter(
+         (i) =>
+            i.kind === "table" &&
+            i.columns.some((c) => c.nativeType === undefined),
+      )
+      .map((i) => ({ connectionName: i.connectionName, table: i.handle }))
+      .filter((t) => !Object.hasOwn(held, upstreamTableKey(t)));
+}
+
+/**
+ * `contract` with each table column's missing native type taken from the
+ * reading it holds of that table, but for a table `leave` names. One it holds
+ * is never changed. `contract` itself when nothing is added.
+ */
+export function withNativeTypes(
+   contract: VersionContract,
+   leave: (table: UpstreamTable) => boolean = () => false,
+): VersionContract {
+   let added = false;
+   const inputs = contract.inputs.map((input) => {
+      if (input.kind !== "table") return input;
+      const table = {
+         connectionName: input.connectionName,
+         table: input.handle,
+      };
+      const reading = contract.upstreamSchemas?.[upstreamTableKey(table)];
+      if (!reading || !("columns" in reading) || leave(table)) return input;
+      const types = new Map(
+         reading.columns.map((c) => [c.name, c.nativeType] as const),
+      );
+      const columns = input.columns.map((column) => {
+         if (column.nativeType !== undefined) return column;
+         const nativeType = nativeTypeOf(types, column.name);
+         if (nativeType === undefined || rawTypeRefusal(nativeType)) {
+            return column;
+         }
+         added = true;
+         return { ...column, nativeType };
+      });
+      return { ...input, columns };
+   });
+   return added ? { ...contract, inputs } : contract;
+}
+
+/**
  * The reading of each of `tables`: the contract's where it holds one, and
  * `read`'s of the rest, which is not called when there is none.
  */
@@ -992,6 +1046,11 @@ export function inputRowsOf(contract: VersionContract): InputRowWire[] {
 export interface PackageLoadInputs {
    /** The stored contract to load with; the load captures none. */
    contract?: VersionContract;
+   /**
+    * With `contract`: this server keeps it, so the load reads the native
+    * types its capture could not, once. A host's is completed by its host.
+    */
+   completes?: true;
    /** False: capture none (a host's version with no contract). */
    capture?: boolean;
    /**

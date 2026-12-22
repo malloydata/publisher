@@ -37,6 +37,8 @@ import {
    inputRowsOf,
    readingsThroughContract,
    skippedInputsText,
+   tablesLackingNativeTypes,
+   withNativeTypes,
    withUpstreamReadings,
    type ContractForms,
    type PackageLoadInputs,
@@ -56,6 +58,7 @@ import {
    withPackageLoadDeadline,
 } from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
+import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import {
    ALL_PEERS,
    type DigestPeers,
@@ -2695,7 +2698,7 @@ export class Package implements LoadGatedPackage {
 
          enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
-         pkg.completeInputContract();
+         await pkg.completeInputContract(inputs?.completes === true);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.binding.pushServedCopyContextToModels();
          // The generation each extract's readers read, and its dataAsOf,
@@ -3339,15 +3342,39 @@ export class Package implements LoadGatedPackage {
    /**
     * Add the upstream types the plan in force read to the version's contract,
     * so every later plan of it, a run's included, names the same addresses.
-    * What the contract holds already is never changed.
+    * What the contract holds already is never changed. With `completes`, or
+    * for one this load captured, the native types the capture's catalog read
+    * did not get are read again, once: not of a table this load found changed,
+    * whose types are no longer the contract's. A read that fails leaves them
+    * for the next load.
     */
-   private completeInputContract(): void {
+   private async completeInputContract(completes: boolean): Promise<void> {
       const contract = this.inputs?.contract;
       if (!contract) return;
-      const completed = withUpstreamReadings(
+      let completed = withUpstreamReadings(
          contract,
          this.mz.plan.upstreamSchemas,
       );
+      if (completes || this.capturedContract) {
+         const changed = (t: UpstreamTable) =>
+            this.inputFindings.some(
+               (f) =>
+                  f.severity !== "info" &&
+                  f.detail?.virtualName === t.table &&
+                  f.detail?.connection === t.connectionName,
+            );
+         // An extract's target has none to read: its binder answers it.
+         const lacking = tablesLackingNativeTypes(completed).filter(
+            (t) => !namesExtractAddress(t.table) && !changed(t),
+         );
+         if (lacking.length > 0) {
+            completed = withUpstreamReadings(
+               completed,
+               await this.readUpstreamSchemas(lacking, "load"),
+            );
+         }
+         completed = withNativeTypes(completed, changed);
+      }
       if (completed === contract) return;
       this.inputs = { ...this.inputs, contract: completed };
       this.completedContract = !this.capturedContract;

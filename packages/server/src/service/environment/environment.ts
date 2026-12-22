@@ -6980,7 +6980,9 @@ export class Environment {
             return {
                load: {
                   contract,
-                  ...(skipped.length > 0 ? { skippedInputs: skipped } : {}),
+                  ...(skipped.length > 0
+                     ? { skippedInputs: skipped }
+                     : { completes: true }),
                },
             };
          } catch (error) {
