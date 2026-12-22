@@ -1165,10 +1165,10 @@ paths:
         manifests do not name holds theirs, so own that catalog's retention.
         And a build in flight has committed a snapshot no manifest names yet, so
         take the list from the snapshots older than any running build. That
-        build also reads snapshots, which can be older: never list one its
-        instructions name (`extract.base.entry`, `extract.upstreams`), even once
-        no other manifest does. A listed snapshot may carry a load's record and
-        idempotency key, which end with it.
+        build also reads snapshots, which can be older: never list the
+        `extract.snapshot` of an entry it starts from (its base generation's, or
+        an upstream extract's), even once no manifest names it. A listed snapshot may carry a load's record and idempotency
+        key, which end with it.
 
         Repeating a call is safe: a listed id that is already expired comes back
         in `notFound`.

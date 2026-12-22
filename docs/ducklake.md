@@ -600,8 +600,8 @@ so a snapshot a server still reads is protected only by not being listed. Before
   and one hour. Keep the previous generation if you want to roll back to it.
 - Take the list from the snapshots older than any running build, which has committed one no manifest names
   yet.
-- Never list a snapshot a running build's instructions name (`extract.base.entry`, `extract.upstreams`): the
-  build reads it, even once no other manifest names it.
+- Never list the `extract.snapshot` of an entry a running build starts from (its base generation's, or an
+  upstream extract's): the build reads it, even once no manifest names it.
 - On a catalog others write, a list of every snapshot your manifests do not name includes theirs, so own
   that catalog's retention.
 - A snapshot may carry a load's record and idempotency key, so expiring it ends `GET …/loads/{id}` and the
