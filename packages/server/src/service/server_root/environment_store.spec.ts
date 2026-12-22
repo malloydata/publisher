@@ -3481,7 +3481,7 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       await store.deletePackageFromDatabase("wiring-env", "wiring-pkg");
 
       const deletes = embeddingCleanupRuns.filter((r) =>
-         r.sql.includes("DELETE FROM catalog_nodes"),
+         r.sql.includes("DELETE FROM doc_parts"),
       );
       expect(deletes.length).toBe(1);
       expect(deletes[0].params).toEqual(["wiring-env", "wiring-pkg"]);
@@ -3494,7 +3494,7 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       await store.deleteEnvironmentFromDatabase("wiring-env");
 
       const deletes = embeddingCleanupRuns.filter((r) =>
-         r.sql.includes("DELETE FROM catalog_nodes"),
+         r.sql.includes("DELETE FROM doc_parts"),
       );
       expect(deletes.length).toBe(1);
       expect(deletes[0].params).toEqual(["wiring-env"]);

@@ -2377,8 +2377,8 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
    async function retrievalRowsFor(server: Server) {
       const db = server.store.storageManager.getDuckDbConnection();
       await db.run(
-         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
-          VALUES (?, ?, 'k', 'a warehouse value', 'a warehouse value', 1, 'index', ?)`,
+         `INSERT INTO dimension_value_reads (environment_name, package_name, dimension_key, givens, read_key, truncated, read_values, read_at)
+          VALUES (?, ?, 'k', '', 'rk', FALSE, '[["a warehouse value", 1]]', ?)`,
          [ENV, PKG, new Date().toISOString()],
       );
       const retrieval = new RetrievalService(
@@ -2394,7 +2394,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          Number(
             (
                await db.get<{ n: number }>(
-                  "SELECT count(*) AS n FROM dimension_values WHERE package_name = ?",
+                  "SELECT count(*) AS n FROM dimension_value_reads WHERE package_name = ?",
                   [PKG],
                )
             )?.n,

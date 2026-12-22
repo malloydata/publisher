@@ -188,6 +188,8 @@ const INVENTORY: Record<string, string> = {
       "stay: a list of reserved catalog names; runs no SQL",
    "retrieval/index/row_diff.ts":
       "unbrokered: the retrieval index's own DuckDB store",
+   "retrieval/index/catalog_store.ts":
+      "unbrokered: Publisher's own store, on its DuckDB client (a delete's check for the retired tables in publisher.db)",
 };
 
 /** The source with its comments removed, so a word in a comment is not SQL. */

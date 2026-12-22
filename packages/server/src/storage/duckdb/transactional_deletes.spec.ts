@@ -113,15 +113,15 @@ describe("pruning connection and destination rows", () => {
    });
 });
 
-const WAREHOUSE_VALUES = "SELECT count(*) AS n FROM dimension_values";
+const WAREHOUSE_VALUES = "SELECT count(*) AS n FROM dimension_value_reads";
 
 async function seedRetrievalRows(
    environmentName: string,
    packageName: string,
 ): Promise<void> {
    await db.run(
-      `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
-       VALUES (?, ?, 'k', 'a warehouse value', 'a warehouse value', 1, 'index', ?)`,
+      `INSERT INTO dimension_value_reads (environment_name, package_name, dimension_key, givens, read_key, truncated, read_values, read_at)
+       VALUES (?, ?, 'k', '', 'rk', FALSE, '[["a warehouse value", 1]]', ?)`,
       [environmentName, packageName, new Date().toISOString()],
    );
 }
@@ -236,7 +236,7 @@ describe("deleting an environment's rows and retrieval's rows for it", () => {
 
       await environments.deleteEnvironmentCascade(env.id, async (tx) => {
          await tx.run(
-            "DELETE FROM dimension_values WHERE environment_name = ?",
+            "DELETE FROM dimension_value_reads WHERE environment_name = ?",
             ["env"],
          );
       });

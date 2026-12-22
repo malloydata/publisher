@@ -61,9 +61,9 @@ let stagingSequence = 0;
  * temporary staging table, as JSON (one parameter per batch, parsed by
  * DuckDB), and one set-based DELETE and one INSERT make the table match. The
  * stored rows are never read back into JavaScript, and no statement is
- * issued per row: a table such as `dimension_values` has no key or index, so
- * per-row statements would each scan it, and reading a large package's rows
- * back to compare them cost the main thread more than the writes it saved.
+ * issued per row: per-row statements cost a round trip each, and reading a
+ * large package's rows back to compare them cost the main thread more than
+ * the writes it saved.
  * Columns compare by type with `IS NOT DISTINCT FROM`.
  */
 export async function writeRowDiff(
