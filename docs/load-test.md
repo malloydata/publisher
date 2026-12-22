@@ -115,6 +115,47 @@ published versions, so a repeat, or a run that was interrupted, does not publish
 The size of a compiled package once encoded, raw and compressed, is measured by a separate script
 that starts no server: `bun tests/perf/compiled-model-size.ts DIR…` in `packages/server`.
 
+##### Checking the budget on Linux
+
+M0 measures a server that fills up. `perf/loaded-version-memory.ts` measures what a byte budget on
+loaded versions depends on besides, on the system it runs on:
+
+| Check      | Question                                                                                                                                 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `steps`    | Live heap and RSS per loaded version, bound and unbound. Under Node, also how near the heap comes to its ceiling                         |
+| `replace`  | Where RSS settles while versions are loaded and unloaded at the budget, one every 10 seconds and one every 2                             |
+| `unload`   | Whether the runtime collects on its own after an unload, what a collection returns, and whether the process's RSS and the kernel's agree |
+| `governor` | Whether the memory governor, over its high-water mark with idle versions loaded, unloads more than it needs                              |
+| `saved`    | Versions loaded from a save. Skipped until saved compiled models exist                                                                   |
+
+In the Docker image, which has the server but not the harness, mount the harness beside it. `/m0`
+must be writable by uid 1000:
+
+```bash
+OUT="$PWD/packages/server/k6-tests/results/m0-linux"   # git-ignored
+mkdir -p "$OUT" && chmod 777 "$OUT"
+docker run --rm --memory 8g --memory-swap 8g \
+  -v "$PWD/packages/server/k6-tests:/publisher/packages/server/k6-tests:ro" \
+  -v "$OUT:/m0" \
+  <image> bun packages/server/k6-tests/perf/loaded-version-memory.ts --out /m0
+```
+
+On a Linux machine or a CI runner, after `bun run build`, in `packages/server`. Repeat with
+`--runtime node` for Node 24, which the image does not have:
+
+```bash
+bun k6-tests/perf/loaded-version-memory.ts --out DIR
+bun k6-tests/perf/loaded-version-memory.ts --out DIR-node --runtime node
+```
+
+`--checks`, `--presets` and `--budgets-mib` narrow a run, and one that is repeated with the same
+`--out` reuses the versions it published. Loading stops at 85% of the container's memory limit
+(`--max-rss-mib`), so a limit that is too small cuts the larger packages short. The script prints one
+summary per check and writes every sample to `loaded-version-memory.json`. A server that exits on its
+own is recorded there with its exit code, signal and last sample, since one that is killed logs
+nothing. Until the budget itself exists, the script holds the number of versions the budget would
+allow and unloads with `DELETE`.
+
 #### Entity fingerprints per load (#1727)
 
 Every package load plans the package's entities. For each `#(index)` dimension, the plan compiles
