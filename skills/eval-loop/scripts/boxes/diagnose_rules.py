@@ -959,6 +959,45 @@ def check_groups(clusters: list[dict[str, Any]], diagnoses: list[dict[str, Any]]
 
 # ------------------------------------------------------------------ a finding's key
 
+def names_in(subject: str | None) -> set[str]:
+    """The field, term and source a subject names: `orders:net_revenue` and "net revenue, on orders" both
+    name {orders, net revenue}."""
+    parts = re.split(r",?\s+on\s+|[:.,;]", str(subject or "").lower())
+    return {n for n in (re.sub(r"[^a-z0-9]+", " ", x).strip() for x in parts) if n}
+
+
+def fold_issues(issues: list[dict[str, Any]]) -> None:
+    """Mark each issue another one covers (`sameAs`): one owner, a field or source both name, and no
+    question the other does not have. The covering issue's evidence says what the folded one said, so one
+    agent sees both. The issue stays in the run: its term still needs a definition."""
+    kept: list[dict[str, Any]] = []
+    for e in sorted((e for e in issues if standing(e) not in NOT_ROOT_CAUSE),
+                    key=lambda e: (-len(e.get("qids") or []), e.get("primary_code") == "UNDEFINED-TERM")):
+        by = next((k for k in kept if k.get("owner") == e.get("owner") and set(e["qids"]) <= set(k["qids"])
+                   and names_in(subject_of(k)) & names_in(subject_of(e))), None)
+        if not by:
+            kept.append(e)
+            continue
+        e["sameAs"] = by["issue_id"]
+        was = by.get("evidence")
+        by["evidence"] = [*(was if isinstance(was, list) else [was] if was else []),
+                          f"also about this ({e['issue_id']}): {e.get('diagnosis')}"]
+
+
+def to_improve(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of the open findings an edit may act on (propose_rules.open_findings), the ones an improve agent is
+    paid for unasked: not one whose questions were all answered right, and one issue where several cover the
+    same cause. The count diagnose prints and the issues eval-improve takes both come from here."""
+    left = [e for e in found if not e.get("passing")]
+    ids = {e.get("issue_id") for e in left}
+    return [e for e in left if e.get("sameAs") not in ids]
+
+
+def left_out_line(n: int) -> str:
+    return (f"{n} more open issue(s) left out: every question they name was answered right, or another issue "
+            f"covers them. To work on one anyway: eval.py improve --only <issue_id>")
+
+
 def finding_key(target: str, code: str | None, component: str | None, subject: str | None) -> str:
     """The same finding's name from run to run: its target, its cause (code
     and component) and what it is about (`subject`: the field, term or

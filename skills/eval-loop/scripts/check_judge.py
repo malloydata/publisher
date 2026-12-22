@@ -207,6 +207,9 @@ def judge_sample(a: argparse.Namespace) -> int:
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.read_text() if served else ""
+    # The files the run's judge was shown, else what is served now; nothing is added to a finished run.
+    files = rb.judge_model_files(a, model_src, bool(model_src),
+                                 run if (run / rb.MODEL_FILES).is_file() else None)
     rows = []
     # What the judgements cost, from each judge call's own total; a
     # code-scored answer costs nothing.
@@ -235,7 +238,8 @@ def judge_sample(a: argparse.Namespace) -> int:
             art = pathlib.Path(tempfile.mkdtemp(prefix="judgesample-"))
             (art / s["qid"]).mkdir(parents=True, exist_ok=True)
             try:
-                v = score_answer.run_judge(c, s["attempt"], a, art, "", model_src, bool(model_src))
+                v = score_answer.run_judge(c, s["attempt"], a, art, "",
+                                           rb.case_model_src(a, c, s["attempt"], *files), bool(model_src))
                 # The raw vote: before the confidence floor turned it into needs_human.
                 got.append(v.get("judge_votes") or v.get("verdict"))
                 cost += float(v.get("judge_cost_usd") or 0)
@@ -400,6 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     JUDGE_MD = ""   # the judge LOADS the skill; this arg only pins it
     served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.read_text() if served else ""
+    files = rb.judge_model_files(a, model_src, bool(model_src), None)
     if not model_src:
         print("warning: Publisher is not serving this model, so predictions "
               "cannot be re-executed and the judge sees prose only -- the same "
@@ -444,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
                 # the failure this file's docstring warns about. Now the judge
                 # doctrine is skill:eval-judge, installed for both paths, and
                 # this argument carries nothing.
-                v = score_answer.run_judge(c, att, a, art, JUDGE_MD, model_src,
+                v = score_answer.run_judge(c, att, a, art, JUDGE_MD, rb.case_model_src(a, c, att, *files),
                                  bool(model_src))
                 got.append(v.get("verdict"))
             finally:

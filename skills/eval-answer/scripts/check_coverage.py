@@ -47,7 +47,6 @@ import concurrent.futures as futures
 import hashlib
 import json
 import pathlib
-import posixpath
 import re
 import sys
 import urllib.error
@@ -61,7 +60,7 @@ import config  # noqa: E402
 from json_scan import json_objects  # noqa: E402
 from verify_goldens import model_text as local_model_text  # noqa: E402
 from check_findable import current_entities  # noqa: E402
-from publisher_rest import package_models, served_package_dir  # noqa: E402
+from publisher_rest import package_models, served_model_files  # noqa: E402
 
 # The `claude -p` invocation lives once, in the harness, rather than being
 # rewritten here. It costs this script a reach into a sibling skill, which the
@@ -120,42 +119,15 @@ def verdicts() -> tuple[str, ...]:
 
 # --- the model under measurement ---------------------------------------------
 
-IMPORTED = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s*from\s+)?["']([^"']+)["']""", re.M)
-
-
 def served_model_text(base: str, environment: str, package: str,
                       model_path: str | None = None) -> tuple[str, str | None]:
-    """The served package's model text, and what of it is missing or None.
-
-    The folder the server reads the package from (`served_package_dir`) holds
-    every file. When it is not on this machine, the REST route is asked for
-    them all: a package with an `index.malloy` lists only that one unless
-    asked to include the files it hides, which a server may refuse. A file
-    that one of those read imports and the server did not give is named: a
-    judge shown part of a model cannot say what the model lacks.
-    """
+    """The served package's model text, and what of it is missing or None (publisher_rest.served_model_files)."""
     if model_path:
         text = package_models(base, environment, package, [model_path])[model_path]
         # One file on request: a gap found in it is a gap in that file only.
         return f"-- {model_path}\n{text}" if text else "", f"only {model_path} was read (--model-path)"
-    folder = served_package_dir(base, environment, package)
-    if folder:
-        files = config.malloy_files(folder)
-        if files:
-            return "\n\n".join(f"-- {f.relative_to(folder)}\n{f.read_text()}" for f in files), None
-    try:
-        texts = package_models(base, environment, package, hidden=True)
-    except urllib.error.HTTPError:      # this server does not show what an index.malloy hides
-        texts = package_models(base, environment, package)
-    unread = {p for p, t in texts.items() if not t}
-    for path, text in texts.items():
-        for ref in IMPORTED.findall(text):
-            to = posixpath.normpath(posixpath.join(posixpath.dirname(path), ref))
-            if "://" not in ref and not texts.get(to):
-                unread.add(to)
-    partial = (f"{len(unread)} of the package's files could not be read ({', '.join(sorted(unread)[:5])}"
-               f"{', ...' if len(unread) > 5 else ''})" if unread else None)
-    return "\n\n".join(f"-- {p}\n{t}" for p, t in texts.items() if t), partial
+    files, partial = served_model_files(base, environment, package)
+    return "\n\n".join(f"-- {p}\n{t}" for p, t in files.items()), partial
 
 
 def compiled_surface(base: str, environment: str, package: str) -> str:

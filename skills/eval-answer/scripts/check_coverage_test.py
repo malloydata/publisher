@@ -443,7 +443,7 @@ class ServedModelText(unittest.TestCase):
             (root / "models").mkdir()
             (root / "index.malloy").write_text(self.INDEX)
             (root / "models" / "orders.malloy").write_text(self.ORDERS)
-            with mock.patch.object(cc, "served_package_dir", return_value=root):
+            with mock.patch("publisher_rest.served_package_dir", return_value=root):
                 text, partial = cc.served_model_text("http://p", "e", "p")
         self.assertIn("source: orders", text)
         self.assertIsNone(partial)
@@ -457,7 +457,7 @@ class ServedModelText(unittest.TestCase):
             if not name:
                 return [{"path": p} for p in shown]
             return {"sourceText": shown[urllib.parse.unquote(name)]}
-        with mock.patch.object(cc, "served_package_dir", return_value=None), \
+        with mock.patch("publisher_rest.served_package_dir", return_value=None), \
              mock.patch("publisher_rest.get_json", side_effect=fake):
             return cc.served_model_text("http://p", "e", "p")
 

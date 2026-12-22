@@ -510,7 +510,20 @@ class Routine:
                     f"to leave an edit in. Fix: add `repo = \"<path to the package>\"` "
                     f"under [model]")
         import improve_mode
-        return improve_mode.repo_not_ready(pathlib.Path(repo))
+        return improve_mode.repo_not_ready(pathlib.Path(repo)) or self.proxied()
+
+    def proxied(self) -> str | None:
+        """Why this server cannot serve the edits improve mode makes, or None (also when it cannot be asked
+        yet: improve.py asks again before it starts an agent)."""
+        import publish
+        try:
+            found = publish.proxy_connections(self.cfg.model_publisher(), self.cfg.get("model", "environment"))
+        except (OSError, ValueError, SystemExit):
+            return None
+        return (f"the model server reaches its data through a proxy to a host ({', '.join(found)}), and each "
+                f"edit is served and queried there, at the host's cost. Fix: run without --mode improve, then, "
+                f"if that cost is fine, `eval.py improve --experiment <name> {publish.ALLOW_PROXY}`"
+                if found else None)
 
     def go(self) -> int:
         code, reason = CANNOT_START, "did not start"

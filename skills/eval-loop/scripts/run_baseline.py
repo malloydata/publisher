@@ -153,6 +153,7 @@ import config  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import slices  # noqa: E402
+import publisher_rest  # noqa: E402
 from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
                             package_version, served_model_path,
                             served_package_dir)
@@ -1710,24 +1711,38 @@ def carry_judge_cost(judge_cost: float,
     return judge_cost, False
 
 
-_MODEL_SRC_CACHE: dict[str, str] = {}
+# Beside model.malloy (the one file the run is pinned to): every model file of the package, as the judge
+# read them, so a later re-judge reads the same model.
+MODEL_FILES = "model_files.json"
 
 
-def case_model_src(a, case: dict[str, Any], default: str) -> str:
-    """The model file THIS case's entities live in.
+def judge_model_files(a, default: str, same: bool, folder: pathlib.Path | None) -> tuple[dict[str, str], str | None]:
+    """Every model file the judge may be shown, and what of them is missing. Kept in the run's `folder`. Read
+    from the server only while it serves what the run is pinned to (`same`); else the pinned file alone."""
+    kept = folder / MODEL_FILES if folder else None
+    if kept and kept.is_file():
+        d = json.loads(kept.read_text())
+        return d["files"], d.get("partial")
+    files: dict[str, str] = {}
+    partial = None
+    if same:
+        try:
+            files, partial = publisher_rest.served_model_files(a.publisher, a.environment, a.package)
+        except (OSError, ValueError) as exc:
+            print(f"  ! the package's other model files could not be read ({exc})")
+    if not files:
+        return ({a.model_path: default} if default else {}), f"only {a.model_path} was read"
+    if kept:
+        kept.write_text(json.dumps({"files": files, "partial": partial}))
+    return files, partial
 
-    A package holds many model files and a source does not resolve outside the
-    one that declares it. Handing every judge the run's single --model-path
-    makes it report a perfectly good golden as `suspect` ("no such field in the
-    model") whenever the case belongs to another file.
-    """
-    mp = case.get("modelPath")
-    if not mp or mp == a.model_path:
-        return default
-    if mp not in _MODEL_SRC_CACHE:
-        served = served_model_path(a.publisher, a.environment, a.package, mp)
-        _MODEL_SRC_CACHE[mp] = served.read_text() if served else default
-    return _MODEL_SRC_CACHE[mp]
+
+def case_model_src(a, case: dict[str, Any], attempt: dict[str, Any], files: dict[str, str],
+                   partial: str | None) -> str:
+    """The model text the judge of THIS case is shown (score_answer.model_for_judge). A package holds many
+    model files, and a judge shown one of them reports a good golden as `suspect` ("no such field")."""
+    about = json.dumps([case.get("question"), case.get("golden"), attempt.get("final_query")], default=str)
+    return score_answer.model_for_judge(files, case.get("modelPath") or a.model_path, about, partial)
 
 
 def skip_unscorable(cases: list[dict[str, Any]]
@@ -2402,6 +2417,8 @@ def main(argv: list[str] | None = None) -> int:
                         shutil.copy(d / f, a.out / "artifacts" / d.name / f)
         if (a.from_run / "model.malloy").exists():
             shutil.copy(a.from_run / "model.malloy", a.out / "model.malloy")
+        if (a.from_run / MODEL_FILES).exists():
+            shutil.copy(a.from_run / MODEL_FILES, a.out / MODEL_FILES)
         a.rebuild = a.rejudge = True
         print(f"re-scoring {a.from_run.name} into {a.out.name}: answers copied, "
               f"judge and predictions fresh")
@@ -2944,10 +2961,13 @@ def main(argv: list[str] | None = None) -> int:
     fresh.previous_outcomes = a.previous_outcomes
     if not a.no_judge:
         print("judging")
+        model_files, model_partial = (judge_model_files(a, model_src, reexec, a.out) if model_src else ({}, None))
+        if model_partial:
+            print(f"  ! the judge does not see the whole model: {model_partial}")
         with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
             fut = {ex.submit(score_answer.run_judge, c, attempts[c["qid"]],
                              judge_with(c["qid"]), art, rubric,
-                             case_model_src(a, c, model_src), reexec): c
+                             case_model_src(a, c, attempts[c["qid"]], model_files, model_partial), reexec): c
                    for c in cases}
             for i, f in enumerate(futures.as_completed(fut), 1):
                 c = fut[f]

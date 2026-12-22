@@ -676,6 +676,38 @@ MODEL THE ANSWERER QUERIED (source, including docs):
 {model}"""
 
 
+# How much model text a judge is shown. The prompt travels as one command-line argument, and it is paid for
+# on every judgement, so a larger model is cut by whole files, the ones about this question first.
+JUDGE_MODEL_CHARS = 100_000
+DECLARED = re.compile(r"^\s*(?:source|query)\s*:\s*(?:`([^`]+)`|(\w+))\s+is\b", re.M)
+
+
+def model_for_judge(files: dict[str, str], entry: str, about: str, partial: str | None = None,
+                    cap: int = JUDGE_MODEL_CHARS) -> str:
+    """The model text for one judgement: every file of the package (publisher_rest.served_model_files) when
+    they fit in `cap`. Else the case's own file (`entry`), the files that declare a source `about` names (the
+    golden and the answer's queries), what those import, then the rest while they fit. Files left out are
+    named, so the judge never reads their absence as a gap in the model."""
+    import publisher_rest
+    names = lambda text: {a or b for a, b in DECLARED.findall(text)}      # noqa: E731
+    named = [p for p, t in files.items()
+             if any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", about) for n in names(t))]
+    order = [entry, *named, *(i for p in named for i in publisher_rest.imports_of(p, files[p])), *sorted(files)]
+    shown, size = [], 0
+    for p in dict.fromkeys(p for p in order if p in files):
+        if shown and size + len(files[p]) > cap:
+            continue
+        shown.append(p)
+        size += len(files[p])
+    out = sorted(set(files) - set(shown))
+    missing = "; ".join(x for x in (
+        f"{len(out)} file(s) of the package left out for length: {', '.join(out[:20])}"
+        f"{', ...' if len(out) > 20 else ''}" if out else "", partial or "") if x)
+    return "\n\n".join(f"-- {p}\n{files[p]}" for p in shown) + (
+        f"\n\n(Not the whole model: {missing}. A definition you do not see here may be there: "
+        f"never call it missing.)" if missing and shown else "")
+
+
 # Phrases that only appear when the judge has talked itself into agreeing with
 # the answer. If one shows up under a no_match, the verdict contradicts its own
 # reasoning: score_rules.rejudge_reason asks two more judges, and in their

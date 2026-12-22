@@ -1590,6 +1590,22 @@ class GoldenCheckScope(unittest.TestCase):
         self.assertIn("qids", src)
         self.assertIn('c["qid"] in qids', src)
 
+class JudgeModelFiles(unittest.TestCase):
+    def test_the_judge_reads_every_file_and_a_re_judge_reads_the_same_ones(self):
+        files = {"index.malloy": 'import "orders.malloy"', "orders.malloy": "source: orders is t"}
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            a = argparse.Namespace(publisher="http://x", environment="e", package="p", model_path="index.malloy")
+            with mock.patch("publisher_rest.served_model_files", return_value=(files, None)):
+                got = rb.judge_model_files(a, files["index.malloy"], True, out)
+            self.assertIn("source: orders", rb.case_model_src(a, {"qid": "q"}, {}, *got))
+            with mock.patch("publisher_rest.served_model_files", side_effect=AssertionError("asked again")):
+                self.assertEqual(rb.judge_model_files(a, "x", False, out), (files, None))
+                # A server on another model, and no kept copy: the pinned file, and the judge is told.
+                self.assertEqual(rb.judge_model_files(a, "x", False, None),
+                                 ({"index.malloy": "x"}, "only index.malloy was read"))
+
+
 class ModelsReported(unittest.TestCase):
     def test_the_transcripts_say_what_answered(self):
         with tempfile.TemporaryDirectory() as d:

@@ -84,6 +84,25 @@ class JudgeGate(unittest.TestCase):
         self.assertEqual(v["reason"], "golden_provisional")
 
 
+class ModelForJudge(unittest.TestCase):
+    FILES = {"index.malloy": 'import "orders.malloy"\nexport { orders }',
+             "orders.malloy": 'import "base.malloy"\nsource: orders is base',
+             "base.malloy": "source: base is t", "other.malloy": "source: other is u"}
+
+    def test_the_whole_package_when_it_fits(self):
+        text = sa.model_for_judge(self.FILES, "index.malloy", "")
+        self.assertTrue(all(t in text for t in self.FILES.values()))
+        self.assertNotIn("Not the whole model", text)
+        self.assertIn("one file unread", sa.model_for_judge(self.FILES, "index.malloy", "", "one file unread"))
+
+    def test_a_large_package_keeps_what_the_question_reads_and_names_the_rest(self):
+        cap = sum(len(self.FILES[f]) for f in ("index.malloy", "orders.malloy", "base.malloy"))
+        text = sa.model_for_judge(self.FILES, "index.malloy", "run: orders -> { aggregate: n }", cap=cap)
+        self.assertIn("source: base is t", text)
+        self.assertNotIn("source: other", text)
+        self.assertIn("1 file(s) of the package left out for length: other.malloy", text)
+
+
 class VerdictObject(unittest.TestCase):
     """Finding the judge's verdict in a reply that holds other braces.
 
