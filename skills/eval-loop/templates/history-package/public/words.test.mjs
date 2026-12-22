@@ -1389,15 +1389,15 @@ test('the headline is first → latest, each the questions right on every try, w
   assert.equal(triesWords('81, 74'), 'two tries: 81 and 74')
   assert.equal(triesWords('81'), null)
   const q = (over) => ({ answers: 88, right_every: 74, right_some: 7, right_tries: '81, 74', working_answers: 63, working_right_every: 53, holdout_answers: 25, holdout_right_every: 21, state_label: 'Before any change', ...over })
-  const pts = [q({ is_first: true }), q({ right_every: 82, right_some: 3, right_tries: '84, 83' }), q({ is_latest: true, right_every: 86, right_some: 1, right_tries: '87, 86', working_right_every: 61, holdout_right_every: 25, state_label: 'With Quality change 2' })]
+  const pts = [q({ check_key: 'a' }), q({ right_every: 82, right_some: 3, right_tries: '84, 83' }), q({ is_latest: true, compared_with: 'a', edit_between: true, right_every: 86, right_some: 1, right_tries: '87, 86', working_right_every: 61, holdout_right_every: 25, state_label: 'With Quality change 2' })]
   const w = qualityHeadWords(pts)
   assert.deepEqual([w.first, w.latest], ['74 of 88', '86 of 88'])
-  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 74 of 88 at the first measurement to 86 of 88 at the latest.')
-  assert.equal(qualityTriesLine(pts), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74 right at first, 87 and 86 at the latest.')
+  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 74 of 88 to 86 of 88, on the same questions and goldens.')
+  assert.equal(qualityTriesLine(pts), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74 right before, 87 and 86 at the latest.')
   // Right on some tries and not all: failures, said once in plain words.
-  assert.equal(rightSomeLine(pts), 'Right on some tries and not all: 7 questions at first, 1 at the latest. Each is a failure to fix, never half a point.')
+  assert.equal(rightSomeLine(pts), 'Right on some tries and not all: 7 questions before, 1 at the latest. Each is a failure to fix, never half a point.')
   assert.equal(rightSomeLine([q({ is_first: true, is_latest: true, right_some: 2 })]), 'Right on some tries and not all: 2 questions. Each is a failure to fix, never half a point.')
-  assert.equal(rightSomeLine([q({ is_first: true, right_some: 0 }), q({ is_latest: true, right_some: 0 })]), null)
+  assert.equal(rightSomeLine([q({ check_key: 'a', right_some: 0 }), q({ is_latest: true, compared_with: 'a', right_some: 0 })]), null)
   // Working and holdout add up to the headline: 53 + 21 = 74, 61 + 25 = 86.
   assert.equal(splitLine(pts, 'working'), 'Working questions: 53 → 61 of 63')
   assert.equal(splitLine(pts, 'holdout'), 'Holdout questions: 21 → 25 of 25')
@@ -1425,7 +1425,7 @@ test('the headline is first → latest, each the questions right on every try, w
   assert.deepEqual(chartTimes(['2026-12-09T05:46:56Z', '2026-12-10T05:46:56Z']), ['Dec 9, 05:46', 'Dec 10, 05:46'])
   assert.deepEqual([timeTick(26), timeTick(316.2), timeTick(1000), timeTick(3162), timeTick(11477)], ['26 ms', '320 ms', '1 s', '3.2 s', '11 s'])
   // One improve run, its own start → end, said with the run; equal-looking times are about the same.
-  const rq = [{ workflow_run_id: 'a', answers: 88, right_every: 74, right_tries: '81, 74' }, { workflow_run_id: 'a', answers: 88, right_every: 82, right_tries: '84, 83' }]
+  const rq = [{ workflow_run_id: 'a', check_key: '1', answers: 88, right_every: 74, right_tries: '81, 74' }, { workflow_run_id: 'a', compared_with: '1', answers: 88, right_every: 82, right_tries: '84, 83' }]
   assert.equal(runChange(rq, 'a', 'quality'), 'answers right 74 → 82 of 88')
   assert.equal(runTries(rq, 'a'), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74, then 84 and 83.')
   assert.equal(runChange(rq, 'b', 'quality'), null)
@@ -1568,7 +1568,7 @@ test('the quality guide\'s steps say what really happened', () => {
     missed: { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' }, addition: { name: 'sites_with_cats', file: 'm/f.malloy', doc: true, kind: 'measure', from: 3, to: 4 } }
   const steps = qualitySteps(pick)
   assert.equal(steps.length, 8)
-  assert.equal(steps[0].say, 'This is the first measurement: 74 of 88 questions right on both of its two tries. Click the point to open it.')
+  assert.equal(steps[0].say, 'This is the measurement before the change: 74 of 88 questions right on both of its two tries. Click the point to open it.')
   assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
   assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
   // The field search missed is not the one the change added: the step says so, and that the answer used the new one.
@@ -1849,7 +1849,7 @@ test('the app says a measurement the way R does, and names what is neither right
   assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 1 unsure were left out of the rate.')
   assert.equal(qualityScoreLine([{ answers: 12, right_every: 8 }]), null)
   assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 1 unsure were left out of the rate')
-  assert.equal(runChange([{ answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
+  assert.equal(runChange([{ check_key: '1', answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...pt, compared_with: '1', workflow_run_id: 'w' }], 'w', 'quality'),
     'answers right 6 → 8 of 12; at the latest, over its two tries, 1 unsure were left out of the rate')
   // With no unsure answer over the tries there is nothing to say beside the number: no line on the Overview, and
   // an improve run's line ends at its numbers.
@@ -1857,10 +1857,31 @@ test('the app says a measurement the way R does, and names what is neither right
   assert.equal(scoreLine({ unsure: 0 }, 0, 2), null)
   assert.equal(qualityScoreLine([clean]), null)
   assert.equal(runChange([{ ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12')
-  assert.equal(runChange([{ answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 6 → 8 of 12')
+  assert.equal(runChange([{ check_key: '1', answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...clean, compared_with: '1', workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 6 → 8 of 12')
   // A measurement of one try keeps the whole line, in whole answers already.
   const one = { answers: 12, tries: 1, right_every: 8, right_total: 8, decided_total: 10, unsure_total: 0, is_latest: true }
   assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%).')
+})
+
+test('a set that grew is never said as progress, and a kept edit is said from the two checks that show it', async () => {
+  const { qualityHeadWords, setChangeLine, keptEditLine, splitLine, runChange } = await import('./words.js')
+  const said = (points) => { const w = qualityHeadWords(points); return w.only ? `${w.parts[0]}${w.latest}${w.parts[1]}` : `${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}` }
+  // The rows quality_history gives (history_malloy_test.py set_grew): the model did not change, the set grew.
+  const old = { check_key: 'r1|1', workflow_run_id: 'r1', started_at: '2026-12-10T01:00:00Z', answers: 12, right_every: 10, working_answers: 12, working_right_every: 10, state_label: 'Before any change' }
+  const grown = { ...old, check_key: 'r2|1', workflow_run_id: 'r2', started_at: '2026-12-13T01:00:00Z', answers: 16, right_every: 13, working_answers: 16, working_right_every: 13, set_change: 'grew', answers_before: 12, is_latest: true }
+  assert.equal(said([old, grown]), 'Answers right: 13 of 16 at the latest measurement.')
+  assert.equal(setChangeLine([old, grown]), 'The set grew from 12 to 16 questions at the check of Dec 13, 01:00, so the checks before it are not compared with it.')
+  assert.equal(splitLine([old, grown], 'working'), 'Working questions: 13 of 16')
+  assert.equal(keptEditLine([old, grown]), null)
+  // Then an edit is kept, checked on the same 16.
+  const edited = { ...grown, check_key: 'r2|2', started_at: '2026-12-13T03:00:00Z', right_every: 15, set_change: null, answers_before: 16, compared_with: 'r2|1', edit_between: true, state_label: 'With Quality change 1: edit 1' }
+  const all = [old, { ...grown, is_latest: false }, edited]
+  assert.equal(said(all), 'Answers right went from 13 of 16 to 15 of 16, on the same questions and goldens.')
+  assert.equal(keptEditLine(all), 'With Quality change 1: 15 of 16 right, against 13 of 16 before it, on the same questions and goldens (the checks of Dec 13, 01:00 and Dec 13, 03:00).')
+  // The same model checked again is no progress either.
+  assert.equal(said([{ ...grown, is_latest: false }, { ...edited, edit_between: false }]), 'Answers right: 13 of 16 at the check before and 15 of 16 at the latest, on the same questions and goldens, with no change kept between them.')
+  // An improve run whose set grew says only the checks that may be compared.
+  assert.equal(runChange(all.map((p) => ({ ...p, workflow_run_id: 'r' })), 'r', 'quality'), 'answers right 13 → 15 of 16; the set grew from 12 to 16 questions during the run, and the checks before that are not compared')
 })
 
 test('the cause of a search miss is said in the rules’ words, never as its code', async () => {

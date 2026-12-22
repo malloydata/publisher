@@ -1162,7 +1162,30 @@ def guides(d: pathlib.Path) -> None:
     history_model_test.write_confirms(d)
 
 
-FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
+GREW_WF = "t_2612130000"
+
+
+def set_grew(d: pathlib.Path) -> None:
+    """A check of 12 questions with 10 right; then a run whose baseline check asks 16 of the same model and gets 13
+    and 14 right, and whose kept change's check asks the same 16 and gets 15 and 16."""
+    w = history_model_test.write
+    cid = f"{GREW_WF}_c1"
+    w(d, "candidate", [{"candidate_id": cid, "workflow_run_id": GREW_WF, "kind": "quality", "n": 1, "title": "edit 1"}])
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": GREW_WF, "at": "2026-12-13T03:30:00+00:00",
+                              "event": "kept"}])
+    checks = ((LWF, 1, "baseline", "", 12, (10, 10), "10T01"), (GREW_WF, 1, "baseline", "", 16, (13, 14), "13T01"),
+              (GREW_WF, 2, "candidate", cid, 16, (15, 16), "13T03"))
+    tries = [(f"q-{wf}-{n}{side}", wf, n, side, role, c, asked, right, f"2026-12-{at}:{m}:00+00:00")
+             for wf, n, role, c, asked, rights, at in checks for side, right, m in zip("ab", rights, ("00", "10"))]
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": wf, "kind": "quality", "role": role, "candidate_id": c,
+                          "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
+                         for r, wf, n, side, role, c, _, _, at in tries])
+    w(d, "answer", [{"run_id": r, "workflow_run_id": wf, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
+                     "outcome": "pass" if i <= right else "fail"}
+                    for r, wf, _, _, _, _, asked, right, _ in tries for i in range(1, asked + 1)])
+
+
+FIXTURES = {"set_grew": (set_grew,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
             "held_out": (held_out_page,), "held_out_alone": (held_out_alone_rests_on_the_judges,),
             "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
@@ -2404,6 +2427,15 @@ class BeforeAndAfter(Served):
         self.assertTrue(all(r["right_answers"] + r["unsure_answers"] + r["wrong_answers"]
                             + r["no_verdict_answers"] == r["answers"] for r in tries))
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
+
+    def test_a_measurement_is_compared_only_with_one_of_the_same_questions_and_goldens(self):
+        """The Overview read "10 of 12 to 13 of 16" as progress: the model was the same and the set had grown."""
+        got = SERVER.rows("set_grew", "run: quality_history -> { where: target = 't'; select: check_key, right_every, "
+                                      "answers, compared_with, edit_between, set_change, answers_before; order_by: check_key }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (f"{LWF}|1", 10, 12, None, None, None, None),
+            (f"{GREW_WF}|1", 13, 16, None, None, "grew", 12),
+            (f"{GREW_WF}|2", 15, 16, f"{GREW_WF}|1", True, None, 16)])
 
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right

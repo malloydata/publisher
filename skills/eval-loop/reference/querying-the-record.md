@@ -204,11 +204,15 @@ filters on no stored text.
     try (`right_every`), which is the one count of answers right, and those
     right on some tries and not all (`right_some`), which are failures to
     fix. No number is an average of tries. It is the reading `R show`
-    prints (`compare_rules.series_reading`).
+    prints (`compare_rules.series_reading`). Compare a row only with the one
+    `compared_with` names (its `check_key`): the newest earlier measurement
+    of the same questions and goldens. `set_change` says where the set
+    changed, and rows on either side of it are never compared.
 
         run: quality_history -> {
           where: target = '<target>'
-          select: started_at, state_label, answers, right_every, right_some, right_tries
+          select: check_key, started_at, state_label, answers, right_every, right_some, right_tries,
+            compared_with, set_change
           order_by: started_at
         }
 
