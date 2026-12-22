@@ -134,11 +134,9 @@ jobs:
     # repository or the organization: `warehouse-conformance` deploying from
     # main only (the schedule, and a dispatch from main), and
     # `warehouse-conformance-pr` needing a reviewer's approval before a
-    # labelled pull request's run reads them. These protections exist only
-    # once an admin creates both environments with those rules and moves the
-    # SNOW_CI_* secrets into them (the PR body's setup list). Until then a job
-    # naming a missing environment gets an unprotected one, created on the
-    # fly, and reads the repository and organization secrets as before.
+    # labelled pull request's run reads them. The BigQuery key is held only
+    # there. The SNOW_CI_* secrets are still read from outside them, so the
+    # environments protect the Snowflake key only once those are moved in.
     environment: ${{ github.event_name == 'pull_request' && 'warehouse-conformance-pr' || 'warehouse-conformance' }}
     runs-on: ubuntu-latest
     timeout-minutes: 240

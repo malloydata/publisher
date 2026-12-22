@@ -321,10 +321,11 @@ Two workflows hold real warehouse credentials, and each should be treated as suc
 carrying the `warehouse-conformance` label). The second uploads an artifact from a public repository,
 so it names the `warehouse-conformance` environments for its secrets (main only, or a reviewer's
 approval for a labelled PR), uploads only the spec's scrubbed report, and fails the job rather than
-upload a file holding any piece of either key or the Snowflake account. Both environments exist with
-those rules. The BigQuery key, `WAREHOUSE_CONFORMANCE_BQ_KEY` (a service account used by this
-workflow alone), is held only in them. The `SNOW_CI_*` secrets are still read from outside them, so
-the environments protect the Snowflake key only once those are moved in.
+upload a file holding any piece of either key, the Snowflake account, or the BigQuery key's project
+or account. Both environments exist with those rules. The BigQuery key,
+`WAREHOUSE_CONFORMANCE_BQ_KEY` (a service account used by this workflow alone), is held only in
+them. The `SNOW_CI_*` secrets are still read from outside them, so the environments protect the
+Snowflake key only once those are moved in.
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight. A push to `main` is grouped by its ref in the
