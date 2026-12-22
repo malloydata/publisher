@@ -71,7 +71,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 freshness key on a rollup or index whose source has a stored table as `freshness-key-on-follower`.
 Each key's value type, and which keys a later check refuses, are listed under its route below.
 
-<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
+<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/core/annotations/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
 
 | Route | Attaches to | Payload | Keys |
 | --- | --- | --- | --- |
@@ -112,10 +112,10 @@ Each key's value type, and which keys a later check refuses, are listed under it
 
 ### `#(agent-hidden)`
 
-Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
+Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns until 0.30.0 fails the load on it; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
 
 - **Attaches to:** The model file (`##`) or a source. Anywhere else: `agent-hidden-invalid`, which warns (the route's enforcement is `warn`).
-- **Payload:** None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.
+- **Payload:** Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.30.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.
 
 ### `#(authorize)`
 
@@ -136,6 +136,8 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 - **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load.
 - **Payload:** A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.
 - **Keys:** None: the payload is not a tag.
+- **Cannot be read:** a payload that is not a quoted class or a quoted list is `classification-unparseable`, and a second note on one field `classification-multi-declaration`, which fails the load. A field with no class only warns (`classification-coverage`).
+- **In a query stage or before `run:`:** `classification-invalid`, which fails the load: nothing reads it there. On the outputs of a query-shaped source or a named query, where it is a source's field, it is read.
 - **Before a statement that declares two or more fields:** `classification-invalid`, which fails the load.
 
 ### `#(column)`
@@ -145,6 +147,8 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 - **Keys:** `compare`. Closed: any other key is `column-unknown-key`, which fails the load.
   - `compare=`: `"exact"`.
 - **Does not parse:** `column-unparseable`, which fails the load.
+- **Reads the environment** (`compare=@env.X`): `column-invalid`, which fails the load.
+- **A second route on the line** (`#(column) … #(doc) "x"`): `column-bad-value`, which fails the load: MOTLY reads it as a comment.
 - **Before a statement that declares two or more fields:** `column-invalid`, which fails the load.
 
 ### `#(contract)`
@@ -158,8 +162,10 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 - **Attaches to:** A source, a named query, a dimension, a measure, a view or a join. Anywhere else: `dbmeta-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties. A connection with `dbmeta` on writes it.
 - **Keys:** `description`. Closed: any other key is `dbmeta-unknown-key`, which fails the load.
-  - `description=`: a quoted string (not checked); the database's description of the table or column; a key under it is `dbmeta-unknown-key`.
+  - `description=`: a quoted string; required; the database's description of the table or column, quoted text that does not read the environment; anything else is `dbmeta-bad-value`; a key under it is `dbmeta-unknown-key`.
 - **Does not parse:** `dbmeta-unparseable`, which fails the load.
+- **No description:** a note with no `description=`, one that is not quoted text, or one that reads the environment is `dbmeta-bad-value`, which fails the load.
+- **A second route on the line** (`#(dbmeta) … #(doc) "x"`): `dbmeta-bad-value`, which fails the load: MOTLY reads it as a comment.
 - **Before a statement that declares two or more fields:** `dbmeta-invalid`, which fails the load.
 
 ### `#(dbt)`
@@ -174,6 +180,7 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
 - **Attaches to:** Anywhere.
 - **Payload:** Free text for a person.
 - **Keys:** None: the payload is not a tag.
+- **Before `run:`:** `doc-invalid`, which fails the load: nothing reads it there. On a query's output field it describes the field.
 - **Before a statement that declares two or more fields:** `doc-invalid`, which fails the load.
 
 ### `#(extract)`
@@ -190,22 +197,23 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
   - `freshness.max=`: a duration: a whole number and `s`, `m`, `h`, `d` or `w` (`"2d"`); no shorter than the window; default twice the window.
   - `query_metadata.<property>=`: a property the author names (`query_metadata.team="growth"`), each a quoted string.
 - **Does not parse:** `extract-unparseable`, which fails the load.
+- **A second route on the line** (`#(extract) … #(doc) "x"`): `extract-bad-value`, which fails the load: MOTLY reads it as a comment.
 - **Before a statement that declares two or more fields:** `extract-invalid`, which fails the load.
 
 ### `#(filter)`
 
 Deprecated: any note on it where it attaches is `deprecated-filter`, which warns while the route is still read, with the rewrite: declare a `given:` for each filter and read it in the source (docs/givens.md).
 
-- **Attaches to:** A source. The model file (`##`), a named query, a given, a dimension, a measure, a view or a join: `filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is, which warns.
+- **Attaches to:** A source. The model file (`##`), a named query, a given, a dimension, a measure, a view or a join: `filter-invalid`, which fails the load, except the JSON form on a field, the notebook filter-bar setting, which warns until `#(filter)` is removed.
 - **Payload:** Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement. Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.
-- **Keys:** `dimension`, `implicit`, `name`, `required`, `type`. Closed: any other key is `filter-unknown-key`, which warns (the route's enforcement is `warn`).
+- **Keys:** `dimension`, `implicit`, `name`, `required`, `type`. Closed: any other key is `filter-unknown-key`, which fails the load.
   - `dimension=`: a column name (not checked); required; a dimension of the source.
   - `type=`: `"equal"`, `"in"`, `"like"`, `"greater_than"` or `"less_than"`; required.
   - `name=`: a quoted string (not checked); the dimension's name, by default.
   - `implicit`: a bare flag, with no value.
   - `required`: a bare flag, with no value; never `required=true`.
-- **Does not parse:** `filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`, which warns (the route's enforcement is `warn`).
-- **Before a statement that declares two or more fields:** `filter-invalid`, which warns (the route's enforcement is `warn`).
+- **Does not parse:** `filter-unparseable` for a note read as written that is not tag properties, which warns, since it still applies; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`, which fails the load.
+- **Before a statement that declares two or more fields:** `filter-invalid`, which fails the load.
 
 ### `#(filters)`
 
@@ -226,6 +234,7 @@ Deprecated: any note on it where it attaches is `deprecated-filters`, which warn
   - `sharing=`: set materialization.scope in publisher.json.
   - `schedule=`: set materialization.schedule in publisher.json.
 - **Does not parse:** `index-unparseable`, or `index-invalid` for a value list, which fails the load.
+- **In a query stage or before `run:`:** `index-invalid`, which fails the load: nothing reads it there. On the outputs of a query-shaped source or a named query, where it is a source's field, it is read.
 - **Before a statement that declares two or more fields:** `index-invalid`, which fails the load.
 
 ### `#(index_values)`
@@ -267,6 +276,9 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
   - `schedule=`: set materialization.schedule in publisher.json; a source no longer sets its own schedule.
   - `partition=`: remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.
 - **Does not parse:** `materialize-unparseable`, which fails the load.
+- **One declaration:** a second `#(materialize)` note on one source, view or named query, or a key written twice in one note, is `materialize-multi-declaration`, which fails the load. A `name=` that is not quoted text, is empty, or has more than three dot-separated segments is `materialize-invalid`.
+- **In a query stage or before `run:`:** `materialize-invalid`, which fails the load: nothing reads it there.
+- **A second route on the line** (`#(materialize) … #(doc) "x"`): `materialize-bad-value`, which fails the load: MOTLY reads it as a comment.
 - **Before a statement that declares two or more fields:** `materialize-invalid`, which fails the load.
 
 ### `#(pipeline)`
@@ -293,6 +305,9 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 - **Retired keys** (`rollup-retired-key`, which fails the load):
   - `namespace=`: write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, and none does while a run still in progress or a run of another serving line names the old table, while a source the package serves may be at its name, or while another of the rule's guards holds.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
+- **Each grain once:** a second line at a grain the measure already declares, with the same `name=`, is `rollup-multi-declaration`, and a dimension listed twice in one `grain=` is `rollup-invalid`, which fails the load.
+- **In a query stage or before `run:`:** `rollup-invalid`, which fails the load: nothing reads it there.
+- **A second route on the line** (`#(rollup) … #(doc) "x"`): `rollup-bad-value`, which fails the load: MOTLY reads it as a comment.
 - **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
 
 ### `#(secure)`
@@ -300,6 +315,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 - **Attaches to:** A given. Anywhere else: `secure-invalid`, which fails the load.
 - **Payload:** None: the route alone marks the given secure.
 - **Keys:** None: the payload is not a tag.
+- **A payload** (`#(secure) false`): `secure-bad-value`, which fails the load: the route takes none.
 - **Before a statement that declares two or more fields:** `secure-invalid`, which fails the load.
 
 ### `#(test)`
@@ -333,6 +349,8 @@ Retired, an older spelling of `#(markdown)`: any note on it, wherever it is writ
   - `range_max`, on a given: A numeric given's highest value. It takes a value.
   - `range_min`, on a given: A numeric given's lowest value. It takes a value.
   - `suggest`, on a given: Where a given's control finds its options: a `query`, or a `source` and a `dimension`. Keys `dimension`, `query`, `source`; any other is `given-control-unknown-key`, which warns.
+- **Owned tags where they do not attach:** `drill-misplaced`, `artifact-misplaced`, `givens-misplaced`, and `given-control-misplaced` for a given's control tags, which fails the load. A tag Malloy's renderer also reads (`label`, `description`, `dashboard`) is never checked.
+- **A given's control values:** a `control=` other than `"select"` or `"multiselect"`, or a `range_min=` or `range_max=` that is not a number, is `given-control-bad-value`, which fails the load.
 
 ### `#!`
 
@@ -363,6 +381,8 @@ Retired, an older spelling of `#(markdown)`: any note on it, wherever it is writ
   - `partition=`: remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.
   - `realization=`: remove it: every table is built by CREATE TABLE AS SELECT.
 - **Does not parse:** `persist-unparseable`, which fails the load.
+- **Every note:** the closed key set holds on every `#@` note, `#@ -persist` included; a materialization route written after `#@` (`#@ materialize`, `#@ rollup`, `#@ extract`) is `materialization-near-miss`, which fails the load.
+- **A second route on the line** (`#@ … #(doc) "x"`): `persist-bad-value`, which fails the load: MOTLY reads it as a comment.
 - **Before a statement that declares two or more fields:** `persist-invalid`, which fails the load.
 
 <!-- annotation-reference:end -->

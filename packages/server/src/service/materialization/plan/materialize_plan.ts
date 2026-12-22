@@ -43,7 +43,7 @@ import {
 import { incrementalDeclarationRejections } from "./incremental_policy";
 import { writtenIncrementalKeys } from "./incremental_declaration";
 import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
-import { tableNameProblem } from "../domain/table_name";
+import { tableNameProblem, writtenNameProblem } from "../domain/table_name";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -52,7 +52,7 @@ import {
    unboundParameterReason,
 } from "./persist_source_fields";
 import { declaredNotes } from "../../model/ir/declared_notes";
-import { Annotations } from "@malloydata/malloy";
+import { Annotations, type DocumentLocation } from "@malloydata/malloy";
 import {
    routeOfNote,
    readRouteTag,
@@ -287,6 +287,8 @@ function readMaterializeDeclaration(
         persistSynonym: boolean;
         /** A retired or unknown key, from the registry's key check. */
         keyFinding?: AnnotationFinding;
+        /** Where its first note is written. */
+        at?: DocumentLocation;
      }
    | undefined {
    const own = declaredNotes(def, contents);
@@ -311,6 +313,7 @@ function readMaterializeDeclaration(
       persistSynonym: !own.some(
          (note) => routeOfNote(note.text) === MATERIALIZE_ROUTE,
       ),
+      ...(notes[0]?.at ? { at: notes[0].at } : {}),
    };
 }
 
@@ -1818,13 +1821,14 @@ export function planModelMaterialize(
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSource(name, def as PlannedDef, ctx);
       if (planned instanceof Declined) {
-         refused.push(
-            materializeRefusal(
+         refused.push({
+            ...materializeRefusal(
                { sourceName: name, sourceID: def.sourceID },
                planned.reason,
                planned.outcome,
             ),
-         );
+            ...(planned.at ? { at: planned.at } : {}),
+         });
       } else if (planned) {
          if (readMaterializeDeclaration(def, contents)?.persistSynonym) {
             plans.push(asPersistSynonym(planned, def));
@@ -1902,6 +1906,8 @@ class Declined {
    constructor(
       readonly reason: string,
       readonly outcome: { malformed: string } | { refused: RefusedReason },
+      /** The declaration's note, so the load names its line. */
+      readonly at?: DocumentLocation,
    ) {}
 }
 
@@ -2172,9 +2178,11 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
    }
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
-      return new Declined(carried.reason, {
-         malformed: carried.code ?? MATERIALIZE_INVALID_CODE,
-      });
+      return new Declined(
+         carried.reason,
+         { malformed: carried.code ?? MATERIALIZE_INVALID_CODE },
+         declaration.at,
+      );
    }
    if ("refused" in placementOf(declaration.tag)) {
       return new Declined(EMPTY_STORAGE_REASON, {
@@ -2182,9 +2190,16 @@ function invalidValuesOf(declaration: ReadDeclaration): Declined | undefined {
       });
    }
    const namedTable = carried.persist.name?.trim();
-   const nameProblem = namedTable ? tableNameProblem(namedTable) : undefined;
-   if (nameProblem)
-      return new Declined(nameProblem, { malformed: MATERIALIZE_INVALID_CODE });
+   const nameProblem =
+      writtenNameProblem(declaration.tag, namedTable) ??
+      (namedTable ? tableNameProblem(namedTable) : undefined);
+   if (nameProblem) {
+      return new Declined(
+         nameProblem,
+         { malformed: MATERIALIZE_INVALID_CODE },
+         declaration.at,
+      );
+   }
    // A list of watermarks is a pair table's: it needs an incremental refresh
    // and an inlined join (the pair, checked once laid out).
    const inlines =

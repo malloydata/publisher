@@ -190,7 +190,9 @@ it. Either way the fix is usually the `location` in `publisher.config.json`, or 
 `publisher.json` in the package directory.
 
 A probe can ask the same question: `GET /health/readiness?strict=true` answers `503`, naming each
-entry's environment and package (the causes stay on `/status`), while anything is in `loadErrors`,
+entry's environment and package (the causes stay on `/status`; with
+[listener tokens](security-posture.md#bearer-token-authentication) set, only a request with a valid token
+gets the names), while anything is in `loadErrors`,
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 

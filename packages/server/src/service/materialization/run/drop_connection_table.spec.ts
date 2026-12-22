@@ -90,6 +90,7 @@ function run(
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "orchestrated" },
+      mode: "orchestrated",
       error: null,
       createdAt: new Date(
          Date.parse("2026-11-01T00:00:00Z") +

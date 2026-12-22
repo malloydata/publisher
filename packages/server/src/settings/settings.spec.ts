@@ -155,11 +155,14 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
    "allow.s3CredentialChain": "PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN",
    "allow.azureCredentialChain": "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
+   "auth.bearerTokens": "PUBLISHER_AUTH_BEARER_TOKENS",
+   "auth.metricsOpen": "PUBLISHER_AUTH_METRICS_OPEN",
    "authorize.bypassSecret": "PUBLISHER_AUTHORIZE_BYPASS_SECRET",
    "authorize.bypassSecretPrevious":
       "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
    "logging.level": "PUBLISHER_LOGGING_LEVEL",
    "logging.responseBodiesEnabled": "PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED",
+   "tracing.sqlStatementsEnabled": "PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED",
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",
@@ -1554,7 +1557,9 @@ describe("step 2: the derived names", () => {
          const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
          return { raw: items.join(","), json: items, value: items };
       }
-      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      const text = ["x", "Acme_Publisher", "sample-token-0123456789"].find(
+         (v) => type.allows(v),
+      )!;
       return { raw: text, json: text, value: text };
    }
    const named = REGISTRY.filter((entry) => entry.kind !== "structured");
@@ -1640,11 +1645,13 @@ describe("step 2: the derived names", () => {
          node[parts[parts.length - 1]] = entry.secret
             ? "${SAMPLE_SECRET}"
             : json;
-         withSettings({ env: { SAMPLE_SECRET: "x" }, file }, () => {
+         // A secret's sample is a string the type allows ("x" where any is).
+         const secret = entry.secret ? String(sample(entry).raw) : "x";
+         withSettings({ env: { SAMPLE_SECRET: secret }, file }, () => {
             expect(
                settings.get(entry.key as SettingKey) as unknown,
                entry.key,
-            ).toEqual(entry.secret ? "x" : value);
+            ).toEqual(entry.secret ? secret : value);
             expect(settings.source(entry.key as SettingKey).kind).toBe("file");
          });
       }

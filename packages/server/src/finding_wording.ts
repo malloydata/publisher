@@ -1,0 +1,223 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The text of each load finding (docs/inputs.md), by code, in three forms of
+ * its source: named (`Source orders reads …`, the stored finding and the
+ * logs), anonymous (`A source reads …`, the caller's form `/status` and an
+ * error body carry, which names no model entity), and as a clause after a
+ * refusal that already names its subject (`Source orders is refused: it
+ * reads …`). A leaf module, so `errors.ts` reads it without the binding
+ * check's imports.
+ */
+
+/** How a finding's text refers to its source. */
+interface Subject {
+   /** The source as the subject of a clause, lowercase. */
+   it: string;
+   /** Something of the source (`its input`, `the input of a source`), lowercase. */
+   its: (thing: string) => string;
+}
+
+function named(name: string): Subject {
+   return {
+      it: `source ${name}`,
+      its: (thing) => `the ${thing} of source ${name}`,
+   };
+}
+
+const ANONYMOUS: Subject = {
+   it: "a source",
+   its: (thing) => `the ${thing} of a source`,
+};
+
+/** The source a refusal's own prefix already names. */
+const REFERRED: Subject = { it: "it", its: (thing) => `its ${thing}` };
+
+/**
+ * A source the refused one reads (a join, a base): the refusal's prefix
+ * names the source queried, and the finding is another's.
+ */
+const READ_THROUGH: Subject = {
+   it: "a source it reads",
+   its: (thing) => `the ${thing} of a source it reads`,
+};
+
+const capitalized = (text: string): string =>
+   text.charAt(0).toUpperCase() + text.slice(1);
+
+const lowercased = (text: string): string =>
+   text.charAt(0).toLowerCase() + text.slice(1);
+
+/**
+ * The finding text for one code: naming `source` when it is given, and in
+ * the caller's form, `a source`, when it is not.
+ */
+export function findingWording(
+   code: string,
+   source?: string,
+): { message: string; why: string } {
+   const words = wordingFor(
+      code,
+      source === undefined || source === "" ? ANONYMOUS : named(source),
+   );
+   return { message: capitalized(words.message), why: words.why };
+}
+
+/**
+ * The finding's text as a clause about a source a refusal already names
+ * (`Source orders is refused: <clause>`), lowercase: `it reads a column its
+ * input no longer has.`, `its stored table is past its freshness bound.`
+ * With `readThrough`, the finding is a source's the named one reads (a join,
+ * a base): `a source it reads reads a column its input no longer has.`
+ * Worded for the source-scope codes a refusal carries; a package- or
+ * model-scope code has its own error (`MODEL_REFUSED`, `VERSION_LOAD_REFUSED`).
+ */
+export function refusalClause(code: string, readThrough = false): string {
+   return lowercased(
+      wordingFor(code, readThrough ? READ_THROUGH : REFERRED).message,
+   );
+}
+
+function wordingFor(
+   code: string,
+   s: Subject,
+): { message: string; why: string } {
+   switch (code) {
+      case "load-type-field-missing":
+         return {
+            message: `${s.it} reads a column its input no longer has.`,
+            why: "A column in the version's contract is absent from the table it is bound to. Restore the column, or republish the version to adopt the change.",
+         };
+      case "load-type-field-mismatch":
+         return {
+            message: `${s.it} reads a column whose type changed in its input.`,
+            why: "A column in the version's contract has another type, a narrower native type or another number kind in the table it is bound to. Restore the type, or republish the version to adopt it.",
+         };
+      case "load-type-field-widened":
+         return {
+            message: `${s.it} reads a column its input widened.`,
+            why: "A column in the version's inferred contract widened in the table it is bound to; every value it held is still one it holds. Nothing is refused; republish the version to adopt the wider type.",
+         };
+      case "load-type-field-remapped":
+         return {
+            message: `${s.it} reads a column this release reads with another spelling of its type.`,
+            why: "A column in the version's inferred contract reads, on this release, as another spelling of the same type: a native-type synonym, another case, or another Malloy reading of one native type (a number kind, a zoned timestamp, or `sql native` on one side and a type of its own on the other, a record's or an array's members included). The table did not change; the release that captured the contract read it differently. Nothing is refused: the column is checked as this release reads it. Republish the version to capture the contract on this release.",
+         };
+      case "load-type-field-precision":
+         return {
+            message: `${s.it} declares a number over a column wider than a number reads exactly.`,
+            why: "A declared `number` reads a bigint, or a decimal beyond 2^53, through Malloy, which rounds values beyond 2^53. Declare an id or an exact amount as `string`.",
+         };
+      case "load-input-columns-added":
+         return {
+            message: `${s.its("input")} has columns it did not have when its contract was captured.`,
+            why: "The table or query the version's contract is bound to gained columns since the contract was captured. A version's contract is fixed once captured, so an added column is outside it, and nothing is refused: publish a new version to serve it.",
+         };
+      case "load-table-missing":
+         return {
+            message: `${s.its("input")} does not exist.`,
+            why: "The table the version's contract is bound to was not found. Restore it, or republish the version against the table that replaced it.",
+         };
+      case "load-virtual-type-conflict":
+         return {
+            message: `${s.it} declares a column of its input with another type than a source before it.`,
+            why: "Two declarations of one virtual() handle type a column differently. The input's contract holds the first type, so only that type is checked against the table; the other declaration is not. Declare the column with one type in every source that reads the handle.",
+         };
+      case "load-check-incomplete":
+         return {
+            message: `${s.its("input")} was not fully checked.`,
+            why: "The binding check could not read all of the input: the load's deadline passed, or the read failed for now without saying the table is gone or not permitted (the database or its connection was unreachable, busy, out of sessions, rate-limited, resuming, or hit its statement timeout). What it did not read is unknown: the source keeps the verdict it had (a refused source stays refused), and the next check reads it again.",
+         };
+      case "load-input-type-unchecked":
+         return {
+            message:
+               "A declared input type holds a column the binding check cannot declare.",
+            why: "The version's contract is refused, so the version runs with no input checks: it compiles against its tables as they are, and nothing is refused for drift. Remove the column from the declared type, or cast it to a type a `type:` can declare (string, number, boolean, date, timestamp), and publish again.",
+         };
+      case "load-contract-unreadable":
+         return {
+            message: "The version's input contract could not be read.",
+            why: "The contract stored for the version, or kept by its host, could not be read. The version compiles against its tables as they are, and its inputs are not checked. Send the version's contract again, or capture it with a reload that sets strict=true.",
+         };
+      case "load-contract-absent":
+         return {
+            message:
+               "The version is a host's and has no contract from its host, so its inputs are not checked.",
+            why: "A host's version is held only to the contract its host keeps and names as contractLocation. None was named, or the only contract here is one this server captured, which a host's version is never held to. The version compiles against its tables as they are, and nothing is refused for drift. Run the capture load (reload=true&strict=true) and send the contract it returns as contractLocation.",
+         };
+      case "load-binding-record-passed-over":
+         return {
+            message:
+               "A binding record sent with the version was passed over: the version has no input contract.",
+            why: "The version was placed or bound with a binding record but no contract this release can read: its host named no contractLocation, or the contract there is in a later format than this release reads. The record names handles the version does not hold, so nothing it says was applied. The version compiles against its tables as they are, unchecked. Send, beside the record, a contractLocation holding a contract this release reads (run the capture load for one when none was named).",
+         };
+      case "load-model-refused":
+         return {
+            message: "A model file of the version did not compile.",
+            why: "The file is refused, and every file that imports it; the rest of the version serves. Publish a version whose files compile.",
+         };
+      case "load-import-refused":
+         return {
+            message:
+               "A model file of the version imports a file that did not compile.",
+            why: "The file is refused with the file it imports; the rest of the version serves. Publish a version whose files compile.",
+         };
+      case "load-curation-refused":
+         return {
+            message: "The version's index.malloy did not compile.",
+            why: "What the version publishes is unknown, so nothing of it serves. Publish a version whose index.malloy compiles.",
+         };
+      case "load-table-expired":
+         return {
+            message: `${s.its("stored table")} is past its freshness bound.`,
+            why: "Its table is older than its freshness.max= (or twice its freshness window when it declares none), and the source does not answer live: it is an extract, its freshness.fallback is refuse, or its upstream input is refused. It answers again once a build lands and passes its check.",
+         };
+      case "load-table-withdrawn":
+         return {
+            message: `${s.its("stored table")} was taken out of serving.`,
+            why: "Its freshness.fallback is refuse, so it never answers live, and its table no longer holds what its contract records (a column or the table changed since its build), or could not be read, so no stored table of it serves. It answers again once a build lands and passes its check, or a read finds it unchanged.",
+         };
+      case "load-table-key-conflict":
+         return {
+            message: `Two manifest entries claim the compiler key of ${s.its("stored table")}.`,
+            why: "Two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so the key names neither, and a query that reads it is refused rather than read one source's table for the other. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key.",
+         };
+      case "load-table-entry-missing":
+         return {
+            message: `The manifest bound to the version binds no table for ${s.its("stored table")}.`,
+            why: "The host's bound manifest has no entry for a table the version's build plan holds, so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. It clears once a bound manifest holds an entry for it that this server binds. The host-only manifestEntry names the source and its address.",
+         };
+      case "load-table-entry-declined":
+         return {
+            message: `The manifest bound to the version holds an entry for ${s.its("stored table")} that this server did not bind.`,
+            why: "The entry is declined (the host-only manifestEntry.declineReason says why: it has no table name or one this server does not put in SQL, it names a table in a storage destination, the plan refuses the source here, the entry's address or connection is not the planned source's, its connection cannot be resolved, or its table name cannot be quoted in the source's dialect), so the source answers by its freshness.fallback: live, or refused with load-table-unbuilt when it is refuse. Sending the same entry again does not change it: correct the entry, or what the reason names, and bind again.",
+         };
+      case "load-table-unbuilt":
+         return {
+            message: `No stored table of ${s.it} is built yet.`,
+            why: "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+         };
+      case "load-table-unreadable":
+         return {
+            message: `${s.its("input")} could not be checked.`,
+            why: "The binding check could not check the table the version's contract is bound to against its declared type, for a reason other than a missing column or a type mismatch, or an extract it reads was refused with no code of its own. A read the database refused (a revoked grant, a table no longer visible) is load-check-incomplete, not this. It is checked again on the next load.",
+         };
+      case "load-nothing-servable":
+         return {
+            message: "Every source of the version is refused.",
+            why: "Each source reads an input that fails its binding check, or depends on one that does. The version stays loaded and serves again, with no reload, as its inputs pass their check.",
+         };
+      default:
+         if (code.startsWith("extract-")) {
+            return {
+               message: `The extract ${s.it} reads was refused when the package loaded.`,
+               why: "The finding's code says why; /status reports the extract with the finding and its fix. It never answers live, and answers once the package or its origin is fixed.",
+            };
+         }
+         return {
+            message: `${s.its("input")} could not be read.`,
+            why: "The binding check could not hold the table the version's contract is bound to against its contract. The finding's code says why.",
+         };
+   }
+}

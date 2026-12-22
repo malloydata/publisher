@@ -111,6 +111,10 @@ const KEPT: Record<string, number> = {
    // Near-miss and typo scans: they match what the registry does not read.
    "service/core/annotations/annotation_placement.ts": 1,
    "service/model/annotation_near_miss.ts": 5,
+   // The one-route-per-line check (annotation decision D1): a second
+   // route's opener after a tag payload, which MOTLY reads as a comment,
+   // and a block note, which that check leaves alone.
+   "service/core/annotations/note_shape_findings.ts": 2,
    // The caller-text refusal: a case-insensitive superset of every spelling
    // of a gate, `#(classification)` and `#(carries)`, so a caller's query
    // that declares one is refused (fail closed); it is wider than the
@@ -252,6 +256,9 @@ const KEPT_PARSES: Record<string, number> = {
    // decided by the registry first.
    "service/core/annotations/annotation_placement.ts": 2,
    "service/core/annotations/dbmeta_note.ts": 1,
+   // The `#@` key check and the repeated-key check (annotation decision
+   // D1), each on one note whose route the registry decided.
+   "service/core/annotations/note_shape_findings.ts": 2,
    "service/core/annotations/index_note.ts": 1,
    "service/core/annotations/rollup_note.ts": 1,
    "retrieval/model/package_entities.ts": 1,

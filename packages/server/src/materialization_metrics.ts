@@ -99,6 +99,23 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-retired-key",
    "preaggregate-retired",
    "materialization-near-miss",
+   // A note its reader cannot read as written (annotation decision D1).
+   "classification-unparseable",
+   "classification-multi-declaration",
+   "secure-bad-value",
+   "dbmeta-bad-value",
+   "materialize-multi-declaration",
+   "rollup-multi-declaration",
+   "column-bad-value",
+   "extract-bad-value",
+   "materialize-bad-value",
+   "persist-bad-value",
+   "rollup-bad-value",
+   "given-control-bad-value",
+   "given-control-misplaced",
+   "drill-misplaced",
+   "artifact-misplaced",
+   "givens-misplaced",
    // A note on an owned route where it does not attach, written before a
    // field statement, or that does not parse (annotation_placement.ts).
    "access-filter-invalid",

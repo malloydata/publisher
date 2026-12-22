@@ -3,7 +3,7 @@
 
 import * as path from "path";
 
-import { BadRequestError } from "./errors";
+import { BadRequestError, PackageVersionError } from "./errors";
 
 /**
  * Directory-traversal defenses for paths built from request data, in two
@@ -61,9 +61,10 @@ export function caseVariantPairOf(
 }
 
 /**
- * Reject an environment name that differs only in case from one in
- * `existing`: on a case-insensitive file system both would resolve to one
- * directory, and share its files.
+ * Refuse an environment name that differs only in case from one in
+ * `existing` with 409 `ENVIRONMENT_NAME_CASE_CONFLICT`, as a package name is
+ * refused with `PACKAGE_NAME_CASE_CONFLICT`: on a case-insensitive file
+ * system both would resolve to one directory, and share its files.
  */
 export function assertNoCaseVariantEnvironment(
    name: string,
@@ -71,10 +72,11 @@ export function assertNoCaseVariantEnvironment(
 ): void {
    const variant = caseVariantOf(name, existing);
    if (variant !== undefined) {
-      throw new BadRequestError(
+      throw new PackageVersionError(
+         "ENVIRONMENT_NAME_CASE_CONFLICT",
          `Environment name "${name}" differs only in letter case from the ` +
-            `existing environment "${variant}". Environment names must ` +
-            `differ in more than case; choose another name.`,
+            `existing environment "${variant}". Use the existing spelling, ` +
+            `or choose a name that differs in more than case.`,
       );
    }
 }

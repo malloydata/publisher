@@ -43,6 +43,7 @@ describe("createMainApp", () => {
          "loggerMiddleware",
          "httpMetricsMiddleware",
          "<anonymous>", // frame-ancestors
+         "listenerAuth", // bearer tokens (a pass-through when unset)
          "<anonymous>", // legacy package name (URL)
          "route /health",
          "<anonymous>", // rate limit
@@ -75,8 +76,8 @@ describe("createMainApp", () => {
       expect(buildHost.indexOf("buildRoleGuard")).toBe(
          buildHost.indexOf("route /health") - 1,
       );
-      // After the legacy package-name rewrite (index 5), which it must judge.
-      expect(buildHost.indexOf("buildRoleGuard")).toBe(6);
+      // After the legacy package-name rewrite (index 6), which it must judge.
+      expect(buildHost.indexOf("buildRoleGuard")).toBe(7);
    });
 
    it("serves the Console and its fallback only when given its root, and /metrics only when given its handler", () => {
