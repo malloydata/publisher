@@ -54,6 +54,30 @@ pending, or a run queued longer than `--wait-timeout` minutes (default 90), exit
 found merged at a head other than the pin exits 1. A new push makes every earlier approval and
 marker void. `--dry-run` prints the decisions only.
 
+**One poller for every watcher.** Run one `node scripts/release/pr-poller.mjs` per machine and
+start each watcher with `merge-when-green.mjs --poller <pr>...`. The poller reads every watched PR
+in one GraphQL query a minute (pages of 25): the head, draft state, mergeability, labels, every
+check of the head with whether it is required and its newest run, the head's workflow runs, the
+CodeRabbit threads and whether a member with write access answered each, and each base branch's
+latest commit status. It writes them to `state.json` atomically (a temporary file renamed over it)
+in its directory (`--dir`, else `PUBLISHER_PR_POLLER_DIR`, else `<tmpdir>/publisher-pr-poller`;
+every watcher must use the same one). A watcher registers a PR by a file in the directory's
+`watch/` and removes it when the PR settles; the poller drops the file of a watcher that exited. A
+waiting watcher reads the state, not GitHub, and keeps the rules it read at the start. When the
+state shows anything but waiting (checks passed or failed, the head moved, the PR merged or
+closed, a timeout), the watcher reads the rules and the PR from GitHub again and decides as it
+does without a poller, so the same checks decide the same merges and the state never merges
+anything on its own. A watcher whose PR's head moves exits with `head moved from <pin> to <new
+head>` and unregisters. With no poller running, a stale state (older than three intervals) or a PR
+whose read was cut short, the watcher reads GitHub every round as without `--poller`. A shell
+watcher registers with `pr-poller.mjs register <pr> --head <sha>` and reads its PR with
+`pr-poller.mjs show <pr> --head <sha>`: exit 0 prints the entry, 3 means no fresh entry (read
+GitHub), and 4 means the head moved (the registration is removed). The budget: a watcher without
+the poller makes about five calls a round per PR (the PR, two run listings, its checks, the rules),
+so 25 PRs at a 60-second interval make about 125 calls a minute, past GitHub's 5,000 an hour; with
+the poller they make one GraphQL query a minute (about 14 rate-limit points for 25 PRs) plus a few
+calls per PR when it is decided.
+
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Merged as                   |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <the full 40-character sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | a squash                    |
@@ -599,9 +623,11 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
-and the specs. It flags a `path.relative` or `path.join` result compared with a `"/"` string without
-normalizing, a `.split("\n")` on file or process output, and a hard-coded `/tmp` handed to the
-filesystem. A safe hit stays in its `ALLOWED` list with a reason.
+and the specs. It flags a `path.relative`, `path.join`, `path.resolve`, `path.dirname` or
+`fileURLToPath` result compared with or split on a `"/"` string without normalizing, a `.split("\n")`
+on file or process output (read just above, held in a name assigned it earlier, or returned by a
+helper in the file), and a hard-coded `/tmp` handed to the filesystem. A safe hit stays in its
+`ALLOWED` list with a reason.
 
 ### Runner load
 
@@ -693,14 +719,15 @@ once, as the review of the PR that lands it on `main`.
    release branch. Agents push as the maintainer, so the maintainer approving is the author
    approving. The exception: when no other eligible engineer can, the maintainer may approve, only
    with the independent agent review's summary posted on the PR (with
-   `<!-- review: pass @<full head sha> -->`), and each such approval is logged in the exceptions log of
-   [process-decisions.md](process-decisions.md) before the landing. `merge-when-green.mjs` checks
-   both: a non-author's approving review at the head, or the maintainer's approval, the marker and
-   the PR's row in that log on `main`. An approver or marker counts only from someone with write
+   `<!-- review: pass @<full head sha> -->`), and each such approval is logged before the landing as
+   its own file, `docs/process-decisions/exceptions/<pr>.md`
+   ([how to add one](process-decisions.md#adding-an-entry)). `merge-when-green.mjs` checks both: a
+   non-author's approving review at the head, or the maintainer's approval, the marker and the PR's
+   exception file on `main`. An approver or marker counts only from someone with write
    access, and a commit's `Co-authored-by` trailers count as its authors. The exception path rests
    on trust: agents post as the maintainer, so nothing in the tooling can tell the maintainer's own
    approval from an agent's. That is why the log is code-owned and on the security paths, and why
-   each use is a row a person can audit.
+   each use is a file a person can audit.
 6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
    **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect
@@ -812,9 +839,14 @@ re-approval, a broken or bypassed check, a rule exception, or a step that had to
 agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
 to the maintainer as one decision with a recommendation. An accepted change lands in this document,
 the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
-not proposed again without new evidence. Both are recorded in
-[process-decisions.md](process-decisions.md), with the evidence that would reopen each, beside the
-log of exceptions to this process; its decision log lists every decision, newest first. Agents also propose a fix between releases when an
+not proposed again without new evidence. Both are recorded with the evidence that would reopen
+each, beside the log of exceptions to this process, as described in
+[process-decisions.md](process-decisions.md). Each entry is a new file under
+`docs/process-decisions/<log>/`, so PRs that record decisions in parallel do not conflict
+([adding an entry](process-decisions.md#adding-an-entry)). No table is generated or committed from
+them: `node scripts/release/process-decisions.mjs` prints the logs on demand, newest date first and,
+within one date, by file name (the slug, not the order the entries were written), and its `--check`
+validates every entry on every pull request. Agents also propose a fix between releases when an
 incident costs a release time, rather than waiting for the review.
 
 ### Review cases
@@ -1037,7 +1069,7 @@ parallel.
 
 **Reversible decisions take their default.** A reversible process decision takes its recommended
 default 24 hours after it is asked, if unanswered, and is logged in
-[process-decisions.md](process-decisions.md) as "default taken (<date>)". The maintainer can
+[the decision log](process-decisions.md#adding-an-entry) as "default taken (<date>)". The maintainer can
 overturn it at any time. Reversible means a change to repo scripts, CI thresholds, or review or
 process docs that a single revert undoes, and that touches no published package, API, annotation,
 stored state, secret or permission.
@@ -1054,7 +1086,7 @@ plan PR's own daily digest instead ([Review before kickoff](#review-before-kicko
 
 A factory PR changes only the factory the agents run on, never the product: CI workflows
 (`.github/workflows/`), `scripts/`, the release and process docs (this file, `RELEASING.md`,
-`REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
+`REVIEW.md`, `docs/process-decisions.md` and its entries under `docs/process-decisions/`, the release plans in `docs/plans/`) and the process skills
 in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
 `patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
 `fix-scan-finding`). A PR that also touches anything else is not one. No PR waits for CodeRabbit

@@ -214,7 +214,7 @@ describe("AGENTS.md: prose about the commands swaps with the commands", () => {
       expect(agents).not.toContain("if it goes through npm");
       // Whatever it says about the port flags, it does not describe them as
       // sitting behind a separator this workspace's commands do not carry.
-      for (const line of agents.split("\n")) {
+      for (const line of agents.split(/\r?\n/)) {
          if (line.includes("separator")) {
             expect(line).toMatch(/where|if/i);
          }

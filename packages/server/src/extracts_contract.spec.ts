@@ -845,7 +845,7 @@ describe("the extracts contract", () => {
          "`search_database_schema`",
       );
       expect(
-         docs.split("\n").some((l) => l.startsWith("| `extract-raw-sql`")),
+         docs.split(/\r?\n/).some((l) => l.startsWith("| `extract-raw-sql`")),
       ).toBe(false);
       expect(flat(docs)).toContain(
          "The package-scoped raw-SQL routes (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) answer as the environment-scoped ones do",
@@ -994,7 +994,7 @@ describe("the extracts contract", () => {
 
    it("docs/extracts.md: MotherDuck is refused as an unsupported origin", () => {
       const line = (begin: string) =>
-         docs.split("\n").find((l) => l.startsWith(begin)) ?? "";
+         docs.split(/\r?\n/).find((l) => l.startsWith(begin)) ?? "";
       expect(line("| MotherDuck |")).toBe(
          "| MotherDuck | unsupported (see `extract-origin-unsupported`) |",
       );
@@ -1033,14 +1033,16 @@ describe("the extracts contract", () => {
       }
       expect(
          flat(
-            docs.split("\n").find((l) => l.startsWith("| `extract-not-query`")),
+            docs
+               .split(/\r?\n/)
+               .find((l) => l.startsWith("| `extract-not-query`")),
          ),
       ).toContain("never a table-shaped source");
    });
 
    it("docs/extracts.md carries phase 1's wording for its codes", () => {
       const row = (code: string) =>
-         docs.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
+         docs.split(/\r?\n/).find((l) => l.startsWith(`| \`${code}\``)) ?? "";
       // SQL on the bound connection is held to a scope, never refused for being there.
       expect(row("extract-raw-sql")).toBe("");
       // K-5: model text reads only its own package's extracts.
@@ -1217,7 +1219,7 @@ describe("the extracts contract", () => {
       }
       const d = flat(docs);
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       for (const phrase of [
          "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, MySQL, Databricks, Trino, a `publisher` proxy",
          "DuckLake is an origin only for a chained extract",
@@ -1343,7 +1345,7 @@ describe("the extracts contract", () => {
       );
       const d = flat(docs);
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       for (const phrase of [
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
          "A held extract is a `refusedSources` entry only when its column prediction refused it, since the build plan then never builds it.",
@@ -1454,7 +1456,7 @@ describe("the extracts contract", () => {
          "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused",
       );
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       expect(row("| `extract-collation-unsupported`")).toContain(
          "(Snowflake's `-pi`)",
       );
@@ -1666,7 +1668,7 @@ describe("the extracts contract", () => {
       );
       const collation = flat(
          docs
-            .split("\n")
+            .split(/\r?\n/)
             .find((l) => l.startsWith("| `extract-collation-unacknowledged`")),
       );
       expect(collation).toContain("so <equal> may hold there");
@@ -1716,7 +1718,7 @@ describe("the extracts contract", () => {
    it("the 2026-12-03 round: retention, snapshots, keys, watermarks, write-once, small items", () => {
       const d = flat(docs);
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       for (const schemas of [v0, v1]) {
          // 3, 8: two new load refusals.
          expect(schemas.ExtractFindingCode.enum).toContain(
@@ -1888,7 +1890,7 @@ describe("the extracts contract", () => {
    it("the review of the 2026-12-03 round (H1, M1–M7, L1–L7)", () => {
       const d = flat(docs);
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       type Op = {
          operationId?: string;
          summary?: string;
@@ -2156,7 +2158,7 @@ describe("the extracts contract", () => {
       expect(d).not.toContain("by the URL only");
       const unsupported = flat(
          docs
-            .split("\n")
+            .split(/\r?\n/)
             .find((l) => l.startsWith("| `extract-origin-unsupported`")),
       );
       expect(unsupported).toContain(
@@ -2216,7 +2218,7 @@ describe("the extracts contract", () => {
       expect(
          flat(
             docs
-               .split("\n")
+               .split(/\r?\n/)
                .find((l) => l.startsWith("| `extract-origin-unsupported`")),
          ),
       ).toContain(
@@ -2429,7 +2431,7 @@ describe("the extracts contract", () => {
          opsOf(file).find((o) => o?.operationId === id);
       const d = flat(docs);
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       const describes = [
          flat(op("api-doc.yaml", "post-extract-describe")?.description),
          flat(op("api-doc.v1.yaml", "describe-extract")?.description),
@@ -2525,7 +2527,7 @@ describe("the extracts contract", () => {
    it("P3's re-review: UTF8-only Postgres string watermarks, NaN in a numeric, head tables in the listing", () => {
       const d = flat(docs);
       const row = (begin: string) =>
-         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+         flat(docs.split(/\r?\n/).find((l) => l.startsWith(begin)));
       expect(d).toContain(
          "On Postgres this holds only when the server's `server_encoding` is UTF8, since only then does `COLLATE \"C\"` byte order match DuckDB's code-point order; on any other encoding a string watermark refuses the extract at load.",
       );
@@ -2688,7 +2690,7 @@ source: orders is pg.table('public.orders') -> {
       }
       const row = flat(
          docs
-            .split("\n")
+            .split(/\r?\n/)
             .find((l) => l.startsWith("| `extract-caller-dependent`")),
       );
       expect(row).toContain(
@@ -2708,7 +2710,7 @@ source: orders is pg.table('public.orders') -> {
       const d = flat(docs);
       const row = flat(
          docs
-            .split("\n")
+            .split(/\r?\n/)
             .find((l) => l.startsWith("| the mechanism's `*-not-built` |")),
       );
       expect(row).toMatch(
