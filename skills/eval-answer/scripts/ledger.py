@@ -72,6 +72,8 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "cache_write_tokens", "skills_invoked",
                      "cost_usd", "num_turns", "wall_seconds", "run_error",
                      "recovered_from",
+                     # The turn ended on a promise to answer (measure_rules.unfinished).
+                     "unfinished",
                      # The earlier turns of a follow-up (1-based) that hit the
                      # turn cap. They are never judged, but the judged turn
                      # resumed a session one of them left unfinished.
@@ -357,6 +359,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "judgeSkills",
                 "improverManifest", "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha",
+                # Which start of the server answered (GET /api/v0/status).
+                "bootId",
                 # A latency replay's workload file, hashed: what it timed.
                 "workloadSha",
                 # The questions with no usable route on the served model

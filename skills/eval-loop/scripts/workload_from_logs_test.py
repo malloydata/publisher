@@ -188,6 +188,39 @@ class PerDay(unittest.TestCase):
         self.assertIn("Fix: add --environment e1", err)
 
 
+class ScheduledTests(unittest.TestCase):
+    """A question asked the same way in many sessions is told apart, and does not outweigh people."""
+
+    run_main = PerDay.run_main
+    ROWS = [*({"query": f"run: t -> v{i % 2}", "modelPath": "m", "package": "p", "session": f"s{i}",
+               "question": "Is it up?", "at": "2026-12-01T00:00:00Z"} for i in range(6)),
+            *({"query": "run: o -> top", "modelPath": "m", "package": "p", "session": s, "question": q,
+               "at": "2026-12-01T00:00:00Z"} for s, q in (("a", "Best region?"), ("b", "Top region")))]
+
+    def lines(self, *flags, rows=None):
+        rc, out, err = self.run_main(rows or self.ROWS, "--days", "1", *flags)
+        self.assertEqual(rc, 0)
+        return {w["query"]: w for w in out}, err
+
+    def test_a_scheduled_question_is_weighed_as_one_session_and_keeps_its_runs(self):
+        got, err = self.lines()
+        # The same question in 6 sessions, whichever of two queries the agent wrote for it.
+        self.assertEqual([(w["group"], w["count"], w["runs"], w["sessions"])
+                          for w in (got["run: t -> v0"], got["run: o -> top"])],
+                         [("repeated", 1.0, 3.0, 3), ("one_off", 2.0, 2, 2)])
+        self.assertIn("6 of the 8 runs", err)
+        self.assertNotIn("Is it up?", json.dumps(got))
+        self.assertEqual(self.lines("--repeated", "count")[0]["run: t -> v0"]["count"], 3.0)
+        self.assertEqual(self.lines("--repeated-sessions", "7")[0]["run: t -> v0"]["group"], "one_off")
+
+    def test_a_dashboard_and_a_log_with_no_sessions_are_weighed_as_they_ran(self):
+        tile = [{**r, "surface": "dashboard"} for r in self.ROWS]
+        self.assertEqual(self.lines(rows=tile)[0]["run: t -> v0"]["count"], 3.0)
+        plain = [{k: v for k, v in r.items() if k != "session"} for r in self.ROWS]
+        got = self.lines(rows=plain)[0]["run: t -> v0"]
+        self.assertEqual((got["count"], "group" in got), (3.0, False))
+
+
 class Rows(unittest.TestCase):
     def test_rows_with_given_names_and_no_values_are_left_out_not_guessed(self):
         rows = [json.dumps(r) for r in (

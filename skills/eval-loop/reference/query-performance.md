@@ -100,6 +100,25 @@ them. `count` is the window's runs over its days, from the timestamps or
 `--days`; with neither the file is refused. A package logged in more than one
 environment is refused until `--environment` names one.
 
+Agents and scheduled tests repeat themselves, and people do not. When the rows
+name a `session`, each line says so (`group`): `repeated` when the same
+`question` (or query, with none given) came in 5 sessions or more
+(`--repeated-sessions`), else `one_off`. A repeated one is weighed as one
+session of it, so a scheduled test does not outweigh people; `--repeated count`
+weighs every run. `sessions` and `runs` keep the full counts either way. A
+`dashboard` line is never `repeated`. `--environment` also filters rows that
+name theirs, so a test environment can be left out.
+
+A query that finds no data here has no time: the replay lists it under the
+times, leaves it out of all of them, and says the likely cause, most often a
+given whose value has no rows on this server. It sees two cases. A query that
+returns no rows is always seen. An aggregate over nothing returns one row of
+zeros and nulls, which a true answer can be too: it is left out only when the
+count of its source, sent with the same givens, is 0; otherwise it is listed
+and stays timed. A filter written in the query that matches nothing is that
+second case. An aggregate that returns a constant or a label beside its zeros,
+and a nest that is empty, are not seen.
+
 Every replay reports `weighted_ms` beside `total_ms`: each query's time by its
 count. Rank on it. `eval.py routine --kind speed --queries <file>` runs the
 whole speed routine over the file.

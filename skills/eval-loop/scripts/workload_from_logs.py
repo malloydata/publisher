@@ -32,7 +32,16 @@ Three inputs:
   `sourceName`), `modelPath` and `package`, and may carry `givens`,
   `givenKeys` (given names without values), `count` and `surface` (what
   asked it: `dashboard`, `ai`; the same query from two surfaces stays two
-  lines, so a replay can split its time by surface).
+  lines, so a replay can split its time by surface). `session` (any id) and
+  `question` (what the person or the test asked) say who repeats what: below.
+
+With sessions, each line says how it was asked (`group`), in how many sessions
+(`sessions`) and how often in all (`runs`). The same question in
+`--repeated-sessions` sessions or more (the query's text when no question is
+given) is `repeated`: most likely a scheduled test, which would outweigh the
+people. It is weighed as one session of it, unless `--repeated count`. Every
+other line is `one_off`. A `dashboard` query is the same in every session by
+design, so it is never `repeated`. Session ids and questions are not written.
 
 A query that names givens without their values cannot be replayed as it ran:
 it is left out and counted, never guessed. A refused query (access denied, a
@@ -66,6 +75,10 @@ QUERY_LINE = re.compile(
 
 
 DAY_S = 86_400.0
+
+# In how many sessions the same question makes it a scheduled one rather than people asking alike. Chosen by
+# judgement, not measured.
+REPEATED_SESSIONS = 5
 
 
 def refusal(status: int | None, outcome: str | None) -> str | None:
@@ -238,13 +251,39 @@ def from_records(records: Iterable[dict[str, Any]], package: str,
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
                "surface": r.get("surface") or None, "environment": r.get("environment") or None,
+               "session": r.get("session") or None, "question": r.get("question") or None,
                "at": at}
+
+
+def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS) -> list[dict[str, Any]]:
+    """The items with their `group`: `repeated` when the same question (the query's text when none is given)
+    came in `many` sessions or more, else `one_off`. An item with no session, or a dashboard's, has none."""
+    def asked(it: dict[str, Any]) -> str | None:
+        if "skip" in it or not it.get("session") or it.get("surface") == "dashboard":
+            return None
+        return " ".join(str(it.get("question") or it.get("query") or "").split()).casefold() or None
+    seen: dict[str, set[str]] = {}
+    for it in items:
+        if asked(it):
+            seen.setdefault(asked(it), set()).add(str(it["session"]))
+    return [{**it, "group": "repeated" if len(seen[asked(it)]) >= many else "one_off"} if asked(it) else it
+            for it in items]
+
+
+def weighed(w: dict[str, Any], repeated: str) -> dict[str, Any]:
+    """A line with what it ran in all (`runs`) beside the `count` it is weighed by: a repeated question's is
+    one session of it when `repeated` is `once`."""
+    if not w.get("sessions"):
+        return w
+    once = w.get("group") == "repeated" and repeated == "once"
+    return {**w, "runs": w["count"], "count": w["count"] / w["sessions"] if once else w["count"]}
 
 
 def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """(one line per distinct query with its count, most frequent first;
     how many of each kind were left out)."""
-    merged: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    merged: dict[tuple[str, ...], dict[str, Any]] = {}
+    sessions: dict[tuple[str, ...], set[str]] = {}
     skipped: dict[str, int] = {}
     for it in items:
         if "skip" in it:
@@ -254,14 +293,19 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             skipped["no query text or model path"] = skipped.get("no query text or model path", 0) + 1
             continue
         key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True),
-               it.get("surface") or "", it.get("environment") or "")
+               it.get("surface") or "", it.get("environment") or "", it.get("group") or "")
+        if it.get("session"):
+            sessions.setdefault(key, set()).add(str(it["session"]))
         if key in merged:
             merged[key]["count"] += it["count"]
         else:
             # The environment keeps two packages of one name apart; it is not
-            # a field the replay reads.
+            # a field the replay reads. A session's id and what was asked in it
+            # stay here: the file says only how many there were.
             merged[key] = {k: v for k, v in it.items()
-                           if v is not None and k not in ("environment", "at")}
+                           if v is not None and k not in ("environment", "at", "session", "question")}
+    for key, ids in sessions.items():
+        merged[key]["sessions"] = len(ids)
     out = sorted(merged.values(), key=lambda w: (-w["count"], w["query"]))
     return out, skipped
 
@@ -306,7 +350,17 @@ def main(argv: list[str] | None = None) -> int:
                     help="a given's value for every line that has no givens, repeatable. Logs keep no given "
                          "values, so on a model whose sources need one each replayed query is refused without "
                          "this. Name a value a real caller has: the times are that caller's")
+    ap.add_argument("--repeated", choices=("once", "count"), default="once",
+                    help="how to weigh a question asked the same way in many sessions, most likely a scheduled "
+                         "test: `once` (one session of it, the default) or `count` (every run). Needs --rows "
+                         "with a `session`; `runs` keeps every run either way")
+    ap.add_argument("--repeated-sessions", type=int, default=REPEATED_SESSIONS, metavar="N",
+                    help=f"in how many sessions the same question is a repeated one. Default {REPEATED_SESSIONS}")
     a = ap.parse_args(argv)
+    if a.repeated_sessions < 2:
+        print(f"Invalid --repeated-sessions: expected 2 or more, got {a.repeated_sessions}. Fix: leave it out",
+              file=sys.stderr)
+        return 2
     try:
         givens = given_values(a.given)
     except ValueError as exc:
@@ -337,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     if givens:
         items = [it if "skip" in it or it.get("givens") else {**it, "givens": givens, "given_here": True}
                  for it in items]
-    lines, skipped = workload(items)
+    lines, skipped = workload(grouped(items, a.repeated_sessions))
     given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
@@ -349,13 +403,20 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     total = sum(w["count"] for w in lines)
-    for w in per_day(lines, days or 1.0):
+    for w in per_day([weighed(w, a.repeated) for w in lines], days or 1.0):
         print(json.dumps(w))
     refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
     print(f"{len(lines)} distinct queries ({total} runs over {days or 0:g} days"
           + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
           + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
+    tests = [w for w in lines if w.get("group") == "repeated"]
+    if tests:
+        print(f"{len(tests)} of the queries are for a question asked the same way in {a.repeated_sessions} sessions or "
+              f"more, most likely a scheduled test: {sum(w['count'] for w in tests)} of the {total} runs. "
+              + ("Each is weighed as one session of it, so it does not outweigh people; `runs` keeps every run. "
+                 "To weigh every run: --repeated count" if a.repeated == "once" else "Every run is weighed "
+                 "(--repeated count)"), file=sys.stderr)
     if givens:
         print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens; "
               f"their times are for that caller", file=sys.stderr)

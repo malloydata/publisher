@@ -685,6 +685,11 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         if i % 10 == 0 or i == len(cases):
             print(f"[{a.label}] {i}/{len(cases)}", flush=True)
 
+    if model:
+        other = pin_rules.other_server(a.publisher, model.get("bootId"), pin_rules.model_state(
+            a.publisher, a.environment, a.package).get("bootId"))
+        if other:
+            raise SystemExit(f"stopped: {other}")
     moved = rb.version_moved(a, version)
     mode, calls = rb.retrieval_summary([{"calls": events}])
     summary = summarize(rows, skipped)
@@ -701,7 +706,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": a.target, "answererModel": None,
         "phase": PHASE, "mode": "retrieval", "started": started,
-        "status": status, **served,
+        "status": status, **served, "bootId": (model or {}).get("bootId"),
         "packageVersion": version, "targetVersion": a.target_version,
         "setName": a.set_meta.get("name") or cfg.set_name,
         "datasetVersion": a.set_meta.get("datasetVersion"),

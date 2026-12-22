@@ -462,7 +462,9 @@ SLOW_QUERY_MS = float(config.BUILTIN[("performance", "slow_query_ms")])
 
 
 def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, Any]:
-    ok = [r for r in rows if not r.get("error")]
+    every = [r for r in rows if not r.get("error")]
+    # A query that returned no rows has no time (measure_replay.empty_result): it is in none of the figures.
+    ok = [r for r in every if r.get("median_ms") is not None]
     med = [r["median_ms"] for r in ok]
     by_source: dict[str, dict[str, Any]] = {}
     for r in ok:
@@ -482,7 +484,10 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
     kinds = [(r.get("served_by") or {}).get("kind") for r in ok]
     return {
         "queries": len(rows),
-        "errors": len(rows) - len(ok),
+        "errors": len(rows) - len(every),
+        # Ran and returned no rows, so left out of every time here; and one row of zeros and nulls, timed.
+        "empty": sorted(r["qid"] for r in every if r.get("empty")),
+        "maybe_empty": sorted(r["qid"] for r in every if r.get("maybe_empty")),
         # The typical and slow times, each query counted as often as it runs
         # (measure_rules.typical_ms): the history app's figure, so the
         # console and the app print one number for one replay.
@@ -578,6 +583,37 @@ def fmt_no_givens(rows: list[dict[str, Any]]) -> list[str]:
     return [f"  {len(qids)} queries were refused for access and sent no givens: {', '.join(qids[:8])}"
             f"{', ...' if len(qids) > 8 else ''}. Logs keep no given values. Fix: make the workload again with "
             f"workload_from_logs.py --given NAME=VALUE, naming the given their source needs"]
+
+
+def settle_empty(rows: list[dict[str, Any]], counted: dict[str, int | None]) -> None:
+    """One row of zeros and nulls is no data once the count of its source, sent with the same givens, is 0
+    (source_rows): the query is then left out of the timings like one that returned no rows."""
+    for r in rows:
+        if r.get("maybe_empty") and counted.get(r.get("source")) == 0:
+            del r["maybe_empty"]
+            r.update(measure_replay.empty_result(r, True))
+            r["slow"] = False
+
+
+def fmt_empty(rows: list[dict[str, Any]], source_rows: dict[str, int | None]) -> list[str]:
+    """The lines for queries that found no data here, each with its likely cause."""
+    out = []
+    for r in rows:
+        if not (r.get("empty") or r.get("maybe_empty")):
+            continue
+        sent = ", ".join(f"{k}={json.dumps(v)}" for k, v in (r.get("givens") or {}).items())
+        why = ((f"{r.get('source')} holds no rows here" + (f" with {sent}" if sent else ""))
+               if source_rows.get(r.get("source")) == 0 else
+               f"the given {sent} may name a value with no data here" if sent else
+               "a value it filters on may have no data here")
+        out.append(f"    {r['qid']}: {'no rows' if not r.get('n_rows') else 'one row of zeros and nulls'}; {why}")
+    if not out:
+        return []
+    n = sum(1 for r in rows if r.get("empty"))
+    return [f"  {n} queries found no data here and are left out of every time above; {len(out) - n} returned one row of "
+            f"zeros and nulls, which an aggregate over no data does and so may a true answer, and are timed:",
+            *out[:20], *([f"    and {len(out) - 20} more"] if len(out) > 20 else []),
+            "    Fix: give the workload values this server has data for (workload_from_logs.py --given NAME=VALUE)"]
 
 
 def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) -> list[str]:
@@ -698,7 +734,7 @@ def too_noisy(rows: list[dict[str, Any]], repeats: int, band: float) -> dict[str
     under which timings differ by noise alone), and the repeats to use. None when there are none."""
     got = []
     for r in rows:
-        wide = decide_rules.spread([r.get("min_ms"), r.get("max_ms")]) if not r.get("error") else None
+        wide = decide_rules.spread([r.get("min_ms"), r.get("max_ms")]) if r.get("median_ms") is not None else None
         if wide and wide > max(decide_rules.NOISY_SPREAD * r["median_ms"], decide_rules.MIN_DELTA_MS):
             got.append((wide / r["median_ms"], r, decide_rules.repeats_for(wide, r["median_ms"], repeats, band)))
     if not got:
@@ -1067,9 +1103,20 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         rows.append(row)
         print(f"[{a.label}] {i}/{len(queries)} {q['qid'][:40]:40s} "
               + (f"ERROR {row['error'][:60]}" if row.get("error")
+                 else f"{'no rows':>12s}  not timed" if row.get("empty")
                  else f"{row['median_ms']:>9.1f} ms" + ("  SLOW" if row["slow"] else "")),
               flush=True)
 
+    # What each source held when this replay read it: a later replay compares
+    # answers only where both read the same data, and a source that holds
+    # nothing under a query's givens says the query found nothing.
+    other = pin_rules.other_server(a.publisher, served_model.get("bootId"), model_status(
+        a.publisher, a.environment, a.package, getattr(a, "target_version", None)).get("bootId"))
+    if other:
+        raise SystemExit(f"stopped: {other}")
+    count_calls: dict[str, Any] = {}
+    counted = source_rows(a, rows, vid, count_calls)
+    settle_empty(rows, counted)
     summary = summarize(rows, a.budget_ms)
     summary["materialization_mode"] = materialization_mode(mat, rows)
     # Measure's one rule (measure_rules.run_status): a replay in which too many
@@ -1078,10 +1125,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     status = measure_rules.run_status(stopped=False, moved=False, items=summary["queries"],
                                       void=summary["errors"])
     summary["build"] = build_summary(mat.get("builds"))
-    # What each source held when this replay read it: a later replay compares
-    # answers only where both read the same data.
-    summary["source_rows_calls"] = {}
-    summary["source_rows"] = source_rows(a, rows, vid, summary["source_rows_calls"])
+    summary["source_rows_calls"], summary["source_rows"] = count_calls, counted
     summary["floor"] = floor(a, rows, vid)
     summary["too_noisy"] = too_noisy(rows, a.repeats, a.band)
     if a.baseline:
@@ -1127,7 +1171,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         **pin_rules.served_pins(a.publisher, a.environment, a.package,
                                 rb.served_model_path(a.publisher, a.environment, a.package, default_model)
                                 if default_model else None),
-        "packageSha": sha,
+        "packageSha": sha, "bootId": served_model.get("bootId"),
         "setName": cfg.set_meta.get("name") or cfg.set_name,
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),
@@ -1191,7 +1235,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
     for reason, qids in (s.get("extract_refused") or {}).items():
         print(f"  {reason} (an extract refused it; failed, never answered live): {', '.join(qids)}")
-    for l in fmt_no_givens(rows):
+    for l in fmt_no_givens(rows) + fmt_empty(rows, s["source_rows"]):
         print(l)
     if s.get("extract_data_as_of"):
         print(f"  answered from extracts: the oldest data was as of {s['extract_data_as_of']}")

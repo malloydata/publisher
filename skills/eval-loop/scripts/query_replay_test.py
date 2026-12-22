@@ -287,7 +287,7 @@ class Timing(unittest.TestCase):
 
     def test_an_older_server_falls_back_to_the_round_trip_and_says_so(self):
         trips = iter([1, 7, 9, 8])
-        calls = lambda *a, **k: {"rows": [], "error": None, "executionTimeMs": None,
+        calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": None,
                                  "servedFrom": None, "queryCostBytes": None,
                                  "roundTripMs": next(trips)}
         with unittest.mock.patch.object(qr, "timed_query", side_effect=calls):
@@ -698,6 +698,48 @@ class FloorAndNoise(unittest.TestCase):
         self.assertEqual(sent, [{"ORG": "x"}, None])
 
 
+class NoRowsHere(unittest.TestCase):
+    """A query that returns nothing here has no time worth keeping, and says why it found nothing."""
+
+    def row(self, rows, qid="q", givens=None):
+        a = argparse.Namespace(publisher="p", environment="e", package="k", repeats=2, timeout=1)
+        one = lambda *x, **k: {"rows": rows, "error": None, "executionTimeMs": 3, "servedFrom": None,  # noqa: E731
+                               "queryCostBytes": 1, "roundTripMs": 5, "path": {"servedBy": {"kind": "live"}}}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            return qr.time_one({"qid": qid, "query": "run: s -> v", "modelPath": "m", "source": "s", "givens": givens}, a, None)
+
+    def test_it_is_left_out_of_every_time_and_is_no_error(self):
+        empty, full = self.row([], "a", {"STORES": ["west"]}), {**self.row([{"n": 5}], "b"), "median_ms": 2000.0}
+        s = qr.summarize([empty, full], None)
+        self.assertEqual((s["empty"], s["errors"], s["queries"]), (["a"], 0, 2))
+        self.assertEqual((s["p50_ms"], s["total_ms"], s["share_over_slow"]), (2000.0, 2000.0, 1.0))
+        self.assertEqual((empty["median_ms"], empty["empty_ms"]), (None, 3))
+        self.assertIsNotNone(empty["rows_sha"])           # an answer that turned empty is still a changed answer
+        self.assertIsNone(qr.too_noisy([empty], 2, 0.1))
+
+    def test_one_row_of_zeros_and_nulls_is_marked_and_stays_timed(self):
+        zero, real = self.row([{"n": 0, "avg": None}], "a"), self.row([{"n": 0, "region": "north"}], "b")
+        self.assertTrue(zero["maybe_empty"])
+        self.assertNotIn("maybe_empty", real)
+        self.assertEqual((zero["median_ms"], qr.summarize([zero, real], None)["maybe_empty"]), (3, ["a"]))
+
+    def test_a_count_of_the_source_settles_the_row_of_zeros(self):
+        rows = [self.row([{"n": 0}], "a", {"STORES": ["west"]}), self.row([{"n": 0}], "b")]
+        qr.settle_empty(rows, {"s": 0})
+        self.assertEqual([(r.get("empty"), r["median_ms"], "maybe_empty" in r) for r in rows], [(True, None, False)] * 2)
+        rows = [self.row([{"n": 0}], "a")]
+        qr.settle_empty(rows, {"s": 4})
+        self.assertEqual((rows[0].get("empty"), rows[0]["median_ms"]), (None, 3))
+
+    def test_the_likely_cause_is_said(self):
+        rows = [self.row([], "a", {"STORES": ["west"]}), self.row([], "b")]
+        said = "\n".join(qr.fmt_empty(rows, {"s": None}))
+        self.assertIn('a: no rows; the given STORES=["west"] may name a value with no data here', said)
+        self.assertIn("b: no rows; a value it filters on may have no data here", said)
+        self.assertIn('s holds no rows here with STORES=["west"]', "\n".join(qr.fmt_empty(rows[:1], {"s": 0})))
+        self.assertEqual(qr.fmt_empty([self.row([{"n": 5}])], {}), [])
+
+
 class NoGivens(unittest.TestCase):
     def test_only_an_access_refusal_that_sent_no_givens_names_the_flag(self):
         rows = [{"qid": "a", "error": "HTTP 403: {\"reason\": \"ACCESS_DENIED\"}"},
@@ -985,6 +1027,13 @@ class Replay(unittest.TestCase):
         {"environment": "e", "package": "other", "message": "not this one", "stale": True},
         {"environment": "e", "package": "p", "stale": True, "failedAt": "2026-12-10T01:00:00Z",
          "message": "orders.malloy:3:1: error: no such field 'x'"}]}
+
+    def test_a_replay_another_server_answered_is_not_written(self):
+        said = [{"read": True, "stale": False, "bootId": b} for b in ("one", "two")]
+        with unittest.mock.patch.object(qr, "model_status", side_effect=said), self.assertRaises(SystemExit) as cm:
+            self.replay("perf-two")
+        self.assertIn("another server answered", str(cm.exception))
+        self.assertFalse((self.root / "w" / "runs" / "perf-two" / "run.json").exists())
 
     def test_a_stale_package_is_refused_before_anything_is_timed(self):
         StubPublisher.status, StubPublisher.bodies = self.STALE, []
