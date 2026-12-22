@@ -446,9 +446,9 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 | Step | A user can | Proved by |
 |---|---|---|
-| The child and the skill | paste `dlt preview`'s output into a model, and look a failure up; the child is in `packages/server/dlt/` | the child's and the skill's suites (Appendix I) |
-| The declaration | publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a 0.28 start against the migrated store |
-| The builder | have Publisher build it, test the model | Appendix H; unit, load and Postgres integration tiers; before any host runs it, a commit from a `role: build` process on a local stack, with a login of the destination's own, then an admin compaction of that table and another commit |
+| The child | nothing yet: the child reads `url` and `rest_api`, with a credential and in preview, and nothing starts it | the child's suite (Appendix I) |
+| The declaration and the skill | paste `dlt preview`'s output into a model; publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a 0.28 start against the migrated store |
+| The builder | have Publisher build it, test the model, and look a failure up; the skill's `run` goes, and the child moves to `packages/server/dlt/` | Appendix H; unit, load and Postgres integration tiers; before any host runs it, a commit from a `role: build` process on a local stack, with a login of the destination's own, then an admin compaction of that table and another commit |
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
 | The relay, the supervisor and the host's expiry list | run the child in its own container behind a host; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
 
@@ -718,7 +718,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | `started` | `version` | the version check: another version than the host's is `ingest-child-protocol-mismatch` |
 | `planned` | `stream`, `mode`, `cursor`, `key`, `ranges[{range, from, to}]` | the stream's plan, a pure function of the request |
 | `range_complete` | `stream`, `range`, `from`, `to`, `objects[{path, rows, bytes}]`, and in a preview `omitted[]` | the range is staged as Parquet; `omitted` names the fields left out because they hold a secret |
-| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused` and `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, which is `source-error`) and `secret-in-rows` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
+| `stream_failed` | `stream`, `range`, `code` | the stream ends: `credential-rejected`, `source-error`, `stream-unknown`, `stream-too-large`, `staging-full`, `type-mismatch` and, proposed, `source-address-refused` and `source-inaccessible` (a 403 or a 404 from the source, a rate-limited 403 aside, which is `source-error`) `secret-in-rows` and `credential-host-refused` (§7), each mapped to its `ingest-*` code, an unknown one to `ingest-source-error`, so an older host reads a new code as that. The child's codes are a new family under [annotation rules §2](annotation-rules.md#2-casing), so kebab-case |
 | `finished` | `outcome`, and `code` when the run can't go on | a cancel ends `{"type":"finished","outcome":"cancelled"}`; a child that exits without it is `ingest-child-lost` |
 
 **Rules.**
@@ -1011,7 +1011,7 @@ Pending the maintainer's sign-off, in one list:
 - **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
 - **The child:** its event types (`planned`, `range_complete` with a preview's `omitted`, `stream_failed`), its request
   fields (`credential`, `staging`, `streams[]`, `network`, `preview`) and its kebab-case codes,
-  `source-address-refused`, `source-inaccessible` and `secret-in-rows` included.
+  `source-address-refused`, `source-inaccessible`, `secret-in-rows` and `credential-host-refused` included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
   `pipeline-credential-invalid`, `pipeline-landing-unreadable`, `pipeline-column-added` and `pipeline-owned-elsewhere`)
   and every `ingest-*`, `ingest-source-unavailable`, `ingest-credential-unusable`, `ingest-credential-host-refused`,
