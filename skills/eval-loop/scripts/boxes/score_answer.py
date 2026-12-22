@@ -699,7 +699,7 @@ def model_for_judge(files: dict[str, str], entry: str, about: str, partial: str 
         wanted = model_parts.named_in(found, about) or [n for p in found if p.file == entry for n in p.names]
         shown = model_parts.choose(found, wanted, cap) or model_parts.split(found, cap)[0]
         text = model_parts.render(found, shown)
-        out = sorted(model_parts.declared(found) - model_parts.declared(shown))
+        out = model_parts.dropped(found, model_parts.declared(found), shown)
     missing = "; ".join(x for x in (
         f"{len(out)} source(s) this question does not name were left out: {', '.join(out[:40])}"
         f"{', ...' if len(out) > 40 else ''}" if out else "", partial or "") if x)

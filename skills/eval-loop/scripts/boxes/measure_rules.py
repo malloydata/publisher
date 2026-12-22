@@ -607,19 +607,17 @@ ASKS_OR_REFUSES = re.compile(r"\?|n't\b|\bnot\b|\bno\b|\bcannot\b|\bunable\b|\bu
 def unfinished(blocks: Sequence[str]) -> bool:
     """Did an answerer stop before it answered? `blocks` is every text it wrote, in order.
 
-    Only when the last one is nothing but a promise: each sentence says the work is ready or that something
-    comes next, and the last says what. A sentence of any other kind (a result, a refusal, a question back to
-    the person) makes it an answer, for the judge to read. A promise to look something up counts only when
-    no earlier text states a figure; a promise to write the answer says itself that it was not written."""
-    last = re.sub(r"[*_`#>]+", "", blocks[-1] if blocks else "").replace("\u2019", "'").strip()
-    said = [s.strip(" .!:") for s in re.split(r"(?<=[.!:])\s+|\n+", last) if s.strip(" .!:")]
+    Only when all of it is nothing but promises: each sentence says the work is ready or that something
+    comes next, and the last says what. A sentence of any other kind, in any block, may be a result, a
+    refusal or a question back to the person, so the judge reads it: a full answer followed by "I'll write
+    the answer now." was answered."""
+    text = re.sub(r"[*_`#>]+", "", "\n".join(blocks)).replace("\u2019", "'").strip()
+    said = [s.strip(" .!:") for s in re.split(r"(?<=[.!:])\s+|\n+", text) if s.strip(" .!:")]
     if not said or any(ASKS_OR_REFUSES.search(s) for s in said):
         return False
-    kinds = ["answer" if PROMISES_ANSWER.search(s) else "look" if PROMISES_LOOK.search(s)
+    kinds = ["next" if PROMISES_ANSWER.search(s) or PROMISES_LOOK.search(s)
              else "ready" if READY.search(s) else "" for s in said]
-    if not all(kinds) or kinds[-1] == "ready":
-        return False
-    return kinds[-1] == "answer" or lead_figure(" ".join(blocks)) is None
+    return all(kinds) and kinds[-1] == "next" and lead_figure(text) is None
 
 
 # ---------------------------------------------------------------- did it finish

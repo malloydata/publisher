@@ -183,7 +183,7 @@ class AnAnswerNeverWritten(unittest.TestCase):
                      "I have everything I need. Writing the answer now.",
                      "Great. **Let me put together the summary:**",
                      "I\u2019ll now compose the answer for 2024."):
-            self.assertTrue(M.unfinished(["Sales were 5,120 in the first query.", text]), text)
+            self.assertTrue(M.unfinished(["Let me check the totals by region.", text]), text)
 
     def test_a_promise_to_look_counts_only_when_nothing_was_answered(self):
         self.assertTrue(M.unfinished(["Let me check the totals by region."]))
@@ -209,6 +209,14 @@ class AnAnswerNeverWritten(unittest.TestCase):
                      ""):
             self.assertFalse(M.unfinished([text]), text)
         self.assertFalse(M.unfinished([]))
+
+    def test_a_promise_after_an_answer_a_refusal_or_a_question_leaves_the_judge_to_read_it(self):
+        """Only the last text was read, so a full answer that ended this way was failed with no judge."""
+        for said in ("Sales were 5,120 in 2024.", "The top region is North.", "The model has no refund data.",
+                     "I can't answer this from the model.", "Which year do you mean?",
+                     "Sales come from the orders source."):
+            self.assertFalse(M.unfinished([said, "I'll write the answer now."]), said)
+            self.assertFalse(M.unfinished(["Let me look at the model.", said, "Let me check it once more."]), said)
 
 
 class WhoPickedTheFields(unittest.TestCase):

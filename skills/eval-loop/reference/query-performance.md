@@ -100,13 +100,15 @@ them. `count` is the window's runs over its days, from the timestamps or
 `--days`; with neither the file is refused. A package logged in more than one
 environment is refused until `--environment` names one.
 
-Agents and scheduled tests repeat themselves, and people do not. When the rows
-name a `session`, each line says so (`group`): `repeated` when the same
-`question` (or query, with none given) came in 5 sessions or more
-(`--repeated-sessions`), else `one_off`. A repeated one is weighed as one
-session of it, so a scheduled test does not outweigh people; `--repeated count`
-weighs every run. `sessions` and `runs` keep the full counts either way. A
-`dashboard` line is never `repeated`. `--environment` also filters rows that
+Every run counts, however many sessions a question came in: popular is not the
+same as scheduled. When the rows name a `session`, a line is marked
+`likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
+one `--test-caller` names, or the same `question` (or query, with none given)
+came in 5 sessions or more (`--repeated-sessions`), either all from one caller
+in a log that names others, or from one caller at near-even times. It still
+counts every run, beside what one session of it would count (`count_once`);
+`--likely-tests once` ranks it by that. A `dashboard` or `report` line is
+marked only by `--test-caller`. `--environment` also filters rows that
 name theirs, so a test environment can be left out.
 
 A query that finds no data here has no time: the replay lists it under the

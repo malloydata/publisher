@@ -52,6 +52,19 @@ class Pieces(unittest.TestCase):
         self.assertEqual([p for g in groups for p in g], self.found)
         self.assertTrue(all(len(g) == 1 or sum(len(p.text) for p in g) <= 60 for g in groups))
 
+    def test_a_name_two_files_declare_is_shown_from_both_each_under_its_file(self):
+        files = {"a.malloy": "source: orders is t.table('new')\n", "b.malloy": "source: orders is t.table('old')\n",
+                 "c.malloy": "source: top is orders extend {}\nsource: other is t.table('o')\n"}
+        found = mp.pieces(files)
+        for wanted in ("orders", "top"):
+            text = mp.render(found, mp.choose(found, [wanted], 10_000))
+            self.assertIn("-- a.malloy\nsource: orders is t.table('new')", text)
+            self.assertIn("-- b.malloy\nsource: orders is t.table('old')", text)
+            self.assertNotIn("source: other", text)
+        # One that did not fit is named with its file, though the other of its name was shown.
+        shown = mp.choose(found, ["orders"], 1)
+        self.assertEqual(mp.dropped(found, ["orders", "other"], shown), ["orders (b.malloy)", "other"])
+
     def test_a_shown_source_carries_its_files_imports_and_givens(self):
         text = mp.render(self.found, mp.choose(self.found, ["small"], 1))
         self.assertIn('import "b.malloy"', text)

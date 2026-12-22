@@ -32,16 +32,20 @@ Three inputs:
   `sourceName`), `modelPath` and `package`, and may carry `givens`,
   `givenKeys` (given names without values), `count` and `surface` (what
   asked it: `dashboard`, `ai`; the same query from two surfaces stays two
-  lines, so a replay can split its time by surface). `session` (any id) and
-  `question` (what the person or the test asked) say who repeats what: below.
+  lines, so a replay can split its time by surface). `session`, `caller` (any
+  ids) and `question` (what the person or the test asked) say who repeats what:
+  below.
 
-With sessions, each line says how it was asked (`group`), in how many sessions
-(`sessions`) and how often in all (`runs`). The same question in
-`--repeated-sessions` sessions or more (the query's text when no question is
-given) is `repeated`: most likely a scheduled test, which would outweigh the
-people. It is weighed as one session of it, unless `--repeated count`. Every
-other line is `one_off`. A `dashboard` query is the same in every session by
-design, so it is never `repeated`. Session ids and questions are not written.
+Every run counts, however often a question repeats: popular is not scheduled.
+With sessions, each line also says in how many (`sessions`), how often in all
+(`runs`), and its `group`: `likely_test` or `asked`. A likely test needs
+evidence, written as `why_test`: its caller is one `--test-caller` names, or
+the same question (the query's text when none is given) came in
+`--repeated-sessions` sessions or more, either all from one caller in a log
+that names others, or from one caller at near-even times. Such a line also
+gives `count_once`, what it would count as one session of it. `--likely-tests
+once` weighs it by that. A `dashboard` or `report` query repeats by design, so
+only `--test-caller` marks one. Ids and questions are not written.
 
 A query that names givens without their values cannot be replayed as it ran:
 it is left out and counted, never guessed. A refused query (access denied, a
@@ -79,6 +83,10 @@ DAY_S = 86_400.0
 # In how many sessions the same question makes it a scheduled one rather than people asking alike. Chosen by
 # judgement, not measured.
 REPEATED_SESSIONS = 5
+# Surfaces whose queries repeat by design, and refresh on a timer.
+TILES = ("dashboard", "report")
+# How far a gap between two sessions may be from the usual gap and still be a timer's.
+EVEN_WITHIN = 0.1
 
 
 def refusal(status: int | None, outcome: str | None) -> str | None:
@@ -120,7 +128,7 @@ def window_days(items: Iterable[dict[str, Any]]) -> float | None:
 
 def per_day(lines: list[dict[str, Any]], days: float) -> list[dict[str, Any]]:
     """Each line's count as runs a day over a window of `days`."""
-    return [{**w, "count": round(w["count"] / days, 4)} for w in lines]
+    return [{**w, **{k: round(w[k] / days, 4) for k in ("count", "count_once") if k in w}} for w in lines]
 
 
 def quoted_identifier(name: str) -> str:
@@ -252,31 +260,69 @@ def from_records(records: Iterable[dict[str, Any]], package: str,
                "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
                "surface": r.get("surface") or None, "environment": r.get("environment") or None,
                "session": r.get("session") or None, "question": r.get("question") or None,
+               "caller": r.get("caller") or None,
                "at": at}
 
 
-def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS) -> list[dict[str, Any]]:
-    """The items with their `group`: `repeated` when the same question (the query's text when none is given)
-    came in `many` sessions or more, else `one_off`. An item with no session, or a dashboard's, has none."""
+LIKELY_TEST = "likely_test"
+
+
+def near_even(times: list[float]) -> bool:
+    """Do these times come round like a timer's: every gap close to the middle one (EVEN_WITHIN)?"""
+    gaps = sorted(b - a for a, b in zip(sorted(times), sorted(times)[1:]))
+    usual = gaps[len(gaps) // 2] if len(gaps) >= 3 else 0
+    return usual > 0 and all(abs(g - usual) <= EVEN_WITHIN * usual for g in gaps)
+
+
+def grouped(items: list[dict[str, Any]], many: int = REPEATED_SESSIONS,
+            test_callers: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The items with their `group`: `likely_test`, with the evidence (`why_test`), or `asked`. A question that
+    is only popular is `asked`: many sessions alone are no evidence. An item with no session has no group
+    unless its caller is named a test."""
+    named = {str(c) for c in test_callers}
+
     def asked(it: dict[str, Any]) -> str | None:
-        if "skip" in it or not it.get("session") or it.get("surface") == "dashboard":
+        if "skip" in it or not it.get("session") or it.get("surface") in TILES:
             return None
         return " ".join(str(it.get("question") or it.get("query") or "").split()).casefold() or None
-    seen: dict[str, set[str]] = {}
+    callers = {str(it["caller"]) for it in items if it.get("caller")}
+    # question -> caller ("" when the row names none) -> session -> when it first asked
+    seen: dict[str, dict[str, dict[str, Any]]] = {}
     for it in items:
         if asked(it):
-            seen.setdefault(asked(it), set()).add(str(it["session"]))
-    return [{**it, "group": "repeated" if len(seen[asked(it)]) >= many else "one_off"} if asked(it) else it
-            for it in items]
+            by = seen.setdefault(asked(it), {}).setdefault(str(it.get("caller") or ""), {})
+            at, was = it.get("at"), by.get(str(it["session"]))
+            by[str(it["session"])] = at if was is None else was if at is None else min(at, was)
+
+    def evidence(it: dict[str, Any]) -> str | None:
+        who = str(it.get("caller") or "")
+        if who and who in named:
+            return "its caller is named a test"
+        sessions = seen[asked(it)][who] if asked(it) else {}
+        if len(sessions) < many:
+            return None
+        if who and len(seen[asked(it)]) == 1 and len(callers) > 1:
+            return "one caller asks it every time"
+        times = [t for t in sessions.values() if t is not None]
+        return "it comes at near-even times" if len(times) == len(sessions) and near_even(times) else None
+
+    out = []
+    for it in items:
+        why = None if "skip" in it else evidence(it)
+        out.append({**it, "group": LIKELY_TEST, "why_test": why} if why else
+                   {**it, "group": "asked"} if asked(it) else it)
+    return out
 
 
-def weighed(w: dict[str, Any], repeated: str) -> dict[str, Any]:
-    """A line with what it ran in all (`runs`) beside the `count` it is weighed by: a repeated question's is
-    one session of it when `repeated` is `once`."""
+def weighed(w: dict[str, Any], tests: str) -> dict[str, Any]:
+    """A line with what it ran in all (`runs`) beside the `count` it is weighed by, and for a likely test
+    what one session of it is (`count_once`), which is its `count` when `tests` is `once`."""
     if not w.get("sessions"):
         return w
-    once = w.get("group") == "repeated" and repeated == "once"
-    return {**w, "runs": w["count"], "count": w["count"] / w["sessions"] if once else w["count"]}
+    if w.get("group") != LIKELY_TEST:
+        return {**w, "runs": w["count"]}
+    once = w["count"] / w["sessions"]
+    return {**w, "runs": w["count"], "count": once if tests == "once" else w["count"], "count_once": once}
 
 
 def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -293,7 +339,7 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             skipped["no query text or model path"] = skipped.get("no query text or model path", 0) + 1
             continue
         key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True),
-               it.get("surface") or "", it.get("environment") or "", it.get("group") or "")
+               it.get("surface") or "", it.get("environment") or "", it.get("group") or "", it.get("why_test") or "")
         if it.get("session"):
             sessions.setdefault(key, set()).add(str(it["session"]))
         if key in merged:
@@ -303,7 +349,7 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
             # a field the replay reads. A session's id and what was asked in it
             # stay here: the file says only how many there were.
             merged[key] = {k: v for k, v in it.items()
-                           if v is not None and k not in ("environment", "at", "session", "question")}
+                           if v is not None and k not in ("environment", "at", "session", "question", "caller")}
     for key, ids in sessions.items():
         merged[key]["sessions"] = len(ids)
     out = sorted(merged.values(), key=lambda w: (-w["count"], w["query"]))
@@ -350,12 +396,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="a given's value for every line that has no givens, repeatable. Logs keep no given "
                          "values, so on a model whose sources need one each replayed query is refused without "
                          "this. Name a value a real caller has: the times are that caller's")
-    ap.add_argument("--repeated", choices=("once", "count"), default="once",
-                    help="how to weigh a question asked the same way in many sessions, most likely a scheduled "
-                         "test: `once` (one session of it, the default) or `count` (every run). Needs --rows "
-                         "with a `session`; `runs` keeps every run either way")
+    ap.add_argument("--likely-tests", choices=("count", "once"), default="count",
+                    help="how to weigh a question the log shows to be a scheduled test: `count` (every run, the "
+                         "default) or `once` (one session of it). Needs --rows with a `session`; both counts are "
+                         "written either way")
+    ap.add_argument("--test-caller", action="append", default=[], metavar="CALLER",
+                    help="a `caller` of the rows whose queries are tests, repeatable")
     ap.add_argument("--repeated-sessions", type=int, default=REPEATED_SESSIONS, metavar="N",
-                    help=f"in how many sessions the same question is a repeated one. Default {REPEATED_SESSIONS}")
+                    help="in how many sessions a question must come before its caller or its timing can mark it a "
+                         f"likely test. Default {REPEATED_SESSIONS}")
     a = ap.parse_args(argv)
     if a.repeated_sessions < 2:
         print(f"Invalid --repeated-sessions: expected 2 or more, got {a.repeated_sessions}. Fix: leave it out",
@@ -391,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     if givens:
         items = [it if "skip" in it or it.get("givens") else {**it, "givens": givens, "given_here": True}
                  for it in items]
-    lines, skipped = workload(grouped(items, a.repeated_sessions))
+    lines, skipped = workload(grouped(items, a.repeated_sessions, a.test_caller))
     given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
@@ -403,20 +452,21 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     total = sum(w["count"] for w in lines)
-    for w in per_day([weighed(w, a.repeated) for w in lines], days or 1.0):
+    out = sorted((weighed(w, a.likely_tests) for w in lines), key=lambda w: -w["count"])
+    for w in per_day(out, days or 1.0):
         print(json.dumps(w))
     refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
     print(f"{len(lines)} distinct queries ({total} runs over {days or 0:g} days"
           + (", from --days" if a.days else ", from the timestamps") + f") on {a.package}"
           + f"; {refused} refused"
           + "".join(f"; left out {n}: {why}" for why, n in sorted(skipped.items())), file=sys.stderr)
-    tests = [w for w in lines if w.get("group") == "repeated"]
+    tests = [w for w in lines if w.get("group") == LIKELY_TEST]
     if tests:
-        print(f"{len(tests)} of the queries are for a question asked the same way in {a.repeated_sessions} sessions or "
-              f"more, most likely a scheduled test: {sum(w['count'] for w in tests)} of the {total} runs. "
-              + ("Each is weighed as one session of it, so it does not outweigh people; `runs` keeps every run. "
-                 "To weigh every run: --repeated count" if a.repeated == "once" else "Every run is weighed "
-                 "(--repeated count)"), file=sys.stderr)
+        why = "; ".join(sorted({w["why_test"] for w in tests}))
+        print(f"{len(tests)} of the queries look like a scheduled test ({why}): {sum(w['count'] for w in tests)} of the "
+              f"{total} runs, {sum(w['count'] / (w.get('sessions') or 1) for w in tests):g} counted as one session each. "
+              + ("Every run is weighed. To weigh each as one session: --likely-tests once" if a.likely_tests == "count"
+                 else "Each is weighed as one session (--likely-tests once); `runs` keeps every run"), file=sys.stderr)
     if givens:
         print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens; "
               f"their times are for that caller", file=sys.stderr)

@@ -109,6 +109,15 @@ class ModelForJudge(unittest.TestCase):
         # Nothing named: the case's own file is shown whole.
         self.assertIn("orders is t", sa.model_for_judge(files, "shop.malloy", "how many?", whole=10))
 
+    def test_two_sources_of_one_name_are_both_shown_or_the_one_left_out_is_named_with_its_file(self):
+        files = {"new.malloy": "source: orders is t.table('new')", "old.malloy": "source: orders is t.table('old')"}
+        text = sa.model_for_judge(files, "new.malloy", "run: orders -> { aggregate: n }", whole=10)
+        self.assertIn("-- new.malloy\nsource: orders is t.table('new')", text)
+        self.assertIn("-- old.malloy\nsource: orders is t.table('old')", text)
+        self.assertNotIn("Not the whole model", text)
+        text = sa.model_for_judge(files, "new.malloy", "run: orders -> { aggregate: n }", whole=10, cap=10)
+        self.assertIn("left out: orders (old.malloy).", text)
+
 
 class VerdictObject(unittest.TestCase):
     """Finding the judge's verdict in a reply that holds other braces.

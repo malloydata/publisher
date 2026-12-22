@@ -44,15 +44,17 @@ sources it could use, at most 100,000 characters at a time:
 2. `MODELLED` or `UNDERSPECIFIED` from those stands.
 3. Any gap is checked against every other part of the model first: could a
    source there close it? Sources named are read in full with the first ones,
-   and that verdict is the case's. A part that cannot be read leaves the case
-   undecided.
+   and that verdict is the case's. A gap leaves the case undecided when a part
+   cannot be read, or when a source named or read first did not fit in that
+   last read.
 
 So search only chooses what is read first, and a gap never rests on what search
 missed. Each such case's `read` says which sources were read, how they were
 chosen, how many characters of the model, in how many calls, and whether the
 whole model was read. The summary's `readInParts` counts them. One thing is not
 seen: a second source that makes a `MODELLED` question ambiguous, when it was
-not among those read first.
+not among those read first. The report says how many questions that is
+(`restUnread`).
 
 This is not the same as files the server did not give: with part of the model
 unread, a gap is undecided whatever its size, and the run's coverage is not

@@ -744,6 +744,17 @@ class AModelTooLongForOnePrompt(unittest.TestCase):
         self.assertEqual((row["verdict"], row["read"]["readAgain"]), ("MODELLED", ["filler_4"]))
         self.assertIn("source: orders", prompts[-1])
 
+    def test_a_gap_is_undecided_when_a_first_source_did_not_fit_in_the_last_read(self):
+        """The rest named sources that filled the last read, and `orders` was not in it."""
+        def reply(p):
+            if self.is_rest(p):
+                return {"sources": [f"filler_{i}" for i in range(6) if f"source: filler_{i} " in p]}
+            return self.GAP
+        row, prompts = self.judge(reply)
+        self.assertNotIn("source: orders", prompts[-1])
+        self.assertIsNone(row["verdict"])
+        self.assertIn("orders", row["why"].split("may close it")[0])
+
     def test_a_part_that_cannot_be_read_leaves_the_question_undecided(self):
         row, _ = self.judge(lambda p: "no idea" if self.is_rest(p) else self.GAP)
         self.assertIsNone(row["verdict"])
@@ -764,6 +775,10 @@ class AModelTooLongForOnePrompt(unittest.TestCase):
         s = cc.summarise([row])
         self.assertEqual((s["coverage"], s["readInParts"]["cases"]), (1.0, 1))
         self.assertIn("1 questions were read in parts (1 calls)", cc.report([row], s, None))
+        # What the rest could hold is said there too: a rival source is not looked for once one answers.
+        self.assertIn("! 1 of them read MODELLED from the first sources alone", cc.report([row], s, None))
+        row, _ = self.judge(lambda p: {"sources": []} if self.is_rest(p) else self.GAP)
+        self.assertNotIn("first sources alone", cc.report([row], cc.summarise([row]), None))
 
 
 class SetConventions(unittest.TestCase):

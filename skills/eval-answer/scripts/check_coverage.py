@@ -482,8 +482,8 @@ def judge_in_parts(case: dict[str, Any], a: argparse.Namespace, allowed: tuple[s
     The sources this question could use are read first: the ones search returns for it (or its words name),
     with what they join and are built on. What they express stands. A gap is only a gap once the rest was
     read too, so every other part is asked whether it could close it; the sources named are read again in
-    full with the first ones, and that verdict is the case's. A part that could not be read leaves the case
-    undecided. `read` on the row says what was read."""
+    full with the first ones, and that verdict is the case's. A gap leaves the case undecided when a part
+    could not be read, or one of those sources did not fit in the last read. `read` on the row says what was read."""
     found = a.pieces
     total = sum(len(p.text) for p in found)
     searched = [n for n in searched_sources(case, a) if n in model_parts.declared(found)]
@@ -524,10 +524,10 @@ def judge_in_parts(case: dict[str, Any], a: argparse.Namespace, allowed: tuple[s
     again = model_parts.choose(found, [*named, *wanted], PART_CHARS)
     read.update(calls=read["calls"] + 1, readAgain=sorted(set(named)))
     last = verdict_on(again)
-    unread = [n for n in named if n not in model_parts.declared(again)]
+    unread = model_parts.dropped(found, [*named, *wanted], again)
     if unread and last["verdict"] in FAIL_VERDICTS:
-        last.update(verdict=None, why=f"not a model gap: {', '.join(unread)} may close it and did not fit beside the "
-                                      f"others. The judge said {last['why']}")
+        last.update(verdict=None, why=f"not a model gap: {', '.join(unread)} may close it and did not fit in the "
+                                      f"last read. The judge said {last['why']}")
     return {**last, "read": read}
 
 
@@ -638,7 +638,10 @@ def summarise(rows: list[dict[str, Any]], partial: str | None = None) -> dict[st
             "notMeasured": partial,
             # A model too long for one prompt: how many questions were read in parts, and the calls they took.
             **({"readInParts": {"cases": len(parts), "calls": sum(p["calls"] for p in parts),
-                                "modelChars": parts[0]["modelChars"]}} if parts else {}),
+                                "modelChars": parts[0]["modelChars"],
+                                # Answered by the sources read first; the rest of the model was not read.
+                                "restUnread": sum(1 for r in rows if r["verdict"] == OK and r.get("read")
+                                                  and not r["read"]["wholeModel"])}} if parts else {}),
             "by_verdict": by}
 
 
@@ -752,6 +755,9 @@ def report(rows: list[dict[str, Any]], s: dict[str, Any],
         out.append(f"  the model is {p['modelChars']:,} characters, too long for one prompt, so {p['cases']} questions were "
                    f"read in parts ({p['calls']} calls): the sources a question could use first, and the rest of the "
                    f"model before any gap was reported")
+        if p["restUnread"]:
+            out.append(f"! {p['restUnread']} of them read {OK} from the first sources alone. The rest was not read for "
+                       f"those, so a second source that answers the question another way would not have been seen")
     if s.get("errors"):
         out.append(f"! {s['errors']} of {s['cases']} judge calls failed, which says nothing about the model. "
                    f"The first error: {s['firstError']}")

@@ -77,11 +77,24 @@ def named_in(found: list[Piece], text: str) -> list[str]:
     return sorted(at, key=lambda n: (at[n], n))
 
 
+def declaring(found: list[Piece], names: Iterable[str]) -> list[Piece]:
+    """Every piece that declares one of `names`, in the order of the names."""
+    return [p for n in dict.fromkeys(names) for p in found if n in p.names]
+
+
+def dropped(found: list[Piece], names: Iterable[str], shown: Iterable[Piece]) -> list[str]:
+    """What `shown` leaves out of the sources called `names`: each name, with its file when two files declare it."""
+    ids = {id(p) for p in shown}
+    names = set(names)
+    out = [(n, p.file) for p in found for n in p.names if n in names and id(p) not in ids]
+    return sorted({n if len(declaring(found, [n])) == 1 else f"{n} ({f})" for n, f in out})
+
+
 def choose(found: list[Piece], wanted: Iterable[str], cap: int) -> list[Piece]:
     """The pieces declaring `wanted`, then those they join or are built on, nearest first, while they fit in
-    `cap` characters. The first is taken whatever its size."""
-    home = {n: p for p in found for n in p.names}
-    queue = [home[n] for n in wanted if n in home]
+    `cap` characters. The first is taken whatever its size. Two files can declare one name, and nothing here
+    says which is meant, so every piece of the name is wanted; `render` heads each with its file."""
+    queue = declaring(found, wanted)
     shown: list[Piece] = []
     size, seen = 0, set()
     while queue:
@@ -93,7 +106,7 @@ def choose(found: list[Piece], wanted: Iterable[str], cap: int) -> list[Piece]:
             continue
         shown.append(p)
         size += len(p.text)
-        queue += [home[n] for n in sorted(p.uses) if n in home]
+        queue += declaring(found, sorted(p.uses))
     return shown
 
 
