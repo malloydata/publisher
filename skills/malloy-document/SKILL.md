@@ -55,8 +55,6 @@ dimension:
   store_city is city
 ```
 
-Tag the dimension that holds what people say, not only the code: when users ask about "Packers" and `team_code` stores `GB`, tag the team name as well. A search for "Packers" over the codes alone returns the right field with a wrong value, or none.
-
 A local server reads each `#(index)` dimension's values when it builds its index, and keeps at most 5,000 per dimension, the most frequent. Check a tag worked with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds.
 
 **When the local index cannot read a source, or should read less of it (local development only).** Givens listed in the server's `publisher.config.json` are passed to every value read:
