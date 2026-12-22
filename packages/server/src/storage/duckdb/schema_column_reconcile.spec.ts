@@ -450,6 +450,7 @@ describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
          "packages.manifest_path",
          "version_contracts.contracts_malloy",
          "version_contracts.captured_at",
+         "versions.git_commit_sha",
       ]) {
          expect(RETIRED_COLUMNS.has(key)).toBe(true);
       }

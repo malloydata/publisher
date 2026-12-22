@@ -5906,7 +5906,6 @@ components:
         - demotedAt
         - contentHash
         - manifestLocation
-        - gitCommitSha
         - gitRef
         - createdAt
         - updatedAt
@@ -5980,12 +5979,6 @@ components:
             The build manifest this version is bound to (see
             `Package.manifestLocation`); null when it serves live. Set with
             `PUT .../versions/{versionId}/manifest`.
-        gitCommitSha:
-          type: ["string", "null"]
-          readOnly: true
-          description: >-
-            Git commit the version was published from, when the publisher
-            recorded it. Reserved: nothing records it yet.
         gitRef:
           type: ["string", "null"]
           readOnly: true

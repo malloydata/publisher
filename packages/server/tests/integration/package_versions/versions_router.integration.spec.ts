@@ -134,7 +134,6 @@ describe("versions routes", () => {
          archivedAt: null,
          description: "release 2.0.0",
          manifestLocation: null,
-         gitCommitSha: null,
          gitRef: null,
          resource: `/api/v0/environments/${ENV_NAME}/packages/${PKG}/versions/2.0.0`,
       });

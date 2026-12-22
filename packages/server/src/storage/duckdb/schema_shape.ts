@@ -77,27 +77,6 @@ export function constrainedColumnsOf(
 }
 
 /**
- * Columns a migration still declares but no code reads or writes any more:
- * the contract step of an expand/contract drop. The shape check accepts a
- * store that lacks one, so the release that retires a column is a rollback
- * target for the release that drops it. Keyed `table.column`.
- *
- * Retired in 0.29.0 and dropped by 0.30.0 (#2851):
- * - `packages.metadata`: never read, written NULL.
- * - `packages.manifest_path`: never read, always `''`. NOT NULL with no
- *   default, so an INSERT writes `''` while the store has it and leaves it
- *   out once a later release has dropped it (PackageRepository.ts).
- * - `version_contracts.contracts_malloy` and `captured_at`: never read; the
- *   first is regenerated from `contract`, the second is inside it.
- */
-export const RETIRED_COLUMNS: ReadonlySet<string> = new Set([
-   "packages.metadata",
-   "packages.manifest_path",
-   "version_contracts.contracts_malloy",
-   "version_contracts.captured_at",
-]);
-
-/**
  * Decide what to do about each difference between the declared shape and the
  * store, without touching either.
  *
@@ -250,13 +229,37 @@ export const RETIRED_TABLES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Columns a migration still declares but no code reads or writes any more:
+ * the contract step of an expand/contract drop. The shape check accepts a
+ * store that lacks one, so the release that retires a column is a rollback
+ * target for the release that drops it. Keyed `table.column`.
+ *
+ * Retired in 0.29.0 and dropped by 0.30.0 (#2851):
+ * - `packages.metadata`: never read, written NULL.
+ * - `packages.manifest_path`: never read, always `''`. NOT NULL with no
+ *   default, so an INSERT writes `''` while the store has it and leaves it
+ *   out once a later release has dropped it (PackageRepository.ts).
+ * - `version_contracts.contracts_malloy` and `captured_at`: never read; the
+ *   first is regenerated from `contract`, the second is inside it.
+ * - `versions.git_commit_sha`: always NULL, retired in 0.29.0 (#2851);
+ *   0.30.0 drops it.
+ */
+export const RETIRED_COLUMNS: ReadonlySet<string> = new Set([
+   "packages.metadata",
+   "packages.manifest_path",
+   "version_contracts.contracts_malloy",
+   "version_contracts.captured_at",
+   "versions.git_commit_sha",
+]);
+
+/**
  * Every way `onDisk` falls short of `declared`, one line each: a declared
  * table or column it lacks (a retired table or column excepted, see
  * RETIRED_TABLES and RETIRED_COLUMNS), and a column whose type, nullability,
- * default or constraints differ. Empty when the store holds everything declared at the
- * declared shape. What the store holds beyond that (a table or column a newer
- * release added, a relic no release reads) is not a difference: an older
- * release ignores what it does not know.
+ * default or constraints differ. Empty when the store holds everything
+ * declared at the declared shape. What the store holds beyond that (a table
+ * or column a newer release added, a relic no release reads) is not a
+ * difference: an older release ignores what it does not know.
  */
 export function shapeDifferences(
    declared: StoreShape,
