@@ -310,7 +310,7 @@ describe("a merge that names a release branch but is not its landing", () => {
     expect(changesets(start)).toEqual([["extra", null]]);
   });
 
-  it("one whose branch was deleted is not expanded, and fails a release path", () => {
+  it("one whose branch was deleted, with no PR head to fetch, is not expanded, and fails a release path", () => {
     const start = git("rev-parse", "HEAD");
     releaseBranch("release/0.33", 421, "packages/server/src/l.ts");
     fetched("release/0.33");
@@ -327,6 +327,52 @@ describe("a merge that names a release branch but is not its landing", () => {
     expect(() => strict(() => commitsBetween(start, "HEAD", dir))).toThrow(
       /names release\/0\.33 but is not its landing: origin\/release\/0\.33 is not fetched/,
     );
+  });
+});
+
+describe("a landing whose release branch the checkout has not fetched", () => {
+  /** Run `fn` with a bare repository as origin, removed afterwards. */
+  function withOrigin(fn: () => void) {
+    const bare = mkdtempSync(path.join(tmpdir(), "release-git-origin-"));
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    git("remote", "add", "origin", bare);
+    try {
+      fn();
+    } finally {
+      git("remote", "remove", "origin");
+      rmSync(bare, { recursive: true, force: true });
+    }
+  }
+
+  it("fetches the branch from origin when it is still there", () =>
+    withOrigin(() => {
+      const start = git("rev-parse", "HEAD");
+      releaseBranch("release/0.36", 451, "packages/server/src/p.ts");
+      git("push", "-q", "origin", "release/0.36");
+      // A checkout that fetched before the branch was pushed.
+      git("update-ref", "-d", "refs/remotes/origin/release/0.36");
+      merge(
+        "Merge pull request #452 from malloydata/release/0.36",
+        "release/0.36",
+      );
+
+      expect(strict(() => prs(start))).toEqual([451]);
+    }));
+
+  it("reads a deleted branch from its landing PR's head", () => {
+    withOrigin(() => {
+      const start = git("rev-parse", "HEAD");
+      releaseBranch("release/0.28.6", 461, "packages/server/src/q.ts");
+      // GitHub deletes the head branch on merge and keeps the PR's head ref.
+      git("push", "-q", "origin", "release/0.28.6:refs/pull/462/head");
+      merge(
+        "Merge pull request #462 from malloydata/release/0.28.6",
+        "release/0.28.6",
+      );
+      git("branch", "-q", "-D", "release/0.28.6");
+
+      expect(strict(() => prs(start))).toEqual([461]);
+    });
   });
 });
 
