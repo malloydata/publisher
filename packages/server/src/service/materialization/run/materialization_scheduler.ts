@@ -199,11 +199,14 @@ interface DueFire {
  * sources (no `sourceNames`), into its own tables (not a host's instructed
  * run). Only such a run can stand in for a fire.
  */
-function buildsWholePackage(metadata: Record<string, unknown> | null): boolean {
-   const sourceNames = metadata?.sourceNames;
+function buildsWholePackage(run: {
+   metadata: Record<string, unknown> | null;
+   mode: string | null;
+}): boolean {
+   const sourceNames = run.metadata?.sourceNames;
    return (
       !(Array.isArray(sourceNames) && sourceNames.length > 0) &&
-      metadata?.mode !== "orchestrated"
+      run.mode !== "orchestrated"
    );
 }
 
@@ -1226,7 +1229,7 @@ export class MaterializationScheduler {
       if (
          run.status === "MANIFEST_FILE_READY" &&
          run.createdAt.getTime() >= held.dueAtMs &&
-         buildsWholePackage(run.metadata)
+         buildsWholePackage(run)
       ) {
          armed.nextFireAtMs = this.cron
             .nextAfter(armed.schedule, run.createdAt)

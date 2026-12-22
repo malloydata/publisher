@@ -1571,6 +1571,11 @@ export interface DeltaTarget {
     * failed.
     */
    readStamp?(): Promise<BuildStamp | "unread" | undefined>;
+   /**
+    * A fenced run's statements to run first in the delta's transaction
+    * (run/fence_in_place.ts), or undefined when there are none.
+    */
+   fence?(): Promise<string[] | undefined>;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
    /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */

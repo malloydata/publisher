@@ -95,7 +95,7 @@ describe("join bypass warnings on package load", () => {
       return found.join("\n");
    }
 
-   it("loads a package that declares #(classification) with the bypass as a warning, beside the classification warning", async () => {
+   it("loads a package that declares #(classification) with the bypass as a warning, beside the coverage warning", async () => {
       write(
          "m.malloy",
          `${GIVENS}
@@ -106,7 +106,6 @@ source: visits is ${VISITS} extend {
    join_one: person is people on person.id = person_id
    #(classification) "none"
    dimension: v is id
-   #(classification)
    dimension: w is id
 }
 `,
@@ -118,7 +117,7 @@ source: visits is ${VISITS} extend {
          "source visits (m.malloy) is open to every caller and joins person (source people), which is locked",
       );
       expect(
-         warnings.filter((w) => w.code === "classification-unread"),
+         warnings.filter((w) => w.code === "classification-coverage"),
       ).not.toHaveLength(0);
    });
 

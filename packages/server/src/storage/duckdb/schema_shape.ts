@@ -217,24 +217,55 @@ export async function shapeOfFreshStore(
 /**
  * Tables the migrations still create but no code reads or writes: an earlier
  * release's retrieval index (`entity_embeddings`, `entity_keyphrases`) and
- * incremental boundary (`incremental_ledger`). Migration 0033 empties them. A
- * store that lacks one is not short of anything, so a later release can drop
- * them and still be rolled back to this one (#2844). One that holds one is
+ * incremental boundary (`incremental_ledger`), which migration 0033 empties
+ * (#2844); and the copy of the catalog and of the indexed values that index
+ * builds wrote until 0.29.0 and nothing read back (`catalog_nodes`,
+ * `catalog_edges`, `dimension_values`), which migration 0035 empties (#2850).
+ * A store that lacks one is not short of anything, so a later release can
+ * drop them and still be rolled back to this one. One that holds one is
  * checked like any other table.
  */
 export const RETIRED_TABLES: ReadonlySet<string> = new Set([
    "entity_embeddings",
    "entity_keyphrases",
    "incremental_ledger",
+   "catalog_nodes",
+   "catalog_edges",
+   "dimension_values",
+]);
+
+/**
+ * Columns a migration still declares but no code reads or writes any more:
+ * the contract step of an expand/contract drop. The shape check accepts a
+ * store that lacks one, so the release that retires a column is a rollback
+ * target for the release that drops it. Keyed `table.column`.
+ *
+ * Retired in 0.29.0 and dropped by 0.31.0 (#2851):
+ * - `packages.metadata`: never read, written NULL.
+ * - `packages.manifest_path`: never read, always `''`. NOT NULL with no
+ *   default, so an INSERT writes `''` while the store has it and leaves it
+ *   out once a later release has dropped it (PackageRepository.ts).
+ * - `version_contracts.contracts_malloy` and `captured_at`: never read; the
+ *   first is regenerated from `contract`, the second is inside it.
+ * - `versions.git_commit_sha`: always NULL, retired in 0.29.0 (#2851);
+ *   0.31.0 drops it.
+ */
+export const RETIRED_COLUMNS: ReadonlySet<string> = new Set([
+   "packages.metadata",
+   "packages.manifest_path",
+   "version_contracts.contracts_malloy",
+   "version_contracts.captured_at",
+   "versions.git_commit_sha",
 ]);
 
 /**
  * Every way `onDisk` falls short of `declared`, one line each: a declared
- * table or column it lacks (a retired table excepted, see RETIRED_TABLES),
- * and a column whose type, nullability, default or constraints differ. Empty when the store holds everything declared at the
- * declared shape. What the store holds beyond that (a table or column a newer
- * release added, a relic no release reads) is not a difference: an older
- * release ignores what it does not know.
+ * table or column it lacks (a retired table or column excepted, see
+ * RETIRED_TABLES and RETIRED_COLUMNS), and a column whose type, nullability,
+ * default or constraints differ. Empty when the store holds everything
+ * declared at the declared shape. What the store holds beyond that (a table
+ * or column a newer release added, a relic no release reads) is not a
+ * difference: an older release ignores what it does not know.
  */
 export function shapeDifferences(
    declared: StoreShape,
@@ -250,8 +281,13 @@ export function shapeDifferences(
             ),
       ),
    ].map((table) => `${table} (table missing)`);
+   // A retired column the store has already dropped is not missing.
+   const diskColumns = new Set(onDisk.columns.map(columnKey));
    const plan = planColumnReconcile(
-      declared.columns,
+      declared.columns.filter(
+         (c) =>
+            !RETIRED_COLUMNS.has(columnKey(c)) || diskColumns.has(columnKey(c)),
+      ),
       onDisk.columns,
       declared.constrained,
       onDisk.constrained,

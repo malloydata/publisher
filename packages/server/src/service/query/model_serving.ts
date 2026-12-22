@@ -27,6 +27,7 @@ import {
    withSurface,
 } from "../governance/surface_view";
 import {
+   refusalFindingFor,
    refusalOf,
    sourceIDsReached,
    type InputVerdict,
@@ -1209,7 +1210,15 @@ export class ModelServing {
               (ref as { name?: unknown } | undefined)?.name ??
               ctx.request.sourceName ??
               "query");
-      throw new SourceRefusedError(String(sourceName), refusal.finding);
+      // Name this source's own finding when the verdict has one; otherwise
+      // the refused input is a join's or a base's, and the message says so.
+      const named = refusalFindingFor(refusal.verdict, String(sourceName));
+      throw new SourceRefusedError(
+         String(sourceName),
+         named?.finding ?? refusal.finding,
+         undefined,
+         named?.readThrough ?? true,
+      );
    }
 
    /**

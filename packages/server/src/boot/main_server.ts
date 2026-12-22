@@ -40,6 +40,7 @@ import {
    type StoreCloser,
 } from "../service/server_root/health";
 import { logListening, longTimeouts, querySocketTimeoutMs } from "./listen";
+import { configuredBearerTokens, logListenerAuthState } from "../listener_auth";
 import { getPrometheusMetricsHandler, shutdownSDK } from "./instrumentation";
 import { logger } from "../logger";
 import {
@@ -74,9 +75,11 @@ import { QueryUseCase } from "../usecases/query";
 import { getModelForQuery } from "../mcp/handler_utils";
 import {
    addCommand,
+   addCommandWithToken,
    ensureMcpConfig,
    logMcpConfigOutcome,
    MCP_CONFIG_FILENAME,
+   TOKEN_VARIABLE,
    mcpConfigEnabled,
    mcpEndpoint,
    resolveClientHost,
@@ -126,6 +129,7 @@ import {
    inFlightProbe,
    PackageMemoryGovernor,
 } from "../service/package/package_memory_governor";
+import { ResourceSampler } from "../service/server_root/resource_sampler";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
 import {
@@ -469,6 +473,17 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       : null;
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
+   // `/status` resourceUsage: its own unref'd timer, whether or not the
+   // governor runs. The high-water mark is reported only where back-pressure
+   // can start: not in the governor's monitoring-only mode.
+   const resourceSampler = new ResourceSampler(
+      memoryGovernorConfig?.backpressureEnabled
+         ? memoryGovernor?.getStatus().highWaterBytes
+         : undefined,
+   );
+   resourceSampler.start();
+   onShutdownBegin(() => resourceSampler.stop());
+   environmentStore.setResourceSampler(resourceSampler);
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),
@@ -699,7 +714,10 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       querySlots,
    };
 
-   const mcpApp = buildHost ? null : createMcpApp(appServices);
+   const bearerTokens = configuredBearerTokens();
+   const BEARER_AUTH_ON = bearerTokens.length > 0;
+   logListenerAuthState(bearerTokens, "the REST, MCP and admin listeners");
+   const mcpApp = buildHost ? null : createMcpApp(appServices, bearerTokens);
 
    const app = createMainApp({
       controllers: appServices,
@@ -713,6 +731,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       // Opt-in (`rateLimit`).
       rateLimitPerMinute: settings.get("rateLimit"),
       metricsHandler: prometheusMetricsHandler(),
+      bearerTokens,
    });
 
    // Constructed eagerly so a misconfigured PACKAGE_LOAD_WORKERS (e.g. 0) fails
@@ -733,6 +752,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
               loadProblems: () => environmentStore.getLoadProblems(),
               unrecoverable: () => environmentStore.getUnrecoverable(),
               allowedHosts: ADMIN_ALLOWED_HOSTS,
+              bearerTokens,
            });
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
@@ -830,6 +850,20 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                         resolveClientHost(boundAddress, MCP_HOST),
                         boundPort,
                      );
+                     if (BEARER_AUTH_ON) {
+                        // The file lands beside code that may be committed,
+                        // so it could hold no token, and a client it pointed
+                        // here with none would only get 401s: none is written.
+                        // One already here (from a run without tokens) is
+                        // left alone, and named, since it now gets 401s.
+                        const existing = fs.existsSync(
+                           path.join(process.cwd(), MCP_CONFIG_FILENAME),
+                        );
+                        logger.info(
+                           `Token authentication is on (auth.bearerTokens), so no ${MCP_CONFIG_FILENAME} was written: a file here would have to name the token, or a variable the client expands, and Publisher writes neither.${existing ? ` The ${MCP_CONFIG_FILENAME} already here sends no token unless you added one, so a client it connects is answered 401.` : ""} To connect an agent, set ${TOKEN_VARIABLE} to one of the tokens and run: ${addCommandWithToken(endpoint)}`,
+                        );
+                        return;
+                     }
                      // cwd, not server_root: the file is for whoever opens an agent here.
                      logMcpConfigOutcome(
                         ensureMcpConfig({
