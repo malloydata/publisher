@@ -79,6 +79,8 @@ export interface ConformanceQuery {
     * Parquet run (`<variant>@parquet`) when that differs again.
     */
    expect?: Expect | Partial<Record<Variant | `${Variant}@parquet`, Expect>>;
+   /** On a real warehouse, the tier where one dialect's differs from `expect`. */
+   expectOn?: Partial<Record<"bigquery" | "snowflake" | "postgres", Expect>>;
    /**
     * The `extract` variant: metadata differences its answer may have from
     * live's, each named (field_difference.ts); none by default.
