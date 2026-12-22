@@ -17589,6 +17589,26 @@ components:
             the one before. Returned verbatim; absent on an entry an older
             release reported. Which build of the table the boundary describes
             is its generation (`ManifestEntry.generation`), never this run id.
+        upstreamTypes:
+          x-audience: host
+          type: array
+          items:
+            type: array
+            items: {}
+          description: >-
+            From 0.30.0: the upstream column types the table's last full build
+            read, live from the database: one list per upstream the source
+            reads, a table's columns the source uses or a `.sql()` read's whole
+            output. Before a delta, and before a refresh that finds nothing
+            new, the run reads the types again and compares them; when they
+            differ, the table is rebuilt in full once (step reason
+            `upstream_types_changed`), so it never holds rows of two types.
+            Opaque: its form may change. Returned verbatim like every other
+            field. When it is missing, the bound manifest entry's
+            `upstreamSchemas` are compared instead, if that entry is the build
+            this boundary names and the source reads only tables; otherwise
+            the table is rebuilt in full once (`upstream_types_unrecorded`),
+            and has the value from then on.
         parent:
           type: object
           description: >-

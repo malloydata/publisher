@@ -135,6 +135,8 @@ export interface CompiledBuildPlan<Finding = unknown> {
                   {
                      columns: readonly { name: string; nativeType: string }[];
                      dialect?: string;
+                     /** Its SQL, which a run describes again. */
+                     selectStr?: string;
                   }
                >
             >;
@@ -296,3 +298,8 @@ export function materializePlansOf(
       ),
    );
 }
+
+/** What one planned table's build reads ({@link CompiledBuildPlan.addressReads}). */
+export type PlannedReads = NonNullable<
+   CompiledBuildPlan["addressReads"]
+>[string];

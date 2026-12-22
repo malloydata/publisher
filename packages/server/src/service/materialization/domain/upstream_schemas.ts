@@ -269,6 +269,36 @@ export function upstreamSchemasOf(
    return out.length === 0 ? undefined : out;
 }
 
+/**
+ * The output columns of a `.sql()` source's schema, as a compile or a live
+ * describe answers it: `rawType` where Malloy kept the warehouse's own type,
+ * else Malloy's.
+ */
+export function sqlOutputColumns(struct: unknown): {
+   columns: { name: string; nativeType: string }[];
+   dialect?: string;
+} {
+   const { fields, dialect } = struct as Record<string, unknown>;
+   const columns = (Array.isArray(fields) ? fields : []).flatMap((f) => {
+      const field = f as Record<string, unknown>;
+      const column = field.as ?? field.name;
+      if (typeof column !== "string" || field.e !== undefined) return [];
+      const nativeType =
+         typeof field.rawType === "string"
+            ? field.rawType
+            : [field.type, field.numberType].filter(Boolean).join(":");
+      return [{ name: column, nativeType: String(nativeType) }];
+   });
+   return typeof dialect === "string" ? { columns, dialect } : { columns };
+}
+
+/**
+ * The live or recorded types of the upstream columns one table's build reads,
+ * in its text address's own fold: what its ledger entry keeps
+ * (`LedgerEntry.upstreamTypes`) and an incremental refresh compares.
+ */
+export type UpstreamTypes = readonly unknown[];
+
 /** What a reading needs of a connection. */
 export type UpstreamReadConnection = Pick<
    Connection,

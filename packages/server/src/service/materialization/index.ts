@@ -79,6 +79,7 @@ export {
    readUpstreamSchemas,
    type UpstreamReadFailure,
 } from "./run/upstream_schema_read";
+export { readLiveUpstreamTypes } from "./run/live_upstream_types";
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";

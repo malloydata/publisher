@@ -9,6 +9,8 @@
  */
 
 import type { BoundBuild } from "./domain/types";
+import type { PlannedReads } from "./domain/compiled_build_plan";
+import type { UpstreamTypes } from "./domain/upstream_schemas";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
@@ -215,6 +217,13 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * entries and the parent reads a run's incremental builds start from.
     */
    boundTables?(): BoundTables;
+   /**
+    * The upstream column types a planned table's build reads
+    * (`CompiledBuildPlan.addressReads`), live from the database, or a throw
+    * (run/live_upstream_types.ts). Absent, an incremental refresh compares
+    * and records none.
+    */
+   readLiveUpstreamTypes?(planned: PlannedReads): Promise<UpstreamTypes>;
    /**
     * What a run found of an incremental source's checks, by content address
     * (IncrementalRunContext.noteIncrementalCheck), which the package warns of.

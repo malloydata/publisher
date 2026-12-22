@@ -105,6 +105,7 @@ import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { droppedEntryWarnings } from "../versions/version_file_hashes";
 import {
+   readLiveUpstreamTypes,
    readTargetContainers,
    readUpstreamSchemas,
    reportRefusedLoadPlan,
@@ -116,10 +117,12 @@ import {
    withoutWithheldKeys,
    unfinalizedPostgresSQL,
 } from "../materialization";
+import type { PlannedReads } from "../materialization/domain/compiled_build_plan";
 import {
    type UpstreamSchemaReadings,
    type UpstreamTable,
    upstreamTableKey,
+   type UpstreamTypes,
 } from "../materialization/domain/upstream_schemas";
 import {
    type TargetContainer,
@@ -5255,6 +5258,18 @@ export class Package implements LoadGatedPackage {
             return [key, known[key] ?? read[key]];
          }),
       );
+   }
+
+   /** See {@link MaterializationPackage.readLiveUpstreamTypes}. */
+   public readLiveUpstreamTypes(planned: PlannedReads): Promise<UpstreamTypes> {
+      return readLiveUpstreamTypes({
+         planned,
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
+         extractBound: async (name) =>
+            isExtractBound(await this.getMalloyConnection(name)),
+         packageName: this.packageName,
+      });
    }
 
    /**

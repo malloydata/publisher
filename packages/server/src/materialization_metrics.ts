@@ -276,6 +276,11 @@ export const INCREMENTAL_STEP_REASONS = [
    // boundary describes: a reseed or a delta landed whose manifest the
    // ledger never received.
    "table_rebuilt_since_ledger",
+   // An upstream column's type is not the one the table's last full build
+   // read, or nothing records what that build read (a table built before
+   // 0.30.0 whose entry could not say).
+   "upstream_types_changed",
+   "upstream_types_unrecorded",
    // The delta could not be planned.
    "plan_error",
    // A merge's delta held one `merge_key=` value twice, so it was rolled back.

@@ -49,7 +49,12 @@ export const MODULE_PUBLIC = {
       "query_request_timeout",
    ],
    "service/extracts": ["extract_types", "extract_binding", "extract_scan"],
-   "service/inputs": ["contract", "contract_config", "binding_check"],
+   "service/inputs": [
+      "contract",
+      "contract_config",
+      "binding_check",
+      "uncached_schema_read",
+   ],
    "service/entities": ["plan", "extract", "to_api"],
    "service/versions": ["version_service"],
    // skill_sets joins when skills/package_workflows.ts is split (plan §4.2).
@@ -375,8 +380,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/extracts/extract_binding.ts -> service/connections/same_catalog_tables":
       "reorg",
-   "service/extracts/extract_binding.ts -> service/inputs/uncached_schema_read":
-      "reorg",
    "service/extracts/extract_connection_identity.ts -> service/connections/connection_public_view":
       "reorg",
    "service/extracts/extract_connection_identity.ts -> service/connections/types/trino_session":
@@ -524,8 +527,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/model/model_runtime.ts -> service/package/load/notebook_cell_wire":
       "reorg",
    "service/package/load/package_load_pool.ts -> service/duckdb/package_sandbox_use":
-      "reorg",
-   "service/package/load/package_load_pool.ts -> service/inputs/uncached_schema_read":
       "reorg",
    "service/package/load/package_load_pool.ts -> service/package_sources/types":
       "reorg",
