@@ -65,9 +65,10 @@ jobs:
           line="${GITHUB_REF_NAME#release/}"
           out="$RUNNER_TEMP/landing-report.md"
           err="$RUNNER_TEMP/landing-report.err"
+          # The runner's bash runs with -e: capture the exit, do not stop on it.
+          code=0
           node scripts/release/landing-report.mjs "$line" --dry-run \
-            --skip-run "$GITHUB_RUN_ID" >"$out" 2>"$err"
-          code=$?
+            --skip-run "$GITHUB_RUN_ID" >"$out" 2>"$err" || code=$?
           {
             echo "## Landing dry run: \`$GITHUB_REF_NAME\` at \`${GITHUB_SHA:0:10}\`"
             echo

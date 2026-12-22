@@ -108,7 +108,7 @@ export const FIX_LABEL = "branch-fix";
  * The landing dry run's workflow and check name (landing-dry-run.yml). It is
  * advisory: it fails only on a conflict with main, which no revert on the
  * branch fixes, so neither the watcher, merge-when-green.mjs nor the landing
- * report's CI reads it.
+ * report's CI reads it, and the watcher does not count its runs as a pending fix.
  */
 export const LANDING_DRY_RUN = "Landing dry run";
 
@@ -346,7 +346,10 @@ export function branchApi(gh = defaultGh) {
               // green or cancelled one does.
               if (r.attempt > 1) {
                 const before = previous(r);
-                verdict = { ...r, conclusion: isRed(before) ? "failure" : null };
+                verdict = {
+                  ...r,
+                  conclusion: isRed(before) ? "failure" : null,
+                };
                 break;
               }
               continue;
@@ -367,20 +370,22 @@ export function branchApi(gh = defaultGh) {
       return out;
     },
     // Workflow runs not finished for a commit, including one queued behind a
-    // coalesced run, which has no check run yet.
+    // coalesced run, which has no check run yet. The landing dry run is left
+    // out: it is advisory, and no revert waits on it.
     activeRuns(sha) {
       let n = 0;
       for (const status of ACTIVE_RUN_STATES) {
-        n += Number(
-          String(
-            gh([
-              "api",
-              `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&status=${status}&per_page=1`,
-              "--jq",
-              ".total_count",
-            ]),
-          ).trim() || 0,
-        );
+        n += String(
+          gh([
+            "api",
+            "--paginate",
+            `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&status=${status}&per_page=100`,
+            "--jq",
+            ".workflow_runs[].name",
+          ]),
+        )
+          .split(/\r?\n/)
+          .filter((name) => name && name !== LANDING_DRY_RUN).length;
       }
       return n;
     },
@@ -594,15 +599,24 @@ export function branchState({
   const lost = [
     ...runs
       .filter((r) => r.unreachable)
-      .map((r) => `${r.workflow}: no verdict within reach; ${clear(r.workflow)}`),
+      .map(
+        (r) => `${r.workflow}: no verdict within reach; ${clear(r.workflow)}`,
+      ),
     ...runs
       .filter((r) => r.rerunning)
-      .map((r) => `${r.workflow}: waiting for the re-run of run ${r.run} at ${short(r.sha)} to finish`),
+      .map(
+        (r) =>
+          `${r.workflow}: waiting for the re-run of run ${r.run} at ${short(r.sha)} to finish`,
+      ),
     ...sticky
       .filter((r) => unseen.has(r.sha))
-      .map((r) => `${r.workflow ?? "a suite"}: red at ${short(r.sha)}, past ${reach} commits; ${clear(r.workflow ?? "<workflow>")}`),
+      .map(
+        (r) =>
+          `${r.workflow ?? "a suite"}: red at ${short(r.sha)}, past ${reach} commits; ${clear(r.workflow ?? "<workflow>")}`,
+      ),
   ];
-  if (lost.length) return { state: "pending", tip: history[0]?.sha ?? null, held: lost };
+  if (lost.length)
+    return { state: "pending", tip: history[0]?.sha ?? null, held: lost };
   history = stickyFailures(history, sticky);
   const s = assess(history, now);
   // A run queued behind a coalesced run has no check yet: read the commits
@@ -621,7 +635,10 @@ export function report(branch, s) {
     return `${branch} ${short(s.tip)}: green (last finished run at ${short(s.at)})`;
   if (s.state === "pending")
     return s.held
-      ? [`${branch} ${short(s.tip)}: pending, merges held:`, ...s.held.map((h) => `  ${h}`)].join("\n")
+      ? [
+          `${branch} ${short(s.tip)}: pending, merges held:`,
+          ...s.held.map((h) => `  ${h}`),
+        ].join("\n")
       : `${branch} ${short(s.tip)}: pending (no finished run within reach)`;
   const c = s.culprit;
   const head =
@@ -1140,7 +1157,8 @@ export function actStep({
   log = () => {},
   now = Date.now(),
 }) {
-  if (s.state === "pending" && s.held) return heldStep({ s, branch, gh, memo, now });
+  if (s.state === "pending" && s.held)
+    return heldStep({ s, branch, gh, memo, now });
   delete memo.held;
   if (s.state === "red") {
     if (s.paused) {
