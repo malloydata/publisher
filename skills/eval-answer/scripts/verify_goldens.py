@@ -95,6 +95,8 @@ derivation: a route on the model gives its value, and so does the raw data.
 With no truth package it is promoted from the model alone, when the model is
 merged (golden_routes.unmerged) and the golden agent says its words are
 settled, and `verifiedBy` says no raw data check was made.
+An `unanswerable` golden is settled by its rubric, after the queries it
+carries are run on the truth server (`refusal_check`).
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -206,6 +208,68 @@ def g_in_file(case: dict[str, Any]) -> bool:
             and bool(g.get("path")))
 
 
+def truth_rows(a: argparse.Namespace, q: str) -> tuple[list[dict[str, Any]], str | None]:
+    """One query on the truth package: (rows, error). Never raises, so one bad golden reports and the
+    sweep continues."""
+    if a.rewrite:
+        q = rewrite_table_refs(q)
+    if getattr(a, "hosted", None):
+        return hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
+    return try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q,
+                     version=getattr(a, "truth_version", None))
+
+
+SAID_EMPTY = re.compile(r"\b(?:no|0|zero) (?:\w+ )?(?:rows?|results?|records?|matches)\b|"
+                        r"^\W*(?:no|0|zero|null|none|empty|nothing)?\W*$", re.I)
+
+
+def found_nothing(value: Any) -> bool:
+    """No rows, or rows whose every value is null, zero or blank."""
+    if isinstance(value, dict):
+        return all(found_nothing(v) for v in value.values())
+    if isinstance(value, list):
+        return all(found_nothing(v) for v in value)
+    return value is None or value == "" or (golden_rules.as_number(value) == 0)
+
+
+def expects_nothing(result: Any) -> bool:
+    """Whether an evidence query's recorded result says it found nothing."""
+    text = str(result if result is not None else "").strip()
+    if not text:
+        return False            # nobody wrote what it returned
+    try:
+        return found_nothing(json.loads(text))
+    except ValueError:
+        return bool(SAID_EMPTY.search(text))
+
+
+def refusal_check(g: dict[str, Any], a: argparse.Namespace | None) -> tuple[str | None, str]:
+    """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
+    `a` is None with no truth server.
+
+    The one rule for a contradiction: a query meant to find nothing found something. A `canonicalQuery`
+    looks for what the golden says is missing, so it is meant to find nothing; an evidence query is when its
+    recorded `result` says so. Any other evidence query (the range the data covers) only has to run.
+    """
+    queries = [("canonicalQuery", str(g["canonicalQuery"]), True)] if str(g.get("canonicalQuery") or "").strip() else []
+    queries += [(f"evidence query {i}", str(e["query"]), expects_nothing(e.get("result")))
+                for i, e in enumerate(g.get("evidence") or [], 1)
+                if isinstance(e, dict) and str(e.get("query") or "").strip()]
+    if not queries:
+        return None, "nothing was run: it carries no query"
+    if a is None:
+        return None, f"nothing was run: it carries {len(queries)} query(s) and no truth server is given"
+    for name, q, empty in queries:
+        rows, err = truth_rows(a, q)
+        if err:
+            return f"its {name} failed on the truth package, so the gap is not confirmed: {err[:160]}", ""
+        if empty and not found_nothing(rows):
+            return (f"its {name} should find nothing and returned {len(rows)} row(s) with a value, which "
+                    f"contradicts that the data cannot answer it. Fix: derive a golden with a value, or correct "
+                    f"the query"), ""
+    return None, f"its {len(queries)} query(s) ran on the truth package and none contradicts it"
+
+
 def check_value(case: dict[str, Any], a: argparse.Namespace
                 ) -> tuple[str, str, list[dict[str, Any]] | None]:
     """(status, detail, fresh rows). Status: ok / diff / error / skipped."""
@@ -249,16 +313,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                     "re-derivable, so not verifiable. `--promote` after you "
                     "add one", None)
         return "error", "no canonicalQuery: this golden cannot be re-derived", None
-    if a.rewrite:
-        q = rewrite_table_refs(q)
-    # try_query, not query: one bad golden reports and the sweep continues.
-    if getattr(a, "hosted", None):
-        rows, err = hosted_truth_query(a.hosted, a.truth_package,
-                                       a.truth_model, q)
-    else:
-        rows, err = try_query(a.publisher, a.environment, a.truth_package,
-                              a.truth_model, q,
-                              version=getattr(a, "truth_version", None))
+    rows, err = truth_rows(a, q)
     if err:
         if "not queryable" in err:
             # The single most likely state of a set authored before its truth
@@ -1628,13 +1683,20 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 if not golden_rules.rubric_text(g).strip():
                     no_rubric.append(c["qid"])
                     continue
+                ran = ""
+                if g["kind"] == "unanswerable":
+                    why, ran = refusal_check(g, None if server_absent else a)
+                    if why:
+                        promotion_notes.append(f"{c['qid']}: not promoted, {why}")
+                        continue
                 had_status = g.get("status") is not None
                 g["status"] = "verified"
                 g["verifiedBy"] = golden_rules.VERIFIED_BY_CRITERIA
                 promoted.append(c["qid"])
                 value_free_reasons.append(
                     f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)"
-                    + ("" if had_status else "; it had no status, read as provisional"))
+                    + ("" if had_status else "; it had no status, read as provisional")
+                    + (f"; {ran}" if ran else ""))
 
     # Promotion through the ledger. `verified` here means two derivations of
     # the value agree (the second derivation, as always) AND every definition

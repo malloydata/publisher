@@ -154,7 +154,9 @@ whose prices are empty, and that price is unknown, not a list price.
 
 The simulator fills prices the same way (`costmodel.with_list_prices`): a
 warehouse whose billing the set does not name bills by bytes, and an unset
-byte or storage price is the list price. A price the set gives wins. Time or
+byte or storage price is the list price, when a config names a BigQuery
+connection for the model and leaves none of its connections' types unknown.
+Otherwise the options report bytes and no dollars. A price the set gives wins. Time or
 fixed-fee billing, and the managed lake, get no list price: unset stays
 unknown. `price_basis` is `list_price` when any price came from the list, and
 `list_priced` names those prices.

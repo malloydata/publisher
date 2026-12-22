@@ -89,12 +89,14 @@ DIALECT_NAMES = {"duckdb": "DuckDB", "motherduck": "MotherDuck", "ducklake": "Du
                  "sqlserver": "SQL Server", "bigquery": "BigQuery"}
 
 
-def not_priced_note(dialects: set[str] | None) -> str | None:
-    """Why the warehouse is not priced at list prices: every connection the
-    model reads has a known dialect, and none is one LIST_PRICES knows. None
-    when one is, or when a dialect is unknown (then BigQuery is assumed, as
-    before: the list is the only price there is)."""
-    if not dialects or None in dialects or any(d in LIST_PRICE_DIALECTS for d in dialects):
+def not_priced_note(dialects: set[str | None] | None) -> str | None:
+    """Why the warehouse is not priced at list prices: a connection the model
+    reads is of a type nobody could read, or every type is known and none is
+    one LIST_PRICES knows. None when the list applies. An unknown type is
+    never assumed to be BigQuery: its bytes are reported, not dollars."""
+    if not dialects or None in dialects:
+        return "not priced (no publisher.config.json found names the type of every connection the model reads)"
+    if any(d in LIST_PRICE_DIALECTS for d in dialects):
         return None
     names = ", ".join(DIALECT_NAMES.get(d, d) for d in sorted(dialects))
     return f"not priced ({names}: no list price)"
@@ -106,7 +108,7 @@ def with_list_prices(obj: dict[str, Any], dialects: set[str | None] | None = Non
     then, on a warehouse billed by bytes, the per-byte price, the per-query
     minimum and the storage price. The list is BigQuery's, so a warehouse
     billed by time or a fixed fee gets none of it, and neither does a model
-    whose connections' `dialects` are all known and none is BigQuery: its
+    whose connections' `dialects` are not known, or none is BigQuery: its
     unset prices stay unset, its dollars null, and `not_priced` says why
     (not_priced_note). A price the
     set gives wins. The lake's prices have no public list: an unset one stays

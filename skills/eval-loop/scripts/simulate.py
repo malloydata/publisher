@@ -646,6 +646,78 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
     return out
 
 
+def own_gates(repo: pathlib.Path | None) -> dict[str, list[str]]:
+    """Each source with a gate written on it (`access_filter`, `authorize`), in the text's order."""
+    own: dict[str, list[str]] = {}
+    for f in config.malloy_files(repo) if repo and repo.is_dir() else []:
+        raw = f.read_text()
+        lines = raw.splitlines()
+        for i, l in enumerate(lines):
+            g = GATE_TAG.match(l.strip())
+            if not g:
+                continue
+            # On the source the next code line declares, else the one it sits in.
+            nxt = next((x for x in lines[i + 1:] if x.strip() and not x.strip().startswith(("#", "//"))), "")
+            hit = SOURCE_DEF.search(nxt)
+            src = hit.group(1) if hit else source_at(raw, i + 1)
+            if src:
+                own.setdefault(src, []).append(g.group(1))
+    return own
+
+
+def gate_refusals(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
+    """The sources Publisher refuses a table over for a gate, with why, by form. Read from the text, so an
+    estimate.
+
+    - `extract`: the copied query passes through a gated source: the one it derives from, that one's own
+      chain, or a source any of them joins (docs/extracts.md, "Caller-independent queries"). The source's
+      own gate and its own joins are outside the copied query, so they refuse nothing.
+    - `stored` (`#(materialize)`, `#(rollup)`): a row filter it inherits from a source it extends or derives
+      from, or any gate on a source it or one of those joins (docs/materialization.md; server
+      materialization_eligibility.ts). A lock it inherits and its own gate are kept on every read.
+    """
+    own = own_gates(repo)
+    if not own:
+        return {"extract": {}, "stored": {}}
+    parents = {s: d.get("parent") for s, d in source_filters(repo).items()}
+    joins = model_joins(repo)
+
+    def chain(s: str | None) -> list[str]:
+        out: list[str] = []
+        while s and s not in out:
+            out.append(s)
+            s = parents.get(s)
+        return out
+
+    def joined(s: str, seen: frozenset[str] = frozenset()) -> str | None:
+        """The first gated source reached through a join of `s` or of its chain, at any depth."""
+        for up in chain(s):
+            for j in sorted(joins.get(up, set()) - seen - {s}):
+                hit = next((x for x in chain(j) if x in own), None) or joined(j, seen | {s, j})
+                if hit:
+                    return hit
+        return None
+
+    def said(gate: str) -> str:
+        return f"{gate}, which has #({own[gate][0]})"
+
+    extract, stored = {}, {}
+    for s in set(parents) | set(joins):
+        up = chain(s)[1:]
+        gate = next((x for x in up if x in own), None)
+        row_filter = next((x for x in up if "access_filter" in own.get(x, [])), None)
+        via = joined(s)
+        if gate:
+            extract[s] = f"its query reads {said(gate)}"
+        elif up and joined(up[0]):
+            extract[s] = f"its query reads {up[0]}, which joins {said(joined(up[0]))}"
+        if row_filter:
+            stored[s] = f"it inherits the row filter of {row_filter}"
+        elif via:
+            stored[s] = f"it joins {said(via)}"
+    return {"extract": extract, "stored": stored}
+
+
 def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
     """Each source Publisher never stores a view or query result over, with
     why: one with a row-level gate (`#(access_filter)`, `#(authorize)`) or a
@@ -655,20 +727,9 @@ def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
     model's text, so an estimate."""
     if not repo or not repo.is_dir():
         return {}
-    own: dict[str, str] = {}
+    own = {s: f"a row-level gate (#({tags[0]}))" for s, tags in own_gates(repo).items()}
     for f in config.malloy_files(repo):
         raw = f.read_text()
-        lines = raw.splitlines()
-        for i, l in enumerate(lines):
-            g = GATE_TAG.search(l)
-            if not g:
-                continue
-            # On the source the next code line declares, else the one it sits in.
-            nxt = next((x for x in lines[i + 1:] if x.strip() and not x.strip().startswith("#")), "")
-            hit = SOURCE_DEF.search(nxt)
-            src = hit.group(1) if hit else source_at(raw, i + 1)
-            if src:
-                own.setdefault(src, f"a row-level gate (#({g.group(1)}))")
         code = rules.code_only(raw)
         heads = list(SOURCE_DEF.finditer(code))
         for k, h in enumerate(heads):
@@ -1044,7 +1105,14 @@ def proposed_tables(rows: list[dict[str, Any]],
         by_source.setdefault(r["shape"]["sourceName"], []).append(r)
     out, seen = [], set()
     cut: dict[str, list[list[str]]] = {}
+    refused = (obj or {}).get("gate_refusals") or {"extract": {}, "stored": {}}
+    gate_skips: list[str] = []      # each source once, for the report
+    if obj is not None:
+        obj["gate_skips"] = gate_skips
     for src, rs in sorted(by_source.items()):
+        if src in refused["stored"]:
+            gate_skips.append(f"no table on {src}: {refused['stored'][src]}, so Publisher builds none over it")
+            continue
         declared = (obj or {}).get("declared") or {}
         rollups = []
         for g, origin in lattice_grains(rs):
@@ -1072,8 +1140,10 @@ def proposed_tables(rows: list[dict[str, Any]],
     if obj is not None:
         obj["lattice_cut"] = cut
     declared = (obj or {}).get("declared") or {}
-    for src in sorted({s for r in live_by_source for s in joined_sources(r, obj or {})} - set(by_source)
-                      - set(declared.get("materialized") or {})):
+    also = {s for r in live_by_source for s in joined_sources(r, obj or {})}
+    gate_skips += [f"no table on {s}: {refused['stored'][s]}, so Publisher builds none over it"
+                   for s in sorted(also - set(by_source)) if s in refused["stored"]]
+    for src in sorted(also - set(by_source) - set(refused["stored"]) - set(declared.get("materialized") or {})):
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
     if not as_extracts:
@@ -1086,6 +1156,11 @@ def proposed_tables(rows: list[dict[str, Any]],
         obj["extract_skips"] = why
     for t in extracts.propose(live, (obj or {}).get("extract_model") or extracts.read_model(None),
                               skip=extracted_sources(obj), why=why):
+        if t["source"] in refused["extract"]:
+            gate_skips.append(f"no extract of {t['source']}: {refused['extract'][t['source']]}, and an extract "
+                              f"is built for no caller, so Publisher fails the package's load "
+                              f"(extract-caller-dependent)")
+            continue
         t["freshness_window_hours"] = window
         t["annotation"] = extracts.annotation(t, window)
         out.append(t)
@@ -3427,6 +3502,8 @@ def report(sim: dict[str, Any]) -> str:
     lines += collation_lines(sim.get("collation"))
     for w in sim.get("extract_skips") or []:
         lines.append(f"extract not proposed: {w}")
+    for w in sim.get("gate_skips") or []:
+        lines.append(f"not proposed (access gate): {w}")
     for src, grains in sorted((sim.get("lattice_cut") or {}).items()):
         lines.append(f"rollup candidates on {src}: the cap of {LATTICE_CAP} a source cut {len(grains)} "
                      f"(covering the least live time): " + "; ".join(", ".join(g) for g in grains[:6])
@@ -4161,6 +4238,7 @@ def main(argv: list[str] | None = None) -> int:
     # The model's named views and queries, and the sources a stored result is
     # never built over (stored_results).
     obj["model_definitions"] = model_definitions(pathlib.Path(repo) if repo else None)
+    obj["gate_refusals"] = gate_refusals(pathlib.Path(repo) if repo else None)
     obj["gated_sources"] = gated_sources(pathlib.Path(repo) if repo else None)
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
@@ -4318,6 +4396,7 @@ def main(argv: list[str] | None = None) -> int:
            # Why a source or a query was left out of the extracts (none when
            # serving proposes no extract).
            "extract_skips": obj.get("extract_skips"),
+           "gate_skips": obj.get("gate_skips") or [],
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
            "dry_run_bytes": dry,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
