@@ -27,7 +27,7 @@ suites, the skills, examples, scripts, CLI and create-malloy-package tests, and 
 integration and scaffolder e2e suites. Its callers pick one of two shapes with its inputs:
 
 - **`linux: true`** (`build.yml`, every PR and every push to `main`): the whole suite on Linux, split
-  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/2, 2/2)`,
+  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/4..4/4)`,
   `Linux: server integration`, and `Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder`. On the PR that introduced the split each ran 6-9 minutes, about 2 of them setup, and a PR waited about 12 minutes in all, against about 29 for the single Linux leg before.
   A gate job, `Platform: (ubuntu-latest)`, needs all of them and fails unless every one passed. It
   is the **only** required check for the suite (`Cross Platform Tests / Platform: (ubuntu-latest)`,
@@ -375,7 +375,7 @@ When it skips:
 - `Release` and `DCO` are untouched: they run on every change.
 
 **A draft pull request runs a quick tier.** While `github.event.pull_request.draft` is true, only
-`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the two server unit shards
+`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the four server unit shards
 test; `Release`, `DCO` and the Trivy source scans run as always. Every other test job is skipped by
 its `if:`: `npx test` and `bun-direct test` come from `runtime_test_skipped`, `cross-platform-tests.yml`
 takes `unit_only: true` (its gate then requires only the unit shards), and the Playwright gate passes
@@ -393,6 +393,19 @@ output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, conn
 code it drives (the pattern is in `test_gate`), and on a push or a diff the gate cannot read. A `paths:` filter
 would leave the required `npx test` pending instead. `Setup uv` sits directly before it, after the DuckDB CLI
 install, which skips whenever uv is on PATH: earlier, uv would stop the pinned CLI being installed on a hosted runner.
+
+Two more slow steps are scoped the same way, by the gate job's `slow_steps` step: "Run skills Python
+tests" in `Lint and check formatting` (about 12 minutes; output `skills_python`) and "History model
+through Publisher" in `npx test` (about 15 minutes; output `history`). The skills Python tests run when
+the diff reaches `skills/`, `examples/`, `manifests/`, `docs/dlt-child-protocol.yaml`, the root
+`package.json`, or the server files they cross-check (`src/constants.ts`, `src/settings/registry/`,
+`src/service/package_sources/`, `src/service/ingest/`, `src/retrieval/`, `src/logs-package/`). The
+history model runs when it reaches `skills/`, anything under `packages/server/` but its specs and
+`tests/`, `bun.lock`, a `package.json`, or `scripts/duckdb-version.js`. Both also run when `build.yml`
+or `.github/actions/setup-workspace/` changes, on every push, and on a diff the step cannot read. A
+skipped step leaves its job, and so the required check, passing. `scripts/ci/slow-steps.spec.ts` runs
+the step over file lists, and fails when a skills Python test names a repository path the pattern
+misses.
 
 The action runs `test-gate.mjs` and `docs-only.mjs` as the target branch has them: the merge's first
 parent on a pull request, and `main` itself (`origin/<base_ref>`) in the queue, never an entry queued

@@ -947,6 +947,15 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   }
   if (!cleanSync) {
     const b = branchState(now.baseRefName, clock);
+    // A branch-fix PR does not merge through it either: telling whether one
+    // fixes or reruns the held suite is not worth the machinery, and the hold
+    // clears by dispatching the suite on the branch (the line says how).
+    if (b.state === "pending" && b.held) {
+      return {
+        action: "wait",
+        why: `${now.baseRefName}: merges held: ${b.held.join("; ")}`,
+      };
+    }
     if (b.state === "red") {
       const { labels } = view(gh, pr, "labels");
       if (!(labels ?? []).some((l) => l.name === FIX_LABEL)) {
@@ -1255,11 +1264,18 @@ export async function mergeWhenGreen({
     }
     const next = [];
     let unreachable = false;
+    // The branch's state is read once a round, not once per PR, and again after
+    // a merge: each read walks the branch's commits and each watched suite's runs.
+    const read = new Map();
+    const roundState = (branch, clock) => {
+      if (!read.has(branch)) read.set(branch, branchState(branch, clock));
+      return read.get(branch);
+    };
     for (const pr of pending) {
       let d;
       try {
         d = decide({
-          gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
+          gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
           mergeExtra, platformMatch,
         });
       } catch (e) {
@@ -1332,6 +1348,8 @@ export async function mergeWhenGreen({
         if (m.status === 0) {
           log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
           result.merged.push(pr);
+          // A merge moves its branch: the next PR this round reads it again.
+          read.clear();
         } else if (isTransient(m)) {
           // The merge may have landed; the next round reads the PR's state and checks its head against the pin.
           log(`${pr} merge unanswered, GitHub unreachable: ${m.stderr.trim().split("\n").pop()}`);

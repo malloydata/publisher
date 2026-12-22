@@ -266,8 +266,8 @@ release (section 3).
 
 1. **Draft the PRs** against the release branch. A design-doc PR merges first when there is one. A
    PR is stacked on another only when it needs that code. A PR into a release branch runs no CI
-   (only `DCO` and the cheap `Release` title check, plus any path-filtered advisory suite it
-   touches); the branch's push runs test it once merged.
+   (only `DCO` and the cheap `Release` title check); the branch's push runs test it once merged,
+   the path-filtered suites included.
 2. **Get each PR ready on its own:** one independent review by a fresh agent (`pr-review`), with
    fixes until no major finding remains, and CodeRabbit requested once. **The reviewer, not the
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
@@ -438,7 +438,7 @@ describes, never on a release branch.
 | Quick    | Lint, typecheck, unit tests                                             | Each push to a draft PR                                                     | about 66 Linux minutes, about 24 minutes of waiting  |
 | PR       | Full Linux CI, path-filtered, and the security scans                    | When a PR into `main` is ready, and each push after                         | about 237 Linux minutes                              |
 | Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
-| Branch   | Full Linux CI, Playwright and the security scans                        | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
+| Branch   | Full Linux CI, Playwright, the security scans, path-filtered suites     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Nightly  | Windows and macOS                                                       | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
 | Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
@@ -446,9 +446,25 @@ describes, never on a release branch.
 
 `build.yml`, `app-playwright.yml` and the scans run nothing for a PR into `release/**`, and run on
 every push to `release/**`, coalesced: every merge is covered by a run, and a running run is never
-cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). The `Release` title check and the path-filtered advisory
-suites (`store-migrations.yml`, `main-thread-regression.yml` and the like) still run on such a PR,
-and nothing waits on them. `cross-platform-nightly.yml` dispatches itself nightly on each open
+cancelled by a newer push (cancelling a superseded run is for PRs and `main` only). Only the `Release`
+title check (and a labelled platform run) still runs on such a PR, and nothing waits on it. The
+path-filtered suites (`connection-integration-tests.yml`, `main-thread-regression.yml`,
+`store-migrations.yml`, `skills-npm.yml`) run on the branch's push instead, on the same paths and
+coalesced the same way, so the branch watcher reads them and their red holds the branch like
+`build`'s. A red one of them left behind newer merges that never ran it is still held: the watcher
+carries the failed check onto those merges until the suite reports again (`stickyFailures` in
+`scripts/release/branch-watch.mjs`). It does this for every workflow that runs on only some of a
+release branch's pushes (`PATH_FILTERED_WORKFLOWS`: these four, `upgrade-test.yml` and
+`image-scan.yml`, which take `paths-ignore`, and `cross-platform-nightly.yml`, whose suite runs only on
+a merge `scripts/ci/cross-platform-rules.json` matches); `release-branch-ci.spec.ts` fails when a path-filtered one is left
+out. It reads each suite's runs on its own, page by page. A re-run in progress of a red run keeps the
+red; a re-run of a green or cancelled run is no verdict until it finishes. It reaches 100 merges back
+for a red one. A verdict out of reach, a red commit past that, or a re-run going reads as pending with
+`held`: merges wait, a `branch-fix` PR included (telling whether one fixes the held suite is not
+worth the machinery). The watcher prints each held suite, the commit it waits on and the command
+that clears it (`gh workflow run <file> --ref <branch>`), and after 60 minutes held it opens an issue
+for the branch with those lines, commenting when they change. `warehouse-conformance.yml` runs on neither, and no
+automatic run covers a release branch until the release gates take it (#2952). `cross-platform-nightly.yml` dispatches itself nightly on each open
 release branch's tip, once the repository variable `NIGHTLY_CROSS_PLATFORM` is `true`; it ships
 off while new nightly automation is paused. The landing does not wait on it: it needs the release
 gates on the tip ([section 3](#3-release)). `scripts/release/release-branch-ci.spec.ts` holds all of this. The
