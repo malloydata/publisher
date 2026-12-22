@@ -257,7 +257,8 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
 ([dbt, future work](dbt.md#future-work)).
 
 *Proposed (by the ingest design's authors; see
-[ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):*
+[ingest Appendix A](ingest-design.md#appendix-a-decisions), D25, and
+[§10](ingest-design.md#10-open-questions-for-the-maintainers-review), item 9):*
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
   storage of the tenant the build belongs to (a host's narrowest unit may hold several
