@@ -389,6 +389,9 @@ class RefreshNeverWritesAnEmptyResult(unittest.TestCase):
         stored = json.loads((self.tmp / "cases.jsonl").read_text())
         self.assertEqual(stored["golden"]["value"], {"total": 99})
         self.assertEqual(r["refreshed"], ["q1"])
+        # One query gave the new value, and nothing checked it: what verified the old one does not carry.
+        g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
+        self.assertEqual((g["status"], g.get("verifiedBy")), ("provisional", None))
 
     def test_a_file_held_rows_golden_is_not_refreshed_into_cases(self):
         # Writing `value` would shadow `path` from then on, and the case would
@@ -669,8 +672,8 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def write_case(self, status="verified", ids=("measure:s:m",),
-                   verification=None):
-        g = {"status": status, "kind": "scalar", "value": {"v": 1}}
+                   verification=None, authority="data"):
+        g = {"status": status, "kind": "scalar", "value": {"v": 1}, "authority": authority}
         if verification:
             g["verification"] = verification
         (self.tmp / "cases.jsonl").write_text(json.dumps(
@@ -738,6 +741,19 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
         self.assertEqual(g["status"], "verified")
         self.assertIn("definition ledger", g["verifiedBy"])
+
+    def test_a_golden_on_the_models_definition_needs_its_route_here_too(self):
+        # The ledger settles the definitions and the two derivations the raw value. Neither is the route its
+        # authority asks for, and with no [model] server to ask, nothing says one holds.
+        self.write_case(status="provisional", authority="model_definition")
+        self.write_ledger(**{"measure:s:m": "agrees"})
+        (self.tmp / "gold").mkdir()
+        (self.tmp / "gold" / "q1.json").write_text(json.dumps(
+            {"truthRows": [{"v": 1}], "verifyRows": [{"v": 1.0}]}))
+        r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led, promote=True)
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("no stored route on the model reproduces", r["promotionNotes"][0])
+        self.assertIn("the model server cannot be asked what it serves", r["promotionNotes"][0])
 
     def test_no_ledger_keeps_the_old_behaviour(self):
         self.write_case()

@@ -3,7 +3,7 @@
 
   python3 verify_goldens.py --set <set-dir>   # truth server from the set's eval.toml
   python3 verify_goldens.py --set ... --qid ecom_profit          # one case
-  python3 verify_goldens.py --set ... --refresh                  # rewrite drifted values
+  python3 verify_goldens.py --set ... --refresh                  # rewrite drifted values (provisional again)
   python3 verify_goldens.py --set ... --promote                  # provisional -> verified
 
 A golden that cannot be re-derived is not a golden, it is a number somebody
@@ -90,6 +90,11 @@ golden_rules.rows_agree -- the standard `ledger-schema.md` already states. A
 neither is a verifyQuery that is the canonical query again once comments and
 whitespace are set aside. Whether two different queries are shaped differently
 enough is not checked here: that stays a person's call.
+A golden that rests on the model's definition also needs a stored route
+(routes.jsonl) that gives its value. A route counts only when it was run
+against this golden, on the model version served now (`served_lines`). With no
+answer from the model server, no route counts and the golden stays as it was.
+This holds with `--definitions` too.
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -697,12 +702,27 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
 PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
-def route_state_of(set_dir: pathlib.Path, qid: str) -> str | None:
-    """The best state of the routes last checked for a question on the model
-    (golden_routes.py, routes.jsonl), or None when none were checked."""
+def model_evidence(line: dict[str, Any] | None) -> dict[str, Any]:
+    """What a routes line says of a golden, for golden_rules.verified_blocker:
+    the best state of its routes, None with no line."""
+    return {"route": golden_rules.best_route_state([r.get("state") for r in (line or {}).get("routes") or []])}
+
+
+def served_lines(set_dir: pathlib.Path) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """(each question's routes line on the model served now, None), or ({},
+    why no line can be read as evidence). A route run on another model
+    version, or against another golden, says nothing of this golden on this
+    model, so golden_routes.routes_for leaves it out. With no answer from the
+    server nothing says which version is current, and no line counts."""
     import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
-    line = golden_routes.latest_routes(set_dir).get(qid) or {}
-    return golden_rules.best_route_state([r.get("state") for r in line.get("routes") or []])
+    try:
+        model = golden_routes.Server(set_dir).content_hash()
+    except (SystemExit, OSError, ValueError) as exc:
+        return {}, f"the model server cannot be asked what it serves ({(str(exc).splitlines() or [type(exc).__name__])[0]})"
+    if not model:
+        return {}, "the model server does not say what it serves. Fix: start the server eval.toml's [model] names"
+    lines = golden_routes.routes_for(set_dir, model)
+    return {q: x for q, x in lines.items() if x.get("action") != golden_rules.AWAITING_REWRITE}, None
 
 
 def definition_problems(golden: dict[str, Any], conventions: Any) -> list[str]:
@@ -1545,7 +1565,23 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     refreshed: list[str] = []
     promoted: list[str] = []
     attested: list[str] = []
+    unverified: list[str] = []  # refreshed, so no longer verified
     promotion_notes: list[str] = []
+    on_served: list[tuple[dict[str, dict[str, Any]], str | None]] = []   # served_lines, read once
+
+    def model_blocker(c: dict[str, Any], **evidence: Any) -> str | None:
+        """golden_rules.verified_blocker for a value-bearing golden, whichever way it is promoted. The model
+        server is asked only when the golden rests on the model's definition, the one that needs a route."""
+        g = c["golden"]
+        needs = golden_rules.authority_of(g) == "model_definition"
+        if needs and not on_served:
+            on_served.append(served_lines(set_dir))
+        lines_, unread = on_served[0] if needs else ({}, None)
+        why = golden_rules.verified_blocker(
+            g, rederived=True, attestation=attest,
+            definition_problems=definition_problems(g, meta.get("conventions")),
+            **model_evidence(lines_.get(c["qid"])), **evidence)
+        return f"{why} ({unread})" if why and unread else why
     # Everything down to the value loop reads the cases, the golden artifacts and
     # the model text. No server is involved, so none of it is gated.
     for c in chosen:
@@ -1621,7 +1657,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             g = c["golden"]
             if not needs_value_check(c) or golden_rules.status_of(g) != "provisional":
                 continue
-            why = promotion_blocker(c, set_dir)
+            # The stored rows of both derivations stand in for a value checked this run. The authority's own
+            # rule still holds: a golden that rests on the model's definition needs its route here too.
+            why = promotion_blocker(c, set_dir) or model_blocker(c, derivations_agree=True)
             if why:
                 promotion_notes.append(f"{c['qid']}: not promoted, {why}")
                 continue
@@ -1666,10 +1704,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 if base and not base.startswith(("no second derivation", "gold/")):
                     promotion_notes.append(f"{c['qid']}: not promoted, {base}")
                     continue
-                why = golden_rules.verified_blocker(
-                    g, rederived=True, derivations_agree=not second and not base,
-                    route=route_state_of(set_dir, c["qid"]), attestation=attest,
-                    definition_problems=definition_problems(g, meta.get("conventions")))
+                why = model_blocker(c, derivations_agree=not second and not base)
                 if why and why.startswith("no second derivation on the raw data") and (second or base):
                     why = second or base   # the specific reason the two did not agree
                 if why:
@@ -1723,7 +1758,12 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     g["value"] = {**want, **{k: rows[0].get(k) for k in want
                                              if k not in ("currency", "round")
                                              and k in rows[0]}}
-                g["verifiedBy"] = "verify_goldens.py --refresh"
+                # One query gave the new value, and nothing has checked it: what verified the old value does
+                # not verify this one. --promote does.
+                if golden_rules.status_of(g) in golden_rules.SCORED:
+                    g["status"] = "provisional"
+                    g.pop("verifiedBy", None)
+                    unverified.append(c["qid"])
                 c["goldenRevision"] = int(c.get("goldenRevision") or 1) + 1
                 refreshed.append(c["qid"])
 
@@ -1742,7 +1782,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if refreshed and not quiet:
         print(f"\n  refreshed {len(refreshed)} golden(s): {', '.join(refreshed)} "
               f"-- goldenRevision bumped; bump set.json datasetVersion and note "
-              f"that runs before it are not comparable")
+              f"that runs before it are not comparable"
+              + (f". {len(unverified)} of them now read provisional and are not scored: one query gave the new "
+                 f"value. Run --promote to check each" if unverified else ""))
     if promoted and not quiet:
         # No goldenRevision bump: the VALUE did not move, so scores taken
         # against it are still comparable. Only its standing changed, from a

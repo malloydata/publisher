@@ -724,10 +724,10 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertIn("check_coverage.py", msg)
 
     def test_the_refusal_does_not_send_anyone_to_refresh(self):
-        # `--refresh` rewrites a drifted VALUE and never touches status, so
+        # `--refresh` rewrites a drifted VALUE and verifies nothing, so
         # naming it here was an instruction that could not work.
         msg = self.refuse({"status": "provisional", "value": 1})
-        self.assertIn("does not change a golden's status", msg)
+        self.assertIn("does not verify a golden", msg)
 
     def test_a_scorable_set_is_not_refused(self):
         self.assertIsNone(self.refuse({"status": "verified", "value": 1}))

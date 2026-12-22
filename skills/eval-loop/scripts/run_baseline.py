@@ -1770,8 +1770,8 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         "promote what agrees --\n"
         "      python3 verify_goldens.py --set <set> --publisher <truth> "
         "--promote\n"
-        "    (`--refresh` rewrites a drifted VALUE; it does not change a "
-        "golden's status.)\n"
+        "    (`--refresh` rewrites a drifted VALUE; it does not verify a "
+        "golden.)\n"
         "  - No truth package? Validate the definitions the goldens rest on "
         "instead --\n"
         "      python3 verify_definitions.py --model <model> --publisher "
@@ -2597,7 +2597,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"    {f}")
             raise SystemExit(
                 "the golden check found problems; fix or refresh the goldens "
-                "(verify_goldens.py --refresh) or pass --skip-golden-check to "
+                "(verify_goldens.py --refresh, then --promote) or pass --skip-golden-check to "
                 "run anyway and have run.json say so")
     elif a.skip_golden_check:
         golden_check = "skipped by --skip-golden-check"

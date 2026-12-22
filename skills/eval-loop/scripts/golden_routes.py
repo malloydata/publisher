@@ -236,8 +236,8 @@ def read_routes(set_dir: pathlib.Path) -> list[dict[str, Any]]:
 
 
 def routes_for(set_dir: pathlib.Path, model: str, older_goldens: bool = False) -> dict[str, dict[str, Any]]:
-    """{qid: its routes line} for one model version. A line checked against a golden repaired since is left
-    out, so the question reads as having no routes until `rerun` runs them against the value it holds now;
+    """{qid: its routes line} for one model version: the lines that may be read as evidence. A line checked
+    against another golden (repaired since, or a line that does not say which) is left out, so the question reads as having no routes until `rerun` runs them against the value it holds now;
     `older_goldens` keeps it in, for `rerun` itself."""
     lines = {x["qid"]: x for x in read_routes(set_dir) if x.get("model") == model}
     if older_goldens or not lines:
@@ -247,7 +247,9 @@ def routes_for(set_dir: pathlib.Path, model: str, older_goldens: bool = False) -
 
 
 def latest_routes(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
-    """{qid: the last line written for it}, whatever the model version."""
+    """{qid: the last line written for it}, whatever the model version and the golden it was checked against:
+    which queries there are to run again (`rerun`). Never evidence of what a golden is worth now, which is
+    `routes_for` the model served."""
     out: dict[str, dict[str, Any]] = {}
     for x in read_routes(set_dir):
         out[x["qid"]] = x
@@ -277,8 +279,8 @@ def golden_sha(case: dict[str, Any]) -> str:
 def of_older_golden(line: dict[str, Any], sha: str) -> bool:
     """Whether a routes line was checked against another golden than the one whose hash is `sha`: the
     golden was repaired since, so the line's states say nothing of the value it holds now. A line with
-    no stamp is not judged."""
-    return bool(line.get("goldenSha") and sha and line["goldenSha"] != sha)
+    no stamp does not say which golden it was checked against, so it is one too."""
+    return (line.get("goldenSha") or "") != sha
 
 
 # ---------------------------------------------------------------- one route

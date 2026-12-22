@@ -7,6 +7,7 @@ writes the run folders an eval run, a replay, flip triage or accept would.
 """
 import argparse
 import contextlib
+import copy
 import csv
 import dataclasses
 import datetime
@@ -963,7 +964,7 @@ class ImproveQualityTest(Base):
         self.assertEqual(set(record.ROUTE_SHORT), set(record.score_rules.ROUTE_CHECKS))
         # Stored and read back through a run whose routes say the model lacks the term.
         (self.set / "routes.jsonl").write_text("".join(json.dumps(
-            {"qid": q, "model": "c0ffee", "goldenSha": "", "state": "nothing_to_find" if q == "q1" else "reproduces",
+            {"qid": q, "model": "c0ffee", "goldenSha": sha_of(self.set, q), "state": "nothing_to_find" if q == "q1" else "reproduces",
              "missing": [{"term": "summer", "why": "no season field"}] if q == "q1" else [],
              "routes": [] if q == "q1" else [{"query": "run: x", "reading": 0, "source": "s", "view": "",
                                               "joins": [], "fields": ["total"], "needs": ["measure:s:total"],
@@ -3283,9 +3284,14 @@ def search_response(ids: list[str], args: dict) -> dict:
     return {"retrieval": "lexical", "sources": sources}
 
 
+def sha_of(set_dir, qid: str) -> str:
+    """The golden a routes line written now says it was checked against."""
+    return golden_routes.golden_sha(golden_routes.cases_by_qid(set_dir).get(qid) or {})
+
+
 def write_routes(set_dir, needs: dict, models: list) -> None:
     """A routes.jsonl (golden_routes.py) with one route per question, on each model version named."""
-    lines = [{"qid": q, "model": m, "goldenSha": "", "state": "reproduces", "missing": [],
+    lines = [{"qid": q, "model": m, "goldenSha": sha_of(set_dir, q), "state": "reproduces", "missing": [],
               "routes": [{"query": "run: x", "reading": 0, "source": n[0].split(":")[1], "view": "", "joins": [],
                           "fields": [x.split(":")[2] for x in n], "needs": n, "state": "reproduces", "note": ""}]}
              for m in models for q, n in needs.items()]
@@ -3446,7 +3452,7 @@ class SearchFirstTest(Base):
         # The held-out questions' routes on the base model are in the sealed file already, and committed.
         by = golden_routes.cases_by_qid(self.set)
         for q in self.SEALED:
-            golden_routes.write_line(self.set, by[q], {"qid": q, "model": "c0ffee", "goldenSha": "", "routes": [],
+            golden_routes.write_line(self.set, by[q], {"qid": q, "model": "c0ffee", "goldenSha": sha_of(self.set, q), "routes": [],
                                                        "state": "reproduces", "missing": []})
         git("add", "set"), git("commit", "-qm", "the set, sealed")
         self.R("candidate", "--targets", "q1,q2", "--title", "find the region")
@@ -3460,7 +3466,7 @@ class SearchFirstTest(Base):
             by = golden_routes.cases_by_qid(set_dir)
             for q in QIDS:
                 golden_routes.write_line(set_dir, by[q], {
-                    "qid": q, "model": "hash-good", "goldenSha": "", "state": "reproduces", "missing": [], "routes": [
+                    "qid": q, "model": "hash-good", "goldenSha": sha_of(set_dir, q), "state": "reproduces", "missing": [], "routes": [
                         {"query": f"run: s -> {{ aggregate: {SECRET}_{q} }}", "reading": 0, "source": "s", "view": "",
                          "joins": [], "fields": [f"{SECRET}_{q}"], "needs": [self.TOTAL], "state": "reproduces",
                          "note": ""}]})
@@ -3645,7 +3651,7 @@ class SearchFirstTest(Base):
         version = lambda: f"hash-{self.served}"  # noqa: E731
 
         def line(q, needs):
-            return {"qid": q, "model": version(), "goldenSha": "", "state": "reproduces", "missing": [], "routes": [
+            return {"qid": q, "model": version(), "goldenSha": sha_of(self.set, q), "state": "reproduces", "missing": [], "routes": [
                 {"query": "run: x", "reading": 0, "source": needs[0].split(":")[1], "view": "", "joins": [],
                  "fields": [n.split(":")[2] for n in needs], "needs": needs, "state": "reproduces", "note": ""}]}
 
@@ -6380,6 +6386,43 @@ class RoutesForKeysTest(Base):
         self.assertEqual(self.keys(), 0)
         self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
         self.assertIn("2 where the model lacks a definition, 0 could not be checked", self.err)
+
+    def test_a_stored_route_verifies_only_the_golden_and_the_model_it_was_run_on(self):
+        # A route from an earlier run gave 41906 on hash-0. It says nothing of a golden that holds 41907, nor
+        # of a model nobody has run it on. Nothing can be asked: the agent has no more to give.
+        case = self.cases[0]
+        was = copy.deepcopy(case)
+        was["golden"]["value"]["n"] = 41906
+        # what is stored: the golden it was checked against, the model version, what is served now -> verified?
+        for why, golden, model, served, want in (
+                ("the answer changed", was, "hash-1", "hash-1", False),
+                ("the model changed", case, "hash-0", "hash-1", False),
+                ("the server is not reached", case, "hash-1", None, False),
+                ("both are the ones it was run on", case, "hash-1", "hash-1", True)):
+            with self.subTest(why):
+                (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+                (self.set / "routes.jsonl").write_text("")
+                golden_routes.write_line(self.set, golden, {
+                    "qid": "q-dev", "model": model, "goldenSha": golden_routes.golden_sha(golden),
+                    "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
+                    "routes": [{"state": "reproduces", "query": self.QUERY}]})
+                self.served = served
+                import verify_goldens
+                got = verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)
+                self.assertEqual(got["promoted"], ["q-dev"] if want else [])
+                status = json.loads((self.set / "cases.jsonl").read_text())["golden"]["status"]
+                self.assertEqual(status, "verified" if want else "provisional")
+
+    def test_goldens_with_an_old_route_and_no_server_stay_in_review(self):
+        # The whole step, as `R sample-logs keys` runs it.
+        was = copy.deepcopy(self.cases[0])
+        was["golden"]["value"]["n"] = 41906
+        golden_routes.write_line(self.set, was, {
+            "qid": "q-dev", "model": "hash-0", "goldenSha": golden_routes.golden_sha(was), "state": "reproduces",
+            "checkedAt": "2026-12-01T00:00:00Z", "routes": [{"state": "reproduces", "query": self.QUERY}]})
+        self.served = None
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(self.stored(), {"q-dev": ("needs_review", "unchecked"), "q-held": ("needs_review", "unchecked")})
 
     def test_a_check_that_cannot_run_still_stores_the_goldens(self):
         self.served = None  # the model server is down: nobody is asked, so nothing is paid
