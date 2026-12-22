@@ -312,7 +312,12 @@ describe("an expiry by id on an admin-only listener", () => {
             () => expireOlderThan(new Date("2999-01-01")),
          ],
       ] as const) {
-         for (const rows of [[], [{}], [{ head: 3, l: "[1]", m: "[1]" }]]) {
+         for (const rows of [
+            [],
+            [{}],
+            [{ l: ["1"] }],
+            [{ head: 3, l: "[1]", m: "[1]" }],
+         ]) {
             let misread = 0;
             const ran: string[] = [];
             const spy = spyOnDuckDB("runSQL").mockImplementation(
