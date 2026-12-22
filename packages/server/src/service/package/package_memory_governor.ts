@@ -257,7 +257,7 @@ export class PackageMemoryGovernor {
          ),
          gauge(
             "publisher_memory_native_bytes",
-            "Process RSS less the JS heap in use on every thread: memory held by native allocators (DuckDB and the runtime). Under Bun, a Buffer's memory counts here until a garbage collection has seen it, and in the heap after. Compare with publisher_heap_used_bytes to tell native from heap pressure.",
+            "Process RSS less the JS heap in use on every thread: memory held by native allocators (DuckDB and the runtime). Under Bun, a Buffer's memory counts here until a garbage collection has seen it, and in the heap after. A package-load worker that is compiling counts at its last reading, so this reads high by the difference during a load. The governor's own rule counts the workers' heaps as native: see publisher_memory_pressure_source.",
             (g) => g.nativeBytesNow(),
             "By",
          ),
@@ -271,7 +271,7 @@ export class PackageMemoryGovernor {
                "publisher_memory_pressure_source",
                {
                   description:
-                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off.",
+                     "1 for what holds the memory while back-pressure is active, 0 for the other. Label: source ('native'|'heap'). Both 0 when back-pressure is off. It is native when RSS less the main thread's heap (publisher_memory_native_bytes plus publisher_load_worker_heap_used_bytes) is more than the main thread's heap (publisher_heap_used_bytes less publisher_load_worker_heap_used_bytes).",
                },
             );
             instrument.addCallback((observation) => {
