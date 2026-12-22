@@ -61,6 +61,13 @@ the owner's rule about where a table may be built. It is not yours to change.
    changes the model's shape (`changes_shape: true`), and the report prints
    the lines to add.
 4. Never `#(extract)` here.
+5. A full copy (2) is not proposed when it would hold over a million rows and
+   no query reads a tenth of them: a query that reads a day of a large table
+   live would scan the whole copy. `simulate --count-rows` counts what each
+   query reads and prints the figures. Store a rollup, or a source holding only
+   the rows the queries read.
+6. A measure that reads one stored row, or null, is a lookup, not a distinct
+   count: improve-latency.md, "Lookup models".
 
 All three fall back to a live query when the table cannot answer, so a wrong
 pick is slow, not broken. Never stop at "no rollup can answer these queries":
@@ -219,6 +226,14 @@ is never chosen.
   compared.
 - Every number says how it is known: **exact** (counted), **predicted**
   (estimated by the simulator) or **not knowable** here.
+- **The fastest this connection answers.** Every replay times a query that
+  reads no rows and prints the faster of it and the fastest repeat, beside the
+  target. No table makes a query faster than that. When it is over half the
+  target, `query-replay` warns: raise the target or make the connection
+  faster, rather than build a table.
+- **Too noisy to rank by.** When a query's repeats range over more than half
+  its typical time (and more than `min_delta_ms`), the replay names it and
+  the `--repeats` to use. Replay with that many before choosing an option.
 
 ### The keep rule
 

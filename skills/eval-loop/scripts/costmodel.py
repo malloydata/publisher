@@ -390,7 +390,8 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     4. `unmeasured large table`: anything else (a large rollup, a rollup
        whose count failed, or a stored copy whose rows nobody counted). The forecast is the live time, no
        gain, with a band from the small-table time to 30 times live: count
-       its rows (`simulate --count-rows`), or build it and measure.
+       its rows (`simulate --count-rows`), or build it and measure. An
+       unknown is not "no gain": `cannot_tell` says what is missing.
     """
     m = next((m for m in measurements(obj, row) if measured_here(m, table)), None)
     if m:
@@ -415,7 +416,12 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     # "Today" includes the runs the warehouse's cache answers, so no gain is
     # today's time, not the uncached one.
     live = row.get("today_ms", row["median_ms"])
-    return {"ms": live, "low": min(lo, live), "high": live * 30,
+    name = table.get("name") or f"the {table.get('kind')} of {table.get('source')}"
+    missing = (f"no replay has timed {name}, which holds {rows:,.0f} rows: build it and replay it" if rows is not None
+               else f"the rows of {name} are not known: "
+                    + ("the count failed" if table.get("rows_count_failed") else "simulate --count-rows counts them"))
+    return {"cannot_tell": missing,
+            "ms": live, "low": min(lo, live), "high": live * 30,
             "method": "unmeasured large table: no gain assumed until a build is measured"
                       + ("" if rows is not None else " (rows unknown: the count failed)"
                          if table.get("rows_count_failed") else " (rows unknown)")}

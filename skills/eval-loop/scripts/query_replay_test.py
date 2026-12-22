@@ -649,6 +649,55 @@ class SameData(unittest.TestCase):
         self.assertEqual((calls["orders"]["as_of"], calls["users"]["as_of"]), ("2026-12-08T03:48:00Z", None))
 
 
+class FloorAndNoise(unittest.TestCase):
+    """What a target is read beside: the fastest the connection answers, and whether the timings can rank anything."""
+
+    ROWS = [{"qid": "a", "source": "orders", "modelPath": "m.malloy", "givens": {"ORG": "x"}, "median_ms": 900,
+             "min_ms": 850, "max_ms": 950, "served_by": {"kind": "live"}},
+            {"qid": "b", "source": "orders", "modelPath": "m.malloy", "givens": {"ORG": "x"}, "median_ms": 2000,
+             "min_ms": 1000, "max_ms": 4000, "served_by": {"kind": "live"}}]
+    ARGS = argparse.Namespace(publisher="p", environment="e", package="k", timeout=9, as_of=None, time_field=None)
+
+    def test_the_floor_is_a_query_that_reads_nothing_and_a_near_target_warns(self):
+        sent = []
+
+        def fake(*a, **kw):
+            sent.append((a[4], kw["givens"]))
+            return {"executionTimeMs": 800, "error": None}
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+            low = qr.floor(self.ARGS, self.ROWS, None)
+        self.assertEqual(sent[0], ("run: orders -> { where: false; aggregate: n__ is count() }", {"ORG": "x"}))
+        self.assertEqual(low, {"ms": 800, "by": "a query on orders that reads no rows"})
+        said = qr.fmt_floor(low, 1000)
+        self.assertEqual(said[0], "floor 800 ms (a query on orders that reads no rows)   target 1000 ms")
+        self.assertIn("80% of the target", said[1])
+        self.assertEqual(len(qr.fmt_floor(low, 5000)), 1)
+        # Refused, it is the fastest repeat.
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", lambda *a, **k: {"error": "HTTP 403"}):
+            self.assertEqual(qr.floor(self.ARGS, self.ROWS, None), {"ms": 850, "by": "the fastest repeat (a)"})
+
+    def test_wide_repeats_are_called_too_noisy_with_how_many_to_use(self):
+        got = qr.too_noisy(self.ROWS, 3, 0.2)
+        self.assertEqual((got["qids"], got["repeats"]), (["b"], 15))
+        self.assertEqual(qr.fmt_noise(got, 3), [
+            "! the timings of 1 query are too noisy to rank options by (b): b took 1000 to 4000 ms over 3 repeats, "
+            "2000 typical. Fix: replay with --repeats 15"])
+        self.assertIsNone(qr.too_noisy(self.ROWS[:1], 3, 0.2))
+        # Under min_delta_ms a wide share is the clock's noise, not the query's.
+        self.assertIsNone(qr.too_noisy([{"qid": "c", "median_ms": 8, "min_ms": 4, "max_ms": 14}], 3, 0.2))
+
+    def test_a_gated_source_is_counted_with_its_queries_givens(self):
+        sent = []
+
+        def fake(*a, **kw):
+            sent.append(kw["givens"])
+            return {"rows": [{"rows__": 3}], "error": None}
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+            self.assertEqual(qr.source_rows(self.ARGS, self.ROWS, None), {"orders": 3})
+            qr.source_rows(self.ARGS, [*self.ROWS, {**self.ROWS[0], "givens": {"ORG": "y"}}], None)
+        self.assertEqual(sent, [{"ORG": "x"}, None])
+
+
 class NoGivens(unittest.TestCase):
     def test_only_an_access_refusal_that_sent_no_givens_names_the_flag(self):
         rows = [{"qid": "a", "error": "HTTP 403: {\"reason\": \"ACCESS_DENIED\"}"},

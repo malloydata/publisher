@@ -42,6 +42,7 @@ no number the rule reads: its move is the confirm's noise.
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable
 
 import config  # eval-answer/scripts, on the path through boxes/__init__.py
@@ -157,6 +158,18 @@ def spread(times: Iterable[float | None]) -> float | None:
     changed, which is what a range is."""
     xs = [float(x) for x in times if x is not None]
     return max(xs) - min(xs) if len(xs) > 1 else None
+
+
+# Timed calls of one query that range over more than this share of its typical time are too noisy to rank by.
+NOISY_SPREAD = 0.5
+MAX_REPEATS = 15
+
+
+def repeats_for(spread_ms: float, typical: float, repeats: int, band: float = LATENCY_BAND) -> int:
+    """How many repeats bring a noisy query's typical time within the band: the spread of a typical time falls
+    with the square root of the repeats. At most MAX_REPEATS, since past it the noise is the server's own."""
+    need = repeats * (spread_ms / 2 / (band * typical)) ** 2 if typical and band else MAX_REPEATS
+    return min(MAX_REPEATS, max(2 * repeats, math.ceil(need)))
 
 
 def query_noise(across: float | None, base_calls: float | None, confirm_calls: float | None) -> float:
