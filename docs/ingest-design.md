@@ -143,8 +143,8 @@ unknown key.
 **The type is the declared contract and the field list,** and is required. Its columns become dlt's column hints under
 `data_type: "freeze"`, so a value that doesn't fit fails its range rather than landing in a variant column ([inputs
 §9](inputs.md#9-decided-and-open), item 2). Only declared fields are pulled. Ids that may exceed 2^53 and exact money
-are declared `string` (item 5). `dlt preview` pulls a bounded window and prints the `type:`, the tag and the source line to
-paste ([§6](#6-the-skill)).
+are declared `string` (item 5). `dlt preview` pulls a bounded window and prints the `type:`, the tag and the source line
+to paste ([§6](#6-the-skill)).
 
 ## 3. The stream's table
 
@@ -251,9 +251,9 @@ nothing in it yet is built and not `load-table-unbuilt`.
 names (§8). It replaces the table's saved rows with one full pull, so a row the source no longer has is gone from the
 table. It commits whole or not at all, a `cursor` stream's ranges included, and it recreates the table in that one
 transaction, so the columns are exactly the type's: the way past a retype. Readers of an older version keep their own
-snapshot. At the same digest it keeps the row allowance, with `maxDroppedRows` as the way past it. Across a digest change
-it skips the allowance: the old rows came from other settings, so comparing the counts means nothing, and `reseed`
-alone finishes the change.
+snapshot. At the same digest it keeps the row allowance, with `maxDroppedRows` as the way past it. Across a digest
+change it skips the allowance: the old rows came from other settings, so comparing the counts means nothing, and
+`reseed` alone finishes the change.
 
 **A settings change waits for a reload** (D24, proposed). Mixing or serving another endpoint's or account's rows
 would be silent. So the plan entry, the commit's load record and the manifest entry each carry `digest`, the sha256 of
@@ -294,10 +294,10 @@ committed range's end when partial.
 **A pull that changes nothing,** once the table has its first commit, commits nothing, as main's no-op load does
 (`LoadNoOp`). The check is made under the table lock, at the snapshot that load read (`readAt`): the table's column
 types there against the types this version declares. A retype that loses data fails the entry, `ingest-type-mismatch`,
-`retryable: false`, and the version keeps the entry it has. A match gives an entry filed under this version's own address, whose
-`generation` and `snapshot` are both **the table's newest snapshot with a pipeline record at or below it, whichever
-address's pull committed it**, and whose `dataAsOf` is this run's `asOf`. So two addresses can name one snapshot. A
-column the type adds or widens without loss is a commit.
+`retryable: false`, and the version keeps the entry it has. A match gives an entry filed under this version's own
+address, whose `generation` and `snapshot` are both **the table's newest snapshot with a pipeline record at or below it,
+whichever address's pull committed it**, and whose `dataAsOf` is this run's `asOf`. So two addresses can name one
+snapshot. A column the type adds or widens without loss is a commit.
 
 ```mermaid
 sequenceDiagram
@@ -326,9 +326,9 @@ sequenceDiagram
   fire of the package's schedule with the scheduler on, and a package has a schedule or windows, never both. The
   trigger that builds a table past its window is freshness's own and is not in this release (§10, item 12), so until it
   is built, a standalone package that pulls on a clock declares a schedule, and a window sets only when data is stale.
-- **Serving.** A reader serves its bound snapshot until `dataAsOf` plus its bound (§2), then answers `409 SOURCE_REFUSED`
-  with `load-table-expired`; before the first build, `load-table-unbuilt`. Stored readers are refused, as an extract's
-  are ([extracts](extracts.md#stored-tables-over-an-extract)).
+- **Serving.** A reader serves its bound snapshot until `dataAsOf` plus its bound (§2), then answers `409
+  SOURCE_REFUSED` with `load-table-expired`; before the first build, `load-table-unbuilt`. Stored readers are refused,
+  as an extract's are ([extracts](extracts.md#stored-tables-over-an-extract)).
 - **New data arrived.** An ingest is a plan entry of its package's run, so that run emits one batch at its end ([inputs
   §6](inputs.md#6-drift-and-recovery)).
 - **Retention is expiry by list.** A version with older settings, or a schema's old owner, stays pinned to an old
@@ -380,15 +380,16 @@ Publisher, started with `role: build` (`serve | build | admin`), shipped in 0.26
 file and its protocol tests live in `packages/server/dlt/` (proposed, §10), which the server's npm package and the
 `-dlt` image both carry. A source the shipped ones don't cover is `rest_api` config (D23).
 
-**A credential** is an entry of the environment's `credentials`: a `name` (a DNS label), 1 to 10 exact `hosts`,
-optional `headers`, and write-only named `secrets`. A source with one secret takes a credential's only secret whatever
-its key; one with several takes them by name. The child gets each as a `DLT_SECRET_<n>` variable, named in the request.
-Anyone who can publish a package may name any credential of its environment, so `hosts` is the bound.
+**A credential** is an entry of the environment's `credentials`: a `name` (a DNS label), 1 to 10 exact `hosts`, optional
+`headers`, `queryParams` and `methods` ([Appendix L](#appendix-l-the-rest_api-source)), and write-only named `secrets`.
+A source with one secret takes a credential's only secret whatever its key; one with several takes them by name. The
+child gets each as a `DLT_SECRET_<n>` variable, named in the request. Anyone who can publish a package may name any
+credential of its environment, so `hosts` is the bound.
 
 **A secret is sent only to its credential's `hosts`, over verified TLS,** though a model may choose the address:
 
-- **At load,** an address in the tag must be on one of the credential's `hosts`, and a `credential_header` in its
-  `headers`, else `pipeline-credential-invalid`.
+- **At load,** an address in the tag must be on one of the credential's `hosts`, its `method` in
+  its `methods`, and an `auth.name` in its `headers` or `queryParams`, else `pipeline-credential-invalid`.
 - **At run,** a check in the child's HTTP session refuses a request to another host, plain `http` with a credential in
   play, and a redirect to another host: `ingest-credential-host-refused`, naming the host, never the URL. It stops a
   wrong address, a redirect and a next link, not hostile code, and every source is Publisher's own.
@@ -406,7 +407,7 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 | Surface | Does |
 |---|---|
-| `credentials` | an environment field, in config and the environment push: `name`, `hosts`, `headers`, write-only `secrets`, held in the `secrets` table, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)). A list, not a connection type, because a connection is what model text reads through. A write is gated as a connection's is: omitting `secrets` keeps them, a key replaces that one, `null` clears. Removing a credential is accepted: a loaded package keeps serving, its next pull fails `ingest-credential-missing` and its next load `pipeline-credential-invalid` |
+| `credentials` | an environment field, in config and the environment push: `name`, `hosts`, `headers`, `queryParams`, `methods`, write-only `secrets`, held in the `secrets` table, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)). A list, not a connection type, because a connection is what model text reads through. A write is gated as a connection's is: omitting `secrets` keeps them, a key replaces that one, `null` clears. Removing a credential is accepted: a loaded package keeps serving, its next pull fails `ingest-credential-missing` and its next load `pipeline-credential-invalid` |
 | `POST …/packages/{p}/materializations` | in a run without `buildInstructions`, the request's existing `reseed` reloads a pipeline in full, and only one that `sourceNames` names, since a full re-pull could quietly drop history; naming one without `reseed` is an ordinary pull. With no `sourceNames`, a run's `reseed` leaves every pipeline's rows alone. A new `sources` field, `{<key>: {maxDroppedRows}}`, allows a run to drop more rows, and never selects. A run with `buildInstructions` says both on the source's own instruction, and there the run's own `reseed` never reaches a pipeline (Appendix D) |
 | `GET /api/v0/status`, `GET …/packages/{p}/status` | the ingest's `extracts[]` and `serveVerdicts` rows (Appendix D). Why the last pull failed is on its run, in `failures[]`, and not repeated here |
 | `GET …/versions/{v}/inputs` | the handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
@@ -424,8 +425,8 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 ### How this grows
 
 **The first release reads what a tag can describe:** `url` and `rest_api`. A ready-made source for one vendor, with its
-streams and types filled in, waits for its own design: where such a definition lives, and how somebody adds or fixes one,
-with nothing hosted.
+streams and types filled in, waits for its own design: where such a definition lives, and how somebody adds or fixes
+one, with nothing hosted.
 
 Two rules keep that open: the source names are data the server reads, never an enum in the API or in code, and a stream
 is found by its name in the manifest, never by which module serves it.
@@ -463,8 +464,8 @@ is found by its name in the manifest, never by which module serves it.
     `reseed` fills them. Recommended, with a publish warning that names the columns. The alternative refuses the version
     until a full reload, which a source with short history cannot give back.
 12. **The window trigger does not ship with the builder.** Recommended: ingest ships on schedules and requested runs,
-    and the trigger stays freshness's own work, where it serves every kind of table. Until then a standalone package that
-    wants ingest on a clock declares a schedule.
+    and the trigger stays freshness's own work, where it serves every kind of table. Until then a standalone package
+    that wants ingest on a clock declares a schedule.
 
 The proposals on the shared pages are listed under Appendix A's table.
 
@@ -509,11 +510,12 @@ Each load finding is a line of the load error, `<file>:<line>: [<code>] <message
 reported. A load finding takes the route's code word, `pipeline-*`, with the suffix [annotation rules
 §4](annotation-rules.md#4-suffix-to-outcome) gives its outcome: `-invalid`, `-unknown-key` and `-unparseable` fail the
 load. Three codes have no §4 suffix. `pipeline-column-added` is a publish warning only (Type changes, below), and two
-are §3's: `pipeline-owned-elsewhere` fails one plan or run entry, and at publish is a warning, never a refusal, and is the one ownership code, standalone and behind a host; `pipeline-landing-unreadable`
-refuses its source alone. An ingest's own build or run code is `ingest-*` and never takes a §4 load suffix;
-`pipeline-protocol-error` is the shared child contract's. So a missing credential is `pipeline-credential-invalid` at
-load and `ingest-credential-missing` at run start, and an address the child refuses is its `source-address-refused`,
-reported as `ingest-source-address-refused` (both proposed).
+are §3's: `pipeline-owned-elsewhere` fails one plan or run entry, and at publish is a warning, never a refusal, and is
+the one ownership code, standalone and behind a host; `pipeline-landing-unreadable` refuses its source alone. An
+ingest's own build or run code is `ingest-*` and never takes a §4 load suffix; `pipeline-protocol-error` is the shared
+child contract's. So a missing credential is `pipeline-credential-invalid` at load and `ingest-credential-missing` at
+run start, and an address the child refuses is its `source-address-refused`, reported as `ingest-source-address-refused`
+(both proposed).
 
 | Rule | Detail |
 |---|---|
@@ -525,7 +527,7 @@ reported as `ingest-source-address-refused` (both proposed).
 | Quoting | Malloy's tag parser reads `credential=acme-api` as `"acme"` and a deleted property, and `path=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
 | Settings | coerced by the manifest's type: `array` (one string is a list of one), `object`, whose children are dotted keys, open ones typed by `additionalProperties` (`params.status="open"`), and `valueKey`, for a property with a value and children (`paginator="cursor" paginator.cursor_path="meta.next"`). An unknown key is `pipeline-unknown-key`; a missing required key, a wrong type or a broken pattern is `pipeline-invalid` |
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
-| Credential | one the environment lacks, whose `hosts` do not cover the tag's address, or whose `headers` do not list the `credential_header`, is `pipeline-credential-invalid` |
+| Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, or whose `headers` or `queryParams` do not list `auth.name`, or that lacks a secret its `auth` needs, is `pipeline-credential-invalid` |
 | Freshness | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`. `freshness.fallback` and `refresh.*` are `pipeline-unknown-key`: the fallback is fixed at `refuse`, and a package has one schedule, no cron per table ([freshness](freshness.md#5-open-decisions), Decisions 9 and 11) |
 | Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved or non-identifier name, a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
@@ -536,10 +538,11 @@ reported as `ingest-source-address-refused` (both proposed).
 
 **The settings check** is the one in main's `sync_service.ts`, moved whole to the package load. It fails the load
 `pipeline-invalid`, naming the key and never the value, for a URL with a query string, userinfo or fragment; a string a
-redaction pass would mask; and a value under a secret's name, or beside a `name` or `header` that is one, its short
-list of harmless compounds aside (`HARMLESS_KEYS`). A query string that is not secret goes in `params.<name>`; an
-address that carries its token goes in the credential's `url` secret, which must be `https` with no userinfo, at most
-2,048 characters.
+redaction pass would mask; and a value under a secret's name, or beside a `name` or `header` that is one, its short list
+of harmless compounds aside (`HARMLESS_KEYS`). Under `params`, `headers`, `json`, `columns` and
+`auth.access_token_request_data` the names are the API's, such as `pageToken`, so only the value checks apply there. A
+query string that is not secret goes in `params.<name>`; an address that carries its token goes in the credential's
+`url` secret, which must be `https` with no userinfo, at most 2,048 characters.
 
 ## Appendix D. Contract fields
 
@@ -628,17 +631,19 @@ in `withheldFields` by reading their values, so a secret under a key this releas
 
 | Policy | dlt's mode | Each run | For |
 |---|---|---|---|
-| `cursor` | merge, windowed by `initial_value` and `end_value`; needs a key | from the boundary less the lag | updated-time filters, created-time logs, time-ordered feeds |
+| `cursor` | merge, windowed by the child; needs a key | from the boundary less the lag | updated-time filters, created-time logs, time-ordered feeds |
 | `none` | replace | a full pull in one range, under the net-shrink guard | full refreshes; objects with no updated filter |
 
 **Deriving an interval.**
 1. The boundary is the table's `max(cursor)` (§4), none on a first build or a reseed, and never past the run's clock.
 2. The interval runs from the boundary less the lag (the incremental's `lag`, days for a `date` cursor, else an hour),
-   to `asOf`, half-open: 8 equal ranges when the boundary is over 7 days old, else 1. With no boundary the ranges are cut
-   from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent, though dlt
-   itself needs a lowest value to start from), so no older row is dropped. The last sends no end parameter either, and the child drops rows at or past `asOf` itself, so item 4 sees
-   what the source holds. A source that can't be asked for an end is always 1 range.
-3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type.
+   to `asOf`, half-open: 8 equal ranges when the boundary is over 7 days old, else 1. With no boundary the ranges are
+   cut from 2000-01-01, and the first has no lower bound (`from: null`, and the start parameter is not sent), so no
+   older row is dropped. The last sends no end parameter either, and the child drops rows at or past `asOf` itself, so
+   item 4 sees what the source holds. A source that can't be asked for an end is always 1 range. A bound written inside
+   a request can't be left out, so it is filled in ([Appendix L](#appendix-l-the-rest_api-source)).
+3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type; `cursor_format` changes only
+   what a `rest_api` request sends.
 4. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after
    `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
    as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
@@ -830,29 +835,88 @@ Ingest-only behavior beyond §3 to §5, each with its reason.
 
 ## Appendix L. The `rest_api` source
 
-A shipped module over dlt 1.33.0's `rest_api_resources`. One tag is one GET resource. The keys are a closed subset,
-because three things dlt's own config allows would let a tag, or the remote API, redirect a credential or read process
-state:
+A shipped module over dlt 1.33.0's `rest_api_resources` (proposed). One tag is one resource. Its keys are dlt's, so
+dlt's documentation describes them, but for five of Publisher's own: `cursor`, `cursor_param`, `cursor_end_param`,
+`cursor_format` and `columns`. It covers what dlt can say as data for one resource that reads, less the list at the end.
 
-| dlt behaviour | Closed by |
-|---|---|
-| a `path` with a scheme replaces `base_url` and keeps the client's auth | `path` is relative, and the module joins it itself |
-| `{…}` in a path or param is expanded with `string.Formatter`, which follows attributes | no setting's value may contain `{` or `}` |
-| a next-link paginator requests whatever URL the response names, and `auto` can pick one | `paginator` is required and `auto` is not offered; at run, every request has `base_url`'s scheme, host and port |
+```malloy
+type: IssueT is { id :: string, title :: string, updated_at :: timestamptz }
+
+#|(pipeline) dlt="rest_api" base_url="https://api.example.com/" path="graphql" credential="tracker"
+method="POST"
+json {
+  query="""query($after: String) {
+    issues(after: $after, filter: { updatedAt: { gte: "{incremental.start_value}" } }) {
+      nodes { id title updatedAt } pageInfo { endCursor hasNextPage }
+    }
+  }"""
+  variables { first=100 }
+}
+data_selector="data.issues.nodes" columns.updated_at="updatedAt"
+primary_key="id" cursor="updated_at"
+paginator="cursor" paginator.cursor_path="data.issues.pageInfo.endCursor"
+paginator.cursor_body_path="variables.after" paginator.has_more_path="data.issues.pageInfo.hasNextPage"
+|#
+source: issues is lake.virtual('tracker.issues')::IssueT
+```
 
 | Key | Rule at load, else `pipeline-invalid` |
 |---|---|
 | `base_url` | required; `https`, with no userinfo, query or fragment |
 | `path` | required; no scheme, `//`, `?`, `#` or `..` segment |
-| `params.<name>` | strings |
-| `data_selector` | a JSONPath string |
-| `primary_key` | a name or a list. With `cursor` it is the merge key; alone it keys the replace |
-| `cursor`, `cursor_param`, `cursor_end_param` | the cursor field, and the parameters its bounds go in; `cursor` present means merge and needs `primary_key`. A `number` cursor is whole unix seconds: milliseconds and sequential ids are not cursors, so leave `cursor` out. With no `cursor_end_param` the API cannot be asked for one range at a time, so the child plans one range |
-| `paginator` | required: `single_page`, `cursor`, `offset`, `page_number`, `header_link` or `json_link`, its scalar options as children |
-| `credential_header` | the one header that carries the secret, raw. Without it, the secret goes as `Authorization: Bearer` |
+| `method` | `GET`, the default, or `POST`, dlt's whole list. With a credential, one its `methods` lists (below) |
+| `params.<name>` | strings, a number or a boolean among them written as text |
+| `headers.<name>` | strings. Not `Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-*`, one that overrides the method (`X-HTTP-Method-Override` and its variants), or the header `auth` sends |
+| `json { … }` | with `POST` only: the body, as nested tag values. A number is a number, `@true` and `@false` are booleans, and a bare `true` is refused, since the parser reads it as text |
+| `data_selector` | required; a JSONPath to the rows, `$` for the whole body. dlt guesses without one. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only `errors` |
+| `columns.<column>` | a JSONPath in the row, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch` |
+| `primary_key` | a column or a list. With `cursor` it is the merge key; alone it keys the replace |
+| `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds |
+| `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below; a `cursor` with neither is refused |
+| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A coarser one widens the range outward, and the child drops the rows outside it. It changes nothing about how a row's own value is read |
+| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default, and the module passes each one, so a dlt upgrade moves none |
+| `auth` | how the credential's secrets are sent: `bearer`, the default; `api_key`, with `auth.name` and `auth.location` (`header` or `query`); `http_basic`; or `oauth2_client_credentials`, with `auth.access_token_url` and `auth.access_token_request_data.<name>`, never `grant_type`, `client_id` or `client_secret`. Secrets are taken by dlt's names (`token`, `api_key`, `username`, `password`, `client_id`, `client_secret`), or the credential's only one |
 
-Not expressible, by design: other headers and auth (basic and OAuth client credentials come later, as credential
-fields), request bodies and non-GET methods, response actions, processing steps, and parent-child resources.
+**Bounds inside a request.** `{incremental.start_value}` and `{incremental.end_value}` may stand in a string of
+`params`, `headers` or `json`, for an API that takes its filter in a query or a body. Those are the only placeholders:
+any other `{incremental.` or `{resources.` is `pipeline-invalid`, and every other brace is text, so a GraphQL query is
+pasted as it is. A bound in a string cannot be left out as a parameter can ([Appendix
+E](#appendix-e-progress-policies)), so with no boundary the start is 1970-01-01, and the last end is `asOf`. A request
+that carries no end is always one range.
+
+**The module fills in the bounds itself and gives dlt no `incremental`.** dlt compares a row's raw JSON value with the
+bound as text, which drops rows whose timestamps carry an offset or milliseconds. The child instead converts the cursor
+to its declared type and then keeps `from <= cursor < to`. With no `incremental`, dlt also refuses a placeholder the
+module missed.
+
+**Writing it as a tag.** A name that is not an identifier takes backticks (``headers.`Notion-Version`="…"``). The tag
+has the annotation's 8,192-character limit, a body cannot say `null` or `{}`, and a backslash inside `"""` is an escape.
+An `@env.` prefix on a `#(pipeline)` line is `pipeline-invalid`, since a dropped `cursor` line would turn a merge into a
+replace.
+
+**What a request names is a setting,** so a new column in a GraphQL selection or a field list, or a new API version, is
+a settings change and waits for a `reseed` (§4).
+
+**What dlt allows that would redirect a credential or read process state, and what closes it:**
+
+| dlt behaviour | Closed by |
+|---|---|
+| a `path` with a scheme replaces `base_url` and keeps the client's auth | `path` is relative, and the module joins it itself |
+| `{…}` is expanded with `string.Formatter`, which follows attributes | the module fills in the two placeholders and doubles every other brace, in keys and values; a brace in `base_url`, `path` or `auth` is refused |
+| a next-link paginator requests whatever URL the response names, and `auto` can pick one | `auto` is not offered; at run, every request has `base_url`'s scheme, host and port |
+| the OAuth token request uses dlt's own session, not the resource's | `access_token_url` is `https` and on the credential's `hosts`, and the module passes its checked session |
+| `access_token_request_data` overrides the client id, secret and grant | those three names are refused |
+| a key sent in the query can go in any parameter, one the API echoes included | `auth.name` must be in the credential's `queryParams`, as a header's must be in its `headers` |
+
+**`methods` on a credential,** `["GET"]` unless set, sits beside `hosts`, `headers` and `queryParams` (§7). Anyone who
+can publish can name any credential, and a `POST` can write. So whoever owns the key says whether a model may send one;
+another method is `pipeline-credential-invalid`. Allowing `POST` allows any write the key can make, so use a read-only
+key where the API has one. The OAuth token request is the module's own and does not count.
+
+**Later, each a new key:** a resource that needs another's rows (dlt's `resources.<name>.<field>`), such as one request
+per project. **Not offered:** the `auto` paginator, which can pick a next link; form bodies and JWT auth, since no API
+looked at needs them; client credentials sent as a Basic header, which dlt does not do; response actions, which can hide
+a failed page; and processing steps, which are code.
 
 ## Appendix M. Removing `syncs`
 
@@ -860,9 +924,9 @@ fields), request bodies and non-GET methods, response actions, processing steps,
 (`migrations/0033_empty_retired_tables.ts`):
 
 1. **0.30.0.** Nothing reads or writes the `syncs` table. A migration empties it and deletes its rows in `secrets`; the
-   table stays, so 0.28 and 0.29 start against the store, and it joins `RETIRED_TABLES`, so 0.30.0 starts against a store
-   that lacks it. A config or an environment write that carries `syncs` is
-   refused, pointing at the upgrade note. **Rollback floor: 0.28.**
+   table stays, so 0.28 and 0.29 start against the store, and it joins `RETIRED_TABLES`, so 0.30.0 starts against a
+   store that lacks it. A config or an environment write that carries `syncs` is refused, pointing at the upgrade note.
+   **Rollback floor: 0.28.**
 2. **The release after.** The table is dropped and leaves `RETIRED_TABLES`. **Rollback floor: 0.30.0.**
 
 What guards a sync's schema today is rekeyed to the owner, not deleted: `refuseSyncSchema` (admin writes) and
@@ -874,10 +938,12 @@ What guards a sync's schema today is rekeyed to the owner, not deleted: `refuseS
 Pending the maintainer's sign-off, in one list:
 
 - **The tag:** `dlt=` as a source name; `stream`; `credential`; the reserved `refresh`, `tests` and `cadence`;
-  `rest_api` and its keys, `credential_header` included; `url`'s optional `format` and its `params`.
-- **The environment and the store:** `credentials` (`name`, `hosts`, `headers`, `secrets`); the schema-ownership table;
-  the code of a refused credential write and its `details {credential, field}`.
-- **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and network option.
+  `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format` and `columns`, the rest being dlt's;
+  `url`'s optional `format` and its `params`.
+- **The environment and the store:** `credentials` (`name`, `hosts`, `headers`, `queryParams`, `methods`, `secrets`);
+  the schema-ownership table; the code of a refused credential write and its `details {credential, field}`.
+- **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and
+  network option.
 - **Launch:** `dlt.command`, `dlt.workDir`, `dlt.stagingMaxBytes`; the `-dlt` image; `DLT_SECRET_<n>`.
 - **The wire:** the `dlt` block's fields, `source`, `stream`, `settings`, `credential`, `digest` and
   `landing` included; `maxDroppedRows` and the run route's `sources` field; the load record's `pipeline` member;
@@ -889,7 +955,6 @@ Pending the maintainer's sign-off, in one list:
   (`staging`, `streams[]`, `network`) and its kebab-case codes, `source-address-refused` and `source-inaccessible`
   included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
-  `pipeline-credential-invalid`, `pipeline-landing-unreadable`, `pipeline-column-added` and `pipeline-owned-elsewhere`) and every `ingest-*`,
-  `ingest-source-unavailable`, `ingest-credential-missing`, `ingest-credential-host-refused`,
-  `ingest-settings-changed`,
-  `ingest-source-address-refused` and `ingest-source-inaccessible` included.
+  `pipeline-credential-invalid`, `pipeline-landing-unreadable`, `pipeline-column-added` and `pipeline-owned-elsewhere`)
+  and every `ingest-*`, `ingest-source-unavailable`, `ingest-credential-missing`, `ingest-credential-host-refused`,
+  `ingest-settings-changed`, `ingest-source-address-refused` and `ingest-source-inaccessible` included.
