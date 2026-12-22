@@ -47,9 +47,12 @@ const SERVER_SRC = resolve(__dirname, "../..");
 const REPO_ROOT = resolve(__dirname, "../../../../..");
 
 /** The admin with a catalog database nothing listens on: a load that passes validation fails reaching it. */
-const admin = new CatalogAdmin({
-   catalogDatabase: "host=127.0.0.1 port=1 dbname=none connect_timeout=1",
-});
+const admin = new CatalogAdmin(
+   {
+      catalogDatabase: "host=127.0.0.1 port=1 dbname=none connect_timeout=1",
+   },
+   "admin-only",
+);
 
 const valid = {
    commitMessage: "nightly charges",
@@ -228,6 +231,7 @@ describe("a storage destination's schema", () => {
    ) =>
       new CatalogAdmin(
          { catalogDatabase },
+         "serving",
          fakeOf<LoadedEnvironmentsReader>({
             getLoadedEnvironments: () =>
                environments.map((e) =>
@@ -576,6 +580,7 @@ describe("a storage destination's schema", () => {
             catalogDatabase: CATALOG_DATABASE,
             storage: { bucketUrl: "s3://bucket/lake" } as never,
          },
+         "serving",
          fakeOf<LoadedEnvironmentsReader>({
             getLoadedEnvironments: () => [
                fakeOf<Environment>({
@@ -1010,9 +1015,12 @@ describe("a table's recorded loads", () => {
    ];
    /** The catalog database as readLoads sees it: it honors the query's `snapshot_id <` bound and LIMIT. */
    const reading = () => {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const pg = async (sql: string) => {
          const below = Number(
@@ -1056,9 +1064,12 @@ describe("a table's recorded loads", () => {
 
 describe("a load that committed but whose record cannot be read back", () => {
    const failure = async (key?: string) => {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       // The schema exists; no load is recorded, before or after the commit.
       const pg = async (sql: string) =>
@@ -1284,9 +1295,12 @@ describe("a load's failure as an admin refusal", () => {
 
 describe("a table PUT that outgrows its write session", () => {
    const put = async (failure: Error) => {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const pg = async (sql: string) =>
          sql.includes("ducklake_schema") ? [{}] : [];
@@ -1358,9 +1372,12 @@ describe("a write into a table a build marked as its own", () => {
    const attempt = async (
       write: (target: CatalogAdmin) => Promise<unknown>,
    ) => {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const read: string[] = [];
       const pg = async (sql: string) => {
@@ -1477,10 +1494,13 @@ describe("a load refused as busy", () => {
    });
 
    const withSlots = (loadSlotWaitMillis: number) =>
-      new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-         loadSlotWaitMillis,
-      });
+      new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+            loadSlotWaitMillis,
+         },
+         "admin-only",
+      );
 
    it("waits while this process's slots are held and runs when one frees", async () => {
       const target = withSlots(1_000);
@@ -2116,9 +2136,12 @@ describe("the table lock's fence", () => {
    let onError: ((error: Error) => void) | undefined;
    let connect: ReturnType<typeof spyOn> | undefined;
    let answer: Answer;
-   const target = new CatalogAdmin({
-      catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-   });
+   const target = new CatalogAdmin(
+      {
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      },
+      "admin-only",
+   );
 
    const FENCE_SQL = /pg_terminate_backend/;
    beforeEach(() => {
@@ -2354,9 +2377,12 @@ describe("the table lock's fence", () => {
 });
 
 describe("a load's catalog sessions", () => {
-   const internals = new CatalogAdmin({
-      catalogDatabase: "host=h dbname=d application_name=theirs",
-   }) as unknown as {
+   const internals = new CatalogAdmin(
+      {
+         catalogDatabase: "host=h dbname=d application_name=theirs",
+      },
+      "admin-only",
+   ) as unknown as {
       connection(
          name: string,
          owner: string | undefined,
@@ -2396,9 +2422,12 @@ describe("a load's fence", () => {
       fence: () => Promise<{ ended: number; stuck: number[] }>,
       key?: string,
    ) {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const order: string[] = [];
       let sessionTag: string | undefined;
@@ -2600,9 +2629,12 @@ describe("a load whose commit or flush outcome is unknown", () => {
       /** Whether the earlier load is visible to this read of the key. */
       visible: () => boolean = () => true,
    ) {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const order: string[] = [];
       /** The snapshot horizon read, and each read of the key as its SQL, in the order the lock's connection ran them. */
@@ -3224,10 +3256,13 @@ describe("a table compaction", () => {
    });
 
    it("waits for a load slot as a load does, and answers 503 LOAD_BUSY slot when none frees", async () => {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-         loadSlotWaitMillis: 30,
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+            loadSlotWaitMillis: 30,
+         },
+         "admin-only",
+      );
       const held = (await target.slots.acquire())!;
       try {
          const error = await target.compactTable("c", "s", "t", {}).then(
@@ -3259,9 +3294,12 @@ describe("a table compaction", () => {
       }
 
       async function run(s: Scenario) {
-         const target = new CatalogAdmin({
-            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-         });
+         const target = new CatalogAdmin(
+            {
+               catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+            },
+            "admin-only",
+         );
          const internals = target as unknown as Record<string, unknown>;
          const sent: string[] = [];
          const pg = async (sql: string) => {
@@ -3691,10 +3729,13 @@ describe("a define (PUT … columnsFrom)", () => {
 
    /** The define, with the lock, the catalog database and the write doubled. */
    async function run(s: Scenario = {}) {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-         loadSlotWaitMillis: 30,
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+            loadSlotWaitMillis: 30,
+         },
+         "admin-only",
+      );
       const held = s.slotHeld ? await target.slots.acquire() : undefined;
       const internals = target as unknown as Record<string, unknown>;
       const queries: string[] = [];
@@ -3928,9 +3969,12 @@ describe("a {source} PUT", () => {
       order: string[];
       queries: string[];
    }> => {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const written: Record<string, unknown>[] = [];
       const order: string[] = [];
@@ -4239,9 +4283,12 @@ describe("confirming a replay of a committed write", () => {
          own?: boolean;
       } = {},
    ) {
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       const pg = async (sql: string) => {
          if (sql.includes("commit_message = ")) {
@@ -4441,9 +4488,12 @@ describe("confirming a replay of a committed write", () => {
 describe("a table write's record", () => {
    it("keeps the load list to the load prefix, whatever the author", async () => {
       const queries: string[] = [];
-      const target = new CatalogAdmin({
-         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-      });
+      const target = new CatalogAdmin(
+         {
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         },
+         "admin-only",
+      );
       const internals = target as unknown as Record<string, unknown>;
       spyOn(internals, "requireCatalog" as never).mockResolvedValue(
          undefined as never,

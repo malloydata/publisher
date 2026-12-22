@@ -16,9 +16,12 @@ const request = JSON.parse(process.env.LOAD_FIXTURE_REQUEST!) as {
    body: unknown;
    key?: string;
 };
-const admin = new CatalogAdmin({
-   catalogDatabase: process.env.LOAD_FIXTURE_CONNINFO!,
-});
+const admin = new CatalogAdmin(
+   {
+      catalogDatabase: process.env.LOAD_FIXTURE_CONNINFO!,
+   },
+   "admin-only",
+);
 
 admin
    .loadTable(

@@ -414,9 +414,12 @@ describe("with simulation on, the other materialization writes refuse", () => {
 
    describe("the admin catalog API", () => {
       // Never reached: each write refuses before it opens the database.
-      const admin = new CatalogAdmin({
-         catalogDatabase: "postgres://nobody@127.0.0.1:1/none",
-      });
+      const admin = new CatalogAdmin(
+         {
+            catalogDatabase: "postgres://nobody@127.0.0.1:1/none",
+         },
+         "admin-only",
+      );
 
       it("refuses every write", async () => {
          await expectRefused(() =>

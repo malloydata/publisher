@@ -124,11 +124,52 @@ export function tableIdSql(
    );
 }
 
+/** A live table of a DuckLake catalog, and its id. */
+export interface LiveTable {
+   schema: string;
+   table: string;
+   id: number;
+}
+
+/**
+ * The live tables of DuckLake catalog `catalog`, every schema's, or those
+ * `only` names: one statement, whatever their number. Throws when the
+ * metadata cannot be read: a caller fails closed.
+ */
+export async function liveTables(
+   rows: CatalogRows,
+   catalog: string,
+   metadataSchema: string | undefined,
+   dialect: string,
+   only?: { schema: string; tables: readonly string[] },
+): Promise<LiveTable[]> {
+   const m = await metadataReader(rows, catalog, metadataSchema, dialect);
+   // One row, the tables as three lists (a runner may cap the rows).
+   const [row] = await m.run(
+      "SELECT array_agg(t.table_id ORDER BY t.table_id) AS ids, array_agg(t.table_name ORDER BY t.table_id) AS names, " +
+         "array_agg(s.schema_name ORDER BY t.table_id) AS schemas " +
+         `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
+         "WHERE s.end_snapshot IS NULL AND t.end_snapshot IS NULL" +
+         (only
+            ? ` AND s.schema_name = ${m.lit(only.schema)} AND t.table_name IN (${only.tables.map((t) => m.lit(t)).join(", ")})`
+            : ""),
+   );
+   const list = (value: unknown) =>
+      Array.isArray(value) ? (value as unknown[]) : [];
+   const names = list(row?.names);
+   const schemas = list(row?.schemas);
+   return list(row?.ids).flatMap((value, i) => {
+      const id = Number(value);
+      return Number.isSafeInteger(id)
+         ? [{ schema: String(schemas[i]), table: String(names[i]), id }]
+         : [];
+   });
+}
+
 /**
  * The ids of the live tables among `tables` of DuckLake catalog `catalog`'s
- * schema `schema`, by name: one statement, whatever their number. A table
- * the catalog does not hold is absent. Throws when the metadata cannot be
- * read: a caller fails closed.
+ * schema `schema`, by name ({@link liveTables}). A table the catalog does not
+ * hold is absent.
  */
 export async function liveTableIds(
    rows: CatalogRows,
@@ -138,21 +179,10 @@ export async function liveTableIds(
    tables: readonly string[],
    dialect: string,
 ): Promise<Map<string, number>> {
-   const ids = new Map<string, number>();
-   if (tables.length === 0) return ids;
-   const m = await metadataReader(rows, catalog, metadataSchema, dialect);
-   // One row, the tables as two lists (a runner may cap the rows).
-   const [row] = await m.run(
-      "SELECT array_agg(t.table_id ORDER BY t.table_id) AS ids, array_agg(t.table_name ORDER BY t.table_id) AS names " +
-         `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
-         `WHERE s.schema_name = ${m.lit(schema)} AND t.table_name IN (${tables.map((t) => m.lit(t)).join(", ")}) ` +
-         "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL",
-   );
-   const found = Array.isArray(row?.ids) ? (row.ids as unknown[]) : [];
-   const names = Array.isArray(row?.names) ? (row.names as unknown[]) : [];
-   found.forEach((value, i) => {
-      const id = Number(value);
-      if (Number.isSafeInteger(id)) ids.set(String(names[i]), id);
+   if (tables.length === 0) return new Map();
+   const found = await liveTables(rows, catalog, metadataSchema, dialect, {
+      schema,
+      tables,
    });
-   return ids;
+   return new Map(found.map((t) => [t.table, t.id]));
 }

@@ -182,7 +182,6 @@ import type { RegisteredManifest } from "../materialization";
 import { ApiConnection } from "../package/model";
 import {
    destinationOverlaps,
-   destinationsInSchemaOf,
    extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "../connections/destination_overlap";
@@ -896,7 +895,7 @@ export class Environment {
    /** Each package's unversioned copy, while one is loaded. */
    private packages: Map<PackageKey, Package> = new Map();
    /** The package registry (§1.1): one node per registered package. */
-   private readonly packageNodes: PackageRegistry<Package>;
+   private readonly packageNodes = new PackageRegistry<Package>();
    /**
     * Packages whose unversioned files a first versioned publish has moved
     * aside while it compiles the version (see holdingUnversionedReads):
@@ -1320,7 +1319,6 @@ export class Environment {
       assertSafeEnvironmentPath(environmentPath);
       this.environmentName = environmentName;
       this.environmentPath = environmentPath;
-      this.packageNodes = new PackageRegistry<Package>(environmentName);
       this.connectionMutex = new Lock("connections", environmentName);
       this.lifecycle = new PackageLifecycle(environmentName);
       this.statusSnapshot = new StatusSnapshot(environmentName);
@@ -1552,11 +1550,6 @@ export class Environment {
             ),
          )
          .flatMap(({ schemas }) => schemas.map((s) => s.toLowerCase()));
-   }
-
-   /** Storage destinations that may be in `lake`'s catalog, by schema name alone. */
-   public destinationsInSchemaOf(lake: ApiConnection): string[] {
-      return destinationsInSchemaOf(lake, this.listStorageDestinations());
    }
 
    /** Makes each sync's schema where its landing connection reads it, then re-opens the connections when one was made or `reopen` says a sync was added: one attached earlier scoped its storage secret without it. A pair already landed is not opened again, so a push that repeats one touches no catalog. */
@@ -2895,30 +2888,6 @@ export class Environment {
          this.settledOnRelease(node, granted, node.lock),
          "waiting for the package lock",
          fn,
-      );
-   }
-
-   /**
-    * `fn` under the package registry's lock, with `request` to queue for a
-    * package's lock, for a caller that holds several at once: asked for in one
-    * turn, two such callers cannot deadlock, and a package with no node needs
-    * no registry lock while another's lock is held. Nothing may wait for a
-    * grant inside `fn`, and every request made must be acquired and released.
-    */
-   public withPackageLockRequests<T>(
-      fn: (
-         request: (packageName: string) => SlotLock & { versionOrder: string },
-      ) => Promise<T>,
-   ): Promise<T> {
-      return this.packageNodes.lock.run(() =>
-         fn((packageName) => {
-            const { node, granted } = this.packageNodes.reserve(packageName);
-            return {
-               ...this.settledOnRelease(node, granted, node.lock),
-               // Where this package's version locks sort among others'.
-               versionOrder: node.unversioned.key,
-            };
-         }),
       );
    }
 
@@ -8073,12 +8042,8 @@ export class Environment {
     * that cannot be read is reported `unreadable`; one that does not parse
     * binds nothing on a load, so only its loaded copy's counts. A caller's
     * drop refuses a table any of these names (Reclaimer.dropRecordedTable).
-    * `strict` is for a caller that must miss none: it also lists the packages
-    * that did not load, and reports one that does not parse `unreadable`.
     */
-   public async registeredManifests(
-      options: { strict?: boolean } = {},
-   ): Promise<RegisteredManifest[]> {
+   public async registeredManifests(): Promise<RegisteredManifest[]> {
       const out: RegisteredManifest[] = [];
       const versions = (await this.versionService?.registeredVersions()) ?? [];
       const versioned = new Set(versions.map((v) => v.packageName));
@@ -8096,8 +8061,6 @@ export class Environment {
       // name as spelled.
       const names = new Set([
          ...this.lifecycle.registeredNames(),
-         // One that did not load binds its manifest once it does.
-         ...(options.strict ? this.lifecycle.failures().keys() : []),
          ...[...this.packages.values()].map((p) => p.getPackageName()),
       ]);
       for (const packageName of names) {
@@ -8118,14 +8081,6 @@ export class Environment {
                typeof named === "string" ? named : null,
             );
             if (location) locations.add(location);
-            // `unreadable` is a file that is not there to read.
-            if (
-               options.strict &&
-               "problem" in read &&
-               read.problem !== "unreadable"
-            ) {
-               unreadable = "its publisher.json could not be read";
-            }
          } catch (error) {
             // A package with no folder (an unload under way) binds nothing.
             if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
@@ -12502,7 +12457,7 @@ export class Environment {
     * recorded or loaded, taken in version order. Call it holding the
     * package's lock, which a version's lock nests under.
     */
-   public async withEveryVersionLock<T>(
+   private async withEveryVersionLock<T>(
       packageName: string,
       fn: () => Promise<T>,
    ): Promise<T> {

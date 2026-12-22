@@ -59,15 +59,10 @@ export class PackageNode<C extends object = object> {
        * is only reserved, the spelling that reserved it.
        */
       public name: string,
-      /**
-       * Its locks' identity: `key` within its environment, so one operation
-       * can hold two environments' packages of one name in order.
-       */
-      private readonly lockKey: string = key,
    ) {
-      this.lock = new Lock("package", lockKey);
-      this.placementLock = new Lock("packagePlacement", lockKey);
-      this.unversioned = new VersionSlot<C>(`${lockKey}@`, undefined);
+      this.lock = new Lock("package", key);
+      this.placementLock = new Lock("packagePlacement", key);
+      this.unversioned = new VersionSlot<C>(`${key}@`, undefined);
    }
 
    get life(): Life {
@@ -108,7 +103,7 @@ export class PackageNode<C extends object = object> {
       const key = versionSpellingKey(versionId);
       let slot = this.slots.get(key);
       if (!slot) {
-         slot = new VersionSlot<C>(`${this.lockKey}@${key}`, versionId);
+         slot = new VersionSlot<C>(`${this.key}@${key}`, versionId);
          this.slots.set(key, slot);
       }
       return slot;
@@ -121,7 +116,7 @@ export class PackageNode<C extends object = object> {
     */
    releaseSlot(slot: VersionSlot<C>): void {
       if (slot.inUse) return;
-      const key = slot.key.slice(this.lockKey.length + 1);
+      const key = slot.key.slice(this.key.length + 1);
       if (this.slots.get(key) === slot) this.slots.delete(key);
    }
 
@@ -167,7 +162,7 @@ export class PackageRegistry<C extends object = object> {
    /** The registry's lock: creates and removals of its entries. */
    readonly lock: Lock;
 
-   constructor(private readonly environmentName = "") {
+   constructor(environmentName = "") {
       this.lock = new Lock("packages", environmentName);
    }
 
@@ -241,20 +236,11 @@ export class PackageRegistry<C extends object = object> {
       // node cannot die between them.
       const node = this.usable(name);
       if (node) return { node, granted: node.lock.acquire() };
-      // Wrapped: a promise returned from run's work would be adopted.
-      return this.lock.run(async () => this.reserve(name));
-   }
-
-   /**
-    * `name`'s node, reserved where there is none, and its lock asked for.
-    * Call it holding the registry's lock.
-    */
-   reserve(name: string): {
-      node: PackageNode<C>;
-      granted: Promise<Release>;
-   } {
-      const node = this.usable(name) ?? this.insert(name);
-      return { node, granted: node.lock.acquire() };
+      return this.lock.run(async () => {
+         const reserved = this.usable(name) ?? this.insert(name);
+         // Wrapped: a promise returned from run's work would be adopted.
+         return { node: reserved, granted: reserved.lock.acquire() };
+      });
    }
 
    /**
@@ -303,12 +289,7 @@ export class PackageRegistry<C extends object = object> {
    }
 
    private insert(name: string): PackageNode<C> {
-      const key = packageKeyOf(name);
-      const node = new PackageNode<C>(
-         key,
-         name,
-         `${this.environmentName}/${key}`,
-      );
+      const node = new PackageNode<C>(packageKeyOf(name), name);
       this.nodes.set(node.key, node);
       return node;
    }

@@ -341,9 +341,9 @@ describe("a storage destination is handled by its type", () => {
       });
       expect(await cleanup(lake)).toEqual({
          value: {
-            expiredSnapshots: 0,
             expired: [],
             kept: [],
+            notFound: [],
             deletedFiles: 0,
          },
          attaches: ["read-write lake"],

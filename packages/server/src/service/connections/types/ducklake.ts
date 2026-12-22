@@ -1227,7 +1227,7 @@ function ducklakeOverlap(
 export const DEFAULT_METADATA_SCHEMA = "public";
 
 /** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
-export function effectiveMetadataSchema(
+function effectiveMetadataSchema(
    metadataSchema: string | null | undefined,
 ): string {
    return metadataSchema || DEFAULT_METADATA_SCHEMA;

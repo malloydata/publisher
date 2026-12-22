@@ -333,6 +333,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // row/byte caps, so operators check that before chasing OOMKills.
    checkHeapConfiguration();
    const environmentStore = new EnvironmentStore(SERVER_ROOT);
+   const ADMIN_CATALOGS = ADMIN_CATALOG_CONFIG
+      ? new CatalogAdmin(ADMIN_CATALOG_CONFIG, "serving", environmentStore)
+      : null;
    const watchModeController = new WatchModeController(environmentStore);
    const connectionController = new ConnectionController(environmentStore);
    const modelController = new ModelController(environmentStore);
@@ -510,11 +513,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
-   const ADMIN_CATALOGS = ADMIN_CATALOG_CONFIG
-      ? new CatalogAdmin(ADMIN_CATALOG_CONFIG, environmentStore, (lake, fn) =>
-           materializationService.reclaimer.withSnapshotHolds(lake, fn),
-        )
-      : null;
    // A standalone run a crash or a shutdown interrupted resumes, once, when
    // its package next loads; simulated materialization makes no run.
    materializationService.configureResume({

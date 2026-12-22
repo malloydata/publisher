@@ -24,6 +24,7 @@ import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
    generationTable,
+   namesExtractGeneration,
    type ExtractBuildOrder,
    type StoredTableFacts,
 } from "../domain/extract_generation";
@@ -48,7 +49,12 @@ import {
 } from "../domain/storage_table_path";
 import { resultRows } from "./build_read_cost";
 import type { BuildEnvironment } from "./build_upstreams";
-import { liveTableIds, type CatalogRows } from "./ducklake_metadata";
+import {
+   liveTableIds,
+   liveTables,
+   type CatalogRows,
+   type LiveTable,
+} from "./ducklake_metadata";
 import {
    ExtractBuildConflictError,
    ExtractBuildRefusedError,
@@ -166,38 +172,60 @@ export async function snapshotsChangingTables(
       [...new Set(tables)],
       STORAGE_DIALECT,
    );
-   const out = new Map<string, number[]>();
-   if (ids.size === 0) return out;
+   const live = [...ids].map(([table, id]) => ({ schema, table, id }));
+   const changed = await snapshotsChangingLive(run, catalog, live);
+   return new Map(live.map((t, i) => [t.table, changed[i]]));
+}
+
+/**
+ * The snapshots that changed each of `tables`, oldest first, in their order:
+ * one scan of the catalog's snapshots.
+ */
+async function snapshotsChangingLive(
+   run: CatalogRows,
+   catalog: string,
+   tables: readonly LiveTable[],
+): Promise<number[][]> {
+   if (tables.length === 0) return [];
    // A snapshot names a table it changed by its id, or, created, by its
    // name, each part double-quoted when DuckLake quotes it (a schema such as
    // `my-extracts`). A generation with no rows is named only so: nothing
    // inserted, its id is in no other change.
-   const tableOf = new Map<string, string>();
-   for (const [table, id] of ids) {
-      tableOf.set(String(id), table);
-      for (const name of qualifiedNames(schema, table)) {
-         tableOf.set(name, table);
-      }
-      out.set(table, []);
-   }
+   const tableOf = new Map<string, number>();
+   tables.forEach(({ schema, table, id }, i) => {
+      tableOf.set(String(id), i);
+      for (const name of qualifiedNames(schema, table)) tableOf.set(name, i);
+   });
    const [row] = await run(
       snapshotsChangingEachSql(catalog, [...tableOf.keys()]),
    );
    const changes = Array.isArray(row?.m)
       ? (row.m as Record<string, unknown>[])
       : [];
+   const out = tables.map((): number[] => []);
    for (const change of changes) {
-      const table = tableOf.get(String(change?.e));
-      if (table === undefined) continue;
-      out.set(table, [...out.get(table)!, ...snapshotIdsOf(change)]);
+      const i = tableOf.get(String(change?.e));
+      if (i !== undefined) out[i].push(...snapshotIdsOf(change));
    }
-   for (const [table, snapshots] of out) {
-      out.set(
-         table,
-         [...new Set(snapshots)].sort((a, b) => a - b),
-      );
-   }
-   return out;
+   return out.map((ids) => [...new Set(ids)].sort((a, b) => a - b));
+}
+
+/**
+ * The snapshots that changed each live extract generation table of catalog
+ * `catalog`, every schema's, oldest first. Throws when the metadata cannot
+ * be read.
+ */
+export async function generationTableSnapshots(
+   run: CatalogRows,
+   catalog: string,
+   metadataSchema: string | undefined,
+): Promise<number[][]> {
+   const live = await liveTables(run, catalog, metadataSchema, STORAGE_DIALECT);
+   return snapshotsChangingLive(
+      run,
+      catalog,
+      live.filter((t) => namesExtractGeneration(t.table)),
+   );
 }
 
 /**

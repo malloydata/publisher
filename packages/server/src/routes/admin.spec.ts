@@ -654,12 +654,15 @@ describe("the admin listener's configuration", () => {
          })!;
       expect(config({}).loadSlots).toBe(1);
       expect(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }).loadSlots).toBe(3);
-      expect(new CatalogAdmin(config({})).slots).toMatchObject({
+      expect(new CatalogAdmin(config({}), "admin-only").slots).toMatchObject({
          capacity: 1,
          waitMillis: 60_000,
       });
       expect(
-         new CatalogAdmin(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" })).slots,
+         new CatalogAdmin(
+            config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }),
+            "admin-only",
+         ).slots,
       ).toMatchObject({ capacity: 3, waitMillis: 60_000 });
    });
 
