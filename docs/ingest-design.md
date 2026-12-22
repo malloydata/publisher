@@ -114,8 +114,7 @@ describes for dbt: an option beside the Publisher-run path, writing tables of it
 **`#(pipeline) dlt="<source>"` sits on a source rooted at `<connection>.virtual('<schema>.<table>')::<T>`,** the
 injection point inputs' provider row names. The root's handle is the table and nothing repeats it. The handle goes
 through the package-provider step, new code (D19): it counts as answered elsewhere, as an extract target does, so
-publish never needs the table, and it reports `load-table-unbuilt` until the first build; the column check at the bound
-snapshot replaces the head check it skips. The root's connection is the landing: a `managed` DuckLake connection with a
+publish never needs the table, and it reports `load-table-unbuilt` until the first build, once its schema is readable (§3); the column check at the bound snapshot replaces the head check it skips. The root's connection is the landing: a `managed` DuckLake connection with a
 storage destination over the same catalog, whose credentials the build writes with
 ([connections](connections.md#a-managed-connection-writes-with-its-destinations-credentials)). Otherwise the load
 fails, `pipeline-landing-invalid`, naming what is missing. The note sits on the source, never the `type:`: a type
@@ -155,12 +154,11 @@ commit, as main marks a build's tables ([whose table it is](materialization.md#w
 main's write guard, and admin writes into a claimed schema, a compaction aside, are refused as a destination's are
 (`SCHEMA_IS_DESTINATION`).
 
-**A schema is claimed by the first package to publish into it** (D17). The claim is one record, `(environment, catalog,
-schema) → package`, which nobody writes by hand. It keys the catalog, not the connection, because two connections can
-attach one catalog. It is **live** while the package's latest version declares a pipeline into the schema (behind a
-host, while any version readers reach does), and void otherwise. So publishing without the tag, deleting the package or
-rolling back past the tag releases the schema with no code at those events, and a failed publish blocks nobody. One
-function admits a claim, under one lock:
+**A schema is claimed at its first pull, by whoever plans that pull** (D17); a publish only reads. The claim is one
+record, `(environment, catalog, schema) → package`; it keys the catalog because two connections can attach one. It is
+**live** while the package's latest version declares a pipeline into the schema and void otherwise, so publishing
+without the tag, a delete or a rollback past the tag releases the schema with no code of its own. One function admits a
+claim, under one lock:
 
 | The schema | Outcome |
 |---|---|
@@ -168,27 +166,36 @@ function admits a claim, under one lock:
 | is claimed by this package | nothing to do |
 | has a void claim | taken over |
 | is unclaimed and holds only tables a pipeline built in this environment | claimed |
-| has another package's live claim | `pipeline-owned-elsewhere`, naming the owner: the publish fails |
+| has another package's live claim | refused, `pipeline-owned-elsewhere`, naming the owner |
 | is unclaimed and holds any other table, or backs a storage destination | refused, `pipeline-landing-invalid` |
 
-A claimed schema is readable with no `readableSchemas` entry: Publisher creates it at the claim, before the landing
-connections attach, and reopens them when a claim is added ([what the storage credential
-reaches](ducklake.md#what-the-storage-credential-reaches)).
+- **A publish checks and claims nothing.** It fails on the last two rows, and with `pipeline-owned-elsewhere` when
+  another live package on this server declares the schema.
+- **A config or boot load reads only the claim.** One held elsewhere refuses that source alone, so a restart
+  never fails a package that loaded before.
+- **Publisher's own planner claims,** in its scheduler or a run without `buildInstructions`: it creates the schema,
+  reopens the landing connections and derives the plan again. A refused claim fails that entry with the row's code. A
+  claimed schema needs no `readableSchemas` entry ([what the storage credential
+  reaches](ducklake.md#what-the-storage-credential-reaches)).
+- **One version pulls,** the owning package's latest (`ingest-version-not-latest`). Every other version reads what it
+  built, or answers `load-table-unbuilt`.
+- **After a takeover,** a run Publisher planned for the old owner commits nothing: the builder reads the claim under the
+  table's lock and drops the staged rows, `ingest-claim-lost`.
+- **A run with `buildInstructions` takes and checks no claim:** the instruction is the host's decision. So behind a host,
+  where the scheduler is [never on](materialization.md#the-standalone-scheduler), Publisher holds none and needs no
+  setting. The host creates the schema, then lists it in `readableSchemas`, and cancels the old owner's runs at a
+  takeover.
+- **A landing schema that is not readable yet refuses its source alone,** `pipeline-landing-unreadable`, until the first
+  pull claims it or the host lists it. The plan, a dry run's included, keeps the entry in `sources`, with
+  `landing {connection, schema, readable: false}`, beside its `refusedSources` one; main allows both only for a rollup.
+- **That refusal clears with no reload.** Main derives a plan again in place after a connection edit, unless the
+  connection's `fingerprint` is unchanged, and before a manifest bind or an instructed run, but there only for a refusal
+  `container_not_found`. This one joins that check, asked of the reopened connection: a schema in the catalog can still
+  be unreadable.
 
-- **A publish claims,** so an author hears "owned elsewhere" at once. Packages declared in config claim in config
-  order, and a later one's load fails with the owner's name.
-- **The planner claims again** when it plans the owner's entries, since a rollback or an unarchive can make a version
-  current with no publish. It is never refused there: when another package holds the schema, the entry is not planned
-  and the source reads the owner's table.
-- **One version pulls,** the owning package's latest (`ingest-version-not-latest`). Every other version reads what it built, or answers
-  `load-table-unbuilt`.
-- **After a takeover,** the old owner's run in flight commits nothing: the builder reads the claim under the table's
-  lock just before the load, and a run whose package lost it drops its staged rows, `ingest-claim-lost`.
-- **Behind a host,** the host holds the claims, creates the schemas and lists them in `readableSchemas`; Publisher holds
-  none. It learns a package's schemas from a dry-run load, which returns pipeline plan entries whatever the environment
-  holds and reports a schema that is not readable yet on the entry, `landing {connection, schema, readable: false}`. A
-  real load that still lacks it refuses that source alone, `pipeline-landing-unreadable`. The host cancels the old
-  owner's runs at a takeover. How Publisher knows a host holds the claims is open (§10).
+**Costs.** Two packages that first publish at once can both succeed, and the first pull wins, not config order. Until a
+claim exists, so always behind a host, the admin write guard does not cover the schema; a table made there before the
+first pull makes the claim refuse.
 
 **A generation is its commit's snapshot.** The commit's load record gains a `pipeline` member, `{run, digest}`, and
 the manifest entry's `generation` and top-level `snapshot` are both the commit's DuckLake snapshot (Appendix D); the
@@ -373,15 +380,10 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
    so a pinned pipeline read needs no exception?
 7. **D13 and D19.** Publisher starting the child by `dlt.command`, and the change to main's inputs check so a
    `virtual()` pipeline handle takes the package-provider step.
-8. **D17: a second package's publish is refused.** Main's rule for other tables loads the package and refuses the
-   source alone.
-9. **How Publisher knows a host holds the claims.** `versions.owner` cannot say it on v0: a first publish is recorded
-   `standalone`, and becomes `host:legacy` only once a host's manifest binds or its instructed run commits, both after
-   the claim; an unversioned package has no owner. v1's declared owner, on the publish or as the environment's
-   `defaultVersionOwner` ([server domain §1.4.2](design/server-domain.md#142-declaration-v1-only), pending), would.
+8. **D17: a second package's publish is refused.** Main's rule for other tables refuses the source alone.
 
 **Proposals on the shared pages,** each under its decision there: Divergence 8 (no reclaim drops a pipeline table) and a kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the schema's claim; the manifest entry's top-level `snapshot`, which changes
-an extract's entries too, with `extract.snapshot` as the alias; [annotation rules §4](annotation-rules.md#4-suffix-to-outcome) listing two suffix-less codes once they ship, `pipeline-owned-elsewhere`, which fails the load, and `pipeline-landing-unreadable`, which refuses alone; [build runner](build-runner.md#9-open-decisions) Decisions 4 to 6; and [external pipelines
+an extract's entries too, with `extract.snapshot` as the alias; [annotation rules §4](annotation-rules.md#4-suffix-to-outcome) listing Appendix C's two suffix-less codes once they ship; [build runner](build-runner.md#9-open-decisions) Decisions 4 to 6; and [external pipelines
 §5](external-pipelines.md#5-where-a-child-runs)'s hosted realization. dlt's answers to [external
 pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appendix F.
 
@@ -394,7 +396,7 @@ The table, the commit, the row guard, pinning and the settings change are §3 an
 | D1 | What lands | One release, in §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while its schema is claimed; and the snapshot delete takes an explicit list. The `role` setting shipped in 0.26.3 (#2583) |
 | D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed). Standalone the stop lives in the scheduler's memory, keyed (environment, package, source), never the handle, and clears on a change to `credentials`, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. A host derives it the same way, from the manifests it receives. |
 | D13 | Execution (proposed) | Publisher starts the child by `dlt.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
-| D17 | One owning package per schema | Claimed by its first publish (§3), with no author input and no release event; a second package's publish fails, `pipeline-owned-elsewhere`. Rejected: per table, by the built table's mark, since a second package would find out only at run time; and an owner field somebody edits |
+| D17 | One owning package per schema | Claimed at its first pull (§3), with no author input or release event. Rejected: at the publish, since a host decides its own; per table, by the built table's mark, since a second package would find out only at run time; and an owner field somebody edits |
 | D19 | What inputs needs (proposed) | The handle goes through the package-provider step, new code since main binds runtime-only (`binding_record.ts`), as §2 says; its binding reason is `provider`, and it is pinned through the existing extract-bound rename. Main's inputs check, which resolves a `virtual()` handle at head and reports a missing table as `load-table-missing`, changes to take that step |
 | D20 | Flat settings beside reserved keys | A closed reserved list the registry enforces (§2); a prefix (`with.owner=`) would cost every author, forever, to avoid a collision the registry can refuse once |
 | D23 | Custom sources | `rest_api` config (Appendix L). Python sources, as installed distributions, are a later release: they need a second manifest, and an answer for HTTP stacks §7's check does not see |
@@ -422,8 +424,8 @@ The table, the commit, the row guard, pinning and the settings change are §3 an
 Each load finding is a line of the load error, `<file>:<line>: [<code>] <message>`. A code is named by where it is
 reported. A load finding takes the route's code word, `pipeline-*`, with the suffix
 [annotation rules §4](annotation-rules.md#4-suffix-to-outcome) gives its outcome: `-invalid`, `-unknown-key` and
-`-unparseable` fail the load, and `pipeline-owned-elsewhere`, with no §4 suffix, fails it too. One finding refuses its
-source alone, `pipeline-landing-unreadable`: a landing schema that is not readable yet, behind a host (§3). An ingest's own build or run code is
+`-unparseable` fail the load. Two codes have no §4 suffix (§3): `pipeline-owned-elsewhere` fails a publish and refuses its
+source alone at any other load, and `pipeline-landing-unreadable` always refuses alone. An ingest's own build or run code is
 `ingest-*` and never takes a §4 load suffix; `pipeline-protocol-error` is the shared child contract's. So a missing
 credential is `pipeline-credential-invalid` at load and `ingest-credential-missing` at run start, and an address the
 child refuses is its `source-address-refused`, reported as `ingest-source-address-refused` (both proposed).
@@ -433,7 +435,7 @@ child refuses is its `source-address-refused`, reported as `ingest-source-addres
 | Tool key | exactly one: no `dlt=`, or `dbt=` too, is `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)); a source Publisher does not ship is `pipeline-source-invalid` |
 | Root | `virtual('<schema>.<table>')::<T>`, exactly two segments: the schema `^[a-z][a-z0-9_]{0,62}$`, less the names the catalog reserves, and the table `^[a-z_][a-z0-9_]{0,62}$`. A `table()` root, another root, or one with no `::<T>` is `pipeline-invalid` |
 | One declaration per handle | a second source of one package declaring the same handle fails the load, `pipeline-invalid` |
-| Landing | a `managed` DuckLake connection with a storage destination over the same catalog, and a schema §3 admits; otherwise `pipeline-landing-invalid`, naming what is missing |
+| Landing | a `managed` DuckLake connection with a storage destination over the same catalog, and, at a publish, a schema §3 admits; otherwise `pipeline-landing-invalid`, naming what is missing |
 | Quoting | Malloy's tag parser reads `credential=github-acme` as `"github"` and a deleted property, and `repo=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
 | Settings | coerced by the manifest's type: `array` (one string is a list of one), `object`, whose children are dotted keys, open ones typed by `additionalProperties` (`params.status="open"`), and `valueKey`, for a property with a value and children (`paginator="cursor" paginator.cursor_path="meta.next"`). An unknown key is `pipeline-unknown-key`; a missing required key, a wrong type or a broken pattern is `pipeline-invalid` |
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
@@ -458,7 +460,7 @@ Every name below is in [Names](#names).
 
 | Contract | Fields |
 |---|---|
-| v0 `PersistSourcePlan` | `origin: "pipeline"`, `runner: "dlt"`, `neverLive: true`, `dlt {handle, destination, source, stream, settings, credential}`, the whole definition, plus `landing` from a dry run (§3); no `extract` block, no `sql` |
+| v0 `PersistSourcePlan` | `origin: "pipeline"`, `runner: "dlt"`, `neverLive: true`, `dlt {handle, destination, source, stream, settings, credential}`, the whole definition, plus `landing` (§3); no `extract` block, no `sql` |
 | v1 `BuildPlanEntry` | the same, with `kind: "pipeline"` (`StoredKind` gains it), `mechanism: "extract"`, and `dlt.destinationName` |
 | Instruction | `dlt {reseed?, maxDroppedRows?}`; no host-chosen generation (E2) |
 | Manifest entry | top-level `snapshot`, the pin, and `generation`, equal to it; `dataAsOf` (§4); `physicalTableName` = `<schema>.<table>`; on a partially committed entry, `dlt {failureCode, retryable}` |
@@ -472,7 +474,7 @@ collector of replaced tables skips `runner: "dlt"` rows: no reclaim drops a dlt 
 
 **The table and its mark.** A lost concurrent `CREATE SCHEMA IF NOT EXISTS` counts as success, and Publisher never
 alters an existing schema; a host creates the schema with its own owner. A crash between a commit and its mark leaves
-an unmarked table whose load record is a pipeline's; the claim's owner marks it on its next build. That builder also
+an unmarked table whose load record is a pipeline's; the table's next build marks it. That builder also
 takes over a mark of the same environment, and its status entry then carries `dlt.previousOwner: "<env>/<pkg>"`, on
 that build only. Another environment's mark is never taken and refuses the entry, `ingest-table-owned-elsewhere`, since
 two environments can attach one catalog. The package drop route (`DELETE
@@ -589,10 +591,10 @@ what is dlt's own, and [`dlt-child-protocol.yaml`](dlt-child-protocol.yaml) is t
 | the credential missing at run start; a request to a host outside its `hosts` | `ingest-credential-missing`; `ingest-credential-host-refused` | false |
 | the source's address is not public, refused by the child's guard or by the egress proxy's 403 (proposed, Appendix F) | `ingest-source-address-refused` | false |
 | the table's rows came from another source, stream or settings (§4) | `ingest-settings-changed` | false |
-| the package lost the schema's claim during the run (§3) | `ingest-claim-lost` | false |
+| the package lost the schema's claim during a run Publisher planned (§3) | `ingest-claim-lost` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
-| the claimed schema missing at build (defensive, since the claim creates it) | `ingest-landing-missing` | false |
+| the host has not created the schema an instructed run builds into | `ingest-landing-missing` | false |
 | staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
 | the command missing, or its first line not a known event; the child exits without `finished` | `ingest-child-unavailable`; `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
@@ -657,10 +659,9 @@ The fixture holds `o1` (1000 cents, created 12-01 09:00), `o2` (2050, 12-01 15:3
 from binding ([testing design](testing-design.md#decided), D8).
 
 **The builder's test** builds from a fake child that stages the fixture as ranges, then the chained extract, and
-asserts that `revenue` is 42.5 and `daily_revenue` has two rows. It also asserts: the claim creates the schema
-and the first build the table; a keyed replace past the allowance is refused by the load and a keyless one by net shrink, and a run with `maxDroppedRows` commits it; a prefix commit carries `dlt.retryable`; a second package's publish is
-refused, `pipeline-owned-elsewhere`; a changed `path` stops the stream, `ingest-settings-changed`, until a named reseed; an admin load is refused `LOAD_BUSY` while a build holds the lock; `load-table-unbuilt` before
-the first build and `load-table-expired` two hours after it.
+asserts that `revenue` is 42.5 and `daily_revenue` has two rows. It also asserts: a publish claims nothing, and the first run claims and creates the schema, then the table; a keyed replace past the allowance is refused by the load and a keyless one by net shrink, and a run with `maxDroppedRows` commits it; a prefix commit carries `dlt.retryable`; a second package's publish is
+refused, `pipeline-owned-elsewhere`; a changed `path` stops the stream, `ingest-settings-changed`, until a named reseed; an admin load is refused `LOAD_BUSY` while a build holds the lock; `pipeline-landing-unreadable` before
+the first run and `load-table-expired` two hours after it.
 
 ## Appendix I. Test tiers
 
@@ -670,7 +671,7 @@ the first build and `load-table-expired` two hours after it.
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; each row of §3's claim table; the settings check over a tag; each Appendix L rule; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused a claim; a takeover while the old owner's run is in flight; a fresh setup where the claim creates the schema and a pinned read succeeds with no restart; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed` |
+| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused a claim; a takeover while the old owner's run is in flight; a fresh setup where the first run creates the schema and a pinned read succeeds with no restart; an instructed run that writes no claim; a boot load over another package's claim, which refuses that source alone; `pipeline-landing-unreadable` clearing with no reload, an unchanged `fingerprint` included; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed` |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
@@ -758,6 +759,6 @@ Pending the maintainer's sign-off, in one list:
 - **The child:** its event types (`planned`, `range_complete`, `stream_failed`), its request fields (`sources.dir`,
   `staging`, `streams[]`, `network`) and its kebab-case codes, `source-address-refused` included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
-  `pipeline-credential-invalid`, `pipeline-landing-unreadable`, and `pipeline-owned-elsewhere`, which now fails a
-  publish) and every `ingest-*`, `ingest-credential-missing`, `ingest-credential-host-refused`,
+  `pipeline-credential-invalid`, `pipeline-landing-unreadable`, and
+  `pipeline-owned-elsewhere`) and every `ingest-*`, `ingest-credential-missing`, `ingest-credential-host-refused`,
   `ingest-settings-changed`, `ingest-claim-lost` and `ingest-source-address-refused` included.
