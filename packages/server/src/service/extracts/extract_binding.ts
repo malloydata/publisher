@@ -1220,13 +1220,16 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * The paths this binding answers its targets' readers at
-    * (`<destination>.<schema>.<address>`, lower case): a schema it answers
-    * carries one as its `tablePath`.
+    * The path this binding answers each target's readers at
+    * (`<destination>.<schema>.<address>`), by target, both lower case: a
+    * schema it answers carries it as its `tablePath`.
     */
-   get qualifiedAddresses(): ReadonlySet<string> {
-      return new Set(
-         [...this.args.targets.values()].map((t) => t.qualified.toLowerCase()),
+   get qualifiedAddresses(): ReadonlyMap<string, string> {
+      return new Map(
+         [...this.args.targets].map(([target, t]) => [
+            target,
+            t.qualified.toLowerCase(),
+         ]),
       );
    }
 
@@ -2942,12 +2945,12 @@ export function destinationMoveOf(
 }
 
 /**
- * The paths `connection` answers extract targets at, when it is a package's
- * extract-bound connection ({@link ExtractBoundConnection.qualifiedAddresses}).
+ * The path `connection` answers each extract target at, by target, when it is
+ * a package's extract-bound connection ({@link ExtractBoundConnection.qualifiedAddresses}).
  */
 export function extractAddressesOf(
    connection: unknown,
-): ReadonlySet<string> | undefined {
+): ReadonlyMap<string, string> | undefined {
    return connection instanceof ExtractBoundConnection
       ? connection.qualifiedAddresses
       : undefined;

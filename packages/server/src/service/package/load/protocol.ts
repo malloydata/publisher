@@ -141,8 +141,9 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 22: `SerializedError.isBadRequest`.
  *
  * 23: a version's compile answers from its contract in every mode:
- * `LoadInputsRequest.mode` is gone, and a served copy's job carries the
- * contract ({@link CompileServedCopyRequest.contract}).
+ * `LoadInputsRequest.mode` is gone, a served copy's job carries the
+ * contract ({@link CompileServedCopyRequest.contract}), and
+ * `ConnectionMetadata.extractAddresses` names each address's target.
  */
 export const PACKAGE_LOAD_PROTOCOL_VERSION = 23;
 
@@ -217,15 +218,16 @@ export interface ConnectionMetadata {
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
    /**
-    * The qualified addresses (`<destination>.<schema>.<address>`, lower
-    * case) the connection answers its package's extract targets at: present
-    * only on a connection bound to the package's extracts. A table answered
+    * The qualified address (`<destination>.<schema>.<address>`) the
+    * connection answers each of its package's extract targets at, as
+    * `[target, address]`, both lower case: present only on a connection
+    * bound to the package's extracts. A table answered
     * at one of these is the extract binder's, which the binding check does
     * not read; any other table answered at another path than the one asked
     * (a DuckLake table read under its catalog, a table a managed connection
     * moves) is an input like any other.
     */
-   extractAddresses?: string[];
+   extractAddresses?: [string, string][];
    /**
     * How the connection moves an ordinary table to its storage destination
     * (`destinationTablePath`): present only on a connection bound to its

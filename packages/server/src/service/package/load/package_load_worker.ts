@@ -518,7 +518,9 @@ class ProxyConnection {
    /** Every read is the binding check's: never the load's refusal. */
    private readonly diagnostic: boolean;
    /** See {@link ConnectionMetadata.extractAddresses}. */
-   public readonly extractAddresses: ReadonlySet<string>;
+   public readonly extractAddresses: ReadonlyMap<string, string>;
+   /** The addresses alone: where a table answered is an extract's target. */
+   private readonly targetAddresses: ReadonlySet<string>;
    /** See {@link ConnectionMetadata.connectionType}. */
    public readonly connectionType: string | undefined;
    /** See {@link ConnectionMetadata.movesTo}. */
@@ -538,7 +540,8 @@ class ProxyConnection {
       this.inputs = inputs;
       this.contract = contract;
       this.diagnostic = diagnostic;
-      this.extractAddresses = new Set(metadata.extractAddresses ?? []);
+      this.extractAddresses = new Map(metadata.extractAddresses ?? []);
+      this.targetAddresses = new Set(this.extractAddresses.values());
       this.connectionType = metadata.connectionType;
       this.storedIdentity = metadata.storedIdentity;
       this.movesTo = metadata.movesTo
@@ -582,7 +585,7 @@ class ProxyConnection {
             this.name,
             tables,
             answer.schemas,
-            this.extractAddresses,
+            this.targetAddresses,
          );
          return answer;
       }
@@ -606,7 +609,7 @@ class ProxyConnection {
          this.name,
          toFetch,
          answer.schemas,
-         this.extractAddresses,
+         this.targetAddresses,
       );
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };

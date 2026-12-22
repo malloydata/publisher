@@ -23,6 +23,7 @@
 
 import { getDialect } from "@malloydata/malloy";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
+import { extractTargetTableOf } from "../extracts/extract_scan";
 import { inputKey } from "../model/ir/column_reads";
 import {
    destinationTablePath,
@@ -37,8 +38,11 @@ export interface ConnectionReads {
    connectionType?: string;
    /** How it moves an ordinary table to its storage destination, when it does. */
    movesTo?: DestinationMove;
-   /** The paths it answers its package's extract targets at, lower case. */
-   extractAddresses: ReadonlySet<string>;
+   /**
+    * The path it answers each of its package's extract targets at, by target
+    * (`extractTargetTableOf`), both lower case.
+    */
+   extractAddresses: ReadonlyMap<string, string>;
 }
 
 /** Where the contract holds the table a compile asked for. */
@@ -95,19 +99,27 @@ export class ContractSchemas {
    /**
     * Where the contract holds the compile's read of `path` on connection
     * `on`: at `path` itself, or at the path the connection reads `path` at,
-    * derived from the connection, never from the contract alone. That is one
-    * of its package's extract addresses; on a connection with a storage
-    * destination, where it moves the table to (`destinationTablePath`); on
+    * derived from the connection, never from the contract alone. An extract's
+    * target is held at that extract's own address and nowhere else, so a
+    * contract that names another table for it leaves the read to the extract
+    * binder. Any other table: on a connection with a storage destination, where it moves the table to (`destinationTablePath`); on
     * any other DuckLake connection, under its own catalog
     * (`<connection>.<path>`). Only when the contract holds the table there as
     * read for `path` (named, as Malloy names every table read,
     * `<connection>:<path>`). Undefined when it does not hold the read.
     */
    heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
-      if (this.holdsTable(on.name, path)) return { handle: path };
       const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];
-      const target = held.find((h) => on.extractAddresses.has(h.toLowerCase()));
-      if (target !== undefined) return { handle: target, extractTarget: true };
+      const target = extractTargetTableOf(on.name, path);
+      const address =
+         target === undefined ? undefined : on.extractAddresses.get(target);
+      if (address !== undefined) {
+         const handle = held.find((h) => h.toLowerCase() === address);
+         return handle === undefined
+            ? undefined
+            : { handle, extractTarget: true };
+      }
+      if (this.holdsTable(on.name, path)) return { handle: path };
       const readAt = on.movesTo
          ? destinationTablePath(path, on.movesTo)
          : on.connectionType === "ducklake"

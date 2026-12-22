@@ -59,7 +59,7 @@ function answeringFrom(
       name: connection.name,
       connectionType: connectionTypeOf(connection),
       movesTo: destinationMoveOf(connection),
-      extractAddresses: extractAddressesOf(connection) ?? new Set(),
+      extractAddresses: extractAddressesOf(connection) ?? new Map(),
    };
    const fetchSchemaForTables = async (
       tables: Record<string, string>,
