@@ -6,7 +6,7 @@
 // the head they had when this ran.
 //
 //   node scripts/release/merge-when-green.mjs [--dry-run] [--interval <seconds>]
-//     [--wait-timeout <minutes>] [--base <branch>] <pr>...
+//     [--wait-timeout <minutes>] [--base <branch>] [--poller | --poller-dir <dir>] <pr>...
 //
 // For each PR it:
 //   1. pins the head sha now;
@@ -61,15 +61,19 @@
 //        or one labelled FIX_LABEL, until it is green again. A head behind
 //        the branch merges behind unless the commits it lacks touch a file
 //        it touches, a lockfile or a security path, or cannot all be read
-//        (behindRefusal); a sync merge must sit on the tip. A sync merge is
+//        (behindRefusal); a shared file under docs/ (*.md) that neither side
+//        renames refuses only when GitHub does not report the PR MERGEABLE.
+//        A sync merge must sit on the tip. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them), and an APPROVED review at the head by a member with write access who
+//        among them), the minor's upgrade guide assembled and current in the
+//        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
+//        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
-//        exception in docs/process-decisions.md on main, the maintainer's
+//        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
 //        approval at the head with the independent review marker;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
@@ -88,6 +92,11 @@
 // with exit 2, naming what is still pending. `--dry-run` prints each decision once and merges nothing.
 // `--base` names the branch the PRs target (default `main`); a PR into another
 // branch is refused. There is no other merge logic: no labels, no release steps.
+//
+// `--poller` (or `--poller-dir <dir>`) waits on the shared PR poller's state
+// (pr-poller.mjs) instead of reading GitHub every round; every decision it acts
+// on is still made from GitHub, and with no poller running it reads GitHub as
+// without the flag (mergeWhenGreen).
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -109,6 +118,7 @@ import {
 import { appsOn, prComments } from "./identities.mjs";
 import {
   exceptionLogged,
+  exceptionPath,
   hasLabel,
   maintainerSaid,
   PLATFORM_CHECK,
@@ -120,7 +130,14 @@ import {
   releaseMinor,
   syncBranch,
 } from "./markers.mjs";
+import {
+  defaultDir as pollerDir,
+  register as registerWatch,
+  snapshot as pollerSnapshot,
+  unregister as unregisterWatch,
+} from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
@@ -142,10 +159,6 @@ const MAX_BACKOFF = 900;
  * reaches it (docs/release-process.md, section 3).
  */
 export const LANDING_METHOD = "merge";
-
-/** The log of process exceptions the landing check reads, on main. */
-export const PROCESS_DECISIONS = "docs/process-decisions.md";
-
 
 /** GitHub lists at most this many commits, and this many files, of a pull request. */
 const PR_COMMIT_LIMIT = 250;
@@ -297,7 +310,7 @@ export function approvedAtHead({ owners, head, reviews, comments, env = process.
   return comment ? "comment" : null;
 }
 
-export { exceptionLogged, markerAtHead, newestMarker };
+export { exceptionLogged, exceptionPath, markerAtHead, newestMarker };
 
 /**
  * How a marker's checks differ from the derived list: `{ missing, extra,
@@ -443,6 +456,19 @@ function defaultMergeExtra({ first, second, head }) {
   return syncMergeExtra({ first, second, head, git });
 }
 
+/** The files of a landing's pinned commit, fetched into the clone this runs in. */
+function defaultLandingTree(sha) {
+  const git = (args) => {
+    const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0) {
+      throw new Error(`git ${args[0]} at ${sha.slice(0, 10)}: ${(r.stderr ?? "").trim() || `exited ${r.status}`}; refused`);
+    }
+    return r.stdout;
+  };
+  git(["fetch", "-q", "origin", sha]);
+  return gitTree(sha, git);
+}
+
 /** The landing: this repository's `release/<minor>` into `main`. */
 export function isLanding({ baseRefName, headRefName, isCrossRepository }) {
   return isCrossRepository === false && baseRefName === "main" && isReleaseBranch(headRefName);
@@ -552,7 +578,6 @@ const view = (gh, pr, fields) =>
  * setup) never do.
  */
 export function liveRuns(gh, sha, required) {
-  const want = new Set(required);
   const checkRuns = gh([
     "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
     "--jq", '.check_runs[] | [.name, (.check_suite.id | tostring)] | @tsv',
@@ -566,8 +591,21 @@ export function liveRuns(gh, sha, required) {
     if (r.status !== 0) throw new Error(`could not list the runs for ${sha.slice(0, 10)}: ${r.stderr.trim()}`);
   }
   const rows = (out) => out.split(/\r?\n/).filter(Boolean).map((l) => l.split("\t"));
-  const requiredSuites = new Set(rows(checkRuns.stdout).filter(([name]) => want.has(name)).map(([, suite]) => suite));
-  const all = rows(runs.stdout).map(([name, path, status, createdAt, suite]) => ({ name, path, status, createdAt, suite }));
+  return liveFrom({
+    checkRuns: rows(checkRuns.stdout),
+    runs: rows(runs.stdout).map(([name, path, status, createdAt, suite]) => ({ name, path, status, createdAt, suite })),
+  }, required);
+}
+
+/**
+ * liveRuns from what it reads: `checkRuns` as `[name, check suite id]` rows
+ * and `runs` as `{ name, path, status, createdAt, suite }`, from the REST API
+ * or from the PR poller's state (pr-poller.mjs), which reads the same.
+ */
+export function liveFrom({ checkRuns, runs }, required) {
+  const want = new Set(required);
+  const requiredSuites = new Set(checkRuns.filter(([name]) => want.has(name)).map(([, suite]) => suite));
+  const all = runs;
   const paths = new Set(all.filter((r) => requiredSuites.has(r.suite)).map((r) => r.path));
   const counts = (r) => (paths.size ? paths.has(r.path) : !r.path.startsWith("dynamic/"));
   return all
@@ -589,9 +627,13 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
+  snap = null, derived = new Map(),
 }) {
-  const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+  // With the poller's entry (`snap`), the PR, its runs and its checks are read
+  // from it, and a PR whose checks pass is "ready": the caller decides it again
+  // from GitHub, so the poller only ever decides to keep waiting.
+  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository,mergeable");
   if (now.state === "MERGED" && now.baseRefName !== base) {
     return { action: "skip", why: `was merged into ${now.baseRefName}, not ${base}` };
   }
@@ -614,7 +656,7 @@ export function decide({
   }
   // A run still going for this head may replace a failed check: read nothing until it ends.
   const limit = waitTimeout * 1000;
-  const live = liveRuns(gh, pinned, required);
+  const live = snap ? liveFrom(snap, required) : liveRuns(gh, pinned, required);
   if (live.length) {
     const stuck = live.filter((r) => NOT_STARTED.has(r.status) && clock - Date.parse(r.createdAt) > limit);
     if (stuck.length) {
@@ -622,10 +664,13 @@ export function decide({
     }
     return { action: "wait", why: `workflow runs not finished: ${names(live)}` };
   }
-  const checks = ghJson(gh, [
-    "pr", "checks", String(pr), "--required",
-    "--json", "name,bucket,state,startedAt,workflow",
-  ], { okStatuses: [0, 1, 8] });
+  // `gh pr checks --required` keeps the contexts GitHub marks required for the PR; so does the poller's `required`.
+  const checks = snap
+    ? snap.checks.filter((c) => c.required)
+    : ghJson(gh, [
+      "pr", "checks", String(pr), "--required",
+      "--json", "name,bucket,state,startedAt,workflow",
+    ], { okStatuses: [0, 1, 8] });
   const v = checksVerdict(checks ?? [], required);
   if (v.state === "fail") {
     return {
@@ -647,10 +692,11 @@ export function decide({
     const why = v.names.length ? `required checks pending: ${v.names.join("; ")}` : "no required checks reported yet";
     return { action: "wait", why };
   }
+  if (snap) return { action: "ready", why: "the poller reads the required checks as passed" };
   // Every changed path, and a rename's old path too, so moving a file out of an owned path is caught.
   const listed = ghCall(gh, [
     "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
-    "--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv',
+    "--jq", `.[] | ${FILE_ROW}`,
   ]);
   if (listed.status !== 0 || !listed.stdout.trim()) {
     return { action: "skip", why: `could not list changed files (gh exited ${listed.status}); refused` };
@@ -659,12 +705,13 @@ export function decide({
   if (rows.length >= PR_FILE_LIMIT) {
     return { action: "skip", why: `${rows.length} changed files, at GitHub's listing limit, so not every one can be read; refused` };
   }
-  const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
+  const changes = rows.map(fileRow);
+  const files = changes.flatMap(rowPaths);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra });
+    return decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env, landingTree });
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
@@ -842,7 +889,7 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -880,11 +927,16 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   const sync = Boolean(shape);
   const cleanSync = sync && !extra.length;
   // The review depth the diff needs (review-tier.mjs).
+  // Derived once per head for the run: the diff at a sha does not change.
   let tier = null;
   let wanted = LOCAL_CHECKS;
-  if (sync && !cleanSync) {
+  const key = `${pr}@${pinned}${sync ? ":sync" : ""}`;
+  if (derived.has(key)) {
+    ({ tier, wanted } = derived.get(key));
+  } else if (sync && !cleanSync) {
     tier = computeTier(extra);
     wanted = deriveChecks(extra, repoAt(pinned));
+    derived.set(key, { tier, wanted });
   } else if (!sync) {
     const listed = ghCall(gh, [
       "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
@@ -902,9 +954,10 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     }));
     tier = computeTier(parsed);
     wanted = deriveChecks(parsed, repoAt(pinned));
+    derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, changes, mergeable: now.mergeable });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
@@ -980,30 +1033,67 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   };
 }
 
+const DOCS_MARKDOWN = /^docs\/.*\.md$/;
+
+/** The jq that prints a file of GitHub's listings as a line fileRow reads. */
+const FILE_ROW = '[.filename, (.previous_filename // ""), (.status // "")] | @tsv';
+
+function fileRow(line) {
+  const [file, previous = "", status = ""] = line.split("\t");
+  return { file, previous, status };
+}
+
+const rowPaths = ({ file, previous }) => [file, previous].filter(Boolean);
+
+/**
+ * The paths a side changed where they are. A path it renames is not one, nor
+ * is one it removes, since a rename GitHub did not pair lists as a removal.
+ * None are when a file has no status, or a rename no old name.
+ */
+function inPlace(rows) {
+  if (rows.some((r) => !r.status || (r.status === "renamed" && !r.previous))) return new Set();
+  const renamed = new Set(rows.filter((r) => r.previous).flatMap(rowPaths));
+  return new Set(rows.filter((r) => ["modified", "added"].includes(r.status) && !renamed.has(r.file)).map((r) => r.file));
+}
+
 const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
 
 /**
  * Why a PR whose head is behind its release branch may not merge behind, or
  * null when it may: the commits it lacks (`compare/<head>...<base>`) touch a
- * file it touches, a lockfile or a security path. A compare that cannot be
- * read, or that lists GitHub's maximum of 300 files, is a refusal. A lacked
- * commit elsewhere in its package, or a high-tier PR, merges behind: the
- * branch's push CI and the watcher catch a combination that breaks, and the
- * fix goes forward (docs/process-decisions.md, 2026-12-22).
+ * file it touches, a lockfile or a security path. A shared file under docs/
+ * (`*.md`) that is not a security path, and that neither side renames,
+ * refuses only when `mergeable`, the PR's GitHub merge state, is not
+ * MERGEABLE (CONFLICTING or UNKNOWN). A merge follows a rename, so an edit to
+ * a renamed page can land in a file outside docs/. `changes` is the PR's own
+ * files, as fileRow reads them. A compare that cannot be read, or that lists
+ * GitHub's maximum of 300 files, is a refusal. A lacked commit elsewhere in
+ * its package, or a high-tier PR, merges behind: the branch's push CI and the
+ * watcher catch a combination that breaks, and the fix goes forward
+ * (docs/process-decisions.md, 2026-12-22).
  */
-export function behindRefusal({ gh, pinned, base, files }) {
+export function behindRefusal({ gh, pinned, base, changes, mergeable }) {
   const r = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
-    "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
+    "--jq", `(.files | length | tostring), (.files[] | ${FILE_ROW})`,
   ]);
   if (r.status !== 0) return `the files it lacks could not be read (gh exited ${r.status})`;
-  const [count, ...lacked] = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  const [count, ...rows] = r.stdout.split("\n").filter(Boolean);
   if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) return "the files it lacks could not all be read";
   const reasons = [];
-  const mine = new Set(files);
+  const theirs = rows.map(fileRow);
+  const lacked = theirs.flatMap(rowPaths);
+  const mine = new Set(changes.flatMap(rowPaths));
   const same = lacked.filter((f) => mine.has(f));
   const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
-  if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
+  // A security path under docs/ is refused below, whatever GitHub's merge state.
+  const [minePlaced, theirsPlaced] = [inPlace(changes), inPlace(theirs)];
+  const docs = same.filter((f) => DOCS_MARKDOWN.test(f) && minePlaced.has(f) && theirsPlaced.has(f));
+  const rest = same.filter((f) => !docs.includes(f));
+  if (rest.length) reasons.push(`those commits touch files it touches (${name(rest)})`);
+  if (docs.length && mergeable !== "MERGEABLE") {
+    reasons.push(`those commits touch docs it touches (${name(docs)}) and GitHub reports the PR ${mergeable ?? "UNKNOWN"}, not MERGEABLE`);
+  }
   const locks = lacked.filter(isLockfile);
   if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
   const secure = securityFiles(lacked);
@@ -1030,10 +1120,17 @@ export function tipVerdict(checks) {
 /**
  * release/<minor> into main: approved at the head by a member who wrote no
  * commit on the branch, or the maintainer's approval with the independent
- * review marker, logged as an exception in docs/process-decisions.md on main.
+ * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
  */
-function decideLanding({ gh, rules, pr, pinned, now, env }) {
+function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
   const short = pinned.slice(0, 10);
+  // Read from the commit, not from its checks: the PR's run fails without the
+  // guide, but the branch's push run at the same commit passes, and only the
+  // newer of the two counts.
+  const guide = checkUpgradeGuide(landingTree(pinned), now.headRefName).problems;
+  if (guide.length) {
+    return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
+  }
   const all = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
@@ -1106,14 +1203,14 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
   if (maintainer && reviewed) {
     const doc = ghCall(gh, [
       "api", "-H", "Accept: application/vnd.github.raw",
-      `repos/{owner}/{repo}/contents/${PROCESS_DECISIONS}?ref=main`,
+      `repos/{owner}/{repo}/contents/${exceptionPath(pr)}?ref=main`,
     ]);
     logged = doc.status === 0 && exceptionLogged(doc.stdout, pr);
   }
   if (maintainer && reviewed && logged) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${PROCESS_DECISIONS}`,
+      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${exceptionPath(pr)}`,
     };
   }
   return {
@@ -1122,7 +1219,7 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${pinned} -->" and #${pr} in the Exceptions log of ${PROCESS_DECISIONS} on main` +
+      `"<!-- review: pass @${pinned} -->" and the exception ${exceptionPath(pr)} on main` +
       ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
   };
 }
@@ -1140,8 +1237,8 @@ export function methodRefused(base, d) {
 /** A release branch: `release/<minor>`. */
 export const isReleaseBase = (base) => /^release\/[^/]+$/.test(base);
 
-export function parseArgs(argv) {
-  const out = { dryRun: false, interval: 120, waitTimeout: 5400, base: "main", prs: [] };
+export function parseArgs(argv, env = process.env) {
+  const out = { dryRun: false, interval: 120, waitTimeout: 5400, base: "main", poller: null, prs: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") out.dryRun = true;
@@ -1159,12 +1256,18 @@ export function parseArgs(argv) {
         throw new Error(`--base takes main or release/<minor>, not ${out.base ?? "nothing"}`);
       }
     }
+    else if (a === "--poller") out.poller = { dir: out.poller?.dir ?? pollerDir(env) };
+    else if (a === "--poller-dir") {
+      const dir = argv[++i];
+      if (!dir) throw new Error("--poller-dir needs a directory");
+      out.poller = { dir };
+    }
     else if (/^\d+$/.test(a)) {
       if (!out.prs.includes(Number(a))) out.prs.push(Number(a));
     }
     else throw new Error(`unknown argument: ${a}`);
   }
-  if (!out.prs.length) throw new Error("usage: merge-when-green.mjs [--dry-run] [--interval <s>] [--wait-timeout <min>] [--base <branch>] <pr>...");
+  if (!out.prs.length) throw new Error("usage: merge-when-green.mjs [--dry-run] [--interval <s>] [--wait-timeout <min>] [--base <branch>] [--poller | --poller-dir <dir>] <pr>...");
   return out;
 }
 
@@ -1196,19 +1299,32 @@ const backoff = (interval, outages) =>
  * Pin, wait, decide and merge. Returns `{ merged, held, timedOut }` PR lists;
  * `log` receives each line. `waitTimeout` is in seconds; `now` gives the time in
  * milliseconds.
+ *
+ * With `poller` (`{ dir }`, pr-poller.mjs), each PR is registered with the
+ * poller after pinning and unregistered when it settles. A round reads the
+ * poller's state for each PR; while that state says the PR must wait, it waits
+ * on it, at no GitHub call, with the rules read at the start. A PR the state
+ * says is anything but waiting (ready, failed, moved, merged, timed out), or
+ * that the state cannot answer for (no poller, a stale state, a read cut
+ * short), is decided as without a poller: the rules read again, then every
+ * read from GitHub.
  */
 export async function mergeWhenGreen({
   prs, dryRun = false, gh = ghRun, rules, log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
+  poller = null,
 }) {
+  // A dry run decides each PR once, from GitHub: it never waits, so it never waits on the poller.
+  if (dryRun) poller = null;
   const since = now();
   // An outage is waited out, but no longer than --wait-timeout.
   const retry = { log, sleep, interval, expired: () => now() - since >= waitTimeout * 1000 };
   // Into release/* the rules require DCO only; the reviewer's markers do the rest.
-  // Read on every round, so a check the rules start requiring during the wait is waited for, not merged past.
+  // Read again on every round that decides from GitHub, so a check the rules start requiring during the
+  // wait is waited for, not merged past. A round that only waits on the poller's state keeps the last read.
   const noneRequired = `the rules on ${base} require no status checks; refusing to merge on none`;
   const readRequired = () => untilReachable(() => requiredCheckNames(base, gh), { ...retry, what: `rules for ${base}` });
   let required = await readRequired();
@@ -1218,42 +1334,44 @@ export async function mergeWhenGreen({
     pinned.set(pr, await untilReachable(() => view(gh, pr, "headRefOid").headRefOid, { ...retry, what: `${pr} pin` }));
   }
   log(`pinned: ${prs.map((p) => `${p}=${pinned.get(p).slice(0, 10)}`).join(" ")}`);
-  const result = { merged: [], held: [], timedOut: [] };
-  // When each PR's platform run was dispatched, and when its first dispatch
-  // was tried, in milliseconds: a dispatch that never succeeds still times out.
-  const dispatched = new Map();
-  const attempted = new Map();
-  // A flagged PR's platform run starts at the pin, beside its Linux CI.
-  for (const pr of dryRun ? [] : prs) {
-    const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch, env });
-    if (!d) continue;
-    attempted.set(pr, now());
-    const w = gh(["workflow", "run", d.workflow, "--ref", d.ref]);
-    if (w.status === 0) {
-      dispatched.set(pr, now());
-      log(`${pr}: dispatched ${d.workflow} on ${d.ref} at the pin`);
-    }
+  // Only an accepted registration is removed: a directory the poller refuses
+  // (another user's, say) registers nothing, and removing from it can fail.
+  const registered = new Set();
+  if (poller) {
+    for (const pr of prs) if (registerWatch(poller.dir, { pr, head: pinned.get(pr), base })) registered.add(pr);
   }
-  let pending = [...prs];
-  let outages = 0;
-  for (let round = 0; pending.length; round++) {
-    if (round) {
-      // A failed re-read stops the run, and keeps what it already merged.
-      let stop = null;
-      try {
-        required = await readRequired();
-        if (!required.length) stop = { why: noneRequired, into: result.held };
-      } catch (e) {
-        stop = { why: e.message, into: e instanceof OutageTimeout ? result.timedOut : result.held };
-      }
-      if (stop) {
-        for (const pr of pending) log(`${pr} ${stop.into === result.timedOut ? "timed out" : "skipped"}: ${stop.why}`);
-        stop.into.push(...pending);
-        break;
+  /** Remove `pr`'s registration; a failure is logged, never thrown past a merge. */
+  const settle = (pr) => {
+    if (!registered.delete(pr)) return;
+    try {
+      unregisterWatch(poller.dir, { pr });
+    } catch (e) {
+      log(`${pr}: could not unregister from the poller (${e.message})`);
+    }
+  };
+  try {
+    return await rounds();
+  } finally {
+    for (const pr of prs) settle(pr);
+  }
+
+  async function rounds() {
+    const result = { merged: [], held: [], timedOut: [] };
+    // When each PR's platform run was dispatched, and when its first dispatch
+    // was tried, in milliseconds: a dispatch that never succeeds still times out.
+    const dispatched = new Map();
+    const attempted = new Map();
+    // A flagged PR's platform run starts at the pin, beside its Linux CI.
+    for (const pr of dryRun ? [] : prs) {
+      const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch, env });
+      if (!d) continue;
+      attempted.set(pr, now());
+      const w = gh(["workflow", "run", d.workflow, "--ref", d.ref]);
+      if (w.status === 0) {
+        dispatched.set(pr, now());
+        log(`${pr}: dispatched ${d.workflow} on ${d.ref} at the pin`);
       }
     }
-    const next = [];
-    let unreachable = false;
     // The branch's state is read once a round, not once per PR, and again after
     // a merge: each read walks the branch's commits and each watched suite's runs.
     const read = new Map();
@@ -1261,101 +1379,158 @@ export async function mergeWhenGreen({
       if (!read.has(branch)) read.set(branch, branchState(branch, clock));
       return read.get(branch);
     };
-    for (const pr of pending) {
-      let d;
+    // The tier and checks derived from a PR's diff, once per head for the run.
+    const derived = new Map();
+    const unavailable = new Map();
+    /** Why the poller's state says `pr` waits, or null: decide it from GitHub. */
+    const pollerWait = (pr) => {
+      const s = pollerSnapshot(poller.dir, pr, { now: now() });
+      if (!s.entry) {
+        if (unavailable.get(pr) !== s.why) log(`${pr}: poller state unavailable (${s.why}); reading GitHub`);
+        unavailable.set(pr, s.why);
+        return null;
+      }
+      unavailable.delete(pr);
       try {
-        d = decide({
+        const d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-          mergeExtra, platformMatch,
+          mergeExtra, snap: s.entry, platformMatch, landingTree,
         });
-      } catch (e) {
-        if (e instanceof TransientError) {
-          log(`${pr} waiting: GitHub unreachable (${e.message})`);
-          unreachable = true;
+        return d.action === "wait" && !d.platform ? d.why : null;
+      } catch {
+        return null;
+      }
+    };
+    let pending = [...prs];
+    let outages = 0;
+    for (let round = 0; pending.length; round++) {
+      read.clear();
+      const next = [];
+      let direct = pending;
+      if (poller) {
+        direct = [];
+        for (const pr of pending) {
+          const why = pollerWait(pr);
+          if (why === null) direct.push(pr);
+          else {
+            log(`${pr} waiting: ${why} (poller)`);
+            next.push(pr);
+          }
+        }
+      }
+      if (round && direct.length) {
+        // A failed re-read stops the run, and keeps what it already merged.
+        let stop = null;
+        try {
+          required = await readRequired();
+          if (!required.length) stop = { why: noneRequired, into: result.held };
+        } catch (e) {
+          stop = { why: e.message, into: e instanceof OutageTimeout ? result.timedOut : result.held };
+        }
+        if (stop) {
+          for (const pr of pending) log(`${pr} ${stop.into === result.timedOut ? "timed out" : "skipped"}: ${stop.why}`);
+          stop.into.push(...pending);
+          break;
+        }
+      }
+      let unreachable = false;
+      for (const pr of direct) {
+        let d;
+        try {
+          d = decide({
+            gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
+            mergeExtra, derived, platformMatch, landingTree,
+          });
+        } catch (e) {
+          if (e instanceof TransientError) {
+            log(`${pr} waiting: GitHub unreachable (${e.message})`);
+            unreachable = true;
+            next.push(pr);
+            continue;
+          }
+          d = { action: "skip", why: `error: ${e.message}` };
+        }
+        const refused = d.action === "merge" ? methodRefused(base, d) : null;
+        if (refused) d = { action: "skip", why: refused };
+        if (d.action === "merged") {
+          log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
+          result.merged.push(pr);
+          continue;
+        }
+        if (d.action === "timeout") {
+          log(`${pr} timed out: ${d.why}`);
+          result.timedOut.push(pr);
+          continue;
+        }
+        if (d.action === "wait" && d.dispatch && !dryRun && !dispatched.has(pr)) {
+          // Once per PR: the run's check takes a while to appear on the head.
+          if (!attempted.has(pr)) attempted.set(pr, now());
+          const w = gh(["workflow", "run", d.dispatch.workflow, "--ref", d.dispatch.ref]);
+          if (w.status === 0) {
+            dispatched.set(pr, now());
+            d = { ...d, why: `${d.why}; dispatched ${d.dispatch.workflow} on ${d.dispatch.ref}` };
+          } else if (isTransient(w)) {
+            unreachable = true;
+          } else {
+            d = { action: "skip", why: `${d.why}; dispatching ${d.dispatch.workflow} failed: ${(w.stderr || w.stdout).trim().split("\n").pop()}` };
+          }
+        }
+        // Timed from the dispatch (or its first try, when none succeeded), and only while no run has started: a run in
+        // progress is waited for, as liveRuns waits for a required check's run.
+        // A queued run that never starts is timed from the later of its queueing
+        // and the dispatch, the same limit.
+        const queuedSince = d.queuedAt === undefined
+          ? []
+          : [dispatched.get(pr), d.queuedAt].filter(Number.isFinite);
+        const platformSince = d.dispatch
+          ? (dispatched.get(pr) ?? attempted.get(pr))
+          : queuedSince.length ? Math.max(...queuedSince) : undefined;
+        if (d.action === "wait" && platformSince !== undefined && now() - platformSince > waitTimeout * 1000) {
+          d = { action: "timeout", why: `${d.why}, ${waitTimeout / 60} minutes after ${d.dispatch ? "the dispatch" : "it was queued"}` };
+          log(`${pr} timed out: ${d.why}`);
+          result.timedOut.push(pr);
+          continue;
+        }
+        if (d.action === "wait" && !dryRun) {
+          log(`${pr} waiting: ${d.why}`);
           next.push(pr);
           continue;
         }
-        d = { action: "skip", why: `error: ${e.message}` };
-      }
-      const refused = d.action === "merge" ? methodRefused(base, d) : null;
-      if (refused) d = { action: "skip", why: refused };
-      if (d.action === "merged") {
-        log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
-        result.merged.push(pr);
-        continue;
-      }
-      if (d.action === "timeout") {
-        log(`${pr} timed out: ${d.why}`);
-        result.timedOut.push(pr);
-        continue;
-      }
-      if (d.action === "wait" && d.dispatch && !dryRun && !dispatched.has(pr)) {
-        // Once per PR: the run's check takes a while to appear on the head.
-        if (!attempted.has(pr)) attempted.set(pr, now());
-        const w = gh(["workflow", "run", d.dispatch.workflow, "--ref", d.dispatch.ref]);
-        if (w.status === 0) {
-          dispatched.set(pr, now());
-          d = { ...d, why: `${d.why}; dispatched ${d.dispatch.workflow} on ${d.dispatch.ref}` };
-        } else if (isTransient(w)) {
-          unreachable = true;
-        } else {
-          d = { action: "skip", why: `${d.why}; dispatching ${d.dispatch.workflow} failed: ${(w.stderr || w.stdout).trim().split("\n").pop()}` };
-        }
-      }
-      // Timed from the dispatch (or its first try, when none succeeded), and only while no run has started: a run in
-      // progress is waited for, as liveRuns waits for a required check's run.
-      // A queued run that never starts is timed from the later of its queueing
-      // and the dispatch, the same limit.
-      const queuedSince = d.queuedAt === undefined
-        ? []
-        : [dispatched.get(pr), d.queuedAt].filter(Number.isFinite);
-      const platformSince = d.dispatch
-        ? (dispatched.get(pr) ?? attempted.get(pr))
-        : queuedSince.length ? Math.max(...queuedSince) : undefined;
-      if (d.action === "wait" && platformSince !== undefined && now() - platformSince > waitTimeout * 1000) {
-        d = { action: "timeout", why: `${d.why}, ${waitTimeout / 60} minutes after ${d.dispatch ? "the dispatch" : "it was queued"}` };
-        log(`${pr} timed out: ${d.why}`);
-        result.timedOut.push(pr);
-        continue;
-      }
-      if (d.action === "wait" && !dryRun) {
-        log(`${pr} waiting: ${d.why}`);
-        next.push(pr);
-        continue;
-      }
-      if (d.action === "wait") {
-        log(`${pr} would wait: ${d.why}`);
-        result.held.push(pr);
-      } else if (d.action === "skip") {
-        log(`${pr} skipped: ${d.why}`);
-        result.held.push(pr);
-      } else if (dryRun) {
-        log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
-      } else {
-        const m = gh([
-          "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", "--match-head-commit", pinned.get(pr),
-        ]);
-        if (m.status === 0) {
-          log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
-          result.merged.push(pr);
-          // A merge moves its branch: the next PR this round reads it again.
-          read.clear();
-        } else if (isTransient(m)) {
-          // The merge may have landed; the next round reads the PR's state and checks its head against the pin.
-          log(`${pr} merge unanswered, GitHub unreachable: ${m.stderr.trim().split("\n").pop()}`);
-          unreachable = true;
-          next.push(pr);
-        } else {
-          log(`${pr} merge refused: ${(m.stderr || m.stdout).trim().split("\n").pop()}`);
+        if (d.action === "wait") {
+          log(`${pr} would wait: ${d.why}`);
           result.held.push(pr);
+        } else if (d.action === "skip") {
+          log(`${pr} skipped: ${d.why}`);
+          result.held.push(pr);
+        } else if (dryRun) {
+          log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
+        } else {
+          const m = gh([
+            "pr", "merge", String(pr), `--${d.method ?? "squash"}`, "--admin", "--match-head-commit", pinned.get(pr),
+          ]);
+          if (m.status === 0) {
+            log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
+            result.merged.push(pr);
+            // A merge moves its branch: the next PR this round reads it again.
+            read.clear();
+          } else if (isTransient(m)) {
+            // The merge may have landed; the next round reads the PR's state and checks its head against the pin.
+            log(`${pr} merge unanswered, GitHub unreachable: ${m.stderr.trim().split("\n").pop()}`);
+            unreachable = true;
+            next.push(pr);
+          } else {
+            log(`${pr} merge refused: ${(m.stderr || m.stdout).trim().split("\n").pop()}`);
+            result.held.push(pr);
+          }
         }
       }
+      for (const pr of pending) if (!next.includes(pr)) settle(pr);
+      pending = next;
+      outages = unreachable ? outages + 1 : 0;
+      if (pending.length) await sleep(backoff(interval, outages) * 1000);
     }
-    pending = next;
-    outages = unreachable ? outages + 1 : 0;
-    if (pending.length) await sleep(backoff(interval, outages) * 1000);
+    return result;
   }
-  return result;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -18,7 +18,7 @@
 
 Every built table uses the same plan entry, instruction, run, manifest, status, scheduler, and
 ownership and reclaim. That holds for a `#(materialize)` source, view or named query, a `#(rollup)`,
-an `#(extract)` generation, the v1 `#@ persist`, and the
+an `#(extract)` generation, and the
 [external pipelines](external-pipelines.md) once they land: ingest (dlt) and dbt run by Publisher
 (both proposed), one origin kind with a `runner` of `dlt` or `dbt`.
 Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified;

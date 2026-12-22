@@ -29,10 +29,15 @@ name the blocked step in your report.
 - **Stop on the first failed step.** A script that edits and pushes runs under `set -euo pipefail`,
   and checks that its edit changed something (`git status --porcelain` is not empty) before it
   commits.
+- **Commit early.** A crash or reboot can wipe the scratchpad. Commits survive in the clone's object
+  store; uncommitted work does not.
+- **After a crash, record worktree heads first**: save `git worktree list --porcelain` before any
+  `git worktree prune`, which drops the record of commits that are still recoverable.
 - **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
   release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
   `release/<minor>`. Do not stack a draft on an unmerged release PR unless the code cannot compile
-  without it; then say so, with the PR number, in the body.
+  without it or the two are in one
+  [batch](../../../docs/release-process.md#batches-of-prs-that-share-files); then say so, with the PR number, in the body.
 
 ## Pushing
 
@@ -47,6 +52,24 @@ name the blocked step in your report.
 - **Let the pre-push checks run** (`test:scripts`, `test:drift`, prettier on changed files). `SKIP_PREPUSH=1` is
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
+- **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`).
+  Never run a suite, review-tier or a load loop outside it. The pre-push checks are suites, so queue
+  the push too: `scripts/dev/spec-slot.sh run -- git push …`.
+- **A merging release goes first.** While one is merging, its spec runs take the next free slot before
+  new patch or planning work ([the rule](../../../docs/release-process.md#batches-of-prs-that-share-files)).
+- **Size slots to memory.** A slot limits runs, not processes, and one run starts many. The default
+  counts total memory less Docker's VM; before raising `SPEC_SLOTS`, count what is free, Docker included.
+
+## Shared pages
+
+- **On a release branch from 0.30, add your own entry file; never edit a shared list, table or
+  guide.** `docs/upgrading-to-<minor>.md` is generated from `docs/upgrading/<minor>/<pr>.md`; never
+  edit it, or commit it while the branch is open. A process decision is a file under
+  `docs/process-decisions/`, a release note a changeset
+  ([one file per entry](../../../docs/release-process.md#one-file-per-entry)).
+- **0.29.0 and older upgrade guides keep today's form**: add your row to the page itself. A shared
+  page with no entry form yet, such as `docs/api-overview.md`, is also edited in place, your own
+  lines only.
 
 ## Briefs
 
@@ -67,11 +90,13 @@ name the blocked step in your report.
   clean sync (`sync-release-branch.mjs` marks its body "clean merge, no review needed"), which
   needs none; a sync with a resolution or a renumber is reviewed like any PR
   ([the release process](../../../docs/release-process.md)).
+- **Post a review to its PR as soon as it is written**, if your brief lets you post; otherwise hand it
+  over at once. A review that exists only in a scratchpad is lost with it.
 - **CodeRabbit is advisory.** Never wait for its review or its check, never request one, and do not
   treat answering its threads as a step. A real defect it reports is fixed like any other finding;
   reply `Fixed in <sha>` or `Not taking this: <why>` on its thread only when that is cheap, and
   never let a reply hold a merge ([CLAUDE.md](../../../CLAUDE.md#coderabbit),
-  [decision of 2026-12-22](../../../docs/process-decisions.md)).
+  [decision of 2026-12-22](../../../docs/process-decisions/decisions/2026-12-22-coderabbit-is-advisory-nobody-waits.md)).
 
 ## Merging, where a merge is yours to make
 
@@ -98,13 +123,16 @@ The repository is public.
 
   ```
   Signed-off-by: Kyle Nesbit <kjnesbit@ms2.co>
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Co-Authored-By: Claude <model> <noreply@anthropic.com>
   ```
 
 - **PR bodies** end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
 - **The maintainer owns two surfaces.** A change to the annotation surface or the API surface
   ([`.github/CODEOWNERS`](../../../.github/CODEOWNERS)), or to the release rules, needs the
-  maintainer's own review: start the PR body with `Needs maintainer review: <what>`.
+  maintainer's own review: start the PR body with `Needs maintainer review: <what>`. The exception is
+  a surface change into a release branch that matches a plan the maintainer approved: name the plan's
+  row in the body instead. Anything outside the plan goes to the maintainer first
+  ([the rule](../../../docs/release-process.md#annotation-and-api-changes)).
 - **Merges go through `node scripts/release/merge-when-green.mjs <pr>`**, which applies the merging
   rules above, including the code owner's approval at the head.
 - **You never merge and never approve.** Do not merge a PR, and do not post a "Maintainer review"

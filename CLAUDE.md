@@ -17,7 +17,7 @@ Every agent runs on the model its kind of work names: Sonnet for mechanical work
 
 ## CodeRabbit
 
-CodeRabbit comments on a PR into `main` when it has capacity, and what it says is advisory. It is not a review this repository waits for and not a merge condition: the independent review, and the maintainer's approval where one is required, are the gates ([decision of 2026-12-22](docs/process-decisions.md#decision-log)).
+CodeRabbit comments on a PR into `main` when it has capacity, and what it says is advisory. It is not a review this repository waits for and not a merge condition: the independent review, and the maintainer's approval where one is required, are the gates ([decision of 2026-12-22](docs/process-decisions/decisions/2026-12-22-coderabbit-is-advisory-nobody-waits.md)).
 
 - **Never wait for its review or its check.** Do not request reviews (`@coderabbitai review`, `@coderabbitai full review`). Answering its threads is not a step.
 - **A real defect it reports is fixed like any other finding.** When it is cheap, reply on the thread, `Fixed in <sha>: …` or `Not taking this: <why>`, because that is what it learns from. Never let a reply hold a merge.
