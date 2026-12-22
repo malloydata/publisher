@@ -711,7 +711,7 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
     entities = compiled(server)
     defs = declared_sources(server)
     out: dict[str, Any] = {"model": model, "questions": [], "flagged": []}
-    disagreed: dict[str, dict[str, Any]] = {}
+    disagreed: list[str] = []
     for q in reply.get("questions") or []:
         qid = q.get("qid") if isinstance(q, dict) else None
         if qid not in cases:
@@ -757,6 +757,17 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
                 "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none"),
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
+        # A golden that rests on the model's definition waits for this very check to be verified, so one not
+        # yet verified is marked too. Any other provisional golden is left to its own derivations. Every route
+        # must give another value: one that does not run says nothing of the golden.
+        waits_for_route = (golden_rules.status_of(g) == "provisional"
+                           and golden_rules.authority_of(g) == "model_definition")
+        if (mark and agent and all(r["state"] == "differs" for r in agent)
+                and (golden_rules.status_of(g) in golden_rules.SCORED or waits_for_route)):
+            disagreed.append(qid)
+            # Marked before its line is written: a run stopped between the two never scores a golden its
+            # routes disagree with, where the line alone would tell the next run that this one is done.
+            mark_disagreed_in_set(set_dir, {qid: agent[0]})
         kept = not only_reproducing or line["state"] in (*golden_rules.ROUTES_STATES_KEPT, "nothing_to_find")
         if kept:
             write_line(set_dir, case, line)
@@ -776,18 +787,11 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         if not kept:
             notes.append("its routes were not kept, so its route check reads \"not checked\" on this model "
                          "version until the golden agent writes them again")
-        # A golden that rests on the model's definition waits for this very check to be verified, so one not
-        # yet verified is marked too. Any other provisional golden is left to its own derivations.
-        waits_for_route = (golden_rules.status_of(g) == "provisional"
-                           and golden_rules.authority_of(g) == "model_definition")
-        if best == "differs" and mark and (golden_rules.status_of(g) in golden_rules.SCORED or waits_for_route):
-            disagreed[qid] = next(r for r in agent if r["state"] == "differs")
         out["questions"].append({"qid": qid, "state": line["state"], "routes": len(agent),
                                  "missing": [m["term"] for m in missing], "notes": notes, "kept": kept,
                                  golden_rules.DERIVATION: [d["state"] for d in derived]})
         out["flagged"] += [f"{qid}: {n}" for n in notes]
     if disagreed:
-        mark_disagreed_in_set(set_dir, disagreed)
         out["flagged"] += [f"{q}: the model's route and the raw data give different values; it needs review "
                            f"(disagreed) and is not scored until golden_routes.py resolve says which is right"
                            for q in disagreed]

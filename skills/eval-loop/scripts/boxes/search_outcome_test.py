@@ -3,6 +3,7 @@ the worked examples of the study it was built from: five questions of one
 real run, with the calls each try made and what came back, word for word."""
 import unittest
 
+from boxes import measure_rules
 from boxes import score_rules as R
 
 PACKAGE = {"environment": "examples", "package": "feederwatch"}
@@ -271,6 +272,18 @@ class TheStoredValues(unittest.TestCase):
         named = {**self.BY_CODE, "needs": [self.NAME], "query": "run: plays -> { where: teams.nick = 'Packers' }"}
         both = one([self.CODE, self.NAME], values={self.CODE: [["NYG", "Packers"]], self.NAME: [["Packers", "Packers"]]})
         self.assertEqual(R.value_reading([both], routes(self.BY_CODE, named))["route"], 1)
+        # A join a later call lists says where an earlier call's value belongs, whichever came first.
+        far = {**self.BY_CODE, "needs": ["dimension:plays:clubs.code"], "query": "run: plays -> { where: clubs.code = 'GB' }"}
+        value = one(["dimension:clubs:code"], values={"dimension:clubs:code": [["GB", "GB"]]})
+        card = one([self.SEASON], joins={"plays": ["clubs"]})
+        for calls in ([value, card], [card, value]):
+            self.assertEqual(R.value_reading(calls, routes(far), {"plays": {"clubs": "clubs"}})["values"][0]["state"], "returned")
+        # The record cuts a long value, so one that only starts the same is not known to be it.
+        long = "a" * measure_rules.MAX_VALUE_CHARS
+        cut = one([self.CODE], values={self.CODE: [[long, long]]})
+        for text, state in ((long, "returned"), (long + "b", "")):
+            got = R.value_reading([cut], routes({**self.BY_CODE, "query": f"run: plays -> {{ where: team_code = '{text}' }}"}))
+            self.assertEqual(got["values"][0]["state"], state)
         # Outside the count: no text in the filter, and no route.
         self.assertIsNone(R.value_reading([wrong], routes({**self.BY_CODE, "query": "run: plays -> { where: season = 1 }"})))
         self.assertIsNone(R.value_reading([wrong], None))

@@ -188,6 +188,23 @@ class Check(Base):
         self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]),
                          ({"revenue": 10.0}, [{"revenue": 12.0}]))
 
+    def test_a_route_that_does_not_run_beside_one_that_differs_marks_nothing(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        before = (self.set / "cases.jsonl").read_text()
+        res = gr.check(self.set, self.reply(rev=[q, "run: duckdb.table('x') -> { aggregate: revenue is sum(p) }"]), self.server)
+        self.assertEqual(sorted(r["state"] for r in ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"]), ["differs", "fails"])
+        self.assertNotIn("needs review", " ".join(res["flagged"]))
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+
+    def test_a_run_stopped_as_it_writes_the_line_has_marked_the_golden_already(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
+        with mock.patch.object(gr, "write_line", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            gr.check(self.set, self.reply(rev=[q]), self.server)
+        g = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
+
     def test_a_held_out_questions_routes_are_sealed_and_its_golden_stays_sealed(self):
         q = "run: order_items -> { aggregate: orders is order_count }"
         self.answers[q] = answer([{"orders": 5}], measures=["order_count"])

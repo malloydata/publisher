@@ -1158,10 +1158,12 @@ def _value_state(field: str, value: str, route: dict[str, Any], calls: list[dict
     state, call, unknown, not_checked = "no_field", None, False, False
     got: list[Any] = []
     looked: list[str] = []
+    # Pooled over the whole try, as `search_outcome` pools them: a join that a later call lists still says
+    # where a value from an earlier call belongs.
+    seen = _seen(calls)
     for k, c in enumerate(calls):
         if c.get("unmeasured"):
             unknown = True
-        seen = _seen(calls[:k + 1])
         ids = [x for x in c.get("ids") or [] if found_on(field, route["source"], (source_cards([x]), seen[1]), joins)]
         if not ids:
             continue
@@ -1169,6 +1171,10 @@ def _value_state(field: str, value: str, route: dict[str, Any], calls: list[dict
             unknown = True
         here = [pair for x in ids for pair in (c.get("values") or {}).get(x) or []]
         if any(v == cut(value) for v, _ in here):
+            if value != cut(value):
+                # The record keeps a value's first MAX_VALUE_CHARS characters, so two long values can look alike.
+                unknown = True
+                continue
             return {"state": "returned", "call": k, "got": [], "looked_for": [], "not_checked": False}
         got += [p for p in here if p not in got]
         carried = [w for x in ids for w in (c.get("asked_values") or {}).get(x) or []]
