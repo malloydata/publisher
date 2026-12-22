@@ -4097,6 +4097,7 @@ export class Package implements LoadGatedPackage {
             }),
          ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
+         ...this.planUnavailableWarnings(),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
@@ -4374,6 +4375,35 @@ export class Package implements LoadGatedPackage {
          { ...context, failures },
       );
       return false;
+   }
+
+   /**
+    * The warning of a package whose build plan could not be derived, at load
+    * or after a connection edit, so it never reads as one with nothing to
+    * build. `model` is the file it failed on, when the failure names one.
+    */
+   private planUnavailableWarnings(): ApiPackageWarning[] {
+      if (!this.mz.plan.failed) return [];
+      const error = callerVisibleText(
+         redactSecrets(
+            this.mz.plan.lastDerivationError() ?? "its cause is unknown",
+         ),
+         this.packagePath,
+      );
+      const model = [...this.models.keys()].find((modelPath) =>
+         error.startsWith(`${modelPath}: `),
+      );
+      return [
+         {
+            ...(model !== undefined ? { model } : {}),
+            message:
+               `The package's build plan could not be derived, so what it ` +
+               `stores is unknown, not empty: ${error.replace(/\.$/, "")}. ` +
+               `It is derived again when a connection edit fixes the cause, on a ` +
+               `reload, or, for a published version, when you publish a new one.`,
+            severity: "warn",
+         },
+      ];
    }
 
    /**
