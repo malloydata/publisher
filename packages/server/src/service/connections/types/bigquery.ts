@@ -308,7 +308,12 @@ async function pinBigQueryCaBundle(
    connection: DuckDBConnection,
 ): Promise<void> {
    const bundle = bigQueryCaBundlePath();
-   if (bundle === undefined) return;
+   if (bundle === undefined) {
+      logger.warn(
+         'No CA bundle found for the bigquery extension: its calls under the lockdown will fail with "Problem with the SSL CA cert". Set SSL_CERT_FILE to the host\'s CA bundle.',
+      );
+      return;
+   }
    await connection.runSQL(
       `SET bq_curl_ca_bundle_path = ${duckdbLiteral(bundle)}`,
    );
