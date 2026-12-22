@@ -21,7 +21,8 @@ merge train's branches, such as `train/0280`, did too.)
 
 At a glance:
 
-1. **Plan.** An engineer writes the release plan. It is reviewed against a rubric, with an API, an
+1. **Plan.** An engineer writes a one-page brief, an agent proposes cuts, and the maintainer says go.
+   Then the engineer writes the release plan. It is reviewed against a rubric, with an API, an
    architecture and a domain-model review, and an agent dry-runs it for questions.
 2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
    each after an independent agent review whose reviewer also ran the local checks clean, with no CI
@@ -116,6 +117,9 @@ required human action.
 The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
 minor completes with at most two rounds of questions.
 
+From 0.31.0 a plan is written only to an approved brief
+([below](#the-brief-and-the-simplification-review)); 0.30.0 and earlier are grandfathered.
+
 The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record.
 Plans live in `docs/plans/` in both this repository and the downstream service's. Copy
 [the template](plans/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
@@ -141,6 +145,25 @@ tokens and agents default to the [Costs](#costs) rules unless the plan sets them
 patch, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
 setting or its default, an error code, a reason value or a message text) waits for the next minor's
 plan, as a PR row. Triage routes it there.
+
+### The brief and the simplification review
+
+A minor starts with a one-page brief, never with its plan. In order:
+
+1. **Brief.** The engineer copies [the brief template](plans/BRIEF-TEMPLATE.md) to
+   `docs/plans/<minor>-brief.md` and opens it as a PR: the problem and who it is for, what ships
+   (one line per future PR row), what is out, the breaking changes, at most five open questions
+   with a recommendation each, and what would reopen it.
+2. **Simplification review.** A fresh agent reads the brief, and nothing else first, and proposes
+   cuts and merges, one comment on the brief PR: each row that can drop, fold into another, or move
+   to a patch ([How features ship](#1-plan-the-release)), with the reason. It proposes; it does not
+   edit the brief.
+3. **The maintainer's go.** The maintainer decides each proposal, one at a time, in their own words,
+   and the author writes each answer, dated, under the brief's Decisions. The brief PR merges on
+   the maintainer's review ([CODEOWNERS](../.github/CODEOWNERS)); that merge is the go.
+4. **The plan PR.** Only then is the plan written, its part 1 and part 4 rows from the approved
+   brief, with `design-drafter` and `plan-dry-run` as below. A row the brief does not list comes
+   back to the maintainer as a brief edit, not a plan row.
 
 ### The design docs and the three design reviews
 
