@@ -106,7 +106,7 @@ describe("publisher --check --check-tests (e2e)", () => {
       expect(run.stdout).toContain(
          'fixture set "small_shop" has no fixture for shop.refunds, which refunds reads',
       );
-      expect(run.stdout).toContain("(fixture-set-incomplete)");
+      expect(run.stdout).toContain("(test-fixture-set-incomplete)");
       // The file's other sources still run on the set.
       expect(run.stderr).toContain("passed=19");
       expect(run.stderr).toContain("xfailed=1");

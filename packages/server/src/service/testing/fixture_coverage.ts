@@ -28,7 +28,7 @@
  *    would blank a `.sql()` source that runs on fixtures today.
  *  - Any mention of an uncovered name counts as a read: a field, a view or
  *    a join alias that shares a source's name blanks its statement too, so
- *    `fixture-set-incomplete` can name a source that reads nothing missing.
+ *    `test-fixture-set-incomplete` can name a source that reads nothing missing.
  *  - A `#(test)` note counts as a fixture test unless its own line writes
  *    `on="data"`; a note spread over lines is read by its first.
  *  - A statement starts only at column 0 (`source:`, `query:`, `run:`, …,

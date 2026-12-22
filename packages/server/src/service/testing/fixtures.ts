@@ -29,7 +29,7 @@
  * re-path a handle yet, so a set stands in for whole connections here. The
  * observable rule is the decided one all the same: fixture_coverage.ts
  * checks each tested source's handles before anything compiles, and a set
- * that lacks one is a `fixture-set-incomplete` setup error naming every
+ * that lacks one is a `test-fixture-set-incomplete` setup error naming every
  * missing `<connection>.<handle>`, while the sources it covers run.
  */
 
@@ -41,6 +41,13 @@ import type { InlineFixture, TestRow, TestScalar } from "./test_note";
 import { parseInstant, validZone } from "./test_note";
 import { TESTS_DIRECTORY } from "./test_files";
 import { duckdbIdentifier, duckdbLiteral } from "../core/quoting";
+import {
+   TEST_FIXTURE_DEFAULT_INVALID_CODE,
+   TEST_FIXTURE_NAME_INVALID_CODE,
+   TEST_FIXTURE_SET_INVALID_CODE,
+   TEST_FIXTURE_UNKNOWN_COLUMN_CODE,
+   TEST_FIXTURE_UNREADABLE_CODE,
+} from "../core/annotations/test_keys";
 
 /** Where a package keeps its fixture sets. */
 export const FIXTURES_DIRECTORY = `${TESTS_DIRECTORY}/fixtures`;
@@ -154,7 +161,7 @@ export function readFixtureSets(packageDir: string): {
             problems.push({
                set: set.name,
                file: full,
-               code: "fixture-name-invalid",
+               code: TEST_FIXTURE_NAME_INVALID_CODE,
                message: `${file} is not named <connection>.<handle>${ext}, so no connection reads it`,
             });
             continue;
@@ -164,7 +171,7 @@ export function readFixtureSets(packageDir: string): {
             problems.push({
                set: set.name,
                file: full,
-               code: "fixture-name-invalid",
+               code: TEST_FIXTURE_NAME_INVALID_CODE,
                message: `${file} ${reserved}`,
             });
             continue;
@@ -173,7 +180,7 @@ export function readFixtureSets(packageDir: string): {
             problems.push({
                set: set.name,
                file: full,
-               code: "fixture-name-invalid",
+               code: TEST_FIXTURE_NAME_INVALID_CODE,
                message: `two files in set ${set.name} stand in for ${name}`,
             });
             continue;
@@ -190,7 +197,7 @@ export function readFixtureSets(packageDir: string): {
          if (!set.tables.has(table) && table.split(".").length < 2) {
             problems.push({
                set: set.name,
-               code: "fixture-default-invalid",
+               code: TEST_FIXTURE_DEFAULT_INVALID_CODE,
                message: `fixture-set.json gives defaults for "${table}", which is not named <connection>.<handle>`,
             });
          }
@@ -212,7 +219,7 @@ function readSetFile(
       problems.push({
          set: set.name,
          file,
-         code: "fixture-set-invalid",
+         code: TEST_FIXTURE_SET_INVALID_CODE,
          message: `fixture-set.json does not parse: ${error instanceof Error ? error.message : String(error)}`,
       });
       return;
@@ -221,7 +228,7 @@ function readSetFile(
       problems.push({
          set: set.name,
          file,
-         code: "fixture-set-invalid",
+         code: TEST_FIXTURE_SET_INVALID_CODE,
          message:
             "fixture-set.json holds an object: { defaults, now, timezone }",
       });
@@ -232,7 +239,7 @@ function readSetFile(
       problems.push({
          set: set.name,
          file,
-         code: "fixture-set-invalid",
+         code: TEST_FIXTURE_SET_INVALID_CODE,
          message: `fixture-set.json key "${key}" is not read (it reads defaults, now and timezone)`,
       });
    }
@@ -245,7 +252,7 @@ function readSetFile(
          problems.push({
             set: set.name,
             file,
-            code: "fixture-set-invalid",
+            code: TEST_FIXTURE_SET_INVALID_CODE,
             message:
                'defaults holds tables: { "shop.orders": { "status": "complete" } }',
          });
@@ -268,7 +275,7 @@ function readSetFile(
                problems.push({
                   set: set.name,
                   file,
-                  code: "fixture-set-invalid",
+                  code: TEST_FIXTURE_SET_INVALID_CODE,
                   message: `defaults for "${table}" hold columns, each one value: { "status": "complete" }`,
                });
             }
@@ -281,7 +288,7 @@ function readSetFile(
          problems.push({
             set: set.name,
             file,
-            code: "fixture-set-invalid",
+            code: TEST_FIXTURE_SET_INVALID_CODE,
             message:
                'now is an ISO timestamp with its zone: "2026-03-01T09:00:00Z"',
          });
@@ -292,7 +299,7 @@ function readSetFile(
          problems.push({
             set: set.name,
             file,
-            code: "fixture-set-invalid",
+            code: TEST_FIXTURE_SET_INVALID_CODE,
             message: 'timezone is an IANA zone: "Europe/Berlin"',
          });
       } else set.timezone = timezone;
@@ -379,7 +386,7 @@ export async function buildFixtureDatabases(
          const parts = inline.table.split(".");
          if (!validTableName(inline.table)) {
             problems.push({
-               code: "fixture-name-invalid",
+               code: TEST_FIXTURE_NAME_INVALID_CODE,
                message: `fixture_rows names table "${inline.table}", which is not <connection>.<handle>`,
             });
             continue;
@@ -387,7 +394,7 @@ export async function buildFixtureDatabases(
          const reserved = reservedNameProblem(inline.table);
          if (reserved) {
             problems.push({
-               code: "fixture-name-invalid",
+               code: TEST_FIXTURE_NAME_INVALID_CODE,
                message: `fixture_rows table "${inline.table}" ${reserved}`,
             });
             continue;
@@ -408,7 +415,7 @@ export async function buildFixtureDatabases(
       tables.delete(name);
       problems.push({
          ...(t.file ? { file: t.file } : {}),
-         code: "fixture-name-invalid",
+         code: TEST_FIXTURE_NAME_INVALID_CODE,
          message: `${t.file ? path.basename(t.file) : `fixture_rows table "${name}"`} names the connection ${t.connection}, which the environment does not declare; name a connection it declares (${[...declared].sort().join(", ") || "it declares none"})`,
       });
    }
@@ -531,7 +538,7 @@ async function writeDatabase(
          } catch (error) {
             problems.push({
                file: table.file,
-               code: "fixture-unreadable",
+               code: TEST_FIXTURE_UNREADABLE_CODE,
                message: `fixture table ${table.name} could not be loaded: ${error instanceof Error ? error.message : String(error)}`,
             });
          }
@@ -570,7 +577,7 @@ async function replaceRows(
       for (const key of Object.keys(row)) {
          if (!columns.has(key)) {
             problems.push({
-               code: "fixture-unknown-column",
+               code: TEST_FIXTURE_UNKNOWN_COLUMN_CODE,
                message: `fixture_rows for ${table.name} sets "${key}", which ${path.basename(table.file)} has no column for`,
             });
          }

@@ -19,7 +19,7 @@
  *     same name over that group's databases (INTERIM: a connection swap,
  *     until fixtures bind per `conn.table()` handle; fixtures.ts). A source
  *     the group's fixtures do not cover is left out of its load, and its
- *     tests are a `fixture-set-incomplete` setup error. The load is check mode's: its
+ *     tests are a `test-fixture-set-incomplete` setup error. The load is check mode's: its
  *     findings are reported as `--check` reports them.
  *  4. Run. Tests run in a shuffled order whose seed is printed, through
  *     Publisher's own query path: the gates, the givens and the access
@@ -87,6 +87,7 @@ import {
    sandboxedDuckDBOptions,
 } from "../../duckdb/duckdb_lockdown";
 import { modelDefOf } from "../../model/ir/compiled_model";
+import { TEST_FIXTURE_SET_INCOMPLETE_CODE } from "../../core/annotations/test_keys";
 
 import type { TestDeclaration, TestScalar } from "../test_note";
 import { publisherRouteOf } from "../../core/annotations/annotation_reader";
@@ -942,7 +943,7 @@ export async function planRun(
             if (lost)
                problems.push({
                   severity: "error",
-                  code: "fixture-set-incomplete",
+                  code: TEST_FIXTURE_SET_INCOMPLETE_CODE,
                   message: lost,
                   environment: plan.environment,
                   package: plan.name,
@@ -1221,7 +1222,7 @@ export async function prepareFixtureLoad(
 }
 
 /**
- * One `fixture-set-incomplete` setup error for a group: every handle its
+ * One `test-fixture-set-incomplete` setup error for a group: every handle its
  * fixtures lack that a source one of its tests reads needs. None when no
  * test of the group reads an uncovered source.
  */
@@ -1244,7 +1245,7 @@ function incompleteProblem(
    return message
       ? {
            severity: "error",
-           code: "fixture-set-incomplete",
+           code: TEST_FIXTURE_SET_INCOMPLETE_CODE,
            message,
            environment: group.plan.environment,
            package: group.plan.name,
@@ -1475,7 +1476,7 @@ export async function runPlanned(
          result = resultOf(test, plan, model.path, options.on, {
             status: "not_run",
             reason: "fixture_set_incomplete",
-            message: `its fixtures lack ${lacks.join(", ")}, which ${sourceOf(test)} reads (fixture-set-incomplete)`,
+            message: `its fixtures lack ${lacks.join(", ")}, which ${sourceOf(test)} reads (test-fixture-set-incomplete)`,
          });
       } else if (loadError !== undefined || ownRows) {
          // The load's own finding says why, once; each test says only that.

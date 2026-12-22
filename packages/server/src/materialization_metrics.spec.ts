@@ -770,7 +770,8 @@ describe("labels filled from runtime values", () => {
             why === SET_ASIDE ||
             why === PLAN_WARNING ||
             why === FRESHNESS_CHECK ||
-            why === TEST_RESULT
+            why === TEST_RESULT ||
+            why === TEST_RUN_PROBLEM
          )
             continue;
          for (const file of literals.get(code) ?? []) {
@@ -1051,6 +1052,8 @@ const HOST_INPUT_DEPRECATION =
    "a deprecated host input's log and run-metadata code, not a package warning";
 const TEST_RESULT =
    "a #(test) run's result code (test_keys.ts), never a load finding";
+const TEST_RUN_PROBLEM =
+   "a #(test) run's fixture problem (test_keys.ts), which fails the run, never the load";
 const FRESHNESS_CHECK =
    "a freshness check's package warning (plan/freshness_checks.ts), about how settings fit together";
 
@@ -1067,6 +1070,12 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "test-xfailed": TEST_RESULT,
    "test-xpassed": TEST_RESULT,
    "test-not-applicable": TEST_RESULT,
+   "test-fixture-name-invalid": TEST_RUN_PROBLEM,
+   "test-fixture-set-invalid": TEST_RUN_PROBLEM,
+   "test-fixture-default-invalid": TEST_RUN_PROBLEM,
+   "test-fixture-unknown-column": TEST_RUN_PROBLEM,
+   "test-fixture-unreadable": TEST_RUN_PROBLEM,
+   "test-fixture-set-incomplete": TEST_RUN_PROBLEM,
    "deprecated-malloynb-notebook": DEPRECATION,
    // A deprecated host input (0.28.0, refusal planned for 0.29.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total.

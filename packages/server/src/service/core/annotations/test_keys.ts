@@ -145,3 +145,12 @@ export const TEST_SKIPPED_CODE = "test-skipped";
 export const TEST_XFAILED_CODE = "test-xfailed";
 export const TEST_XPASSED_CODE = "test-xpassed";
 export const TEST_NOT_APPLICABLE_CODE = "test-not-applicable";
+
+// A test run's setup problems: fixture files and sets it cannot use. Only a
+// run writes them, and they fail the run, never the load.
+export const TEST_FIXTURE_NAME_INVALID_CODE = "test-fixture-name-invalid";
+export const TEST_FIXTURE_SET_INVALID_CODE = "test-fixture-set-invalid";
+export const TEST_FIXTURE_DEFAULT_INVALID_CODE = "test-fixture-default-invalid";
+export const TEST_FIXTURE_UNKNOWN_COLUMN_CODE = "test-fixture-unknown-column";
+export const TEST_FIXTURE_UNREADABLE_CODE = "test-fixture-unreadable";
+export const TEST_FIXTURE_SET_INCOMPLETE_CODE = "test-fixture-set-incomplete";

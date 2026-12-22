@@ -191,12 +191,12 @@ source's handle is its table path `x`.
 compiles, the run reads each source's `conn.table()` handles, and those of
 the sources it extends or joins. A source its set lacks a fixture for is left
 out of that set's load, so the other sources in the same file still compile
-and run, and its tests are one `fixture-set-incomplete` setup error that lists
+and run, and its tests are one `test-fixture-set-incomplete` setup error that lists
 every missing `<connection>.<handle>`:
 
 ```
 error: fixture set "small_shop" has no fixture for shop.refunds, which refunds reads, so its tests did
-not run: a set covers a tested source whole. Add tests/fixtures/small_shop/shop.refunds.csv (fixture-set-incomplete)
+not run: a set covers a tested source whole. Add tests/fixtures/small_shop/shop.refunds.csv (test-fixture-set-incomplete)
 ```
 
 **Interim: the connection swap.** The design binds a fixture to one handle,
@@ -215,7 +215,7 @@ compile live, as before contracts. The text read has three limits:
   naming the missing table.
 - Any mention of an uncovered name counts as a read, so a field, view or
   join alias that shares a source's name leaves its statement out too, and
-  `fixture-set-incomplete` can name a source that reads nothing missing.
+  `test-fixture-set-incomplete` can name a source that reads nothing missing.
 - A statement starts only at column 0. An indented top-level statement is
   read as part of the one above it.
 
@@ -259,7 +259,7 @@ serving model, which a test file imports.
 
 A fixture file is named for a connection the package's environment declares.
 `duckdb.*` names the package's own DuckDB sandbox, which fixtures do not
-replace, and is refused (`fixture-name-invalid`), as is a catalog named
+replace, and is refused (`test-fixture-name-invalid`), as is a catalog named
 `fixtures_<connection>`, the name that connection's own fixture database is
 attached as.
 
@@ -523,13 +523,19 @@ The check format's `--check-format json|junit` would replace
 | `test-file-not-run` | a server run's `warn` problem: a test file holds `#(test)` notes, which run in CI and from the CLI, never on a server |
 | `test-selection-empty` | a selection that picks no test: the run does not pass |
 | `test-import-invalid` | a serving model that imports a test file, which a serving load refuses; a test run reports it, since it loads test files |
-| `fixture-set-incomplete` | a fixture set that lacks a handle a tested source reads, naming every missing one |
+| `test-fixture-set-incomplete` | a fixture set that lacks a handle a tested source reads, naming every missing one |
 | `test-golden-orphan`, `test-golden-pending` | a golden no test names; an unreviewed `.new` under CI |
 | `test-override-unmatched` | a `publisher.json` override that names no test |
-| `fixture-*` | a fixture file or `fixture-set.json` that cannot be read |
+| `test-fixture-name-invalid` | a fixture file not named `<connection>.<table>`, two files for one table, or a name `fixture_rows=` cannot replace |
+| `test-fixture-set-invalid` | a `fixture-set.json` that does not parse or sets a key it does not read |
+| `test-fixture-default-invalid` | a `fixture-set.json` default for a table not named `<connection>.<table>` |
+| `test-fixture-unknown-column` | `fixture_rows=` that sets a column its fixture file lacks |
+| `test-fixture-unreadable` | a fixture file DuckDB cannot read |
 
 A misspelled route (`#(tests)`) fails the load: a test that silently checks
-nothing reads as a pass.
+nothing reads as a pass. Every code a run reports is a run result or a run
+problem, never a load finding: the `test-fixture-*` codes fail the run, and
+`test-failed` and `test-not-run` fail it at `severity="error"`.
 
 ## Decisions made while building
 

@@ -98,9 +98,9 @@ describe("readFixtureSets", () => {
       });
       const { sets, problems } = readFixtureSets(dir);
       expect(problems.map((p) => p.code)).toEqual([
-         "fixture-name-invalid",
-         "fixture-name-invalid",
-         "fixture-name-invalid",
+         "test-fixture-name-invalid",
+         "test-fixture-name-invalid",
+         "test-fixture-name-invalid",
       ]);
       expect([...sets.get("small")!.tables.keys()]).toEqual([
          "shop.warehouse.sales.items",
@@ -114,7 +114,7 @@ describe("readFixtureSets", () => {
       });
    });
 
-   it("a file not named <connection>.<handle> is fixture-name-invalid", () => {
+   it("a file not named <connection>.<handle> is test-fixture-name-invalid", () => {
       const dir = packageWith({
          s: {
             "orders.csv": "a\n1\n",
@@ -124,9 +124,9 @@ describe("readFixtureSets", () => {
       });
       const { problems } = readFixtureSets(dir);
       expect(problems.map((p) => p.code)).toEqual([
-         "fixture-name-invalid",
-         "fixture-name-invalid",
-         "fixture-name-invalid",
+         "test-fixture-name-invalid",
+         "test-fixture-name-invalid",
+         "test-fixture-name-invalid",
       ]);
       expect(problems.every((p) => p.set === "s")).toBe(true);
       expect(problems.map((p) => path.basename(p.file ?? "")).sort()).toEqual([
@@ -136,13 +136,13 @@ describe("readFixtureSets", () => {
       ]);
    });
 
-   it("two files standing in for one table is fixture-name-invalid", () => {
+   it("two files standing in for one table is test-fixture-name-invalid", () => {
       const dir = packageWith({
          s: { "shop.orders.csv": "a\n1\n", "shop.orders.json": "[]" },
       });
       const { problems } = readFixtureSets(dir);
       expect(problems).toHaveLength(1);
-      expect(problems[0].code).toBe("fixture-name-invalid");
+      expect(problems[0].code).toBe("test-fixture-name-invalid");
       expect(problems[0].message).toContain("two files");
    });
 
@@ -182,8 +182,8 @@ describe("readFixtureSets", () => {
       });
       const { sets, problems } = readFixtureSets(dir);
       expect(problems.map((p) => [p.set, p.code]).sort()).toEqual([
-         ["local", "fixture-set-invalid"],
-         ["zone", "fixture-set-invalid"],
+         ["local", "test-fixture-set-invalid"],
+         ["zone", "test-fixture-set-invalid"],
       ]);
       expect(sets.get("zone")?.timezone).toBeUndefined();
       expect(sets.get("local")?.now).toBeUndefined();
@@ -204,20 +204,20 @@ describe("readFixtureSets", () => {
       const { problems } = readFixtureSets(dir);
       const keys = problems.filter((p) => p.set === "keys");
       expect(keys.map((p) => p.code)).toEqual([
-         "fixture-set-invalid",
-         "fixture-set-invalid",
-         "fixture-set-invalid",
+         "test-fixture-set-invalid",
+         "test-fixture-set-invalid",
+         "test-fixture-set-invalid",
       ]);
       expect(keys[0].message).toContain('"default" is not read');
       expect(problems.find((p) => p.set === "broken")?.message).toContain(
          "does not parse",
       );
       expect(problems.find((p) => p.set === "array")?.code).toBe(
-         "fixture-set-invalid",
+         "test-fixture-set-invalid",
       );
    });
 
-   it("defaults for a table not named <connection>.<handle> is fixture-default-invalid", () => {
+   it("defaults for a table not named <connection>.<handle> is test-fixture-default-invalid", () => {
       const dir = packageWith({
          s: {
             "fixture-set.json": JSON.stringify({
@@ -226,7 +226,7 @@ describe("readFixtureSets", () => {
          },
       });
       const { problems } = readFixtureSets(dir);
-      expect(problems.map((p) => p.code)).toEqual(["fixture-default-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual(["test-fixture-default-invalid"]);
    });
 });
 
@@ -302,10 +302,10 @@ describe("buildFixtureDatabases", () => {
          {},
       );
       expect(connections.map((c) => c.connection)).toEqual(["shop"]);
-      expect(problems.map((p) => p.code)).toEqual(["fixture-name-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual(["test-fixture-name-invalid"]);
    });
 
-   it("inline rows for a column the file lacks are a fixture-unknown-column problem", async () => {
+   it("inline rows for a column the file lacks are a test-fixture-unknown-column problem", async () => {
       const set = setOf({ "shop.orders.csv": ORDERS_CSV });
       const { problems } = await buildFixtureDatabases(
          { set, inline: [{ table: "shop.orders", rows: [{ nope: 1 }] }] },
@@ -313,7 +313,7 @@ describe("buildFixtureDatabases", () => {
          tempDir(),
          {},
       );
-      expect(problems.map((p) => p.code)).toContain("fixture-unknown-column");
+      expect(problems.map((p) => p.code)).toContain("test-fixture-unknown-column");
    });
 
    it("inline rows for a table with no file create it from the rows' values", async () => {
@@ -417,7 +417,7 @@ describe("buildFixtureDatabases", () => {
          tempDir(),
          {},
       );
-      expect(problems.map((p) => p.code)).toEqual(["fixture-name-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual(["test-fixture-name-invalid"]);
    });
 
    it("an inline table with an empty part is a problem, as a file name is", async () => {
@@ -427,7 +427,7 @@ describe("buildFixtureDatabases", () => {
          tempDir(),
          {},
       );
-      expect(problems.map((p) => p.code)).toEqual(["fixture-name-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual(["test-fixture-name-invalid"]);
    });
 
    // The setup SQL pins Malloy's `now` (LOCALTIMESTAMP on DuckDB) by defining

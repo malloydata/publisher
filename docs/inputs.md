@@ -732,7 +732,7 @@ generations mode the generation does not bind ([dbt §4](dbt.md#4-plan-run-and-m
 **A build checks its origin first.** Before a build starts, it checks its origin against the
 source's input contract. A mismatch fails the build, never the table that is serving.
 
-**A fixture has two checks.** `fixture-*` reports a fixture file checked against its type on its
+**A fixture has two checks.** `test-fixture-*` reports a fixture file checked against its type on its
 own, when it is captured or edited and by the static check. Once a test run loads with it, its
 binding check reports `load-*`, as for any provider.
 
@@ -1333,7 +1333,7 @@ freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-
 "Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names
 other things in Publisher, so it appears in no code. Provider codes (`ingest-*`, `dbt-*`,
-`extract-*`) cover only a provider's own declaration and build failures, and `fixture-*` a
+`extract-*`) cover only a provider's own declaration and build failures, and `test-fixture-*` a
 fixture's own check. A dbt binding reports the `load-*` codes with `detail.provider: "dbt"`.
 
 ## Appendix B: where bindings and contracts must reach
