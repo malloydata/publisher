@@ -568,7 +568,7 @@ function m0Section(run: LoadedRun): string[] {
    ];
    for (const m of run.m0) {
       out.push(
-         `**${m.preset}, ${m.shape}** (published ${m.points.at(-1)?.versions ?? 0} versions in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""}${m.stopped ? `; stopped early: ${m.stopped}` : ""})`,
+         `**${m.preset}, ${m.shape}** (up to ${m.points.at(-1)?.versions ?? 0} versions; published in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""}${m.stopped ? `; stopped early: ${m.stopped}` : ""})`,
          "",
          table(
             [
