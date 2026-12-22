@@ -16,6 +16,7 @@ import {
    parseBounded,
    tagText,
 } from "../service/core/annotations/motly";
+import { routeOfNote } from "../service/core/annotations/annotation_reader";
 
 /** One column of a result, as `_columns` lists it. */
 export interface ResultColumn {
@@ -84,7 +85,7 @@ const lines = (annotations: Annotations): string[] =>
  */
 function malloyTag(annotations: Annotations): Tag | undefined {
    const own = lines(annotations).filter(
-      (l) => l.startsWith("#(malloy)") && !hasEnvReference(l),
+      (l) => routeOfNote(l) === "malloy" && !hasEnvReference(l),
    );
    if (own.length === 0) return undefined;
    return parseBounded(own).tag;
