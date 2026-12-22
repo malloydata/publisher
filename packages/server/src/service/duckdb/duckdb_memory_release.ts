@@ -417,10 +417,12 @@ interface JanitorConnection {
 /** The janitor: a private one-thread in-memory instance, its connection kept open. */
 async function openJanitor(): Promise<JanitorConnection> {
    // Publisher's own constant statements only, and no data: no file or
-   // network access, no persistent secrets, one thread. The instance is held
-   // by its connection for the process's life.
+   // network access, no persistent secrets, one thread of each kind (DuckDB
+   // 2.0 starts 4 async threads per CPU at create unless told otherwise). The
+   // instance is held by its connection for the process's life.
    const instance = await DuckDBInstance.create(":memory:", {
       threads: "1",
+      async_threads: "1",
       memory_limit: JANITOR_MEMORY_LIMIT,
       enable_external_access: "false",
       autoinstall_known_extensions: "false",
