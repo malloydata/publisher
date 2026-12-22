@@ -64,6 +64,11 @@ block, so a poll does no extra work:
   `coveredSeconds` is the time actually sampled, less than `seconds` until the process has run that
   long, and the average is over it alone. A new `bootId` means the windows started again.
 
+**The reduced body.** On a server with [a bearer token set](security-posture.md#bearer-token-authentication),
+a poll that sends no credential is not refused: it gets `200` with only `operationalState` and
+`redacted: true`. Check for `redacted` before you read an absent environment as missing, and send the
+token to get the whole body. A token that does not match gets `401`.
+
 **Parse leniently.** New fields appear in minor releases. `loadErrors[].sources` was removed in 0.25.
 The schema marks only `name` as required, so a generated client enforces nothing else. In practice:
 

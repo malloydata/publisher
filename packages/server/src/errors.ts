@@ -178,6 +178,9 @@ export type ErrorReason =
    // 429: this client passed the opt-in per-client rate limit
    // (`rateLimit`). Written by the limiter (rate_limit.ts), not ERROR_TABLE.
    | "RATE_LIMITED"
+   // 401: `auth.bearerTokens` is set and the request carried none of them in
+   // `Authorization: Bearer`. Written by listener_auth.ts, not ERROR_TABLE.
+   | "UNAUTHENTICATED"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
