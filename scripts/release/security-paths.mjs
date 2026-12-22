@@ -125,6 +125,7 @@ export const SECURITY_PATHS = [
   "/docs/release-process.md", // the rules the gate enforces
   "/scripts/release/markers.mjs", // every comment and branch name the gate reads
   "/scripts/release/process-decisions.mjs", // reads the exceptions log a landing needs
+  "/scripts/release/upgrade-guide.mjs", // whether a landing's upgrade guide is current
   "/scripts/release/required-checks.mjs", // which checks a merge needs
   "/scripts/release/identities.mjs", // which accounts may post markers
   "/scripts/release/agent-identities.json", // the agent identities it reads

@@ -221,7 +221,9 @@ jobs:
       - name: The process-decision logs
         run: node scripts/release/process-decisions.mjs --check
       # Every upgrade-guide entry is readable and a committed guide matches its
-      # entries; a release branch landing on main must carry its guide.
+      # entries. On a landing PR it also needs the guide, as an early warning only:
+      # the branch's push run passes without it, so merge-when-green.mjs refuses
+      # the landing itself, from the pinned commit's tree.
       - name: The upgrade guide entries
         env:
           LANDING: ${{ github.base_ref == 'main' && github.head_ref || '' }}

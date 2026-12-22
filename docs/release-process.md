@@ -660,8 +660,9 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 - Open the PR against `release/<minor>`, not `main`, unless it is a patch.
 - Give a new store migration the next number you see. It is settled when the PR merges
   ([section 2](#2-build-the-release-branch)).
-- Add your upgrade note as your own file under `docs/upgrading/<minor>/`, never to the guide
-  ([one file per entry](#one-file-per-entry)).
+- From 0.30, add your upgrade note as your own file under `docs/upgrading/<minor>/`, never to the
+  guide ([one file per entry](#one-file-per-entry)). 0.29.0 and older guides keep today's form: add
+  your row to `docs/upgrading-to-<minor>.md` itself, under its existing sections.
 - Keep a PR as a draft until its full review is done. A draft into `main` runs the quick tier
   only; a PR into a release branch runs none, so its reviewer's local run is the gate.
 - Run `bun run test:drift` before every push, beside the specs for what you changed. It runs the
@@ -680,9 +681,9 @@ Runners are shared by every PR, `main` and the gates, so CI spends them only on 
 
 ### One file per entry
 
-**On a release branch, add your own entry file. Never edit a shared list, table or guide.** Two PRs
-that edit one page conflict, so each merge would make every other one rebase and be reviewed again.
-A generator assembles the page.
+**On a release branch from 0.30, add your own entry file. Never edit a shared list, table or guide.**
+Two PRs that edit one page conflict, so each merge would make every other one rebase and be reviewed
+again. A generator assembles the page. 0.29.0 and older guides keep today's form, edited by hand.
 
 | Page                                       | Add instead                                                                         | Assembled                                                                                       |
 | ------------------------------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -692,9 +693,9 @@ A generator assembles the page.
 
 Do not commit the assembled upgrade guide with your entry while the branch is open.
 `upgrade-guide.mjs --check`, in `test:drift` and the docs checks, refuses an entry it cannot read and
-a committed guide that differs from its entries. Guides up to 0.29 are edited by hand, as before. A
-shared page with no entry form yet, such as `docs/api-overview.md`, is still edited in place: change
-only your own lines.
+a committed guide that differs from its entries. A shared
+page with no entry form yet, such as `docs/api-overview.md`, is still edited in place: change only
+your own lines.
 
 Unchanged: independent review, changesets deciding the version, the release gates and the
 `hold-release` label, and patch releases merging one PR at a time.
@@ -715,8 +716,9 @@ once, as the review of the PR that lands it on `main`.
 1. **Open the landing PR**, `release/<minor>` into `main`, after a last sync merge of `main`, so
    it has no conflict. Its body links the three things the review reads. First, from 0.30.0, a PR
    into the release branch assembles the upgrade guide
-   (`node scripts/release/upgrade-guide.mjs <minor> --write`): the docs checks fail a landing PR whose
-   guide is missing or stale. An entry added after that runs `--write` in its own PR.
+   (`node scripts/release/upgrade-guide.mjs <minor> --write`). `merge-when-green.mjs` reads the guide
+   and its entries from the landing's pinned commit, whatever the checks say, and refuses the landing
+   when the guide is missing or stale. An entry added after that runs `--write` in its own PR.
 2. **The surface report.**
    `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor> --out surface.md`,
    with `<prevTag>` the newest release the branch contains, attached to the PR. It opens with every

@@ -30,6 +30,10 @@ import {
   syncMergeExtra,
   tipVerdict,
 } from "./merge-when-green.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fsTree, run as upgradeGuide } from "./upgrade-guide.mjs";
 import { isGitTransient, requiredCheckNames } from "./required-checks.mjs";
 
 const T0 = Date.parse("2026-12-20T12:00:00Z");
@@ -372,6 +376,7 @@ async function run(
     env?: Record<string, string>;
     mergeExtra?: () => unknown;
     platformMatch?: () => unknown;
+    landingTree?: (sha: string) => unknown;
   } = {},
 ) {
   const { gh, merges, calls, dispatches } = fakeGh(fx, opts.heads);
@@ -393,6 +398,7 @@ async function run(
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
+    landingTree: opts.landingTree ?? (() => ({ list: () => [], read: () => null })),
     ...(opts.platformMatch ? { platformMatch: opts.platformMatch } : {}),
     env: opts.env ?? {},
   });
@@ -1223,6 +1229,53 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     expect(noMarker.merges).toEqual([]);
     const ok = await run({ ...landing, commits, comments: [maintainerOk, reviewed], onMain: logged });
     expect(ok.merges[0][3]).toBe("--merge");
+  });
+  it("refuses a landing whose upgrade guide is missing or stale, though a newer push run passed", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "landing-guide-"));
+    try {
+      const dir = path.join(root, "docs/upgrading/0.30");
+      const entry = (n: number) =>
+        writeFileSync(
+          path.join(dir, `${n}.md`),
+          `---\nsection: clients\nbreaking: yes\nsituation: s${n}\nbefore: b\nafter: a\naction: x\n---\n`,
+        );
+      mkdirSync(dir, { recursive: true });
+      const markers = ["entries: authors", "entries: clients", "entries: operators", "rollback", "checks"];
+      writeFileSync(path.join(dir, "GUIDE.md"), markers.map((m) => `<!-- ${m} -->\n`).join("\n"));
+      entry(1);
+      // The pull request's run failed on the missing guide; the push run at the
+      // same commit started later and passed, so it alone counts.
+      const docs = (bucket: string, startedAt: string) => ({ name: "Docs checks", workflow: "build", bucket, startedAt });
+      const allChecks = [...tipGreen, docs("fail", "2026-12-20T10:00:00Z"), docs("pass", "2026-12-20T11:00:00Z")];
+      expect(tipVerdict(allChecks).state).toBe("pass");
+      const pins: string[] = [];
+      const land = () =>
+        run(
+          { ...landing, headRef: "release/0.30", commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], allChecks },
+          { landingTree: (sha) => (pins.push(sha), fsTree(root)) },
+        );
+      const missing = await land();
+      expect(missing.merges).toEqual([]);
+      expect(missing.lines).toContain("docs/upgrading-to-0.30.md: not assembled");
+      const write = () => expect(upgradeGuide(["0.30", "--write", "--root", root]).code).toBe(0);
+      write();
+      expect((await land()).result.merged).toEqual([7]);
+      entry(2);
+      const stale = await land();
+      expect(stale.merges).toEqual([]);
+      expect(stale.lines).toContain("docs/upgrading-to-0.30.md: differs from docs/upgrading/0.30/");
+      expect(new Set(pins)).toEqual(new Set([HEAD]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("refuses a landing whose tree cannot be read", async () => {
+    const r = await run(
+      { ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")] },
+      { landingTree: () => { throw new Error("git fetch failed; refused"); } },
+    );
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("git fetch failed; refused");
   });
 });
 

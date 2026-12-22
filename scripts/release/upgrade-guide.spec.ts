@@ -1,10 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 import { afterEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DIR, guidePath, parseEntry, readMinor, render, run } from "./upgrade-guide.mjs";
+import { check as checkTree, DIR, fsTree, gitTree, guidePath, parseEntry, readMinor, render, run } from "./upgrade-guide.mjs";
 
 const entry = (section: string, situation: string, extra = "", breaking = "yes") =>
   `---\nsection: ${section}\nbreaking: ${breaking}\nsituation: ${situation}\nbefore: old\nafter: new\naction: act\n${extra}---\n`;
@@ -45,13 +46,13 @@ describe("the assembled guide", () => {
   ];
 
   it("orders rows by section, then number, then file name", () => {
-    const { entries, problems } = readMinor(tree(Object.fromEntries(files)), "0.30");
+    const { entries, problems } = readMinor(fsTree(tree(Object.fromEntries(files))), "0.30");
     expect(problems).toEqual([]);
     expect(entries.map((e: { name: string }) => e.name)).toEqual(["9-a.md", "9-b.md", "100.md", "20.md"]);
   });
 
   it("puts each field in its place, escapes pipes and makes links relative to docs/", () => {
-    const page = render("0.30", readMinor(tree(Object.fromEntries(files)), "0.30"));
+    const page = render("0.30", readMinor(fsTree(tree(Object.fromEntries(files))), "0.30"));
     expect(page).toContain(
       [
         "| - | - | - | - |",
@@ -67,9 +68,15 @@ describe("the assembled guide", () => {
     expect(page).not.toContain("<!-- entries");
   });
 
+  it("makes every form of relative link relative to docs/", () => {
+    const body = "\n### More\n\n[a][d], [b](../README.md), [c](../../../CLAUDE.md)\n\n[d]: ../../deployment.md\n";
+    const page = render("0.30", readMinor(fsTree(tree({ "1.md": entry("authors", "one") + body })), "0.30"));
+    expect(page).toContain("[b](upgrading/README.md), [c](../CLAUDE.md)\n\n[d]: deployment.md\n");
+  });
+
   it("is the same whatever order the files were written in, and with CRLF checkouts", () => {
     const pages = [files, [...files].reverse(), files.map(([n, t]) => [n, t.replace(/\n/g, "\r\n")])].map((f) =>
-      render("0.30", readMinor(tree(Object.fromEntries(f)), "0.30")),
+      render("0.30", readMinor(fsTree(tree(Object.fromEntries(f))), "0.30")),
     );
     expect(pages[1]).toBe(pages[0]);
     expect(pages[2]).toBe(pages[0]);
@@ -136,6 +143,42 @@ describe("--check", () => {
       expect(assemble(root).code).toBe(1);
       expect(existsSync(path.join(root, guidePath("0.30")))).toBe(false);
     }
+  });
+
+  it("reads a commit's own tree as it reads the working tree", () => {
+    const root = tree({ "1.md": entry("authors", "one") });
+    const git = (args: string[]) => {
+      const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+      if (r.status !== 0) throw new Error(r.stderr);
+      return r.stdout;
+    };
+    const commit = () => {
+      git(["add", "-A"]);
+      git(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]);
+      return git(["rev-parse", "HEAD"]).trim();
+    };
+    git(["init", "-q"]);
+    const missing = commit();
+    assemble(root);
+    const ready = commit();
+    writeFileSync(path.join(root, DIR, "0.30", "2.md"), entry("clients", "two"));
+    const stale = commit();
+    const problems = (sha: string) => checkTree(gitTree(sha, git), "release/0.30").problems.join("\n");
+    expect(problems(missing)).toContain("not assembled, and release/0.30 is landing");
+    expect(problems(ready)).toBe("");
+    expect(problems(stale)).toContain("differs from docs/upgrading/0.30/");
+  });
+
+  it("ignores dotfiles and a byte-order mark", () => {
+    const root = tree({ ".DS_Store": "x", "1.md": String.fromCharCode(0xfeff) + entry("authors", "one") });
+    expect(check(root).err).toBe("");
+  });
+
+  it("refuses one bullet given twice", () => {
+    const again = (n: string) => entry("clients", n, "check: look\n");
+    expect(check(tree({ "1.md": again("one"), "2.md": again("two") })).err).toContain(
+      "2.md: has the same check or rollback text as 1.md",
+    );
   });
 
   it("refuses two entries for one situation, a template without a marker, and a stray directory", () => {

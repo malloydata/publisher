@@ -17,7 +17,10 @@
 // entry of every minor and, where the page exists, fails when it differs from its
 // entries; a minor with no page yet passes. --landing <branch> (a pull request
 // into main passes its head branch) also requires the page when the branch is
-// release/<x.y> or release/<x.y.z> of a minor from 0.30.
+// release/<x.y> or release/<x.y.z> of a minor from 0.30. That CI step is only an
+// early warning: the branch's push run, at the same commit, passes without the
+// page. merge-when-green.mjs runs check() on the pinned commit's own tree
+// (gitTree) and refuses the landing itself.
 //
 // Node built-ins only: the docs checks run it with no install.
 
@@ -43,9 +46,13 @@ const FRONT = /^---\n([\s\S]*?)\n---[ \t]*(?:\n([\s\S]*))?$/;
 /** The path of a minor's page, from the repository root. */
 export const guidePath = (minor) => `docs/upgrading-to-${minor}.md`;
 
-const lf = (text) => String(text).replace(/\r\n/g, "\n");
-/** A link relative to an entry's directory, made relative to docs/. */
-const fromDocs = (text) => text.replace(/\]\(\.\.\/\.\.\//g, "](");
+/** Text with LF line ends and no byte-order mark. */
+const lf = (text) => String(text).replace(/^\u{FEFF}/u, "").replace(/\r\n/g, "\n");
+/** Links relative to an entry's directory, inline or by reference, made relative to docs/. */
+const fromDocs = (text) =>
+  text.replace(/(\]\(|\]:[ \t]*)((?:\.\.\/)+)/g, (_, open, up) =>
+    open + (up === "../" ? "upgrading/" : up.slice("../../".length)),
+  );
 const cell = (text) => text.replace(/(?<!\\)\|/g, "\\|");
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -81,21 +88,59 @@ export function parseEntry(name, text) {
 }
 
 /**
+ * A place entries are read from: `list(dir)` gives `{ name, dir }` for each
+ * child (none when `dir` is absent), dotfiles left out, and `read(file)` its
+ * text or null. Paths are from the repository root.
+ */
+export function fsTree(root) {
+  return {
+    list: (dir) => {
+      const at = path.join(root, dir);
+      if (!existsSync(at)) return [];
+      return readdirSync(at, { withFileTypes: true })
+        .filter((d) => !d.name.startsWith("."))
+        .map((d) => ({ name: d.name, dir: d.isDirectory() }));
+    },
+    read: (file) => {
+      const at = path.join(root, file);
+      return existsSync(at) ? readFileSync(at, "utf8") : null;
+    },
+  };
+}
+
+/** The tree of commit `rev`. `git` runs one git command and returns its output, or throws. */
+export function gitTree(rev, git) {
+  const ls = (at) =>
+    git(["ls-tree", "-z", "--full-tree", rev, "--", at])
+      .split("\0")
+      .filter(Boolean)
+      .map((line) => {
+        const [meta, file] = line.split("\t");
+        return { name: path.posix.basename(file), dir: meta.split(" ")[1] === "tree" };
+      });
+  return {
+    list: (dir) => ls(`${dir}/`).filter((d) => !d.name.startsWith(".")),
+    read: (file) => (ls(file).length ? git(["show", `${rev}:${file}`]) : null),
+  };
+}
+
+/**
  * Read a minor's template and entries, the entries by section, then number, then
  * file name. Returns `{ template, entries, problems }`.
  */
-export function readMinor(root, minor) {
-  const dir = path.join(root, DIR, minor);
+export function readMinor(tree, minor) {
   const at = `${DIR}/${minor}`;
   const entries = [];
   const problems = [];
   let template = null;
-  if (!existsSync(dir)) return { template, entries, problems: [`${at}: not found`] };
-  for (const name of readdirSync(dir).sort(byName)) {
-    const text = () => readFileSync(path.join(dir, name), "utf8");
+  const files = tree.list(at);
+  if (!files.length) return { template, entries, problems: [`${at}: not found`] };
+  for (const { name, dir } of files.sort((a, b) => byName(a.name, b.name))) {
     try {
-      if (name === TEMPLATE) template = lf(text());
-      else entries.push(parseEntry(name, text()));
+      if (dir) throw new Error(`${name}: a directory, not an entry`);
+      const text = tree.read(`${at}/${name}`);
+      if (name === TEMPLATE) template = lf(text);
+      else entries.push(parseEntry(name, text));
     } catch (e) {
       problems.push(`${at}/${e.message}`);
     }
@@ -112,11 +157,17 @@ export function readMinor(root, minor) {
     (a, b) =>
       SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || a.number - b.number || byName(a.name, b.name),
   );
+  // Two rows for one situation, or one bullet twice, fail upgrading-guides.spec.ts
+  // once assembled, so they are refused here, where their author sees it.
   const seen = new Map();
+  const once = (kind, what, text, name) => {
+    const key = `${kind} ${text}`;
+    if (seen.has(key)) problems.push(`${at}/${name}: has the same ${what} as ${seen.get(key)}`);
+    else seen.set(key, name);
+  };
   for (const e of entries) {
-    const first = seen.get(e.situation);
-    if (first) problems.push(`${at}/${e.name}: has the same situation as ${first}`);
-    else seen.set(e.situation, e.name);
+    once("row", "situation", e.situation, e.name);
+    for (const field of OPTIONAL) if (e[field]) once("bullet", "check or rollback text", e[field], e.name);
   }
   return { template, entries, problems };
 }
@@ -142,27 +193,29 @@ export function render(minor, { template, entries }) {
   return `${banner}\n\n${fromDocs(page.join("\n")).trim()}\n`;
 }
 
-/** Every problem `--check` reports, over every minor under docs/upgrading. */
-export function check(root, landing) {
-  const base = path.join(root, DIR);
+/**
+ * Every problem `--check` reports, over every minor under docs/upgrading of
+ * `tree` (fsTree or gitTree). `landing` is the branch landing on main, if any.
+ */
+export function check(tree, landing) {
   const problems = [];
   const minors = [];
-  for (const d of existsSync(base) ? readdirSync(base, { withFileTypes: true }) : []) {
-    if (d.isDirectory() && MINOR.test(d.name)) minors.push(d.name);
+  for (const d of tree.list(DIR)) {
+    if (d.dir && MINOR.test(d.name)) minors.push(d.name);
     else if (d.name !== "README.md") problems.push(`${DIR}/${d.name}: not a minor's directory, such as 0.30`);
   }
   const branch = /^release\/((\d+)\.(\d+))(?:\.\d+)?$/.exec(landing ?? "");
   const lands = branch && (Number(branch[2]) > 0 || Number(branch[3]) >= 30) ? branch[1] : null;
   if (lands && !minors.includes(lands)) problems.push(`${DIR}/${lands}: not found, and ${landing} is landing`);
   for (const minor of minors.sort(byName)) {
-    const read = readMinor(root, minor);
+    const read = readMinor(tree, minor);
     problems.push(...read.problems);
     if (read.problems.length) continue;
-    const page = path.join(root, guidePath(minor));
+    const page = tree.read(guidePath(minor));
     const fix = `run node scripts/release/upgrade-guide.mjs ${minor} --write`;
-    if (!existsSync(page)) {
+    if (page === null) {
       if (minor === lands) problems.push(`${guidePath(minor)}: not assembled, and ${landing} is landing; ${fix}`);
-    } else if (lf(readFileSync(page, "utf8")) !== render(minor, read)) {
+    } else if (lf(page) !== render(minor, read)) {
       problems.push(`${guidePath(minor)}: differs from ${DIR}/${minor}/; ${fix}`);
     }
   }
@@ -188,11 +241,11 @@ export function run(argv, cwd = process.cwd()) {
   if (!opts.check && opts.landing !== undefined) return usage("--landing goes with --check");
   const fail = (problems) => ({ code: 1, out: "", err: problems.map((p) => `${p}\n`).join("") });
   if (opts.check) {
-    const { minors, problems } = check(opts.root, opts.landing);
+    const { minors, problems } = check(fsTree(opts.root), opts.landing);
     if (problems.length) return fail(problems);
     return { code: 0, out: `${DIR}: ${minors.join(", ") || "no minors"}, all current\n`, err: "" };
   }
-  const read = readMinor(opts.root, opts.minor);
+  const read = readMinor(fsTree(opts.root), opts.minor);
   if (read.problems.length) return fail(read.problems);
   const text = render(opts.minor, read);
   if (!opts.write) return { code: 0, out: text, err: "" };
