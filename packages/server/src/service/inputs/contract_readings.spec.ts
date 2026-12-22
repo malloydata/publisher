@@ -23,6 +23,7 @@ import {
    readingsThroughContract,
    tablesLackingNativeTypes,
    withNativeTypes,
+   withReadingsNow,
    withUpstreamReadings,
    type PackageLoadInputs,
    type VersionContract,
@@ -198,7 +199,7 @@ describe("the upstream types a contract holds", () => {
    it("are read once for a contract captured before they were kept", async () => {
       const { upstreamSchemas: _none, ...older } = contract;
       restart();
-      const completed = await load({ contract: older });
+      const completed = await load({ contract: older, completes: true });
       expect(addresses(completed)).toEqual(addresses(first));
       expect(completed.completedInputContract()).toBe(true);
       expect(completed.capturedInputContract()).toBe(false);
@@ -268,7 +269,8 @@ describe("the native types a capture's catalog read did not get", () => {
       expect(completed.getInputContract()).toEqual(whole);
 
       const hosts = await load({ contract: without(whole) });
-      expect(hosts.getInputContract()!.inputs).toEqual(without(whole).inputs);
+      expect(hosts.completedInputContract()).toBe(false);
+      expect(hosts.getInputContract()).toEqual(without(whole));
    });
 
    it("are not taken from a table that changed since", async () => {
@@ -347,6 +349,32 @@ describe("a contract's upstream readings", () => {
          withUpstreamReadings(held, { [U]: { unread: "not_found" } })
             .upstreamSchemas,
       ).toEqual({ [T]: int, [U]: { unread: "not_found" } });
+   });
+
+   it("are never an earlier reading that stands in for a newer one", () => {
+      expect(
+         withUpstreamReadings(base, { [T]: { ...int, standIn: true } }),
+      ).toBe(base);
+   });
+
+   it("are what the tables hold now, and none where that is not known or not what the plan read", () => {
+      const t = { connectionName: "lake", table: "t" };
+      const u = { connectionName: "lake", table: "u" };
+      const failed = { unread: "catalog_query_failed" as const };
+      const now = (before: object, after: object) =>
+         withReadingsNow({ [T]: before, [U]: big } as never, [t], {
+            [T]: after,
+         } as never);
+      expect(now(int, int)).toEqual({ [T]: int, [U]: big });
+      expect(now(int, big)).toEqual({ [U]: big });
+      expect(now(int, failed)).toEqual({ [U]: big });
+      expect(now({ ...int, standIn: true }, int)).toEqual({
+         [T]: int,
+         [U]: big,
+      });
+      // A table the plan could not read moves no address.
+      expect(now(failed, int)).toEqual({ [T]: int, [U]: big });
+      expect(withReadingsNow({}, [u], { [U]: big })).toEqual({ [U]: big });
    });
 
    it("decode without the ones that are not a catalog's reading", () => {

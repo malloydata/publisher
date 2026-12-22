@@ -38,7 +38,9 @@ import {
    readingsThroughContract,
    skippedInputsText,
    tablesLackingNativeTypes,
+   unreadOnly,
    withNativeTypes,
+   withReadingsNow,
    withUpstreamReadings,
    type ContractForms,
    type PackageLoadInputs,
@@ -3340,41 +3342,43 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Add the upstream types the plan in force read to the version's contract,
-    * so every later plan of it, a run's included, names the same addresses.
-    * What the contract holds already is never changed. With `completes`, or
-    * for one this load captured, the native types the capture's catalog read
-    * did not get are read again, once: not of a table this load found changed,
-    * whose types are no longer the contract's. A read that fails leaves them
-    * for the next load.
+    * Add the upstream types the plan in force read to a contract this load
+    * captured, or that this server keeps (`completes`), so every later plan of
+    * it, a run's included, names the same addresses: never to a host's. What
+    * the contract holds already is never changed. A table with native types
+    * the capture's catalog read did not get is read again, past any earlier
+    * reading of it, unless this load found it changed. Its types are added
+    * when that read succeeds and the plan in force read the same; otherwise
+    * the contract goes without them, for a later load to add.
     */
    private async completeInputContract(completes: boolean): Promise<void> {
       const contract = this.inputs?.contract;
-      if (!contract) return;
-      let completed = withUpstreamReadings(
-         contract,
-         this.mz.plan.upstreamSchemas,
-      );
-      if (completes || this.capturedContract) {
-         const changed = (t: UpstreamTable) =>
-            this.inputFindings.some(
-               (f) =>
-                  f.severity !== "info" &&
-                  f.detail?.virtualName === t.table &&
-                  f.detail?.connection === t.connectionName,
-            );
-         // An extract's target has none to read: its binder answers it.
-         const lacking = tablesLackingNativeTypes(completed).filter(
-            (t) => !namesExtractAddress(t.table) && !changed(t),
+      if (!contract || !(completes || this.capturedContract)) return;
+      const planned = this.mz.plan.upstreamSchemas;
+      const changed = (t: UpstreamTable) =>
+         this.inputFindings.some(
+            (f) =>
+               f.severity !== "info" &&
+               f.detail?.virtualName === t.table &&
+               f.detail?.connection === t.connectionName,
          );
-         if (lacking.length > 0) {
-            completed = withUpstreamReadings(
-               completed,
-               await this.readUpstreamSchemas(lacking, "load"),
-            );
-         }
-         completed = withNativeTypes(completed, changed);
-      }
+      // An extract's target has none to read: its binder answers it.
+      const lacking = tablesLackingNativeTypes(
+         withUpstreamReadings(contract, unreadOnly(planned)),
+      ).filter((t) => !namesExtractAddress(t.table) && !changed(t));
+      const completed = withNativeTypes(
+         withUpstreamReadings(
+            contract,
+            lacking.length === 0
+               ? planned
+               : withReadingsNow(
+                    planned,
+                    lacking,
+                    await this.readUpstreamSchemasNow(lacking),
+                 ),
+         ),
+         changed,
+      );
       if (completed === contract) return;
       this.inputs = { ...this.inputs, contract: completed };
       this.completedContract = !this.capturedContract;
@@ -5291,6 +5295,23 @@ export class Package implements LoadGatedPackage {
             return [key, known[key] ?? read[key]];
          }),
       );
+   }
+
+   /** What `tables` hold now: no earlier reading answers, and none is replaced. */
+   private readUpstreamSchemasNow(
+      tables: UpstreamTable[],
+   ): Promise<UpstreamSchemaReadings> {
+      return readUpstreamSchemas({
+         tables,
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
+         refresh: true,
+         keepLastOnFailure: false,
+         recordReading: false,
+         extractBound: async (name) =>
+            isExtractBound(await this.getMalloyConnection(name)),
+         packageName: this.packageName,
+      });
    }
 
    /** See {@link MaterializationPackage.readLiveUpstreamTypes}. */

@@ -860,6 +860,8 @@ function readingOf(value: unknown): UpstreamSchemaReading | undefined {
          : undefined;
    }
    if (
+      // An earlier reading, in place of a read that failed.
+      value.standIn !== undefined ||
       !Array.isArray(value.columns) ||
       !value.columns.every(
          (c) =>
@@ -900,8 +902,8 @@ function upstreamReadingsOf(
 /**
  * `contract` with those of `readings` it does not hold: a capture's plan
  * readings, or what an older version's contract lacks, read once. A reading
- * it holds is never changed, and a failed read is never kept. `contract`
- * itself when nothing is added.
+ * it holds is never changed, and neither a failed read nor the earlier reading
+ * that stands in for one is kept. `contract` itself when nothing is added.
  */
 export function withUpstreamReadings(
    contract: VersionContract,
@@ -918,6 +920,49 @@ export function withUpstreamReadings(
            ...contract,
            upstreamSchemas: { ...held, ...Object.fromEntries(added) },
         };
+}
+
+/** Those of `readings` that say a catalog holds no columns of their table. */
+export function unreadOnly(
+   readings: UpstreamSchemaReadings,
+): UpstreamSchemaReadings {
+   return Object.fromEntries(
+      Object.entries(readings).filter(([, r]) => r && "unread" in r),
+   );
+}
+
+/**
+ * `planned`, a plan's readings, with `now`'s of `tables`. A table whose
+ * read now failed, or that no longer reads as the plan read it, has none: the
+ * plan's would be taken for what the table holds, and `now`'s would move the
+ * addresses the plan in force gave.
+ */
+export function withReadingsNow(
+   planned: UpstreamSchemaReadings,
+   tables: readonly UpstreamTable[],
+   now: UpstreamSchemaReadings,
+): UpstreamSchemaReadings {
+   const out: Record<string, UpstreamSchemaReading> = { ...planned };
+   for (const key of tables.map(upstreamTableKey)) {
+      const before = out[key];
+      const agrees =
+         !before ||
+         "unread" in before ||
+         JSON.stringify(columnsOf(before)) ===
+            JSON.stringify(columnsOf(now[key]));
+      if (agrees && now[key]) out[key] = now[key];
+      else delete out[key];
+   }
+   return out;
+}
+
+/** A reading's columns, or undefined when it has none. */
+function columnsOf(
+   reading: UpstreamSchemaReading | undefined,
+): [string, string][] | undefined {
+   return reading && "columns" in reading
+      ? reading.columns.map((c) => [c.name, c.nativeType])
+      : undefined;
 }
 
 /**

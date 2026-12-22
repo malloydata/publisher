@@ -164,10 +164,10 @@ types the stored tables' addresses are made from. Every plan of the version take
 load's, one derived again after a connection edit or a bind, and a run's own. So a column widened
 after the publish moves no address, and a run builds the table the server reads. An incremental
 table over a retyped column is rebuilt in full ([materialization](materialization.md)). A read that
-failed is never stored. A contract with no `upstreamSchemas`, or with a column whose native type its
+failed is never stored, nor is an earlier reading of the table in its place. A contract with no `upstreamSchemas`, or with a column whose native type its
 capture could not read, is completed once: the next load on 0.30.0 reads what is missing, and
 standalone, Publisher stores it. What a contract holds is never changed, and a table the load found
-drifted lends it no type. A host's contract is completed only by its host: until it names one with
+drifted lends its columns no type. A host's contract is completed only by its host: until it names one with
 `upstreamSchemas`, each load reads the build plan's types live. Releases before 0.30.0 ignore the
 field, and two contracts are compared on `inputs` alone.
 

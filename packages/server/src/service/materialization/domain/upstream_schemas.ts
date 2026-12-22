@@ -36,6 +36,13 @@ export type UpstreamSchemaReading =
          * connection's digest already is.
          */
         dialect?: string;
+        /**
+         * An earlier reading that answers in place of a newer one, which
+         * failed or differs, so no address moves: not what the table holds
+         * now, so never kept in a version's contract. Never folded into an
+         * address.
+         */
+        standIn?: true;
      }
    | {
         /**

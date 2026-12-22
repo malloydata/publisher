@@ -174,11 +174,20 @@ describe("R-13: reading the upstream tables' column types", () => {
       const first = await read(["t_flaky"], connection, true);
       failing.on = true;
       const during = await read(["t_flaky"], connection, true);
-      expect(during[key("t_flaky")]).toEqual(first[key("t_flaky")]);
-      expect(during[key("t_flaky")]).toEqual({
+      const last = {
          columns: [{ name: "n", nativeType: "INTEGER" }],
          dialect: "duckdb",
-      });
+      };
+      expect(first[key("t_flaky")]).toEqual(last);
+      // Marked: a version's contract keeps no earlier reading.
+      expect(during[key("t_flaky")]).toEqual({ ...last, standIn: true });
+      failing.on = false;
+      expect(
+         (await read(["t_flaky"], connection, false))[key("t_flaky")],
+      ).toEqual({ ...last, standIn: true });
+      expect(
+         (await read(["t_flaky"], connection, true))[key("t_flaky")],
+      ).toEqual(last);
    });
 
    it("reads a failed read as failed (`catalog_query_failed`), never its last reading, for a caller that asks", async () => {
@@ -202,6 +211,7 @@ describe("R-13: reading the upstream tables' column types", () => {
       ).toEqual({
          columns: [{ name: "n", nativeType: "INTEGER" }],
          dialect: "duckdb",
+         standIn: true,
       });
    });
 
