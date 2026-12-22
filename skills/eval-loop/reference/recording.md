@@ -340,6 +340,12 @@ is the set the latest run measured. The two differ after a repair, or after a
 question is stored, until the next measurement. That is by design: the next
 run must start from the repaired golden.
 
+The stored `routes` and `route` rows come with it, as the set's routes files,
+so the golden agent is not paid for them again. When a package ships the set as
+a folder, `--base <folder>` starts from it and puts the stored rows on top. A
+question or golden edited in that folder since, which storage has never held,
+counts as the newest and is named in the output.
+
 ## Who sees a golden
 
 The history app shows goldens to the people optimizing: values, canonical and

@@ -5,6 +5,9 @@
   # EVAL_PUBLISHER_TOKEN set, or a local one):
   python3 pull_set.py --target feederwatch --out /tmp/set \
     --publisher <url> --environment <env>
+  # the set a package ships, with what later runs stored on top (a question, a repaired golden, a route):
+  python3 pull_set.py --target feederwatch --out /tmp/set --base <the shipped set> \
+    --publisher <url> --environment <env>
   # offline, from stored rows (a local store's Parquet files, record.py's CSVs, or a migration):
   python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
   # a workflow run's stored answers (its Scorecards), for `R begin --resume ... --rows`:
@@ -32,6 +35,16 @@ there): until storage can append, the history package's published model names on
 tables it knew when it was last merged, so a question this run just stored
 is in the local CSVs and not yet in the model. Local rows are read last and
 win a tie.
+
+`--base` names a set folder to start from. A row of it that storage has never
+held is an edit a person made there, so it is the newest and is named in the
+output; any other gives way to the newest stored row. Its set.json is used when
+none is stored.
+
+The stored routes come too (`routes.jsonl`, a held-out question's in the sealed
+folder), each model version's newest, when they were checked against the golden
+the set now holds. So a run does not pay the golden agent for them again: on a
+newer model version, the next baseline runs them there first, for free.
 
 It writes the set in the shape every eval script reads: `cases.jsonl`,
 `gold/<qid>.json`, `set.json` and, when the set has none, `slices.json` (set_store.write_set: the
@@ -63,6 +76,8 @@ from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 # column a page of rows is ordered and cut by.
 SOURCES = {t: (record.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
                                                           ("set_meta", "key"))}
+# The stored routes, read the same way: each Routes value and its rows.
+ROUTE_SOURCES = {"routes": (record.stored_source("routes"), "key"), "route": (record.stored_source("route"), "key")}
 PAGE = 500  # under the server's default row limit (1000)
 SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
 
@@ -109,7 +124,60 @@ def paged(run: Callable[[str], list[dict]], source: str, where: str, by: str,
 
 def from_model(run: Callable[[str], list[dict]], target: str) -> dict[str, list[dict]]:
     where = f"target = {literal(target)}"
-    return {t: paged(run, src, where, by, THEN.get(t)) for t, (src, by) in SOURCES.items()}
+    out = {}
+    for t, (src, by) in {**SOURCES, **ROUTE_SOURCES}.items():
+        # Only the columns the record defines: a stored table can keep one an older version wrote, and two rows
+        # of the same content would then read as different (set_store.same_row).
+        keep = {*columns(t), "key"}
+        out[t] = [{k: v for k, v in r.items() if k in keep} for r in paged(run, src, where, by, THEN.get(t))]
+    return out
+
+
+def on_base(base: pathlib.Path, target: str, stored: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], list[str]]:
+    """The stored rows with a set folder's own under them: (the rows, the questions edited in the folder).
+    A case or golden of the folder that storage holds at any revision adds nothing. One it has never held is
+    an edit made in the folder, so it is numbered above every stored one."""
+    rows = set_store.rows_from_set(base, target, "", "")
+    out, edited = {t: list(rs) for t, rs in stored.items()}, set()
+    for t in ("case", "golden"):
+        have: dict[str, list[dict]] = {}
+        for s in stored.get(t) or []:
+            if str(s.get("target") or "") == target:
+                have.setdefault(str(s.get("qid")), []).append(s)
+        for r in rows[t]:
+            mine = have.get(r["qid"], [])
+            if any(set_store.same_row(r, s) for s in mine):
+                continue
+            if mine:
+                edited.add(r["qid"])
+                r = {**r, "revision": max(set_store.revision(r), 1 + max(map(set_store.revision, mine)))}
+            out.setdefault(t, []).append(r)
+    if not any(str(m.get("target") or "") == target for m in stored.get("set_meta") or []):
+        out["set_meta"] = rows["set_meta"]
+    return out, sorted(edited)
+
+
+def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -> int:
+    """The stored routes as the set's routes files, the oldest first: a question's newest for each model
+    version, left out when its golden's fixed part has changed since. Returns how many questions have one."""
+    import golden_routes
+    from boxes import store
+    cases = golden_routes.cases_by_qid(set_dir)
+    by_id: dict[str, list[dict]] = {}
+    for r in rows.get("route") or []:
+        by_id.setdefault(str(r["routes_id"]), []).append(r)
+    done = set()
+    heads = [h for h in rows.get("routes") or [] if str(h.get("target") or "") == target]
+    for h in sorted(heads, key=lambda h: str(h.get("at") or "")):
+        for it in store.route_items(by_id.get(str(h["routes_id"]), [])):
+            case = cases.get(it["qid"])
+            if case and it["golden_sha"] and it["golden_sha"] == golden_routes.golden_sha(case):
+                golden_routes.write_line(set_dir, case, {
+                    "qid": it["qid"], "model": h["content_hash"], "goldenSha": it["golden_sha"],
+                    "checkedAt": str(h.get("at") or ""), "by": f"the stored record, run {h.get('workflow_run_id') or '?'}",
+                    "routes": it["routes"], "missing": it["missing"], "state": it["state"]})
+                done.add(it["qid"])
+    return len(done)
 
 
 def rest_runner(url: str, environment: str, package: str, model: str,
@@ -218,6 +286,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--version", default=None,
                     help="the history package version to read (default: [truth] version in "
                          "<out>/eval.toml, else its latest)")
+    ap.add_argument("--base", type=pathlib.Path, default=None,
+                    help="a set folder to start from, such as the one a package ships")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
                     help="offline: a folder of record.py's CSVs, or a local store (repeatable)")
     ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
@@ -239,9 +309,16 @@ def main(argv: list[str]) -> int:
         n = write_answers(run, a.target, a.answers, a.rows_out)
         print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest"}))
         return 0
-    stored = from_model(run, a.target) if run else from_csv(a.csv)
-    local = from_csv([a.local]) if a.local and a.local.is_dir() else {}
-    counts = set_store.write_set(a.target, merge(stored, local), a.out)
+    every = {**SOURCES, **ROUTE_SOURCES}
+    stored = from_model(run, a.target) if run else from_csv(a.csv, every)
+    local = from_csv([a.local], every) if a.local and a.local.is_dir() else {}
+    rows, edited = merge(stored, local), []
+    if a.base:
+        rows, edited = on_base(a.base, a.target, rows)
+    counts = set_store.write_set(a.target, rows, a.out)
+    counts["routes"] = write_routes(a.target, rows, a.out)
+    if a.base:
+        counts["edited_in_base"] = edited
     counts["local_rows"] = sum(len(v) for v in local.values())
     if a.publisher:
         counts["version"] = version or "latest"

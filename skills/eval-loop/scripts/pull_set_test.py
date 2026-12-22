@@ -36,7 +36,7 @@ class FakeModel:
     def __call__(self, malloy: str) -> list[dict]:
         self.queries.append(malloy)
         source = re.match(r"run: (\w+) ->", malloy)[1]
-        table = {s: t for t, (s, _) in pull_set.SOURCES.items()}.get(source, source)
+        table = {s: t for t, (s, _) in {**pull_set.SOURCES, **pull_set.ROUTE_SOURCES}.items()}.get(source, source)
         out = [r for r in self.rows.get(table, [])]
         for col, val in re.findall(r"(\w+) = '([^']*)'", malloy):
             out = [r for r in out if str(r.get(col)) == val]
@@ -165,6 +165,48 @@ class PullTest(unittest.TestCase):
                                    "--local", str(self.tmp / "none"))
         self.assertEqual((rc, counts["cases"], counts["goldens"]), (0, 4, 3))
         self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 3})
+
+    def test_a_shipped_set_takes_what_later_runs_stored(self):
+        """A hosted run added goldens and routes, and the next run started from the package's copy of the set
+        without them: the golden agent was paid for the same routes again."""
+        import golden_routes
+        base, out = self.tmp / "src", self.tmp / "set"
+        rows = {t: [dict(r) for r in self.stored[t]] for t in ("case", "golden")}   # no set_meta: a run stores none
+        moved = next(r for r in rows["golden"] if r["qid"] == "t-scalar")
+        rows["golden"].append({**moved, "revision": 2, "value_json": '{"n": 4}', "content_sha": "s2"})
+        rows["case"].append({**rows["case"][0], "qid": "q-new", "key": "t|q-new", "question": "new?"})
+        case = next(c for c in set_store.read_cases(base) if c["qid"] == "t-scalar")
+        case["golden"]["value"] = {"n": 4}
+        sha = golden_routes.golden_sha(case)
+        route = {"query": "run: s -> v", "reading": 0, "source": "s", "view": "v", "joins": [], "fields": [],
+                 "needs": ["s"], "state": "reproduces", "note": ""}
+        from boxes import store
+        for r in rows["case"] + rows["golden"]:
+            r["left_over"] = "a column an older version wrote"
+        rows["routes"], rows["route"] = [], []
+        for rid, at, golden, q in (("r1", "2026-01-01", sha, "run: s -> old"), ("r2", "2026-01-02", sha, "run: s -> v"),
+                                   ("r3", "2026-01-03", "another golden", "run: s -> stale")):
+            rows["routes"].append({"routes_id": rid, "key": rid, "target": "t", "content_hash": "m1", "at": at,
+                                   "workflow_run_id": "w1"})
+            rows["route"] += [{**r, "key": f"{rid}|{r['qid']}|{r['seq']}"} for r in store.route_rows(
+                [{"qid": "t-scalar", "golden_sha": golden, "state": "reproduces", "routes": [{**route, "query": q}]}],
+                {"routes_id": rid, "target": "t"})]
+        with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(rows)):
+            args = ("--target", "t", "--out", str(out), "--base", str(base), "--publisher", "u",
+                    "--environment", "e", "--local", str(self.tmp / "none"))
+            _, counts = self.main(*args)
+            self.assertEqual((counts["cases"], counts["routes"], counts["edited_in_base"]), (5, 1, []))
+            self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 4})
+            line = golden_routes.routes_for(out, "m1")["t-scalar"]
+            self.assertEqual((line["routes"][0]["query"], line["goldenSha"]), ("run: s -> v", sha))
+            # A golden a person then changed in the shipped set is the newest, and its old route is not about it.
+            cs = set_store.read_jsonl(base / "cases.jsonl")
+            next(c for c in cs if c["qid"] == "t-scalar")["golden"]["value"] = {"n": 5}
+            (base / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+            shutil.rmtree(out)
+            _, counts = self.main(*args)
+            self.assertEqual((counts["routes"], counts["edited_in_base"]), (0, ["t-scalar"]))
+            self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 5})
 
     def test_a_name_that_could_break_the_query_is_refused(self):
         with self.assertRaises(SystemExit):
