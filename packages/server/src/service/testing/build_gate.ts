@@ -257,6 +257,14 @@ function gateTestOf(
    };
 }
 
+/**
+ * The `publisher.json` test overrides the gate reads, as a key: a build
+ * reads it to tell whether its memoized gate still stands.
+ */
+export function gateOverridesKey(packagePath: string): string {
+   return JSON.stringify(readOverrides(packagePath));
+}
+
 function readOverrides(
    packagePath: string,
 ): Record<string, { severity?: string; max_failures?: number }> {

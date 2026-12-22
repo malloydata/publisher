@@ -3,9 +3,13 @@
 
 import { gitHubTreeRef } from "../package_sources/github_url";
 import type { FetchedManifest } from "../materialization";
-import { testResults, testsConfigSha } from "../testing/results_store";
+import { testResults } from "../testing/results_store";
 import { testWarningMessage, withholdCounts } from "../testing/results";
-import { gateTestsOf, type GateTest } from "../testing/build_gate";
+import {
+   gateOverridesKey,
+   gateTestsOf,
+   type GateTest,
+} from "../testing/build_gate";
 import type { TestDeclaration } from "../testing/test_note";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
@@ -864,7 +868,7 @@ export class Package implements LoadGatedPackage {
    private malloyConfig: MalloyConfig;
    private testGateMemo?: {
       forModels: Package["models"];
-      testsSha: string;
+      overrides: string;
       value: ReadonlyMap<string, readonly GateTest[]>;
    };
    /**
@@ -4032,13 +4036,14 @@ export class Package implements LoadGatedPackage {
    /**
     * Each source's gated data tests, by source and model file (gateKey):
     * what a build of its table runs before the table serves (the build gate,
-    * D8). Memoized per models map and `publisher.json` `tests` block: an
-    * override edit, which reloads no model, changes the gate too.
+    * D8). Memoized per models map and `publisher.json` test overrides,
+    * read when a build asks (never on a read path): an override edit, which
+    * reloads no model, changes the gate too.
     */
    public buildTestGates(): ReadonlyMap<string, readonly GateTest[]> {
       const memo = this.testGateMemo;
-      const testsSha = testsConfigSha(this.packagePath);
-      if (memo?.forModels === this.models && memo.testsSha === testsSha) {
+      const overrides = gateOverridesKey(this.packagePath);
+      if (memo?.forModels === this.models && memo.overrides === overrides) {
          return memo.value;
       }
       const written: (readonly TestDeclaration[])[] = [];
@@ -4047,7 +4052,7 @@ export class Package implements LoadGatedPackage {
          if (inventory) written.push(inventory.written);
       }
       const value = gateTestsOf(written, this.packagePath);
-      this.testGateMemo = { forModels: this.models, testsSha, value };
+      this.testGateMemo = { forModels: this.models, overrides, value };
       return value;
    }
 
