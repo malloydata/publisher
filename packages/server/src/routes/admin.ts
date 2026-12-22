@@ -11,6 +11,7 @@
 
 import bodyParser from "body-parser";
 import express from "express";
+import { isCalendarDate } from "../calendar_date";
 import {
    type LoadProblem,
    registerHealthEndpoints,
@@ -73,9 +74,11 @@ function refuseQueryParameters(req: express.Request): void {
 
 const MAX_SNAPSHOT_IDS = 1000;
 
+/** `shape`, when given, is the POST's: it also refuses a day `Date` would roll into the next month. */
 function snapshotCutoff(raw: unknown, shape?: RegExp): Date {
    const at =
-      typeof raw === "string" && (shape?.test(raw) ?? true)
+      typeof raw === "string" &&
+      (!shape || (shape.test(raw) && isCalendarDate(raw.slice(0, 10))))
          ? new Date(raw)
          : null;
    if (!at || Number.isNaN(at.getTime())) {
@@ -170,9 +173,7 @@ function listBefore(req: express.Request): number | undefined {
    const raw = req.query.before;
    const parsed = parseIntegerParam(raw);
    if (!parsed.ok) {
-      throw new CatalogAdminError(
-         400,
-         "INVALID_REQUEST",
+      throw invalidRequest(
          `'before' must be one snapshot id, in base-10 digits; got ${JSON.stringify(raw)}.`,
       );
    }

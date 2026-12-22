@@ -492,7 +492,8 @@ describe("the admin listener", () => {
       ).toEqual([{ name: "t", sizeBytes: 1 }]);
    });
 
-   const expiry = (kept: { snapshotId: number; reason: string }[]) => {
+   type Expiry = Awaited<ReturnType<CatalogAdmin["deleteSnapshots"]>>;
+   const expiry = (kept: Expiry["kept"]) => {
       const seen: unknown[] = [];
       const app = createAdminApp(
          catalogs({
@@ -502,8 +503,9 @@ describe("the admin listener", () => {
                   snapshotsExpired: 1,
                   expired: [2],
                   kept,
+                  notFound: [4],
                   filesDeleted: 0,
-               } as never;
+               };
             },
          }),
          watch,
@@ -513,14 +515,22 @@ describe("the admin listener", () => {
    const EXPIRATIONS = "/api/v0/catalogs/ds_x/snapshot-expirations";
 
    it("routes a snapshot expiration by id: duplicates count once, and what was left comes back", async () => {
-      const kept = [{ snapshotId: 3, reason: "bound" }];
+      const kept: Expiry["kept"] = [
+         { snapshotId: 3, reason: "EXTRACT_GENERATION" },
+      ];
       const { app, seen } = expiry(kept);
       const done = await request(app)
          .post(EXPIRATIONS)
          .send({ snapshotIds: [2, 3, 3] });
       expect([done.status, done.body]).toEqual([
          200,
-         { snapshotsExpired: 1, expired: [2], kept, filesDeleted: 0 },
+         {
+            snapshotsExpired: 1,
+            expired: [2],
+            kept,
+            notFound: [4],
+            filesDeleted: 0,
+         },
       ]);
       expect(seen).toEqual([["ds_x", { snapshotIds: [2, 3] }]]);
    });
@@ -538,6 +548,10 @@ describe("the admin listener", () => {
          { olderThan: "2026-01-01" },
          { olderThan: "2026-01-01T00:00:00" },
          { olderThan: 5 },
+         // `Date` rolls these over into the next month.
+         { olderThan: "2026-02-30T00:00:00Z" },
+         { olderThan: "2027-02-29T00:00:00Z" },
+         { olderThan: "2026-04-31T00:00:00+02:00" },
          { snapshotIds: [] },
          { snapshotIds: [1.5] },
          { snapshotIds: [-1] },
@@ -563,10 +577,14 @@ describe("the admin listener", () => {
          .post(EXPIRATIONS)
          .send({ snapshotIds: many.slice(0, 1000) });
       expect(most.status).toBe(200);
+      const leap = await request(app)
+         .post(EXPIRATIONS)
+         .send({ olderThan: "2028-02-29T00:00:00Z" });
+      expect(leap.status).toBe(200);
    });
 
    it("takes a cutoff by POST or by the deprecated DELETE alias, and answers both the same", async () => {
-      const { app, seen } = expiry([{ snapshotId: 9, reason: "latest" }]);
+      const { app, seen } = expiry([{ snapshotId: 9, reason: "LATEST" }]);
       const at = "2026-01-01T00:00:00Z";
       const post = await request(app).post(EXPIRATIONS).send({ olderThan: at });
       const alias = await request(app)
@@ -578,7 +596,7 @@ describe("the admin listener", () => {
       expect(alias.headers.link).toContain('rel="deprecation"');
       expect(post.headers.deprecation).toBeUndefined();
       expect(alias.body).toEqual(post.body);
-      expect(post.body.kept).toEqual([{ snapshotId: 9, reason: "latest" }]);
+      expect(post.body.kept).toEqual([{ snapshotId: 9, reason: "LATEST" }]);
       expect(seen).toEqual([
          ["ds_x", new Date(at)],
          ["ds_x", new Date(at)],

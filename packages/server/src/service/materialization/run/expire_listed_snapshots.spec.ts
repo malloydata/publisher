@@ -10,18 +10,21 @@
  * table's creation and its drop, whoever committed it.
  */
 
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { logger } from "../../../logger";
+import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import { withRolledBackTransaction } from "../../../test_helpers/rolled_back_transaction";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import {
    cleanupStorageFiles,
    dropStorageTable,
+   expireSnapshotsSql,
    type AdminListener,
 } from "./storage_admin";
-import { IsolatedSessionConnection } from "./materialization_build_session";
 
 let lake: FileLake;
 
@@ -39,15 +42,8 @@ async function commit(
    generation: number,
    sql: string,
 ): Promise<number> {
-   const [row] = await lake.query(
-      "CALL lake.set_option('data_inlining_row_limit', 0)",
-      "BEGIN TRANSACTION",
-      sql,
-      tagCommitSql("lake", address, generation),
-      "COMMIT",
-      "SELECT max(snapshot_id)::BIGINT AS s FROM ducklake_snapshots('lake')",
-   );
-   return Number(row.s);
+   await lake.query("CALL lake.set_option('data_inlining_row_limit', 0)");
+   return lake.commit(address, generation, sql);
 }
 
 const create = (table: string, id: number) =>
@@ -260,6 +256,21 @@ describe("an expiry by id on an admin-only listener", () => {
       expect(await rowsAt(old, s2)).toEqual([1, 2]);
    });
 
+   it("does not count a head table's commit as a generation table's", async () => {
+      const table = "a__x0123456789abcdef__g1";
+      const headTable = "lake.main.a__x0123456789abcdef__head";
+      await untagged(`CREATE TABLE ${headTable} AS SELECT 0 AS generation`);
+      const build = await commit(
+         "a",
+         1,
+         `${create(table, 1)}; UPDATE ${headTable} SET generation = 1`,
+      );
+      await drop(table);
+      await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+      const done = await expireIds([build], "admin-only");
+      expect([done.expired, done.kept]).toEqual([[build], []]);
+   });
+
    it("expires nothing when the catalog's tables cannot be read", async () => {
       lake.restore();
       lake = await fileLake("lake", { configured: "absent" });
@@ -270,22 +281,86 @@ describe("an expiry by id on an admin-only listener", () => {
    });
 });
 
+/** Run `hook` once, on the expiry's own session, before or after its statement holding `marker`. */
+function around(
+   marker: string,
+   when: "before" | "after",
+   hook: (run: (sql: string) => Promise<unknown>) => Promise<void>,
+) {
+   const run = DuckDBConnection.prototype.runSQL;
+   let fired = false;
+   return spyOnDuckDB("runSQL").mockImplementation(async function (
+      this: DuckDBConnection,
+      ...args: Parameters<typeof run>
+   ) {
+      const fire = !fired && args[0].includes(marker);
+      fired ||= fire;
+      const other = () => hook((sql) => run.call(this, sql));
+      if (fire && when === "before") await other();
+      const result = await run.apply(this, args);
+      if (fire && when === "after") await other();
+      return result;
+   });
+}
+
+describe("an expiry by id while others write the catalog", () => {
+   it("returns as not found an id another expiry removed after the listing", async () => {
+      const a = await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+      const b = await untagged("INSERT INTO lake.main.t VALUES (2)");
+      const head = await untagged("INSERT INTO lake.main.t VALUES (3)");
+      const other = around(
+         "ducklake_expire_snapshots",
+         "before",
+         async (run) => {
+            await run(expireSnapshotsSql("lake", [a])!);
+         },
+      );
+      try {
+         const done = await expireIds([a, b, head], "serving");
+         expect(done.expired).toEqual([b]);
+         expect(done.kept).toEqual([latest(head)]);
+         expect(done.notFound).toEqual([a]);
+      } finally {
+         other.mockRestore();
+      }
+   });
+
+   it("keeps a table's newest listed snapshot when a commit lands after the listing", async () => {
+      const table = "a__x0123456789abcdef__g1";
+      const s1 = await commit("a", 1, create(table, 1));
+      const s2 = await commit(
+         "a",
+         2,
+         `INSERT INTO lake.main.${table} VALUES (2)`,
+      );
+      const head = await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+      const build = around("max(snapshot_id) AS head", "after", (run) =>
+         withRolledBackTransaction(
+            run,
+            async () => {
+               await run(`INSERT INTO lake.main.${table} VALUES (3)`);
+               await run(tagCommitSql("lake", "a", 3));
+            },
+            { commit: true },
+         ),
+      );
+      try {
+         const done = await expireIds([s1, s2, head], "admin-only");
+         expect(done.expired).toEqual([s1]);
+         expect(done.kept).toEqual([generation(s2), latest(head)]);
+      } finally {
+         build.mockRestore();
+      }
+      // The late commit landed, and is what is now newest.
+      expect((await snapshots()).at(-1)).toBeGreaterThan(head);
+   });
+});
+
 describe("an expiry whose file cleanup fails after it committed", () => {
-   const failCleanup = () => {
-      const run = IsolatedSessionConnection.prototype.runSQL;
-      return spyOn(
-         IsolatedSessionConnection.prototype,
-         "runSQL",
-      ).mockImplementation(async function (
-         this: IsolatedSessionConnection,
-         ...args: Parameters<typeof run>
-      ) {
-         if (args[0].includes("ducklake_cleanup_old_files")) {
-            throw new Error("the bucket refused the delete");
-         }
-         return run.apply(this, args);
+   const failCleanup = () =>
+      around("ducklake_cleanup_old_files", "before", async () => {
+         throw new Error("the bucket refused the delete");
       });
-   };
 
    it("logs what was expired and still answers it", async () => {
       await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
@@ -329,6 +404,27 @@ describe("an expiry by cut-off", () => {
       expect(done.expired).not.toContain(s1);
       expect([done.kept, done.notFound]).toEqual([[latest(head)], []]);
       expect(await snapshots()).toEqual([s1, head]);
+   });
+
+   it("logs how many it expired and their range, not every id", async () => {
+      await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+      await untagged("INSERT INTO lake.main.t VALUES (2)");
+      const info = spyOn(logger, "info");
+      try {
+         const { expired } = await expireOlderThan(later());
+         expect(expired.length).toBeGreaterThan(1);
+         expect(info.mock.calls).toContainEqual([
+            "Expired a catalog's snapshots",
+            {
+               destination: "lake",
+               count: expired.length,
+               lowest: expired[0],
+               highest: expired.at(-1),
+            },
+         ] as never);
+      } finally {
+         info.mockRestore();
+      }
    });
 
    it("keeps nothing to report when the latest is newer than the cut-off", async () => {

@@ -243,7 +243,7 @@ describe.skipIf(!SUPERUSER)(
          expect(idsOf(await page(`?before=${old[0]}`))).toEqual(old.slice(1));
       }, 300_000);
 
-      it("keeps, on a booted server, what a version published during the expiry binds", async () => {
+      it("keeps a tagged snapshot on a serving server while a version publishes", async () => {
          const name = "ds_wired";
          const data = join(root, "wired");
          mkdirSync(data);

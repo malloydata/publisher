@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import request from "supertest";
 import { CatalogAdmin } from "../service/admin/catalog_admin";
-import { tagCommitSql } from "../service/materialization/domain/extract_snapshots";
 import { Settings } from "../settings";
 import { fileLake, type FileLake } from "../test_helpers/extract_lake";
 import { installSettings } from "../test_helpers/settings_env";
@@ -69,14 +68,7 @@ describe("a serve boot's admin listener", () => {
          `CREATE TABLE ${table} AS SELECT 1 AS id`,
          `INSERT INTO ${table} VALUES (2)`,
       ].entries()) {
-         const [row] = await lake.query(
-            "BEGIN TRANSACTION",
-            sql,
-            tagCommitSql("lake", "a__x0123456789abcdef", i + 1),
-            "COMMIT",
-            "SELECT max(snapshot_id)::BIGINT AS s FROM ducklake_snapshots('lake')",
-         );
-         tagged.push(Number(row.s));
+         tagged.push(await lake.commit("a__x0123456789abcdef", i + 1, sql));
       }
       await lake.query("CREATE TABLE lake.main.other AS SELECT 1 AS id");
 

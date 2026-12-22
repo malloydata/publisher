@@ -187,7 +187,6 @@ const SPEC_ONLY = "imported only by test code, and unused in its own file";
  */
 export const SPEC_ONLY_EXPORTS = {
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
-   "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,
    "deprecations/expiry.ts#entryProblems": SPEC_ONLY,
    "driver_errors.ts#isObjectStoreRefusal": SPEC_ONLY,

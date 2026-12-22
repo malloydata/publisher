@@ -469,7 +469,14 @@ export async function cleanupStorageFiles(
          if (gone) {
             logger.info("Expired a catalog's snapshots", {
                destination: destinationName,
-               snapshots: expiry.expired,
+               // A cut-off's ids have no bound; a list's are the caller's.
+               ...(params.snapshots === undefined
+                  ? {
+                       count: expiry.expired.length,
+                       lowest: expiry.expired[0],
+                       highest: expiry.expired.at(-1),
+                    }
+                  : { snapshots: expiry.expired }),
             });
          }
          try {
@@ -582,19 +589,23 @@ async function expireListed(
    // take the place of the newest among those that are.
    const keep = await protectedAmong(present);
    const found = snapshots.filter((s) => present.has(s));
+   const kept = found.flatMap((snapshotId): KeptSnapshot[] =>
+      head.includes(snapshotId)
+         ? [{ snapshotId, reason: "LATEST" }]
+         : keep.has(snapshotId)
+           ? [{ snapshotId, reason: "EXTRACT_GENERATION" }]
+           : [],
+   );
+   const expired = await expireVersions(
+      session,
+      catalog,
+      expirableSnapshots([...found, ...head], keep),
+   );
+   // Not from the listing alone: another expiry can remove a listed id before this one does.
+   const answered = new Set([...expired, ...kept.map((k) => k.snapshotId)]);
    return {
-      expired: await expireVersions(
-         session,
-         catalog,
-         expirableSnapshots([...found, ...head], keep),
-      ),
-      kept: found.flatMap((snapshotId): KeptSnapshot[] =>
-         head.includes(snapshotId)
-            ? [{ snapshotId, reason: "LATEST" }]
-            : keep.has(snapshotId)
-              ? [{ snapshotId, reason: "EXTRACT_GENERATION" }]
-              : [],
-      ),
-      notFound: snapshots.filter((s) => !present.has(s)),
+      expired,
+      kept,
+      notFound: snapshots.filter((s) => !answered.has(s)),
    };
 }
