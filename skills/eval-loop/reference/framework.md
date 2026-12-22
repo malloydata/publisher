@@ -339,23 +339,10 @@ fields (`score_rules.search_outcome`):
 The number is in questions, and it is said in one sentence: "The first search put everything a right answer
 reads on one source for N of M questions (K on the first source returned). A more needed a second search,
 B a listing, C never got it. D questions have no field to search for." M leaves out the questions with no
-route. When a try that never got a field read its name in a description or a package guide that came back,
-the sentence says how many did. The number says how much work search saves the agent, not how many answers are right.
+route. It also says how many tries that never got a field read its name in a description or a package
+guide. The number is how much work search saves, not how many answers are right.
 
-Beside it, a second count asks more: was the try's first `get_context` call itself a search that put
-every field of one route on one source (`score_rules.first_call_complete`)? A try that lists a source first
-and searches second is `first_search` above, and `failed` here. So is a try that made no call. It is
-`unknown` when what the first call returned is not recorded. A question with no field to search for, or no
-route, is not in the count. The count is reported. It never keeps or drops a change.
-
-A third count is about stored values. A right answer may filter on one (`team_code = 'GB'`), and search can
-return the field with another value, or with none, and still read `first_search`. Score takes the values from the
-route's own query, never from the question's words, and says for each whether search returned it on the field
-that holds it, looked for one there and did not return it, never looked, or never returned the field
-(`score_rules.value_reading`). It reads only filters it is sure of (a field compared with quoted texts). A route with
-any other text filter, such as a pattern, is counted as not known (`score_rules.filter_values` has the list).
-A question whose route filters on no text, or only on a number, a date or a period code, is not in the count. It
-is reported, and never keeps or drops a change.
+`boxes.md` has the two other counts.
 
 A question has several routes: the golden agent's, and the source and fields a right answer's final query
 read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
@@ -371,9 +358,8 @@ searched the same way. It waits until the server ranks a search, and a check wit
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
-Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`). The last cause
-is read from the stored values instead, on any try, and the search check cannot keep its fix.
-The model owns each but one:
+Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`), and one
+for a stored value. The model owns each but one:
 
 <!-- table: search_causes -->
 | Cause | In words | Edits |
@@ -411,11 +397,11 @@ then right are not the same as three that came out right by another route twice 
 A sibling question shares a pattern with the fixed one and sits in another family ("gross spend" and "net
 spend"). It is asked at the run's final check for the terms a define or structure edit touched. A failed
 sibling is reported as "overfit" with the change. A set with no sibling says "not checked for overfit". This is
-a note in the run's report, never a rule: no run is invalid for lacking a sibling.
+a note in the run's report, never a rule.
 
 ## Which box owns what
 
-Each list above has one home, in the rules file of the box that owns it. References go one way: the eval
+Each list above has one home: the rules file of its box. References go one way: the eval
 skills point at the modelling skills, never the reverse.
 
 <!-- table: boxes -->
