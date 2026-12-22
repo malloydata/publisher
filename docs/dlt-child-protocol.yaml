@@ -154,7 +154,7 @@ components:
           type: boolean
         source:
           description: >-
-            `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>` (`stripe`, `github` or `url`), one of the
+            `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>` (`url` or `rest_api`), one of the
             child's own sources, which `sources.dir` never shadows. An unknown or path-like name fails the run
             `source-error` before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
             (`[a-z][a-z0-9_]*`) is all Publisher sends; `<file>:<source>` is for the skill's `run`.

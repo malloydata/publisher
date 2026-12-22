@@ -23,24 +23,23 @@ name of the credential it is pulled with. The source's `type:` is the contract i
 
 ```malloy
 ##! experimental.virtual_source
-type: IssueT is { id :: number, number :: number, title :: string, state :: string, updated_at :: timestamp }
+type: OrderT is { id :: string, status :: string, amount_cents :: number, updated_at :: timestamptz }
+type: RateT is { currency :: string, rate :: number }
 
-#(pipeline) dlt="github" owner="acme" repo="web" credential="github-acme" freshness.max="3h"
-source: issues is lake.virtual('gh_web.issues')::IssueT extend {
-  measure: open_issues is count() { where: state = 'open' }   // the bound snapshot, or a test's fixture
-}
-
+// one file over https
 #(pipeline) dlt="url" url="https://example.com/rates.csv" freshness.max="2d"
 source: rates is lake.virtual('public_data.rates')::RateT
 
-// a source the model defines itself: dlt's declarative REST source, config only
+// one API request, described here: dlt's declarative REST source, config only
 #(pipeline) dlt="rest_api" base_url="https://api.acme.com/v1/" path="orders" data_selector="data"
 #(pipeline) primary_key="id" cursor="updated_at" cursor_param="updated_since" paginator="cursor"
 #(pipeline) paginator.cursor_path="meta.next" credential="acme-api" freshness.max="3h"
-source: orders is lake.virtual('acme.orders')::OrderT
+source: orders is lake.virtual('acme.orders')::OrderT extend {
+  measure: open_orders is count() { where: status = 'open' }   // the bound snapshot, or a test's fixture
+}
 ```
 
-The package's one schedule, `"materialization": { "schedule": "0 * * * *" }` in `publisher.json`, pulls all three hourly.
+The package's one schedule, `"materialization": { "schedule": "0 * * * *" }` in `publisher.json`, pulls both hourly.
 
 **A stream is one stable table, `<schema>.<table>`,** named once, in the root. Publisher builds it as a pipeline with
 `runner: dlt`: each run pulls through the dlt child and commits each stream once, through the load primitive admin
@@ -72,7 +71,7 @@ destination over the same catalog, and `credentials`:
         "storage": { "bucketUrl": "s3://acme-lake" }, "destinationSchema": "materialized" } }
   ],
   "credentials": [
-    { "name": "github-acme", "hosts": ["api.github.com"], "secrets": { "token": "${GITHUB_TOKEN}" } }
+    { "name": "acme-api", "hosts": ["api.acme.com"], "secrets": { "token": "${ACME_TOKEN}" } }
   ]
 }
 ```
@@ -121,10 +120,10 @@ type names no producer ([inputs §1](inputs.md#1-the-rule-and-its-terms)).
 
 | Key | Rule |
 |---|---|
-| `dlt` | a source Publisher ships: `github`, `stripe`, `url` or `rest_api` ([Appendix L](#appendix-l-the-rest_api-source)). Another name is `pipeline-source-invalid`, which lists them |
-| `stream` | optional. The stream is `stream=`, else the table's name, else the source's only stream; one the source lacks fails the load and lists its streams. So two repositories can land in one schema, as `gh.web_issues` and `gh.api_issues` |
+| `dlt` | a source Publisher ships: `url`, one file over https, or `rest_api`, one API request ([Appendix L](#appendix-l-the-rest_api-source)). Another name is `pipeline-source-invalid`, which lists them |
+| `stream` | held for a source with several streams. Both shipped sources read one, so it is `pipeline-unknown-key` |
 | `credential` | names an environment credential ([§7](#7-execution-and-security)); optional when the source needs no secret |
-| the source's settings | flat keys (`owner`, `repo`), a nested one dotted (`options.header=false`), checked against the source's manifest: an unknown key is `pipeline-unknown-key` and lists the settings |
+| the source's settings | flat keys (`base_url`, `path`), a nested one dotted (`options.header=false`), checked against the source's manifest: an unknown key is `pipeline-unknown-key` and lists the settings |
 | `freshness.window`, `freshness.max` | resolved as an extract's, from the note; with no max, the bound is twice the window ([freshness](freshness.md#5-open-decisions), Decision 12) |
 
 `dlt`, `dbt`, `stream`, `credential`, `freshness.*` and, held for later, `refresh`, `tests` and `cadence` are reserved:
@@ -256,10 +255,10 @@ snapshot. At the same digest it keeps the row allowance, with `maxDroppedRows` a
 it skips the allowance: the old rows came from other settings, so comparing the counts means nothing, and `reseed`
 alone finishes the change.
 
-**A settings change waits for a reload** (D24, proposed). Mixing or serving another repository's or account's rows
+**A settings change waits for a reload** (D24, proposed). Mixing or serving another endpoint's or account's rows
 would be silent. So the plan entry, the commit's load record and the manifest entry each carry `digest`, the sha256 of
 the canonical JSON of `{source, stream, settings, credential}`: the settings as the tag writes them, no default filled
-in, and the stream's resolved name, so writing out a default `stream=` changes nothing, and the credential's name. An
+in, the source's one stream by name, and the credential's name. An
 upgrade so never changes a digest, and a shipped source never changes a setting's default: a different one is a new
 setting. The name is in it because a token alone can decide the
 account, so moving from `acme-test` to `acme-live` would merge two accounts' rows. Two accepted costs: a secret
@@ -424,27 +423,12 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 ### How this grows
 
-**Hundreds of sources come from a connector catalog, not from code in Publisher** (proposed; no step above builds it).
-A connector is a data file: the settings, streams, keys and cursors its source's manifest already holds, the requests in
-[`rest_api`](#appendix-l-the-rest_api-source)'s terms, and a starter `type:` per stream. The catalog has its own
-versions, so a new or fixed connector needs no Publisher release. It holds no code, so a host, an author or an agent can
-write one without Publisher running their Python; a skill helps write and test it.
+**The first release reads what a tag can describe:** `url` and `rest_api`. A ready-made source for one vendor, with its
+streams and types filled in, waits for its own design: where such a definition lives, and how somebody adds or fixes one,
+with nothing hosted.
 
-- **The model text stays the same.** `dlt="hubspot"` names a source whether it is code or a file. A connector replaces
-  a source of the same name only if it keeps its streams, settings, keys and cursors.
-- **The final `type:` stays in the model.** Accounts add custom fields, so a shared type is only a start; `dlt preview`
-  prints the type of the account it reads.
-- **A connector fix is not a settings change.** It moves no digest (§4), so a change to what a stream's rows mean, its
-  key or its cursor is a new stream name.
-- **The engine grows by pattern, not by vendor:** parent-child resources, more auth, a report requested and collected
-  later. A source stays Python only when no pattern fits it.
-- **Sign-in belongs to the host.** Where a user signs in and the token expires, the host refreshes it and puts a
-  short-lived one in the same named credential, so neither the tag nor the child changes.
-
-Two rules in the first release keep this open: the source names are data the server reads, never an enum in the API or
-in code, and a stream is found by its name in the manifest, never by which module serves it. What is left for the
-catalog's own design: where it is published, how a server picks its version, who may add a connector to an environment,
-and a pull that outlives its token.
+Two rules keep that open: the source names are data the server reads, never an enum in the API or in code, and a stream
+is found by its name in the manifest, never by which module serves it.
 
 ## 10. Open questions, for the maintainers' review
 
@@ -491,12 +475,12 @@ The table, the commit, the row guard and pinning are §3 and §4, decided as wri
 | # | Decision | Chosen, and why |
 |---|---|---|
 | D1 | What lands | One release, in §9's stages. The server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; it can recreate a table in the load's transaction, for a `reseed`; the table lock takes the login of the connection the load writes with (D25); reclaim spares a pipeline table, and the package drop route refuses one while its schema has an owner; `POST …/snapshot-expirations` (#3046) takes an explicit list, and its rule that an admin-only server keeps each table's newest covers a pipeline record as it does an extract's tag; and `dlt-child-protocol.yaml` drops `sources`, which its protocol 3 refuses, lets a range's `from` be null, and takes the other proposed parts of Appendix F. The `role` setting shipped in 0.26.3 (#2583) |
-| D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed); an outage is retryable and never stops one. Standalone the scheduler remembers the failure, keyed (environment, package, source), never the handle, and forgets it on a change to `credentials`, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. It remembers only a pull that failed: a refused plan entry (`pipeline-owned-elsewhere`, `ingest-version-not-latest`) is asked again at each plan, which calls no source, so it clears when its cause does. A host may read the same signal from the manifests it receives. |
+| D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed); an outage is retryable and never stops one. Standalone the scheduler remembers the failure, keyed (environment, package, source), never the handle, and forgets it on a change to that source's own credential, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. It remembers only a pull that failed: a refused plan entry (`pipeline-owned-elsewhere`, `ingest-version-not-latest`) is asked again at each plan, which calls no source, so it clears when its cause does. A host may read the same signal from the manifests it receives. |
 | D13 | Execution (proposed) | Publisher starts the child by `dlt.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
 | D17 | One owning package per schema | Standalone, recorded at its first pull (§3); behind a host the host decides, and may record it at its first plan. No author input or release event either way. Rejected: at the publish, since a host decides its own; per table, by its mark, which leaves two packages able to share a schema and no single owner to name before the pull; and a hand-edited owner field. A second package hears at publish, as a warning (§3) |
 | D19 | What inputs needs (proposed) | The handle goes through the package-provider step, new code since main binds runtime-only (`binding_record.ts`), as §2 says; its binding reason is `provider`, and it is pinned through the existing extract-bound rename. Main's inputs check, which resolves a `virtual()` handle at head and reports a missing table as `load-table-missing`, changes to take that step |
 | D20 | Flat settings beside reserved keys | A closed reserved list the registry enforces (§2); a prefix (`with.owner=`) would cost every author, forever, to avoid a collision the registry can refuse once |
-| D23 | Custom sources | `rest_api` config (Appendix L), and later a catalog of connectors as data files ([§9](#how-this-grows), proposed). Publisher runs no Python source but its own |
+| D23 | Custom sources | `rest_api` config (Appendix L). Ready-made vendor sources wait for their own design ([§9](#how-this-grows)). Publisher runs no Python source but its own |
 | D24 | The settings digest guards reads (proposed) | §4. Rejected: a publish warning, which leaves a version serving rows its settings never asked for |
 | D25 | Whose login commits | The landing's storage destination's own, as every build's write does (Appendix D). Rejected: the admin API's in a build process, since it reaches every catalog. That the destination's rights are enough is not yet run (§9) |
 
@@ -534,10 +518,11 @@ reported as `ingest-source-address-refused` (both proposed).
 | Rule | Detail |
 |---|---|
 | Tool key | exactly one: no `dlt=`, or `dbt=` too, is `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)); a source Publisher does not ship is `pipeline-source-invalid` |
+| A published version on a server that cannot check it | The checks that need the source's manifest (the source, its settings, its key and cursor) refuse a publish. When a server loads a version already published, after a downgrade say, the same finding is a package warning: the bound rows are served, and only that source's pull is refused, `ingest-source-unavailable` |
 | Root | `virtual('<schema>.<table>')::<T>`, exactly two segments: the schema `^[a-z][a-z0-9_]{0,62}$`, less the names the catalog reserves, and the table `^[a-z_][a-z0-9_]{0,62}$`. A `table()` root, another root, or one with no `::<T>` is `pipeline-invalid` |
 | One declaration per handle | a second source of one package declaring the same handle fails the load, `pipeline-invalid` |
 | Landing | a `managed` DuckLake connection with a storage destination over the same catalog, and, at a publish, a schema §3's last row does not refuse; otherwise `pipeline-landing-invalid`, naming what is missing |
-| Quoting | Malloy's tag parser reads `credential=github-acme` as `"github"` and a deleted property, and `repo=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
+| Quoting | Malloy's tag parser reads `credential=acme-api` as `"acme"` and a deleted property, and `path=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
 | Settings | coerced by the manifest's type: `array` (one string is a list of one), `object`, whose children are dotted keys, open ones typed by `additionalProperties` (`params.status="open"`), and `valueKey`, for a property with a value and children (`paginator="cursor" paginator.cursor_path="meta.next"`). An unknown key is `pipeline-unknown-key`; a missing required key, a wrong type or a broken pattern is `pipeline-invalid` |
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
 | Credential | one the environment lacks, whose `hosts` do not cover the tag's address, or whose `headers` do not list the `credential_header`, is `pipeline-credential-invalid` |
@@ -724,6 +709,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
 | a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
+| the source, or a setting it needs, is not in this server's manifest | `ingest-source-unavailable` | false |
 | the credential missing at run start; a request to a host outside its `hosts` | `ingest-credential-missing`; `ingest-credential-host-refused` | false |
 | the source's address is not public, refused by the child's guard (proposed, Appendix F) | `ingest-source-address-refused` | false |
 | the table's rows came from another source, stream, settings or credential name (§4) | `ingest-settings-changed` | false |
@@ -904,5 +890,6 @@ Pending the maintainer's sign-off, in one list:
   included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
   `pipeline-credential-invalid`, `pipeline-landing-unreadable`, `pipeline-column-added` and `pipeline-owned-elsewhere`) and every `ingest-*`,
-  `ingest-credential-missing`, `ingest-credential-host-refused`, `ingest-settings-changed`,
+  `ingest-source-unavailable`, `ingest-credential-missing`, `ingest-credential-host-refused`,
+  `ingest-settings-changed`,
   `ingest-source-address-refused` and `ingest-source-inaccessible` included.
