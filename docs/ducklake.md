@@ -429,7 +429,7 @@ a stream in batches:
   table's loads newest first as `{items, nextCursor}`, paged by `limit` (1 to 1000, default 100) and the
   opaque `after`. Only a missing catalog is a `404` there: a table with no recorded loads, or none yet,
   lists as empty. A table dropped and created again under its name shares one history. A load is readable
-  for as long as its snapshot: a snapshot expiry (the admin API's, or a storage destination's cleanup) expires both.
+  for as long as its snapshot: a snapshot expiry removes both.
 - `Idempotency-Key` (optional, at most 255 characters) makes the retry of a load that committed safe even
   after other loads committed. A load that repeats a key an earlier committed load of this table was sent
   under, with the same body (`key` and `objects` in the order sent), writes nothing and answers that
@@ -449,8 +449,8 @@ a stream in batches:
   since the table was created; expiring old snapshots (`POST …/snapshot-expirations`) bounds that cost, as it bounds
   the keys.
   The key differs from the v1 API's `Idempotency-Key` in two further ways: a record lasts as long as its
-  snapshot, which may be shorter or longer than 24 hours (a storage destination's cleanup expires
-  snapshots on the caller's `snapshotsOlderThan`); and a duplicate that arrives while the first is
+  snapshot, which may be shorter or longer than 24 hours (`POST …/snapshot-expirations` expires
+  snapshots, and the keys with them); and a duplicate that arrives while the first is
   running waits for it, up to 30 seconds, then replays it if it committed (if it did not, the duplicate runs
   as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`: resend the
   same request. `LOAD_BUSY` therefore never means that the key is running.
@@ -477,8 +477,8 @@ a stream in batches:
   included, and replaces the table when it writes rows or its layout differs, so a corrected file is not
   held to a layout an earlier, failed file chose. A table made any other way (DDL, a `{source}` copy) and
   a table a load emptied keep their columns: nothing changes for them. The rule has three limits. Only the
-  first fails closed. (a) The define's record lasts as long as its snapshot (a snapshot expiry, or a
-  destination's cleanup, expires it), after which the table is an ordinary empty one and a corrected file
+  first fails closed. (a) The define's record lasts as long as its snapshot (a snapshot expiry removes
+  it), after which the table is an ordinary empty one and a corrected file
   meets `LOAD_COLUMN_MISMATCH`. (b) An `ALTER` does not end the record, so DDL added to a defined table
   before its first load (a partition spec, a column added, renamed or dropped) does not stop the load
   treating the table as defined: the load rebuilds the table from the objects, and that DDL is gone,
@@ -574,7 +574,8 @@ untracked file under the data path. The body is exactly one of two selectors:
 The answer is `{snapshotsExpired, expired, kept, notFound, filesDeleted}`. `kept` names each snapshot this
 release keeps and why: `LATEST` (the catalog's newest, which DuckLake never expires) or
 `EXTRACT_GENERATION`. Reasons may be added; treat one you do not know as kept. `notFound` names the listed
-ids the catalog has no snapshot for.
+ids the catalog has no snapshot for. A `filesDeleted` of 0 can also mean that the file deletion failed
+after the expiry committed: the server log says so, and a later call retries.
 
 So a combined-only server in orchestrated mode needs an admin-only process on that catalog to expire
 extract generations. `auto` mode reclaims its own, with one limit: superseded incremental deltas are not

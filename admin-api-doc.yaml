@@ -756,9 +756,8 @@ paths:
         A table with more than one writer therefore needs its loads serialized
         by the caller. The key deviates from `Idempotency-Key` in
         `api-doc.v1.yaml` in two further ways: a record lasts as long as its
-        snapshot, which may be shorter or longer than 24 hours (`DELETE
-        …/snapshot-expirations` expires snapshots, and the key with them, as does
-        a storage destination's cleanup on the caller's `snapshotsOlderThan`);
+        snapshot, which may be shorter or longer than 24 hours (`POST
+        …/snapshot-expirations` expires snapshots, and the key with them);
         and a duplicate that arrives while the first is running waits for it,
         up to 30 seconds, then replays it if it committed (otherwise it runs
         as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with
@@ -1952,6 +1951,10 @@ components:
           description: The listed ids the catalog has no snapshot for
         filesDeleted:
           type: integer
+          description: |
+            How many retired files this call deleted. 0 can also mean that the
+            file deletion failed after the expiry committed: the server log says
+            so, and a later call retries.
 
     KeptSnapshot:
       type: object
