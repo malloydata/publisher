@@ -61,7 +61,9 @@
 //        or one labelled FIX_LABEL, until it is green again. A head behind
 //        the branch merges behind unless the commits it lacks touch a file
 //        it touches, a lockfile or a security path, or cannot all be read
-//        (behindRefusal); a sync merge must sit on the tip. A sync merge is
+//        (behindRefusal); a shared file under docs/ (*.md) refuses only when
+//        GitHub does not report the PR MERGEABLE. A sync merge must sit on
+//        the tip. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
@@ -615,7 +617,7 @@ export function decide({
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
   // from it, and a PR whose checks pass is "ready": the caller decides it again
   // from GitHub, so the poller only ever decides to keep waiting.
-  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository,mergeable");
   if (now.state === "MERGED" && now.baseRefName !== base) {
     return { action: "skip", why: `was merged into ${now.baseRefName}, not ${base}` };
   }
@@ -938,7 +940,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files, mergeable: now.mergeable });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
@@ -1014,18 +1016,23 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   };
 }
 
+const DOCS_MARKDOWN = /^docs\/.*\.md$/;
+
 const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
 
 /**
  * Why a PR whose head is behind its release branch may not merge behind, or
  * null when it may: the commits it lacks (`compare/<head>...<base>`) touch a
- * file it touches, a lockfile or a security path. A compare that cannot be
- * read, or that lists GitHub's maximum of 300 files, is a refusal. A lacked
- * commit elsewhere in its package, or a high-tier PR, merges behind: the
- * branch's push CI and the watcher catch a combination that breaks, and the
- * fix goes forward (docs/process-decisions.md, 2026-12-22).
+ * file it touches, a lockfile or a security path. A shared file under docs/
+ * (`*.md`) that is not a security path refuses only when `mergeable`, the
+ * PR's GitHub merge state, is not MERGEABLE (CONFLICTING or UNKNOWN). A
+ * compare that cannot be read, or that lists GitHub's maximum of 300 files,
+ * is a refusal. A lacked commit elsewhere in its package, or a high-tier PR,
+ * merges behind: the branch's push CI and the watcher catch a combination
+ * that breaks, and the fix goes forward (docs/process-decisions.md,
+ * 2026-12-22).
  */
-export function behindRefusal({ gh, pinned, base, files }) {
+export function behindRefusal({ gh, pinned, base, files, mergeable }) {
   const r = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
     "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
@@ -1037,7 +1044,13 @@ export function behindRefusal({ gh, pinned, base, files }) {
   const mine = new Set(files);
   const same = lacked.filter((f) => mine.has(f));
   const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
-  if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
+  // A security path under docs/ is refused below, whatever GitHub's merge state.
+  const docs = same.filter((f) => DOCS_MARKDOWN.test(f));
+  const code = same.filter((f) => !DOCS_MARKDOWN.test(f));
+  if (code.length) reasons.push(`those commits touch files it touches (${name(code)})`);
+  if (docs.length && mergeable !== "MERGEABLE") {
+    reasons.push(`those commits touch docs it touches (${name(docs)}) and GitHub reports the PR ${mergeable ?? "UNKNOWN"}, not MERGEABLE`);
+  }
   const locks = lacked.filter(isLockfile);
   if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
   const secure = securityFiles(lacked);

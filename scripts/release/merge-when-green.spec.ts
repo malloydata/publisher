@@ -204,6 +204,8 @@ type Fixture = {
   behindBy?: number;
   /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
   lackedFiles?: string[] | null;
+  /** GitHub's merge state of the PR (default MERGEABLE). */
+  mergeable?: string;
   /** The PR's changed_files count (default: the files listed). */
   changedFiles?: number;
   /** The cross-platform matcher's file read exits with this status. */
@@ -323,8 +325,9 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     }
     if (sub === "checks") return { status: 8, stdout: JSON.stringify(fx.checks ?? []), stderr: "" };
     if (fields === "headRefOid") return out({ headRefOid: headSequence?.[views++] ?? fx.head ?? HEAD });
-    if (fields === "state,headRefOid,baseRefName,headRefName,isCrossRepository") {
+    if (fields?.startsWith("state,headRefOid,baseRefName,headRefName,isCrossRepository")) {
       return out({
+        ...(fields.endsWith(",mergeable") ? { mergeable: fx.mergeable ?? "MERGEABLE" } : {}),
         isCrossRepository: fx.cross ?? false,
         state: fx.state ?? "OPEN",
         headRefOid: (fx.state === "MERGED" && fx.mergedHead) || (headSequence?.[Math.min(views, headSequence.length - 1)] ?? fx.head ?? HEAD),
@@ -1523,6 +1526,30 @@ describe("a PR into release/* behind its branch", () => {
     const r = await run({ ...into, ...high, lackedFiles: ["README.md", "packages/sdk/src/other.ts"] });
     expect(r.result.merged).toEqual([7]);
     await held({ ...high, lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
+  });
+  it("merges behind when the only shared files are docs and GitHub reports the PR mergeable", async () => {
+    const docs = ["docs/upgrading-to-9.9.md"];
+    const r = await run({ ...into, files: [...files, ...docs], lackedFiles: [...docs, "packages/server/src/x.ts"] });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.calls.some((c) => c.includes("state,headRefOid,baseRefName,headRefName,isCrossRepository,mergeable"))).toBe(true);
+  });
+  it("refuses a shared docs file when GitHub reports the PR conflicting or unknown", async () => {
+    const docs = ["docs/upgrading-to-9.9.md"];
+    for (const mergeable of ["CONFLICTING", "UNKNOWN"]) {
+      await held(
+        { files: docs, lackedFiles: docs, mergeable },
+        `touch docs it touches (docs/upgrading-to-9.9.md) and GitHub reports the PR ${mergeable}, not MERGEABLE`,
+      );
+    }
+  });
+  it("refuses a shared docs file beside a shared code file, naming the code file", async () => {
+    const docs = ["docs/upgrading-to-9.9.md"];
+    const r = await held({ files: [...files, ...docs], lackedFiles: [...docs, ...files] }, "touch files it touches (packages/sdk/src/a.ts)");
+    expect(r.lines).not.toContain("touch docs it touches");
+  });
+  it("refuses a shared docs file that is a security path, though GitHub reports the PR mergeable", async () => {
+    const docs = ["docs/security-posture.md"];
+    await held({ files: docs, lackedFiles: docs }, "touch a security path (docs/security-posture.md)");
   });
   it("refuses when the compare lists GitHub's maximum of 300 files", async () => {
     await held({ lackedFiles: Array.from({ length: 300 }, (_, i) => `README${i}.md`) }, "the files it lacks could not all be read");

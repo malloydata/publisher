@@ -326,7 +326,12 @@ release (section 3).
    change what its marker's checks ran on. The merge check then refuses it ("rebase onto
    release/<minor>", naming the reason) when those commits touch a file it touches, a lockfile
    (`bun.lock`, `package-lock.json`, any `package.json`) or a security path; a compare it cannot
-   read, or one at GitHub's 300-file cap, is a refusal too. A lacked commit to another file in the
+   read, or one at GitHub's 300-file cap, is a refusal too. A shared file that is a Markdown page
+   under `docs/`, and not a security path, refuses only when GitHub does not report the PR
+   `MERGEABLE`: `CONFLICTING` needs the rebase, and `UNKNOWN`, which GitHub reports while it
+   recomputes after the branch moves, usually clears when the merge is run again. Rows that each
+   add an entry to one upgrade guide so merge behind each other, and a docs spec a combination
+   breaks turns the branch red. A lacked commit to another file in the
    same package, or a high-tier PR, merges behind: a red branch holds every merge but the fix until
    it lands ([decision of 2026-12-22](process-decisions.md)). A sync merge must sit on the branch's
    tip. Conflicts are resolved on the PR, while the change is fresh. Retargeting a PR to a release
