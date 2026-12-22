@@ -107,7 +107,9 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 # before; `ranked_by` how the searches were ranked; `searches` and
 # `listings` how many calls of each kind; `first_call_complete` whether the
 # very first get_context call was a search that held everything
-# (score_rules.first_call_complete). `stale_routes` is SC3: a route the
+# (score_rules.first_call_complete); `stored_values` which of the stored
+# values a right answer filters on came back (score_rules.value_reading),
+# always against the question's stored routes. `stale_routes` is SC3: a route the
 # golden agent wrote for this model version no longer gives the golden's
 # value, or no longer runs (score_rules.stale_routes), with why in
 # `stale_why`. It does not depend on the answer.
@@ -125,7 +127,8 @@ NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retriev
                  "search_outcome": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
                  "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "picked_by": "", "searches": 0,
                  "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
-                 "own_route": False, "search_ordered": False, "first_call_complete": None}
+                 "own_route": False, "search_ordered": False, "first_call_complete": None,
+                 "stored_values": None}
 
 
 def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
@@ -184,7 +187,8 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
         order = (*score_rules.SEARCH_OUTCOMES, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
         if order.index(mine["search_outcome"]) < order.index(got["search_outcome"]) or (
                 mine["search_outcome"] == got["search_outcome"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
-            got = {**mine, "note": OWN_ROUTE_NOTE, "own_route": True}
+            # The stored values are the stored routes' alone: this try's own query is no truth for them.
+            got = {**mine, "note": OWN_ROUTE_NOTE, "own_route": True, "stored_values": got["stored_values"]}
     stale = score_rules.stale_routes(routes)
     out = {**NOT_CHECKABLE, **{k: got[k] for k in NOT_CHECKABLE if k in got},
            "stale_routes": bool(stale), "stale_why": "; ".join(stale)}
@@ -395,6 +399,7 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
                         by.settings, None if saved is None else saved.get(it["qid"], {}), by_route.get(it["qid"]),
                         joins)
                 for it in m.items]
+    from boxes import score_search
     for v in verdicts:
         # An answer whose search was served unpicked, on a server set to pick, is one try measured another
         # way (measure_rules.unpicked): marked, so Compare sets its question aside, and its search reads
@@ -406,9 +411,9 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
             v["search"] = {**NOT_CHECKABLE, **{k: found.get(k) for k in ("ranked_by", "picked_by", "searches", "listings",
                                                                            "first_search", "stale_routes", "stale_why", "search_ordered")},
                            "read_as": found.get("search_outcome"), "note": score_rules.UNPICKED_NOTE,
-                           "first_call_complete": "unknown" if found.get("first_call_complete") else None}
+                           "first_call_complete": "unknown" if found.get("first_call_complete") else None,
+                           "stored_values": score_search.not_judged(found.get("stored_values"))}
             v["need_rows"] = []
-    from boxes import score_search
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,

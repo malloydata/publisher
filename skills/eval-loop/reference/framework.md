@@ -348,6 +348,15 @@ and searches second is `first_search` above, and `failed` here. So is a try that
 `unknown` when what the first call returned is not recorded. A question with no field to search for, or no
 route, is not in the count. The count is reported. It never keeps or drops a change.
 
+A third count is about stored values. A right answer may filter on one (`team_code = 'GB'`), and search can
+return the field with another value, or with none, and still read `first_search`. Score takes the values from the
+route's own query, never from the question's words, and says for each whether search returned it on the field
+that holds it, looked for one there and did not return it, never looked, or never returned the field
+(`score_rules.value_reading`). It reads only filters it is sure of (a field compared with quoted texts). A route with
+any other text filter, such as a pattern, is counted as not known (`score_rules.filter_values` has the list).
+A question whose route filters on no text, or only on a number, a date or a period code, is not in the count. It
+is reported, and never keeps or drops a change.
+
 A question has several routes: the golden agent's, and the source and fields a right answer's final query
 read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
 when that query read a field no call returned. A question the model lacks a definition for has a
@@ -362,7 +371,8 @@ searched the same way. It waits until the server ranks a search, and a check wit
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
-Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`).
+Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`). The last cause
+is read from the stored values instead, on any try, and the search check cannot keep its fix.
 The model owns each but one:
 
 <!-- table: search_causes -->
@@ -378,6 +388,7 @@ The model owns each but one:
 | `never_asked` | No search asked for it | structure, describe |
 | `no_trace` | It was searched for and did not come back; the check holds no trace of why | describe, index |
 | `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | curate, describe |
+| `value_not_returned` | The field came back, and the stored value a right answer filters on did not | index |
 <!-- end table -->
 
 ### A question's series of tries

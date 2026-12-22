@@ -623,6 +623,14 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
         self.assertIsNotNone(call["rankedSummary"])
         self.assertIsNone(call["error"])
 
+    def test_a_call_keeps_the_stored_values_as_the_search_check_does(self):
+        from boxes.measure_search_test import FLIGHTS
+        got = self.rebuild([
+            ("assistant", [self.use("t1")]), ("user", [self.res("t1", json.dumps(FLIGHTS), False)]),
+            ("assistant", [{"type": "text", "text": "Done."}])])
+        self.assertEqual(got["calls"][0]["rankedSummary"]["values"]["dimension:flights:arrives_at"][1],
+                         ["Denver International (DIA)", "Denver"])
+
     def test_the_targets_are_recorded_as_sent(self):
         # `targets` alone drops the bare target and the type of each one
         # becomes part of a string.

@@ -226,6 +226,56 @@ class TheFirstCall(unittest.TestCase):
         self.assertEqual(R.first_call_sentence([{"search_outcome": "first_search"}]), "")
 
 
+class TheStoredValues(unittest.TestCase):
+    """score_rules.value_reading: did search return the stored values a right answer filters on?"""
+    CODE, NAME, SEASON = "dimension:plays:team_code", "dimension:plays:teams.nick", "dimension:plays:season"
+    BY_CODE = {"source": "plays", "state": "reproduces", "needs": [CODE], "query": "run: plays -> { where: team_code = 'GB' }"}
+
+    def test_the_values_are_read_off_the_query_or_not_at_all(self):
+        needs = [self.CODE, self.NAME, self.SEASON]
+        for query, want in (
+                ("{ where: season = 2023, team_code = 'GB' aggregate: c }", [(self.CODE, "GB")]),
+                ("{ where: (team_code ? 'GB' | 'NYG') and not teams.nick != \"Bears\" }",
+                 [(self.CODE, "GB"), (self.CODE, "NYG"), (self.NAME, "Bears")]),
+                ("{ aggregate: n is c { where: teams.nick = 'O\\'Hare' } / c -- 'x'\n }", [(self.NAME, "O'Hare")]),
+                ("{ where: teams.nick = 'a, b} and c' }", [(self.NAME, "a, b} and c")]),
+                # A number, a date and a period code are not named values, and a text outside a filter is none.
+                ("{ where: season = '2023-24', day = @2024-01-02 group_by: x is concat(team_code, ' of') }", []),
+                ("{ where: season = 2023 }", []),
+                # What it cannot read for certain it does not guess at.
+                ("{ where: teams.nick ~ 'Pack%' }", None), ("{ where: teams.nick ~ r'(?i)pack' }", None),
+                ("{ where: lower(teams.nick) = 'packers' }", None), ("{ where: city = 'Green Bay' }", None),
+                ("{ group_by: team_code } -> { where: team_code = 'GB' }", None),
+                ("{ group_by: t is min(team_code) having: t = 'GB' }", None),
+                ("extend { dimension: is_gb is team_code = 'GB' } -> { where: is_gb }", None)):
+            with self.subTest(query):
+                got = R.filter_values({"needs": needs, "query": f"run: plays {'' if query[0] == 'e' else '-> '}{query}"})
+                self.assertEqual(None if got is None else [(v["field"], v["value"]) for v in got], want)
+
+    def test_where_a_value_stands(self):
+        def one(ids, **more):
+            return {**call("ranked", ids), "values": {}, **more}
+        packers = {self.CODE: ["Packers"]}
+        wrong = one([self.CODE], values={self.CODE: [["NYG", "Packers"]]}, asked_values=packers)
+        right = one([self.CODE], values={self.CODE: [["GB", "GB"]]}, asked_values={self.CODE: ["GB"]})
+        for name, calls, want in (
+                ("another value", [wrong], ("missed", "")), ("no value", [one([self.CODE], asked_values=packers)], ("missed", "")),
+                ("a later call returned it", [wrong, right], ("returned", "")),
+                ("no search carried a value", [one([self.CODE])], ("not_asked", "")),
+                ("the field never came back", [one([self.SEASON])], ("no_field", "")),
+                ("a call stored before values were kept", [call("ranked", [self.CODE])], ("", "not_recorded"))):
+            with self.subTest(name):
+                got = R.value_reading(calls, routes(self.BY_CODE))
+                self.assertEqual((got["values"][0]["state"], got["unknown"]), want)
+        # Another right query filters on the name, and the name came back: nothing is lacking.
+        named = {**self.BY_CODE, "needs": [self.NAME], "query": "run: plays -> { where: teams.nick = 'Packers' }"}
+        both = one([self.CODE, self.NAME], values={self.CODE: [["NYG", "Packers"]], self.NAME: [["Packers", "Packers"]]})
+        self.assertEqual(R.value_reading([both], routes(self.BY_CODE, named))["route"], 1)
+        # Outside the count: no text in the filter, and no route.
+        self.assertIsNone(R.value_reading([wrong], routes({**self.BY_CODE, "query": "run: plays -> { where: season = 1 }"})))
+        self.assertIsNone(R.value_reading([wrong], None))
+
+
 class TheHeadline(unittest.TestCase):
     def test_the_sentence_of_the_study_s_base(self):
         rows = ([{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical"}] * 37

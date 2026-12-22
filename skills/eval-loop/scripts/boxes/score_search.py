@@ -92,8 +92,31 @@ def calls_of(events: list[dict[str, Any]], errored: bool = False) -> list[dict[s
              "seq": n,
              "error": bool(e.get("error")),
              # The field names the descriptions that came back spell out (the response's docTokens).
-             "docs": list(((e.get("rankedSummary") or {}).get("docTokens")) or [])}
+             "docs": list(((e.get("rankedSummary") or {}).get("docTokens")) or []),
+             # The stored values it returned, per field (measure_rules.values_of): None for a call stored
+             # before they were kept.
+             "values": (e.get("rankedSummary") or {}).get("values"),
+             "values_cut": (e.get("rankedSummary") or {}).get("values_cut") or 0,
+             "values_not_checked": (e.get("rankedSummary") or {}).get("values_not_checked") or [],
+             "asked_values": fields_asked_for_a_value(e)}
             for n, e in enumerate(events, 1) if e.get("tool") == "get_context" and (errored or not e.get("error"))]
+
+
+def fields_asked_for_a_value(e: dict[str, Any]) -> dict[str, list[str]]:
+    """The fields a call returned for a target that carried a value to look for, each with those values: a
+    `dimension` target's `example_values`, or a `dimensional_value` target's text. Read off the targets the
+    server says each field came back for (`matched_targets`); a response that does not say credits every
+    field it returned."""
+    looked = [(t.get("search_text"), [str(x) for x in t.get("example_values") or []] or [t["search_text"]])
+              for t in search_rows.targets_of(e) if t.get("search_text")
+              and (t.get("example_values") or t.get("target_type") == "dimensional_value")]
+    out = {}
+    for h in (e.get("rankedSummary") or {}).get("hits") or []:
+        by = h.get("matched_targets")
+        got = [x for text, xs in looked if by is None or text in {m.get("search_text") for m in by} for x in xs]
+        if got:
+            out[h["entity_id"]] = got
+    return out
 
 
 def search_words(e: dict[str, Any]) -> str:
@@ -117,7 +140,8 @@ def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None,
     (measure_answer.guide_tokens): a field no call returned may be named there.
     `joins` is what the model version says each join reads (score_rules.joins_of).
     `first_call_complete` is the second reading of the same calls (score_rules.first_call_complete);
-    `trace_complete` is its: the events are known to hold every call the try made."""
+    `trace_complete` is its: the events are known to hold every call the try made. `stored_values` is the
+    third: the stored values a right answer filters on, and which came back (score_rules.value_reading)."""
     calls = calls_of(events)
     got = score_rules.search_outcome(calls, routes, joins)
     ranked = [(k, c) for k, c in enumerate(calls) if c["mode"] == score_rules.RANKED_CALL]
@@ -125,6 +149,7 @@ def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None,
     out = {**got, "first_search": ranked[0][1]["searched"] if ranked else "", "fell_short": None,
            "first_call_complete": score_rules.first_call_complete(calls_of(events, errored=True), routes, joins,
                                                                   trace_complete),
+           "stored_values": score_rules.value_reading(calls, routes, joins),
            "hazards": hazards(got.get("first_missing") or [], calls, routes),
            # The missing fields a description that came back names, or a guide the answerer fetched: no
            # search or listing returned the field itself, and an agent that read its name could still use
@@ -187,6 +212,11 @@ def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
             "rank": None, "ranked_by": "", "picked_by": "", "unpicked": 0}
 
 
+def not_judged(values_read: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A try's stored-value reading when the try is not judged: still in the count, and not known."""
+    return values_read and {**values_read, "values": [], "unknown": "not_judged"}
+
+
 def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, Any] | None,
             mode: str = "", joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """`mode` is the Measurement's search mode: under one whose server picks the fields, a try an answer
@@ -210,6 +240,7 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
             t.update(unpicked=True, read_as=t["search_outcome"], search_outcome=UNDECIDED,
                      note=score_rules.UNPICKED_NOTE,
                      first_call_complete="unknown" if t["first_call_complete"] else None,
+                     stored_values=not_judged(t["stored_values"]),
                      # Nothing it missed is read as a miss: no need row, no finding, comes of it.
                      needs=[], missing=[], first_missing=[], by_listing=[], by_join=[], route=None, source="",
                      rank=None,
@@ -420,10 +451,22 @@ def first_call_lines(sc: values.Scorecard) -> list[str]:
     return [(f"try {n}: " if len(tries) > 1 else "") + x for n, x in said if x]
 
 
+def value_lines(sc: values.Scorecard) -> list[str]:
+    """How many of the stored values right answers filter on came back (score_rules.value_sentence), per try,
+    over the working questions. Empty when no question is in that count, and for a Scorecard stored before
+    that reading."""
+    from boxes import search_loop
+    rows = [r for r in try_readings(sc) if search_loop.is_working(r)]
+    tries = sorted({r["try_n"] for r in rows})
+    said = [(n, score_rules.value_sentence(r for r in rows if r["try_n"] == n)) for n in tries]
+    return [(f"try {n}: " if len(tries) > 1 else "") + x for n, x in said if x]
+
+
 def report_lines(sc: values.Scorecard, hidden: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """What a person reads of a Scorecard's search numbers, the search check's
     and the answer run's alike: the one sentence per try over the working
-    questions, then the first-call count per try (`first_call_lines`); the questions that needed a listing, each with the search
+    questions, then the first-call count per try (`first_call_lines`) and the stored-value
+    count (`value_lines`); the questions that needed a listing, each with the search
     that fell short just before it and what only the listing returned; the
     questions that never got a field, each with the field; the questions
     that needed a second search; and the questions with no field to search
@@ -438,7 +481,7 @@ def report_lines(sc: values.Scorecard, hidden: set[str] | frozenset[str] = froze
         runs = sorted({r.get("run") or "" for r in mine} - {""})
         lead = f"try {n}" + (f" ({runs[0]})" if len(runs) == 1 else "") + ": " if len(tries) > 1 else ""
         out.append(lead + score_rules.search_sentence(score_rules.search_counts(mine)))
-    out += first_call_lines(sc)
+    out += first_call_lines(sc) + value_lines(sc)
 
     def named(outcome: str, say) -> None:
         hit = [r for r in rows if r["search_outcome"] == outcome]
@@ -487,11 +530,22 @@ def line(sc: values.Scorecard) -> str:
     return f"scored {sc.id}: " + (" ".join(sentences(t, working=False)) or "no try to read")
 
 
+def stored_value_columns(got: dict[str, Any] | None) -> dict[str, Any]:
+    """One try's stored-value reading (score_rules.value_reading) as the columns of its `search_try` row.
+    The counts are empty when they are not known, and all four when the question is not in the count."""
+    known = got and not got["unknown"]
+    short = [v for v in (got["values"] if known else []) if v["state"] != "returned"]
+    return {"values_needed": len(got["values"]) if known else None,
+            "values_returned": len(got["values"]) - len(short) if known else None,
+            "values_missing": "; ".join(f"{v['field']} = {v['value']} ({v['state']})" for v in short),
+            "values_unknown": (got or {}).get("unknown") or ""}
+
+
 def try_row(t: dict[str, Any]) -> dict[str, Any]:
     """One try's reading (`reading`) as the columns of a `search_try` row."""
     short = t.get("fell_short") or {}
     return {"run": t.get("run") or "", "search_outcome": t["search_outcome"],
-            "first_call_complete": t.get("first_call_complete"),
+            "first_call_complete": t.get("first_call_complete"), **stored_value_columns(t.get("stored_values")),
             # A try read by its own final query's fields names no stored route (score_answer.own_route).
             "route_seq": None if t.get("route") is None or t.get("own_route") else t["route"] + 1,
             "source": t.get("source") or "",

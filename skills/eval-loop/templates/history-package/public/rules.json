@@ -593,6 +593,11 @@
     "fix": "say on each of the two which rows it counts; or publish one (index.malloy); a joined field served only under its own source takes a dimension on the source people query",
     "owner": "model",
     "words": "the same field on another source was served in its place"
+   },
+   "value_not_returned": {
+    "fix": "index the readable name people say, when the model has one, beside the code. Then check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one",
+    "owner": "model",
+    "words": "the field came back, and the stored value a right answer filters on did not"
    }
   },
   "cut": {

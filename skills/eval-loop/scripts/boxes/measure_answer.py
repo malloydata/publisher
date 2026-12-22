@@ -1355,7 +1355,10 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                                       # lists: Score reads a field on a
                                       # joined source's own card by them
                                       # (measure_rules.cards_of)
-                                      "cards": measure_rules.cards_of(payload or {})}})
+                                      "cards": measure_rules.cards_of(payload or {}),
+                                      # the stored values each field came
+                                      # with, by example (values_of)
+                                      **measure_rules.values_of(payload)}})
 
     res = next((e for e in reversed(events) if e.get("type") == "result"), {})
     usage = res.get("usage") or {}

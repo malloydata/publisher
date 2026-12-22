@@ -127,6 +127,11 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
 first `get_context` call was a search that held everything: `passed`,
 `failed` (a listing first is a failure) or `unknown`. It is null for a
 question with no route, and on a row stored before the column.
+`values_needed` is how many stored values the route's query filters on,
+`values_returned` how many search returned on the field that holds them, and
+`values_missing` the rest, each with where it stands. When there is no count,
+`values_unknown` says why. All four are empty for a question whose route
+filters on no stored text.
 
 | Source | One row is | Read it for |
 |---|---|---|

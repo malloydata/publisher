@@ -120,7 +120,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
-| `search_try` | kind and the kind's key | 42 | `search_try`, `search_need`, `try_field` |
+| `search_try` | kind and the kind's key | 46 | `search_try`, `search_need`, `try_field` |
 | `set_member` | `target` and `set_sha` and `qid` | 8 |  |
 | `set_meta` | `target` | 5 |  |
 | `set_version` | `target` and `set_sha` | 8 |  |

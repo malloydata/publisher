@@ -1471,7 +1471,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("converted", "boolean", V),
         # Whether this try's first get_context call was a search that held every field of one route
         # (score_rules.first_call_complete). Empty: not in that count, or stored before it.
-        ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, ""))]),
+        ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, "")),
+        # The stored values the route's query filters on, how many came back on the field that holds them,
+        # and the rest with where each stands (score_rules.value_reading). `values_unknown` says why there is
+        # no count. All empty: not in that count, or stored before it. Reported only: no keep rule reads it.
+        ("values_needed", "integer", V), ("values_returned", "integer", V), ("values_missing", "varchar", V),
+        ("values_unknown", "varchar", (*score_rules.VALUES_UNKNOWN, ""))]),
     # Each field the final query of an answer read, with which call first returned it on the source the
     # query entered (score_rules.field_delivery): the first search, a later search, a listing, or no call.
     # `call_seq` is that call's `seq` among the answer's `tool_call` rows.
@@ -3576,7 +3581,7 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
 
 def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) -> list[str]:
     """What search did for each of these answer runs, read from the calls its own answerer made
-    (boxes/score_search.report_lines over the run's Scorecard): the one sentence per run, the first-call count, and with
+    (boxes/score_search.report_lines over the run's Scorecard): the one sentence per run, the first-call and stored-value counts, and with
     `detail` the questions that needed a listing or never got a field, each with the search that fell
     short. The same measure the search check reads from those calls sent again. A held-out question is
     counted, never named. A run the record holds no Scorecard of is left out."""
@@ -3592,7 +3597,7 @@ def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) ->
         lines = score_search.report_lines(sc, held)
         if not lines:
             continue
-        first = score_search.first_call_lines(sc)
+        first = score_search.first_call_lines(sc) + score_search.value_lines(sc)
         out += [f"{label}: {x}" for x in (lines[0], *first)]
         if detail:
             keep, on = [], False

@@ -89,7 +89,8 @@ ANSWER_OWNER = {"never_asked": "agent-skill", "no_coverage": "model", "not_decli
 #   fix           the generic fix (malloy-modeling's reference/same-answer-every-time.md has each as a habit)
 #   search_check  whether the search check can see the fix: it sends the searches the stored tries
 #                 sent, so it sees a fix that changes what those searches return, and not one that
-#                 changes what an agent asks for
+#                 changes what an agent asks for; nor one that changes only which stored values come
+#                 back, which its keep rule does not read
 #   judge         what the script cannot tell, "" when the evidence is whole
 SEARCH_CAUSES: dict[str, dict[str, Any]] = {
     "server_cut": {
@@ -179,7 +180,22 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
         "fix": "take that source out of what the package publishes (index.malloy), or say on it which rows "
                "it holds",
         "search_check": True, "judge": ""},
+    "value_not_returned": {
+        "words": "the field came back, and the stored value a right answer filters on did not",
+        "when": "the route's query filters the field on a stored value, the field came back for a search that "
+                "carried a value to look for, and no call of the try returned that stored value on it "
+                "(score_rules.value_reading). It is read beside the field causes, on a try whose first search "
+                "found every field too",
+        "code": "FILTER-LITERAL", "owner": "model", "edits": ("index",),
+        "fix": "index the readable name people say, when the model has one, beside the code. Then check that the "
+               "name selects the same rows as the code, that a search by the code still works, and that a name "
+               "two things share does not silently pick one",
+        "search_check": False,
+        "judge": "whether the words the search carried mean this value, whether the model has a readable name for "
+                 "it, and whether that name means one thing: the script compares no meanings"},
 }
+# The cause read from the stored values, not from the fields: the search check's keep rule reads fields only.
+SEARCH_VALUE_CAUSE = "value_not_returned"
 # The cause of a field that came back only on a copy where the route's own query gives another value
 # (score_search.hazards): read from the try's reading, not from the trace.
 SEARCH_HAZARD_CAUSE = "copy_gives_another_answer"
@@ -475,6 +491,8 @@ SEARCH_UNFIXABLE_WORDS = {
     "unseen": ("the search check cannot see its fix: it sends the searches the stored tries sent, and the fix "
                "changes what an agent asks for, not what those searches return. What would: {fix}, held for "
                "the answer phase, or measured with fresh searches (R measure --search --probe)"),
+    "value": ("the search check cannot keep its fix: its rule reads which fields came back, not which stored "
+              "values, so it would drop the edit as no better. What would: {fix}. Hold it for the answer phase"),
 }
 
 
@@ -493,7 +511,7 @@ def search_fixable(cause: str | None, owner: str | None = None) -> str:
     if not c["edits"]:
         return SEARCH_UNFIXABLE_WORDS["no_edit"].format(fix=c["fix"])
     if not c["search_check"]:
-        return SEARCH_UNFIXABLE_WORDS["unseen"].format(fix=c["fix"])
+        return SEARCH_UNFIXABLE_WORDS["value" if cause == SEARCH_VALUE_CAUSE else "unseen"].format(fix=c["fix"])
     return ""
 
 
