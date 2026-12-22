@@ -1118,6 +1118,10 @@ def prior_cut_off(turns: list[list[dict[str, Any]]]) -> list[int]:
             == measure_rules.TURN_CAP_ERROR]
 
 
+# What a query whose response the transcript never held says in `error`.
+NO_RESPONSE = "no response was recorded for this call"
+
+
 def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                    a: argparse.Namespace, art: pathlib.Path,
                    elapsed: float | None) -> dict[str, Any]:
@@ -1149,9 +1153,10 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     prior_cut = prior_cut_off(turns)
 
     calls, answer, queries = [], [], []
-    # Each query the server answered, with the rows the transcript stored for
-    # it: what says which query an answer rests on (pick_final_query).
-    results: list[tuple[str, Any]] = []
+    # Each query the server answered, by its place in `calls`, with the rows
+    # the transcript stored for it: what says which query an answer rests on
+    # (pick_final_query).
+    answered: dict[int, tuple[str, Any]] = {}
     query_givens: list[dict[str, Any] | None] = []
     n_get, n_exec, n_err, host_tools = 0, 0, 0, 0
     foreign_skills: list[str] = []
@@ -1161,7 +1166,19 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     # by guessing. An eval that claims to test an agent "with these skills"
     # should say how many it used.
     used_skills: list[str] = []
-    pending: dict[str, dict[str, Any]] = {}
+    # Every call gets its place in `calls` when it is SENT, and its response
+    # fills that place by id. Results of parallel calls come back in any order,
+    # and one may never come back: neither may move a call or drop it, because
+    # which call was the first is something Score reads (first_call_complete).
+    pending: dict[str, int] = {}
+
+    def sent(call_id: str, info: dict[str, Any]) -> None:
+        pending[call_id] = len(calls)
+        # What it says until a response arrives: nothing was recorded. For a
+        # search that is unmeasured (search_rows.unmeasured), never an empty
+        # answer. A query says so in `error`, so it is not read as answered.
+        calls.append({**info, "error": NO_RESPONSE if info["tool"] == "execute_query" else None,
+                      "rankedSummary": None})
 
     for e in events:
         if e.get("type") == "assistant":
@@ -1184,7 +1201,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                     if (name.endswith("malloy_getContext")
                             or name.endswith("__get_context")):
                         n_get += 1
-                        pending[c["id"]] = {
+                        sent(c["id"], {
                             "tool": "get_context",
                             "targets": search_terms(c["input"]),
                             # The SCOPE the call was made under. Decisive and
@@ -1204,7 +1221,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                             # The targets as sent, one row each: type, text
                             # and example values. The two fields above each
                             # keep only half of a target.
-                            "search_targets": search_targets(c["input"])}
+                            "search_targets": search_targets(c["input"])})
                     elif (name.endswith("malloy_executeQuery")
                             or name.endswith("__execute_query")):
                         n_exec += 1
@@ -1236,28 +1253,28 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                         # kept as parallel lists drift the moment the answer
                         # and the last probe are different calls.
                         inp = c["input"]
-                        pending[c["id"]] = {"tool": "execute_query",
-                                            "targets": None,
-                                            "query": q,
-                                            "modelPath": (
-                                                inp.get("modelPath")
-                                                or inp.get("model_path")),
-                                            # Runtime filters the answerer
-                                            # scoped this query with. They are
-                                            # an argument beside the text, so
-                                            # the text alone is a different
-                                            # (unfiltered) query.
-                                            "givens": as_givens(
-                                                inp.get("givens")),
-                                            # Where it ran, from its own
-                                            # arguments. A logged session is not
-                                            # bound to the run's --scope: one
-                                            # question in a real pull was
-                                            # answered from three packages.
-                                            "environment": inp.get("environment"),
-                                            "package": inp.get("package"),
-                                            "version": (inp.get("version")
-                                                        or inp.get("version_id"))}
+                        sent(c["id"], {"tool": "execute_query",
+                                       "targets": None,
+                                       "query": q,
+                                       "modelPath": (
+                                           inp.get("modelPath")
+                                           or inp.get("model_path")),
+                                       # Runtime filters the answerer
+                                       # scoped this query with. They are
+                                       # an argument beside the text, so
+                                       # the text alone is a different
+                                       # (unfiltered) query.
+                                       "givens": as_givens(
+                                           inp.get("givens")),
+                                       # Where it ran, from its own
+                                       # arguments. A logged session is not
+                                       # bound to the run's --scope: one
+                                       # question in a real pull was
+                                       # answered from three packages.
+                                       "environment": inp.get("environment"),
+                                       "package": inp.get("package"),
+                                       "version": (inp.get("version")
+                                                   or inp.get("version_id"))})
                     else:
                         # The CLI ships ~17 skills of its own (batch, loop,
                         # code-review, dataviz ...) that no flag removes from
@@ -1279,19 +1296,19 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
             for c in e["message"].get("content") or []:
                 if c.get("type") != "tool_result":
                     continue
-                info = pending.pop(c.get("tool_use_id"), None)
-                if info is None:
+                at = pending.pop(c.get("tool_use_id"), None)
+                if at is None:
                     continue
+                call = calls[at]
                 text = result_text(c)
                 failed = bool(c.get("is_error"))
                 payload = resource_json(text)
-                if info["tool"] == "execute_query":
+                if call["tool"] == "execute_query":
                     if failed or payload is None:
                         n_err += 1
-                    elif info.get("query"):
-                        results.append((info["query"], result_rows(payload)))
-                    calls.append({**info, "error": text[:300] if failed else None,
-                                  "rankedSummary": None})
+                    elif call.get("query"):
+                        answered[at] = (call["query"], result_rows(payload))
+                    call["error"] = text[:300] if failed else None
                 else:
                     if failed:
                         # The call errored (an answerer that left out `scopes`
@@ -1300,10 +1317,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                         # file that cannot be read, with no summary, so the
                         # retrieval score never counts it as a search that
                         # found nothing.
-                        calls.append({**info, "error": text[:300],
-                                      "retrieval_mode":
-                                          (payload or {}).get("retrieval"),
-                                      "rankedSummary": None})
+                        call.update(error=text[:300],
+                                    retrieval_mode=(payload or {}).get("retrieval"))
                         continue
                     # The host may have spilled the body to a file. Read it
                     # back rather than scoring the notice as an empty response.
@@ -1316,9 +1331,6 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                         # response no log held. Record NO summary
                         # rather than an empty one: unmeasured is the truth,
                         # and a zero here is a miss the run did not observe.
-                        calls.append({**info,
-                                      "error": text[:300] if failed else None,
-                                      "rankedSummary": None})
                         continue
                     ids = entity_ids(payload or {})
                     # Which retriever answered, from the response that answered
@@ -1327,7 +1339,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                     # Local retrieval is lexical without an embedding key, which reads as a model regression when two
                     # runs are compared across it, so a run that cannot say
                     # which retriever it used cannot anchor a comparison.
-                    calls.append({**info, "error": text[:300] if failed else None,
+                    call.update({
                                   "retrieval_mode": (payload or {}).get("retrieval"),
                                   **retrieval_models(payload),
                                   "picked": measure_rules.picked(payload),
@@ -1365,6 +1377,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     text = "\n\n".join(answer).strip()
     (d / "answer.md").write_text(text)
 
+    results = [answered[k] for k in sorted(answered)]
     final_query, final_source, final_path = pick_final_query(
         queries, calls, text, results)
     final_givens = _givens_of(final_query, [
