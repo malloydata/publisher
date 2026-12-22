@@ -1,7 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { syncDirectory, writeFileDurably } from "../core/durable_file";
+import {
+   flushDirectory,
+   flushTree,
+   syncDirectory,
+   writeFileDurably,
+} from "../core/durable_file";
 import type { PackageFetched } from "../package_sources";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -14,9 +19,13 @@ import {
    assertSafePackageName,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { noteLoadFailure } from "../sessions/package_load_deadline";
+import {
+   noteLoadFailure,
+   throwIfLoadAborted,
+} from "../sessions/package_load_deadline";
 import {
    hashPackageTreeWithFiles,
+   SKIPPED_DIRECTORIES,
    type VersionFiles,
 } from "./package_content_hash";
 import { normalizePackageTree } from "./normalize_package_tree";
@@ -243,6 +252,12 @@ export class VersionStore {
     * Returns whether this call placed it. `pending`, for a placement whose
     * row is not yet committed: its marker is written first, as `placing`,
     * and stays until {@link settle} or {@link remove}.
+    *
+    * The tree is flushed to disk before the rename: a power loss never
+    * leaves a version whose files are cut short, which nothing would notice.
+    * A flush that fails places nothing and discards the staged tree. The
+    * rename itself is flushed by {@link markCommitting}, or here for a
+    * version whose row is already in.
     */
    async place(
       staged: StagedVersion,
@@ -252,6 +267,17 @@ export class VersionStore {
       if (await exists(target)) {
          await this.discard(staged);
          return false;
+      }
+      try {
+         await flushTree(this.within(STAGING_DIR_NAME, staged.stagingPath), {
+            skip: SKIPPED_DIRECTORIES,
+            check: throwIfLoadAborted,
+         });
+      } catch (err) {
+         // Before the cleanup's awaits, as in stage.
+         noteLoadFailure(err);
+         await this.discard(staged);
+         throw err;
       }
       if (options.pending) {
          const marker = this.pendingMarker(staged.packageName, staged.dirName);
@@ -273,13 +299,31 @@ export class VersionStore {
          this.within(STAGING_DIR_NAME, staged.stagingPath),
          target,
       );
+      if (!options.pending) {
+         // Best-effort: a version whose folder a power loss took reads as
+         // missing, never as cut short, and is fetched or published again.
+         for (const dir of this.foldersNaming(staged.packageName)) {
+            await syncDirectory(dir);
+         }
+      }
       return true;
+   }
+
+   /** The folders whose entries lead to a package's version folders, inner first. */
+   private foldersNaming(packageName: string): string[] {
+      return [
+         safeJoinUnderRoot(this.environmentPath, packageName),
+         this.environmentPath,
+         path.dirname(this.environmentPath),
+      ];
    }
 
    /**
     * A pending placement's row is about to be written: from here its marker
     * no longer proves the row never committed (#2345). Called just before
-    * the transaction, so a failure here leaves a `placing` marker.
+    * the transaction. The version's folder is on disk by its name when this
+    * returns, and a flush of it that fails throws, so the publish does not
+    * commit; the caller then removes the folder and its marker.
     */
    async markCommitting(packageName: string, dirName: string): Promise<void> {
       const marker = this.pendingMarker(packageName, dirName);
@@ -294,6 +338,11 @@ export class VersionStore {
          await syncDirectory(dir);
       }
       await writeFileDurably(marker, COMMITTING);
+      // After the marker: a power loss before the commit then leaves no
+      // version folder without the marker that says whose it is.
+      for (const dir of this.foldersNaming(packageName)) {
+         await flushDirectory(dir);
+      }
    }
 
    /** Whether a version's folder is on disk. */

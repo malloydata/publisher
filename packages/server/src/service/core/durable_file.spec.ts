@@ -1,0 +1,149 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   type Mock,
+} from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { failFlushOf, recordFlushes } from "../../test_helpers/flushes";
+import { flushDirectory, flushTree } from "./durable_file";
+
+const WINDOWS = process.platform === "win32";
+
+let root: string;
+let spied: Pick<Mock<() => unknown>, "mockRestore"> | undefined;
+
+beforeEach(() => {
+   root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "durable-file-")),
+   );
+});
+
+afterEach(() => {
+   spied?.mockRestore();
+   spied = undefined;
+   fs.rmSync(root, { recursive: true, force: true });
+});
+
+function tree(files: string[]): void {
+   for (const file of files) {
+      const target = path.join(root, ...file.split("/"));
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file);
+   }
+}
+
+/** Flushed paths, relative to the root and `/`-separated. */
+const relative = (flushed: string[]) =>
+   flushed.map((p) => path.relative(root, p).split(path.sep).join("/"));
+
+describe("flushTree", () => {
+   it("flushes every file, then every folder, the root's included", async () => {
+      tree(["a.malloy", "data/x.csv", "data/deep/y.csv", ".hidden/z"]);
+      fs.mkdirSync(path.join(root, "empty"));
+      const flushed: string[] = [];
+      spied = recordFlushes((p) => flushed.push(p));
+
+      await flushTree(root);
+
+      const paths = relative(flushed);
+      const files = [".hidden/z", "a.malloy", "data/deep/y.csv", "data/x.csv"];
+      expect(paths.slice(0, files.length).sort()).toEqual(files);
+      expect(paths.slice(files.length).sort()).toEqual(
+         WINDOWS ? [] : ["", ".hidden", "data", "data/deep", "empty"],
+      );
+   });
+
+   it("leaves out a skipped folder, and never follows a link", async () => {
+      tree(["a.malloy", ".git/objects/1"]);
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "durable-out-"));
+      try {
+         fs.writeFileSync(path.join(outside, "secret"), "x");
+         fs.symlinkSync(outside, path.join(root, "link"), "junction");
+         const flushed: string[] = [];
+         spied = recordFlushes((p) => flushed.push(p));
+
+         await flushTree(root, { skip: new Set([".git"]) });
+
+         expect(relative(flushed)).toEqual(
+            WINDOWS ? ["a.malloy"] : ["a.malloy", ""],
+         );
+      } finally {
+         fs.rmSync(outside, { recursive: true, force: true });
+      }
+   });
+
+   it("flushes a tree of more files than it opens at once", async () => {
+      tree(Array.from({ length: 200 }, (_, i) => `d${i % 7}/f${i}`));
+      const flushed: string[] = [];
+      spied = recordFlushes((p) => flushed.push(p));
+
+      await flushTree(root);
+
+      expect(new Set(flushed).size).toBe(WINDOWS ? 200 : 208);
+   });
+
+   it("flushes a read-only file and leaves it read-only", async () => {
+      tree(["a.malloy"]);
+      const file = path.join(root, "a.malloy");
+      fs.chmodSync(file, 0o444);
+      const flushed: string[] = [];
+      spied = recordFlushes((p) => flushed.push(p));
+
+      await flushTree(root);
+
+      expect(flushed).toContain(file);
+      expect(fs.statSync(file).mode & 0o222).toBe(0);
+   });
+
+   it("fails when a file cannot be flushed, once no other flush is running", async () => {
+      tree(["bad", ...Array.from({ length: 50 }, (_, i) => `f${i}`)]);
+      let running = 0;
+      spied = failFlushOf(
+         (p) => path.basename(p) === "bad",
+         "EIO",
+         (change) => (running += change),
+      );
+
+      await expect(flushTree(root)).rejects.toMatchObject({ code: "EIO" });
+      expect(running).toBe(0);
+   });
+
+   it("stops when told to", async () => {
+      tree(Array.from({ length: 50 }, (_, i) => `f${i}`));
+      const flushed: string[] = [];
+      spied = recordFlushes((p) => flushed.push(p));
+      let calls = 0;
+
+      await expect(
+         flushTree(root, {
+            check: () => {
+               if (++calls > 10) throw new Error("cancelled");
+            },
+         }),
+      ).rejects.toThrow("cancelled");
+      expect(flushed.length).toBeLessThanOrEqual(10);
+   });
+});
+
+describe.skipIf(WINDOWS)("flushDirectory", () => {
+   it("fails on a disk error", async () => {
+      spied = failFlushOf(() => true, "EIO");
+      await expect(flushDirectory(root)).rejects.toMatchObject({ code: "EIO" });
+   });
+
+   it.each(["EINVAL", "EBADF", "EISDIR", "ENOTSUP"])(
+      "goes on where a folder cannot be flushed (%s)",
+      async (code) => {
+         spied = failFlushOf(() => true, code);
+         await flushDirectory(root);
+      },
+   );
+});

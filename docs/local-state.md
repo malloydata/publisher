@@ -342,6 +342,15 @@ A configured package's folder is not counted on a boot that publishes it again f
 unless it holds more than one version folder: that publish places one and takes over the folder, so
 any other version in it was published through the API and its row is what the store lost.
 
+A publish answers only once its version is on disk. Each file and folder of the version is flushed
+where it was staged, then renamed into place, and the folders that name it are flushed before the row's
+transaction, so a power loss after the answer does not leave a version with files cut short. A flush
+that fails (a disk error, a full disk) fails the publish, with nothing committed. On Windows, and on a
+file system that flushes files but not folders, only the files are flushed. The flush counts toward
+`packageLoad.timeoutMs`. On macOS under Node it reaches the platter, which takes about 1 to 2 ms a file, so
+a package of thousands of files publishes seconds slower there. A `.git` folder in the package is not
+flushed: nothing reads it.
+
 Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
 The marker reads `placing` until just before the row's transaction and `committing` from then on.

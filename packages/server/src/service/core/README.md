@@ -84,7 +84,7 @@ The main entry points, by group:
      long main-thread loops.
    - [`deadline.ts`](./deadline.ts): `within`, the one timer race.
    - [`durable_file.ts`](./durable_file.ts): `writeFileDurably`,
-     `syncDirectory`.
+     `syncDirectory`, `flushDirectory`, `flushTree`.
    - [`simulation.ts`](./simulation.ts): the simulated-materialization guard
      (`materialize.simulate`), `refuseUnderSimulation`. See
      [`docs/materialization.md`](../../../../../docs/materialization.md).

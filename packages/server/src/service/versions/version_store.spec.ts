@@ -9,6 +9,7 @@ import {
    PackageVersionError,
    type PackageVersionErrorReason,
 } from "../../errors";
+import { failFlushOf, recordFlushes } from "../../test_helpers/flushes";
 import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
 import { PENDING_PLACEMENTS_DIR, uuidV7, VersionStore } from "./version_store";
@@ -118,6 +119,145 @@ describe("VersionStore.stage", () => {
             throw new Error("network");
          }),
       ).rejects.toThrow("network");
+      expect(stagingEntries()).toEqual([]);
+   });
+});
+
+describe("VersionStore flushes what it places", () => {
+   const WINDOWS = process.platform === "win32";
+   const target = () => path.join(envPath, "sales", "1.0.0");
+   let restore: { mockRestore(): void }[] = [];
+   afterEach(() => {
+      for (const spy of restore) spy.mockRestore();
+      restore = [];
+   });
+
+   /** The flushes, and the rename of a tree into place, in order. */
+   function recordEvents(): string[] {
+      const events: string[] = [];
+      const rename = fs.promises.rename;
+      restore.push(
+         recordFlushes((p) => events.push(`flush ${p}`)),
+         spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+            await rename(from, to);
+            if (String(to) === target()) events.push("placed");
+         }),
+      );
+      return events;
+   }
+
+   it("each file and folder before the rename, and the folders that name it before the commit", async () => {
+      const staged = await store.stage("sales", async (dir) => {
+         await writes({ version: "1.0.0" })(dir);
+         fs.mkdirSync(path.join(dir, "data"));
+         fs.writeFileSync(path.join(dir, "data", "x.csv"), "a\n1\n");
+         fs.mkdirSync(path.join(dir, ".git"));
+         fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref");
+      });
+      const events = recordEvents();
+
+      await store.place(staged, { pending: true });
+      const from = (...names: string[]) =>
+         `flush ${path.join(staged.stagingPath, ...names)}`;
+      expect(events.at(-1)).toBe("placed");
+      expect(events.slice(0, -1).sort()).toEqual(
+         [
+            from("publisher.json"),
+            from("model.malloy"),
+            from("data", "x.csv"),
+            ...(WINDOWS ? [] : [from(), from("data")]),
+         ].sort(),
+      );
+
+      events.length = 0;
+      await store.markCommitting("sales", "1.0.0");
+      if (WINDOWS) return;
+      // After the marker, so a folder that survives a power loss always has
+      // its marker beside it.
+      const marker = path.join(envPath, PENDING_PLACEMENTS_DIR, "sales");
+      expect(events.slice(events.indexOf(`flush ${marker}`) + 1)).toEqual([
+         `flush ${path.join(envPath, "sales")}`,
+         `flush ${envPath}`,
+         `flush ${root}`,
+      ]);
+   });
+
+   it("the copy a link became", async () => {
+      const staged = await store.stage("sales", async (dir) => {
+         await writes({ version: "1.0.0" })(dir);
+         fs.symlinkSync("model.malloy", path.join(dir, "linked.malloy"));
+      });
+      const events = recordEvents();
+      await store.place(staged);
+      expect(events).toContain(
+         `flush ${path.join(staged.stagingPath, "linked.malloy")}`,
+      );
+   });
+
+   it("nothing of a version already in place", async () => {
+      await store.place(
+         await store.stage("sales", writes({ version: "1.0.0" })),
+      );
+      const again = await store.stage("sales", writes({ version: "1.0.0" }));
+      const events = recordEvents();
+      expect(await store.place(again)).toBe(false);
+      expect(events).toEqual([]);
+   });
+
+   it("a flush that fails places nothing and leaves nothing", async () => {
+      const staged = await store.stage("sales", writes({ version: "1.0.0" }));
+      restore.push(
+         failFlushOf((p) => path.basename(p) === "model.malloy", "EIO"),
+      );
+      await expect(
+         store.place(staged, { pending: true }),
+      ).rejects.toMatchObject({ code: "EIO" });
+      expect(fs.existsSync(target())).toBe(false);
+      expect(stagingEntries()).toEqual([]);
+   });
+
+   it.skipIf(WINDOWS)(
+      "a folder flush that fails fails the step before the commit",
+      async () => {
+         await store.place(
+            await store.stage("sales", writes({ version: "1.0.0" })),
+            { pending: true },
+         );
+         restore.push(
+            failFlushOf((p) => p === path.join(envPath, "sales"), "EIO"),
+         );
+         await expect(
+            store.markCommitting("sales", "1.0.0"),
+         ).rejects.toMatchObject({ code: "EIO" });
+      },
+   );
+
+   it("publishes on a file system that flushes files but not folders", async () => {
+      restore.push(failFlushOf((p) => fs.statSync(p).isDirectory(), "EINVAL"));
+      await store.place(
+         await store.stage("sales", writes({ version: "1.0.0" })),
+         { pending: true },
+      );
+      await store.markCommitting("sales", "1.0.0");
+      expect(await store.isPlaced("sales", "1.0.0")).toBe(true);
+   });
+
+   it("stops when the publish is cancelled", async () => {
+      const client = new AbortController();
+      const placing = withPackageLoadDeadline(
+         "sales",
+         async () => {
+            const staged = await store.stage(
+               "sales",
+               writes({ version: "1.0.0" }),
+            );
+            client.abort(new Error("the client left"));
+            await store.place(staged, { pending: true });
+         },
+         { disconnect: client.signal },
+      );
+      await expect(placing).rejects.toThrow("the client left");
+      expect(fs.existsSync(target())).toBe(false);
       expect(stagingEntries()).toEqual([]);
    });
 });
