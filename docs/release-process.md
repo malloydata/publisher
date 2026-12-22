@@ -54,6 +54,30 @@ pending, or a run queued longer than `--wait-timeout` minutes (default 90), exit
 found merged at a head other than the pin exits 1. A new push makes every earlier approval and
 marker void. `--dry-run` prints the decisions only.
 
+**One poller for every watcher.** Run one `node scripts/release/pr-poller.mjs` per machine and
+start each watcher with `merge-when-green.mjs --poller <pr>...`. The poller reads every watched PR
+in one GraphQL query a minute (pages of 25): the head, draft state, mergeability, labels, every
+check of the head with whether it is required and its newest run, the head's workflow runs, the
+CodeRabbit threads and whether a member with write access answered each, and each base branch's
+latest commit status. It writes them to `state.json` atomically (a temporary file renamed over it)
+in its directory (`--dir`, else `PUBLISHER_PR_POLLER_DIR`, else `<tmpdir>/publisher-pr-poller`;
+every watcher must use the same one). A watcher registers a PR by a file in the directory's
+`watch/` and removes it when the PR settles; the poller drops the file of a watcher that exited. A
+waiting watcher reads the state, not GitHub, and keeps the rules it read at the start. When the
+state shows anything but waiting (checks passed or failed, the head moved, the PR merged or
+closed, a timeout), the watcher reads the rules and the PR from GitHub again and decides as it
+does without a poller, so the same checks decide the same merges and the state never merges
+anything on its own. A watcher whose PR's head moves exits with `head moved from <pin> to <new
+head>` and unregisters. With no poller running, a stale state (older than three intervals) or a PR
+whose read was cut short, the watcher reads GitHub every round as without `--poller`. A shell
+watcher registers with `pr-poller.mjs register <pr> --head <sha>` and reads its PR with
+`pr-poller.mjs show <pr> --head <sha>`: exit 0 prints the entry, 3 means no fresh entry (read
+GitHub), and 4 means the head moved (the registration is removed). The budget: a watcher without
+the poller makes about five calls a round per PR (the PR, two run listings, its checks, the rules),
+so 25 PRs at a 60-second interval make about 125 calls a minute, past GitHub's 5,000 an hour; with
+the poller they make one GraphQL query a minute (about 14 rate-limit points for 25 PRs) plus a few
+calls per PR when it is decided.
+
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Merged as                   |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <the full 40-character sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | a squash                    |
@@ -269,7 +293,7 @@ release (section 3).
    (only `DCO` and the cheap `Release` title check); the branch's push runs test it once merged,
    the path-filtered suites included.
 2. **Get each PR ready on its own:** one independent review by a fresh agent (`pr-review`), with
-   fixes until no major finding remains, and CodeRabbit requested once. **The reviewer, not the
+   fixes until no major finding remains; CodeRabbit is advisory and not waited for. **The reviewer, not the
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
    module's own spec; and the specs that import a changed module, one hop out (a static scan of
@@ -300,12 +324,13 @@ release (section 3).
    ruleset requires `DCO` only and no approving review. A PR whose head is behind the branch merges
    behind, and branch CI and the watcher catch the combination, unless the commits it lacks could
    change what its marker's checks ran on. The merge check then refuses it ("rebase onto
-   release/<minor>", naming the reason) when those commits touch a file it touches or a file in the
-   same unit (its `packages/<name>/`, or `scripts/`, `.github/` or `docs/`), a lockfile (`bun.lock`,
-   `package-lock.json`, any `package.json`) or a security path, or when the PR is high tier; a
-   compare it cannot read is a refusal too. A sync merge must sit on the branch's tip. Conflicts are
-   resolved on the PR, while the change is fresh. Retargeting a PR to a release branch means rebasing
-   it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
+   release/<minor>", naming the reason) when those commits touch a file it touches, a lockfile
+   (`bun.lock`, `package-lock.json`, any `package.json`) or a security path; a compare it cannot
+   read, or one at GitHub's 300-file cap, is a refusal too. A lacked commit to another file in the
+   same package, or a high-tier PR, merges behind: a red branch holds every merge but the fix until
+   it lands ([decision of 2026-12-22](process-decisions.md)). A sync merge must sit on the branch's
+   tip. Conflicts are resolved on the PR, while the change is fresh. Retargeting a PR to a release
+   branch means rebasing it onto that branch; its marker is run after the rebase. `review-tier.mjs` reads a PR's changes
    from its merge base with the branch, and warns when the head lacks the branch's tip. While the
    branch is red, only a
    `branch-fix` PR or a clean sync merge merges ([the branch watcher](#the-branch-watcher)).
@@ -349,8 +374,10 @@ its PR needs the review of a resolution.
 **The `release-branches` ruleset** (id 30069080, on `refs/heads/release/*`) requires the `DCO` check
 only. Its other required checks (`Lint and check formatting`, `npx test`, `Typecheck`,
 `Cross Platform Tests / Platform: (ubuntu-latest)`, `Docker smoke test`,
-`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; deletion and
-non-fast-forward stay blocked, and no approving review is required.
+`Playwright (packages/app)`) are gone, since no CI runs on a release branch's PRs; non-fast-forward
+stays blocked, and no approving review is required. A landed release branch may be deleted on merge
+(the ruleset's admin bypass lets an admin merge delete it), so tooling must not assume it exists
+afterwards.
 
 A PR that opened against `main` before its minor's release branch existed is retargeted with
 `gh pr edit <n> --base release/<minor>`; its review markers must then name its head again after the
@@ -440,6 +467,7 @@ describes, never on a release branch.
 | Local    | Drift, typecheck, lint, targeted specs, by the independent reviewer     | Each PR into a release branch, at the head it reviews                       | minutes on a dev box, no runner                      |
 | Branch   | Full Linux CI, Playwright, the security scans, path-filtered suites     | Pushes to a release branch, coalesced: every merge covered, never cancelled | about 135 Linux minutes                              |
 | Nightly  | Windows and macOS                                                       | Nightly on each open release branch's tip, when it has no passing run       | about 150 Windows and macOS minutes                  |
+| Dry run  | The landing report against `main`, advisory; no suite and no gate       | Each push to a release branch                                               | a few Linux minutes                                  |
 | Heavy    | Windows and macOS, the upgrade test, the hammer                         | After a risky PR merges, and at release (by hand)                           | about 150 Windows and macOS minutes, plus the hammer |
 | Consumer | The consumer's load test and plan-diff against the release branch       | At the last heavy run before release                                        | about 20 minutes on a dev box                        |
 | Release  | The release gates on the branch's tip, reused on `main` for the landing | At release                                                                  | the gates' own run                                   |
@@ -596,9 +624,11 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
-and the specs. It flags a `path.relative` or `path.join` result compared with a `"/"` string without
-normalizing, a `.split("\n")` on file or process output, and a hard-coded `/tmp` handed to the
-filesystem. A safe hit stays in its `ALLOWED` list with a reason.
+and the specs. It flags a `path.relative`, `path.join`, `path.resolve`, `path.dirname` or
+`fileURLToPath` result compared with or split on a `"/"` string without normalizing, a `.split("\n")`
+on file or process output (read just above, held in a name assigned it earlier, or returned by a
+helper in the file), and a hard-coded `/tmp` handed to the filesystem. A safe hit stays in its
+`ALLOWED` list with a reason.
 
 ### Runner load
 
@@ -690,14 +720,15 @@ once, as the review of the PR that lands it on `main`.
    release branch. Agents push as the maintainer, so the maintainer approving is the author
    approving. The exception: when no other eligible engineer can, the maintainer may approve, only
    with the independent agent review's summary posted on the PR (with
-   `<!-- review: pass @<full head sha> -->`), and each such approval is logged in the exceptions log of
-   [process-decisions.md](process-decisions.md) before the landing. `merge-when-green.mjs` checks
-   both: a non-author's approving review at the head, or the maintainer's approval, the marker and
-   the PR's row in that log on `main`. An approver or marker counts only from someone with write
+   `<!-- review: pass @<full head sha> -->`), and each such approval is logged before the landing as
+   its own file, `docs/process-decisions/exceptions/<pr>.md`
+   ([how to add one](process-decisions.md#adding-an-entry)). `merge-when-green.mjs` checks both: a
+   non-author's approving review at the head, or the maintainer's approval, the marker and the PR's
+   exception file on `main`. An approver or marker counts only from someone with write
    access, and a commit's `Co-authored-by` trailers count as its authors. The exception path rests
    on trust: agents post as the maintainer, so nothing in the tooling can tell the maintainer's own
    approval from an agent's. That is why the log is code-owned and on the security paths, and why
-   each use is a row a person can audit.
+   each use is a file a person can audit.
 6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
    **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect
@@ -709,7 +740,9 @@ once, as the review of the PR that lands it on `main`.
    (`gate-reuse.mjs`); a gate whose tip result cannot be reused (the upgrade gate, when npm's
    `latest` moved since) runs again. Once the three marks pass, the maintainer lifts the hold and
    dispatches the release with `-f commit=<the landing's sha>` to cut the minor. The release branch
-   is kept afterwards (its ruleset forbids deleting it).
+   may be deleted on merge, so the planner does not need it: it reads the landed commits from the
+   merge itself (`<merge>^1..<merge>^2`), and with the branch gone it accepts the landing only when
+   the landing PR's head (`refs/pull/<n>/head`) is exactly the merge's second parent.
 
 **The landing report.** `node scripts/release/landing-report.mjs <minor or patch>` builds the landing PR's
 body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <prev-tag>..<commit>`
@@ -738,10 +771,38 @@ report exits 1 listing the gaps (a PR without its markers, a sync with an unrevi
 sync whose merge into the branch is not the clean merge, a first-parent commit that is neither a
 PR's squash nor a sync's merge, a PR number two commits name, a PR merged into the release branch
 that no first-parent commit is the squash of, a commit without a DCO sign-off, a tip whose latest
-CI is not green, a gate mark missing or failing); otherwise 3 (`flagged for the maintainer`) when anything
-is flagged and 0 (`nothing flagged`) when nothing is. The output is public. `--private-out <path>`
+CI is not green, a gate mark missing or failing, a release branch's tip that does not merge cleanly
+into `main`); otherwise 3 (`flagged for the maintainer`) when anything
+is flagged and 0 (`nothing flagged`) when nothing is. For a release branch it also names the open
+landing PR, or says none is open, and says when the release gates have not been dispatched for the
+tip. A gate run is never CI to the report: its verdict is its marks. The output is public. `--private-out <path>`
 writes a private appendix, the consumer rows (`--consumer-rows <path>`) and scan counts, to a local
 file only, never to GitHub.
+
+**The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
+`release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the
+landing report for that branch, `landing-report.mjs <line> --dry-run`, so a problem surfaces at the
+merge that caused it rather than at the landing. Decided by the maintainer on 2026-12-21, in place
+of a push trigger on the release gates.
+
+- **It runs no gate and no suite.** The branch's own CI runs its suites, macOS and Windows among
+  them on an OS-sensitive push ([Windows hazards](#windows-hazards)) and nightly; the dry run reads those runs at the tip as they
+  stand, still going or done, and never reruns or waits for one. It reads the release gates' record
+  the same way and never dispatches them: until they are dispatched for the candidate, the report
+  says so and lists the marks as missing.
+- **Against the landing PR, or the tip.** It names the branch's open landing PR into `main`, or
+  says none is open, and checks that the tip merges into `main` cleanly (`git merge-tree`); a
+  conflict is resolved by a sync merge before the landing.
+- **The report goes to the job summary.** The job fails only for what blocks the landing now: a
+  conflict with `main` or a `git merge-tree` error, each reported as what it is (exit 1), or a
+  report that did not run. Every other gap (a marker missing,
+  CI still running, the gates not yet dispatched) and anything flagged exits 3, and passes; nothing
+  at all exits 0. It posts no commit status.
+- **It is advisory.** No ruleset requires it, and the branch watcher and `merge-when-green.mjs`
+  leave its check out (`IGNORED` in `branch-watch.mjs`): no revert on the branch fixes a conflict
+  with `main`. The landing still needs its own green tip, gates and report (above).
+- **One group per branch.** A started run is never cancelled, as for the branch's other push runs;
+  a newer push replaces only a run still waiting, so the newest tip is always reported.
 
 The rules that keep this safe:
 
@@ -807,9 +868,14 @@ re-approval, a broken or bypassed check, a rule exception, or a step that had to
 agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
 to the maintainer as one decision with a recommendation. An accepted change lands in this document,
 the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
-not proposed again without new evidence. Both are recorded in
-[process-decisions.md](process-decisions.md), with the evidence that would reopen each, beside the
-log of exceptions to this process; its decision log lists every decision, newest first. Agents also propose a fix between releases when an
+not proposed again without new evidence. Both are recorded with the evidence that would reopen
+each, beside the log of exceptions to this process, as described in
+[process-decisions.md](process-decisions.md). Each entry is a new file under
+`docs/process-decisions/<log>/`, so PRs that record decisions in parallel do not conflict
+([adding an entry](process-decisions.md#adding-an-entry)). No table is generated or committed from
+them: `node scripts/release/process-decisions.mjs` prints the logs on demand, newest date first and,
+within one date, by file name (the slug, not the order the entries were written), and its `--check`
+validates every entry on every pull request. Agents also propose a fix between releases when an
 incident costs a release time, rather than waiting for the review.
 
 ### Review cases
@@ -1032,7 +1098,7 @@ parallel.
 
 **Reversible decisions take their default.** A reversible process decision takes its recommended
 default 24 hours after it is asked, if unanswered, and is logged in
-[process-decisions.md](process-decisions.md) as "default taken (<date>)". The maintainer can
+[the decision log](process-decisions.md#adding-an-entry) as "default taken (<date>)". The maintainer can
 overturn it at any time. Reversible means a change to repo scripts, CI thresholds, or review or
 process docs that a single revert undoes, and that touches no published package, API, annotation,
 stored state, secret or permission.
@@ -1049,11 +1115,11 @@ plan PR's own daily digest instead ([Review before kickoff](#review-before-kicko
 
 A factory PR changes only the factory the agents run on, never the product: CI workflows
 (`.github/workflows/`), `scripts/`, the release and process docs (this file, `RELEASING.md`,
-`REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
+`REVIEW.md`, `docs/process-decisions.md` and its entries under `docs/process-decisions/`, the release plans in `docs/plans/`) and the process skills
 in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
 `patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
-`fix-scan-finding`). A PR that also touches anything else is not one. Factory PRs into `main` do not
-wait for CodeRabbit ([Costs](#costs)).
+`fix-scan-finding`). A PR that also touches anything else is not one. No PR waits for CodeRabbit
+([Costs](#costs)).
 
 ### Standing reviews
 
@@ -1164,10 +1230,9 @@ Most of the cost was in waiting and in re-running work nobody needed.
   narrows behavior (fails closed); a change to a gate's decision (what passes, holds or merges)
   always counts. Every round still gets a delta review, and each delta summary says
   `Round counts: yes|no (<why>)`, a `no` listing the code changes it relies on. Security-path and
-  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is requested once and never
-  waited for. A [factory PR](#factory-prs) into `main` whose reviews passed merges once CI is green and every
-  CodeRabbit thread is answered; when CodeRabbit did not review it, `@coderabbitai review` is posted
-  after the merge and any finding becomes a follow-up.
+  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is advisory: it is never
+  requested or waited for, and its threads need no answer before a merge; a real defect it reports
+  is fixed like any other finding ([CLAUDE.md](../CLAUDE.md#coderabbit)).
 - **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
   with no model run the watchers, gate checks and merges.
 

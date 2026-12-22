@@ -10,6 +10,7 @@ import {
   checksVerdict,
   coAuthors,
   exceptionLogged,
+  exceptionPath,
   isSyncMerge,
   isLanding,
   isTransient,
@@ -174,7 +175,8 @@ type Fixture = {
   headRef?: string;
   /** The branch's commits, as "author\tcommitter[\tmessage]" rows. */
   commits?: string[];
-  decisions?: string;
+  /** Files on main, by path, that the contents API answers; any other path is a 404. */
+  onMain?: Record<string, string>;
   cross?: boolean;
   /** Every check, required or not (the security scans); defaults to `checks` plus passing scans. */
   allChecks?: unknown[];
@@ -290,9 +292,9 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       return { status: 0, stdout: (fx.readOnly ?? []).includes(who) ? "read\n" : "write\n", stderr: "" };
     }
     if (args[0] === "api" && args.some((a) => a.includes("/contents/"))) {
-      return fx.decisions === undefined
-        ? { status: 1, stdout: "", stderr: "404" }
-        : { status: 0, stdout: fx.decisions, stderr: "" };
+      const at = /\/contents\/(.+)\?ref=main$/.exec(args.find((a) => a.includes("/contents/"))!)?.[1] ?? "";
+      const text = fx.onMain?.[at];
+      return text === undefined ? { status: 1, stdout: "", stderr: "404" } : { status: 0, stdout: text, stderr: "" };
     }
     if (args[0] === "api" && args.some((a) => a.endsWith("/files")) && args.some((a) => a.includes("{filename"))) {
       // The cross-platform matcher's read: GitHub's own field names.
@@ -906,12 +908,16 @@ describe("landing helpers", () => {
     expect(tipVerdict([...pass, ...scansPass, ...gates.slice(1)]).state).toBe("pending");
     expect(tipVerdict([...pass, ...scansPass, ...gates, scan("CodeRabbit", "fail")]).state).toBe("pass");
   });
-  it("finds a PR only in the Exceptions log section", () => {
-    const doc = "# Decisions\n\n#7 is mentioned here\n\n## Exceptions log\n\n| 2026-12-21 | #2950 | no other engineer |\n\n## Later\n#8\n";
-    expect(exceptionLogged(doc, 2950)).toBe(true);
-    expect(exceptionLogged(doc, 295)).toBe(false);
-    expect(exceptionLogged(doc, 7)).toBe(false);
-    expect(exceptionLogged(doc, 8)).toBe(false);
+  it("logs an exception only in the PR's own exceptions file", () => {
+    const entry = (pr: string) =>
+      `---\ndate: 2026-12-21\npr: ${pr}\nexception: e\nwhy: no other engineer\nevidence: the review on the PR\n---\n`;
+    expect(exceptionPath(2950)).toBe("docs/process-decisions/exceptions/2950.md");
+    expect(exceptionLogged(entry("2950"), 2950)).toBe(true);
+    expect(exceptionLogged(entry("#2950"), 2950)).toBe(true);
+    expect(exceptionLogged(entry("2950"), 295)).toBe(false);
+    expect(exceptionLogged(entry("29501"), 2950)).toBe(false);
+    expect(exceptionLogged("## Exceptions log\n| 2026-12-21 | #2950 | no other engineer |\n", 2950)).toBe(false);
+    expect(exceptionLogged("", 2950)).toBe(false);
   });
 });
 
@@ -1205,13 +1211,17 @@ describe("mergeWhenGreen landing a release branch on main", () => {
   });
   it("takes the maintainer's approval only with the review marker and a logged exception", async () => {
     const commits = ["kylenesbit\tweb-flow"];
-    const logged = "## Exceptions log\n| 2026-12-21 | #7 | no other engineer could review |\n";
+    const entry = "---\ndate: 2026-12-21\npr: 7\nexception: e\nwhy: no other engineer could review\nevidence: the review on #7\n---\n";
+    const logged = { [exceptionPath(7)]: entry };
     const noLog = await run({ ...landing, commits, comments: [maintainerOk, reviewed] });
+    // Another PR's exception does not count.
+    const other = await run({ ...landing, commits, comments: [maintainerOk, reviewed], onMain: { [exceptionPath(8)]: entry.replace("pr: 7", "pr: 8") } });
+    expect(other.merges).toEqual([]);
     expect(noLog.merges).toEqual([]);
     expect(noLog.lines).toContain("logged: no");
-    const noMarker = await run({ ...landing, commits, comments: [maintainerOk], decisions: logged });
+    const noMarker = await run({ ...landing, commits, comments: [maintainerOk], onMain: logged });
     expect(noMarker.merges).toEqual([]);
-    const ok = await run({ ...landing, commits, comments: [maintainerOk, reviewed], decisions: logged });
+    const ok = await run({ ...landing, commits, comments: [maintainerOk, reviewed], onMain: logged });
     expect(ok.merges[0][3]).toBe("--merge");
   });
 });
@@ -1489,10 +1499,15 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses when those commits touch a file it touches", async () => {
     await held({ lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
   });
-  it("refuses when those commits touch its package, or its scripts/, .github/ or docs/ unit", async () => {
-    await held({ lackedFiles: ["packages/sdk/src/other.ts"] }, "touch its package (packages/sdk/src/other.ts)");
-    for (const [mine, theirs] of [["scripts/a.mjs", "scripts/b.mjs"], [".github/a.yml", ".github/b.yml"], ["docs/a.md", "docs/b.md"]]) {
-      await held({ files: [mine], lackedFiles: [theirs] }, `touch its package (${theirs})`);
+  it("merges behind when what it lacks touches other files of its package, or its scripts/, .github/ or docs/", async () => {
+    for (const [mine, theirs] of [
+      ["packages/sdk/src/a.ts", "packages/sdk/src/other.ts"],
+      ["scripts/a.mjs", "scripts/b.mjs"],
+      [".github/a.yml", ".github/b.yml"],
+      ["docs/a.md", "docs/b.md"],
+    ]) {
+      const r = await run({ ...into, files: [mine], lackedFiles: [theirs] });
+      expect(r.result.merged).toEqual([7]);
     }
   });
   it("refuses when those commits touch a lockfile", async () => {
@@ -1503,8 +1518,14 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses when those commits touch a security path", async () => {
     await held({ lackedFiles: ["Dockerfile"] }, "touch a security path (Dockerfile)");
   });
-  it("refuses a high-tier PR behind its branch, whatever it lacks", async () => {
-    await held({ lackedFiles: ["README.md"], comments: [reviewedAt("high"), secReviewed], noPatch: files }, "the PR is high tier");
+  it("merges a high-tier PR behind its branch when what it lacks touches only other files", async () => {
+    const high = { comments: [reviewedAt("high"), secReviewed], noPatch: files };
+    const r = await run({ ...into, ...high, lackedFiles: ["README.md", "packages/sdk/src/other.ts"] });
+    expect(r.result.merged).toEqual([7]);
+    await held({ ...high, lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
+  });
+  it("refuses when the compare lists GitHub's maximum of 300 files", async () => {
+    await held({ lackedFiles: Array.from({ length: 300 }, (_, i) => `README${i}.md`) }, "the files it lacks could not all be read");
   });
   it("refuses when the files it lacks cannot be read", async () => {
     await held({ lackedFiles: null }, "the files it lacks could not be read");

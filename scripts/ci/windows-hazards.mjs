@@ -5,12 +5,16 @@
 // Flags code that works on Linux and macOS and breaks on Windows, before the
 // Windows suites find it (docs/release-process.md, "Windows hazards"):
 //
-//   path-slash     a path made by path.relative or path.join, compared with a
-//                  string holding "/" (startsWith, endsWith, includes,
-//                  indexOf, ===, split) with no normalization in between: on
-//                  Windows it holds "\". The #2918 break.
+//   path-slash     a path made by path.relative, path.join, path.resolve,
+//                  path.dirname or fileURLToPath, compared with a string
+//                  holding "/" (startsWith, endsWith, includes, indexOf, ===,
+//                  split) with no normalization in between: on Windows it
+//                  holds "\". The #2918 break.
 //   split-newline  `.split("\n")` on file or process output: a CRLF file or a
 //                  Windows process leaves "\r" on every line. Split on /\r?\n/.
+//                  Output is a read in the three lines above the split, a
+//                  name assigned from one anywhere above it, or a call to a
+//                  helper in the file that returns one.
 //   tmp            a hard-coded "/tmp" handed to the filesystem or a process:
 //                  use os.tmpdir(). One that is only data is left alone.
 //
@@ -139,11 +143,18 @@ const SLASH_COMPARE =
   /(?:\.(?:startsWith|endsWith|includes|indexOf|lastIndexOf|split)\(\s*|[!=]==\s*)(["'`])[^"'`]*\/[^"'`]*\1/;
 // What turns a platform path into a "/" path, or compares on the platform's terms.
 const NORMALIZED =
-  /path\.sep|path\.posix|posix\.|\\\\|replaceAll\(\s*["'`]\\|toPosix|toSlash|slash\(|normalizePath|pathToFileURL|fileURLToPath/;
+  /path\.sep|path\.posix|posix\.|\\\\|replaceAll\(\s*["'`]\\|toPosix|toSlash|slash\(|normalizePath|pathToFileURL/;
 // A "/" path split into segments and spread into path.join: the safe direction.
 const SPREAD_SPLIT = /\.\.\.\s*[\w$.()[\]]+\.split\(\s*(["'`])\/\1\s*\)/g;
-const MAKES_PATH = /path\.(?:relative|join)\(/;
+// What makes a path with the platform's separator. fileURLToPath answers "\"
+// on Windows too.
+const PATH_MAKER = String.raw`(?:path\.(?:relative|join|resolve|dirname)|\bfileURLToPath)\(`;
+const MAKES_PATH = new RegExp(PATH_MAKER);
 const SPLIT_NL = /\.split\(\s*(["'`])\\n\1\s*\)/;
+const IDENT = String.raw`[A-Za-z_$][\w$]*`;
+// A declaration's optional type annotation, `const x: string = …`.
+const TYPED = String.raw`(?:\s*:\s*[^=]+?)?`;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const OUTPUT =
   /readFileSync|readFile\(|\.stdout|\.stderr|execSync|execFileSync|spawnSync|\bexec\(|toString\(\)|\.text\(\)/;
 const TMP = /(["'`])\/tmp(?:\/[^"'`]*)?\1|`\/tmp\//;
@@ -153,19 +164,111 @@ const FS_USE =
 
 const stripComment = (line) => line.replace(/^\s*(?:\/\/|\*|\/\*).*$/, "");
 
+/**
+ * The statement that starts at `lines[i]`: up to the first line that ends
+ * one, at most eight lines.
+ */
+function statementAt(lines, i) {
+  const out = [];
+  for (let j = i; j < Math.min(lines.length, i + 8); j++) {
+    const w = stripComment(lines[j]);
+    out.push(w);
+    if (/;\s*$/.test(w)) break;
+  }
+  return out.join("\n");
+}
+
+/**
+ * The functions in `lines` that return file or process output: a `return`
+ * line, or a one-line arrow's body, that reads it. A return is the function's
+ * whose header is the nearest one above it.
+ */
+function outputHelpers(lines) {
+  const helpers = new Set();
+  const HEADER = new RegExp(
+    String.raw`(?:\bfunction\s*\*?\s*(${IDENT})\s*\(|(?:const|let|var)\s+(${IDENT})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|${IDENT}\s*=>))`,
+  );
+  let current = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = stripComment(lines[i]);
+    const header = line.match(HEADER);
+    if (header) {
+      current = header[1] ?? header[2];
+      // A one-line arrow whose body is the read.
+      const body = line.slice(line.indexOf("=>") + 2);
+      if (line.includes("=>") && !/^\s*\{?\s*$/.test(body) && OUTPUT.test(body))
+        helpers.add(current);
+    }
+    // The return and the two lines after it: a chain longer than that is
+    // callbacks, not the value read.
+    if (
+      current &&
+      /\breturn\b/.test(line) &&
+      OUTPUT.test(
+        lines
+          .slice(i, i + 3)
+          .map(stripComment)
+          .join("\n"),
+      )
+    )
+      helpers.add(current);
+  }
+  return helpers;
+}
+
 /** The hits in one file's text: `{ rule, line, text }`. */
 export function scan(text) {
   const lines = text.split(/\r?\n/);
   const hits = [];
   const add = (rule, i) =>
     hits.push({ rule, line: i + 1, text: lines[i].trim() });
-  // Names assigned straight from path.relative/path.join with no normalization.
+  // Names assigned straight from a path maker with no normalization.
   const pathVars = new Set();
+  // Names last assigned file or process output, and the helpers that return it.
+  const outputVars = new Set();
+  const helpers = outputHelpers(lines);
+  const helperCall =
+    helpers.size > 0
+      ? new RegExp(
+          // A call, not the helper's own declaration.
+          String.raw`(?<!function\s*\*?\s*)\b(?:${[...helpers].map(escapeRe).join("|")})\s*\(`,
+        )
+      : null;
+  const isOutput = (rhs) =>
+    OUTPUT.test(rhs) || (helperCall?.test(rhs) ?? false);
+  // A function's parameter shadows a name assigned output outside it. Its
+  // list may span lines: `params` is true until the list's ")".
+  let params = false;
+  const PARAMS_OPEN = new RegExp(
+    String.raw`(?:\bfunction\b[^(]*|(?:const|let|var)\s+${IDENT}\s*=\s*(?:async\s*)?)\(([^)]*)(\)?)`,
+  );
+  const shadow = (list) => {
+    for (const p of list.matchAll(
+      new RegExp(
+        String.raw`(?:^|[(,])\s*(?:\.\.\.)?(${IDENT})\s*[?:,=)]?`,
+        "g",
+      ),
+    ))
+      outputVars.delete(p[1]);
+  };
   for (let i = 0; i < lines.length; i++) {
     const line = stripComment(lines[i]);
     if (!line.trim()) continue;
+    if (params) {
+      const close = line.indexOf(")");
+      shadow(close < 0 ? line : line.slice(0, close));
+      params = close < 0;
+    } else {
+      const open = line.match(PARAMS_OPEN);
+      if (open) {
+        shadow(open[1]);
+        params = !open[2];
+      }
+    }
     const assigned = line.match(
-      /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*path\.(?:relative|join)\(/,
+      new RegExp(
+        String.raw`(?:const|let|var)\s+(${IDENT})${TYPED}\s*=\s*(?:await\s+)?${PATH_MAKER}`,
+      ),
     );
     if (
       assigned &&
@@ -208,11 +311,37 @@ export function scan(text) {
         }
       }
     }
-    // split-newline: on file or process output read here or in the lines above.
+    // split-newline: on file or process output read here or in the lines
+    // above, held in a name assigned it further up, or returned by a helper.
     // A line that already deals with "\r" (a CRLF replace first) is fine.
     if (SPLIT_NL.test(line) && !line.includes("\\r")) {
       const context = lines.slice(Math.max(0, i - 3), i + 1).join("\n");
-      if (OUTPUT.test(context)) add("split-newline", i);
+      // What is split: the text before it, or the line above when the split
+      // starts a chain line of its own.
+      let before = line.slice(0, line.search(SPLIT_NL));
+      if (!before.trim() && i > 0) before = stripComment(lines[i - 1]);
+      const onVar = [...outputVars].some((v) =>
+        new RegExp(
+          String.raw`(?:^|[^\w$.])${escapeRe(v)}(?:\s*\.(?:trim|trimStart|trimEnd|toString)\(\))*\s*$`,
+        ).test(before),
+      );
+      if (isOutput(context) || onVar) add("split-newline", i);
+    }
+    // A name assigned here holds output from now on, or stops holding it.
+    const set =
+      line.match(
+        new RegExp(
+          String.raw`(?:const|let|var)\s+(${IDENT})${TYPED}\s*=(?![=>])`,
+        ),
+      ) ??
+      line.match(new RegExp(String.raw`(?:^|[^\w$.])(${IDENT})\s*=(?![=>])`));
+    if (set && !/^\s*(?:if|while|for|return)\b/.test(line)) {
+      const rhs = statementAt(lines, i).slice(set.index + set[0].length);
+      // A transform of itself (`docs = docs.replace(…)`) still holds output.
+      const self = new RegExp(String.raw`(?:^|[^\w$.])${escapeRe(set[1])}\b`);
+      if (isOutput(rhs)) outputVars.add(set[1]);
+      else if (!(outputVars.has(set[1]) && self.test(rhs)))
+        outputVars.delete(set[1]);
     }
     // A "/tmp" as data (a fixture location, an error message) touches no disk;
     // one handed to the filesystem or a process does.

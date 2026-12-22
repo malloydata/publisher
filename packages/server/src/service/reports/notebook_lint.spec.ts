@@ -825,7 +825,7 @@ describe("notebook lint", () => {
       const facts: ReportModelFacts = {
          modelPath: "dashboards/text_tiles.malloy",
          modelAnnotations: text
-            .split("\n")
+            .split(/\r?\n/)
             .filter((line) => line.startsWith("## artifact"))
             .map((line) => `${line}\n`),
          queries: [],

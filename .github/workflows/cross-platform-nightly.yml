@@ -85,8 +85,8 @@ jobs:
             exit 0
           fi
           while read -r branch sha; do
-            # A landed branch is kept (its ruleset forbids deleting it) but is
-            # no longer open: main already holds its tip.
+            # A landed branch may be deleted on merge, so it may not be listed
+            # at all; one that remains is no longer open: main already holds its tip.
             ahead=$(gh api "repos/$REPO/compare/main...$sha" --jq .ahead_by)
             if [ "$ahead" = "0" ]; then
               echo "$branch ${sha:0:10}: landed on main; skipped."

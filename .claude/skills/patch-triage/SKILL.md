@@ -189,5 +189,5 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 Never wait on CI; the [ledger section](../../../docs/release-process.md#the-ledger) says who
 watches it. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
-[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. Request CodeRabbit once and
-never wait for it.
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. CodeRabbit is advisory:
+never request it or wait for it.

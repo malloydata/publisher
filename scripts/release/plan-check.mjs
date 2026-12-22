@@ -594,6 +594,10 @@ export function brief(release, planFile, row, verdict, deps) {
     `- Claim and record the step with \`ledger.mjs claim ${id}\` and \`ledger.mjs done ${id} --pr <n> --merge <sha>\`, through the release-run skill's ledger chain.`,
     "- Code runs on Opus 5.5; tag every run with the PR (`#<PR>:`, or `#<this issue>:` before the PR exists) and record it with `ledger.mjs run`.",
     "- The review is `pr-review` at the tier `review-tier.mjs` derives; the reviewer runs the local checks; `merge-when-green.mjs` merges.",
+    "- Parallel rows: when two rows touch the same state (the same table, cache or store record), the second row's author and its reviewer read the first row's diff. Two green rows can break each other without a merge conflict.",
+    "- The heaviest read: name the heaviest read this change could reach for (every live version's stored record for a count, say) and do not use it. Use a narrow, tested query.",
+    "- Concurrency: a fix that adds or changes concurrency proves itself by repeated runs. Run the affected spec class at least 10 times and report the count in the PR.",
+    "- A running suite: never edit or compile in a worktree whose full suite is running.",
     "- Never: merge to `main`, approve your own PR, post a marker for a review you did not receive, or name a deployment cell, customer or metric value here.",
     "",
   ].join("\n");

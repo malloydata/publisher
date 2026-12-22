@@ -196,7 +196,7 @@ jobs:
           echo "history=$history" >> "$GITHUB_OUTPUT"
 
   # The checks over the docs themselves (scripts/ci): the upgrading guides'
-  # repeated rows and the docs-only gate's own rules. Not gated, so a
+  # repeated rows, the docs-only gate's own rules and the process-decision logs. Not gated, so a
   # documentation-only change, which skips every suite, still runs them; they
   # read files and git only, so there is no install.
   docs_checks:
@@ -216,6 +216,10 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Run the docs checks
         run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+      # Every process-decision entry is readable, so a PR that only adds one
+      # cannot break the exceptions log merge-when-green.mjs reads on main.
+      - name: The process-decision logs
+        run: node scripts/release/process-decisions.mjs --check
       # A pull request that changes a golden recording what a build writes
       # says whether stored addresses follow: a scheme or epoch bump, or an
       # `address: shape-only <dialects>` changeset line

@@ -580,7 +580,7 @@ at read either way, so removing it costs scan time and changes no caller's answe
 ### The freshness contract for a gated database table
 
 This section holds for a gated materialized source. Its first two paragraphs
-are upgrade notes for v1 `#@ persist` sources (legacy).
+are upgrade notes for sources that v1 wrote as `#@ persist`, a form that now fails the load (`persist-retired`); read them for `#(materialize)`.
 
 Admitting a proven row-level gate applies unconditionally. The refusal it relaxes never fired at
 _load_: it fires inside the build path (`deriveSelfInstructions` / `executeInstructedBuild`), so a

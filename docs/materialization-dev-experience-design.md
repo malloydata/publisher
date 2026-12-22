@@ -8,8 +8,8 @@ works is in [materialization.md](materialization.md#simulated-materialization). 
 Credible's side of predicting a host, one simulated-contract gap, and the later items; see
 [what remains](#the-authoring-journey-what-remains). One question is open: the database tier on a
 DuckLake branch. Phases and dependencies only, no estimates. Examples follow the authoring rule
-(#2065): `#(materialize)` for sources, `#@ persist` only for named queries and views, `#(rollup)`,
-never `#@ preaggregate`.
+(#2065): `#(materialize)` for sources, views and named queries, `#(rollup)`,
+never `#@ persist` or `#@ preaggregate`, both retired.
 
 Citations: `origin/main` at `8448af8ad`, by symbol where possible. `server/` is
 `packages/server/src/`, `mat/` is `server/service/materialization/`, `cli/` is `packages/cli/src/`.
@@ -52,7 +52,7 @@ no listener, prints findings and exits 0, 1 or 2; `GET /health/readiness?strict=
 **One per-source summary.** A source's fate is spread today over the plan's refusals, the serve
 verdicts (`mat/serve_verdicts.ts`) and the dry run's `servePath` (`withCutoverPaths`, same file). One
 pure function, `materializationSummary(pkg)`, joins them into a row per `#(materialize)` source,
-`#@ persist` view or query, and `#(rollup)`:
+`#(materialize)` view or query, and `#(rollup)`:
 
 | Field                 | Values                                                        |
 | --------------------- | ------------------------------------------------------------- |
@@ -439,7 +439,7 @@ rows less than 10×, a table over an author-set size, an extension keeping most 
 come in two tiers:
 
 1. **Annotations on the existing shape:** `#(materialize)` and its options (`inline=` or reference
-   joins, `storage=` or the database tier), `#(rollup)` on existing measures, `#@ persist` on existing
+   joins, `#(extract)` or the database tier), `#(rollup)` on existing measures, `#(materialize)` on existing
    views and queries, refresh and incremental settings.
 2. **Last resort, shape changes:** a child-grain source, a selective extension, a domain rollup source,
    any restructuring; each with its diff, approved one by one.
@@ -485,7 +485,7 @@ annotations approved as a set, and any shape change individually with its diff; 
   - the standalone-build guidance ("Trigger one explicitly (`malloy-pub materialize …`)" and rung 0,
     "Did a build actually run?"): with simulation on in a scaffold, those builds answer 409, so say to
     restart with `--no-materialize-simulate` for a real local build;
-  - one line on the `#@ preaggregate` synonym (designed in #2069, shipped in the persist flip, #2085): it is read as `#(rollup)` and warns, so write
+  - one line on `#@ preaggregate`, retired (it fails the load as `preaggregate-retired`): write
     `#(rollup)`.
 - `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
   (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/reads/result_reads.ts`) follows a
@@ -505,9 +505,7 @@ it cannot follow there is refused. A named base is the remedy only for a query o
 or over a base more than one source declares. A string read through a join to a source not
 stored in the downstream's destination needs the join pointed at a source stored there. Raw SQL (a `sql_` function, a `name!(…)` call) is
 never built over a stored table, named base or not. The shapes below are the ones
-`stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres: a `#@ persist`
-downstream over a `#@ persist` base. A `#(materialize)` downstream over an extend of a
-`#(materialize)` base is built from the warehouse instead, unstacked, so the rule does not reach it.
+`stacked_storage_inline_extend_collation.component.spec.ts` built against Postgres at the pinned citation (`8448af8ad`). The `#@ persist storage="lake"` syntax is retired and fails the load (`persist-retired`, `storage-retired`, since v0.28.0); [materialization.md](materialization.md) and [extracts.md](extracts.md) have today's form.
 
 ```malloy
 // Builds: the downstream reads a NAMED stored base.
@@ -579,7 +577,7 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   author's action: rebuild the upstream, make the upstream's read find byte order (Postgres: a `C`
   collation; DuckDB: no `default_collation` and no `COLLATE` in any table, view or macro the instance
   holds; BigQuery: no collation on the tables it reads and no `COLLATE` in its SQL), materialize the warehouse source (declaring an
-  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse;
+  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse (`storage=` is retired and fails the load since v0.28.0);
   one awaiting a capability read says the plan is derived again once it lands, and reads Publisher
   did not record, or could not trace to a given upstream, say to report it (a source under a
   dot-directory records none, which moving its file clears).

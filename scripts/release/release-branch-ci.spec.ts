@@ -2,7 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { PATH_FILTERED_WORKFLOWS } from "./branch-watch.mjs";
 
@@ -133,7 +143,9 @@ describe("release branch CI", () => {
       });
     expect(filtered).toContain("upgrade-test.yml");
     expect(filtered).toContain("image-scan.yml");
-    expect(filtered.filter((f) => !PATH_FILTERED_WORKFLOWS.includes(f))).toEqual([]);
+    expect(
+      filtered.filter((f) => !PATH_FILTERED_WORKFLOWS.includes(f)),
+    ).toEqual([]);
     // Each one watched can be dispatched, to bisect it or to clear a hold.
     for (const f of PATH_FILTERED_WORKFLOWS) {
       expect([f, "workflow_dispatch" in on(f)]).toEqual([f, true]);
@@ -160,14 +172,17 @@ describe("release branch CI", () => {
     },
   );
 
-  it.each([...BRANCH_RUNS, ...PATH_FILTERED_BRANCH_RUNS])("%s never cancels a run on a release branch", (file) => {
-    const c = doc(file).concurrency!;
-    // Cancelling is only for a pull request, or a push to main.
-    expect(String(c["cancel-in-progress"])).not.toContain("release/");
-    expect(String(c["cancel-in-progress"])).toMatch(
-      /^\$\{\{ github\.event_name == 'pull_request'( \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\))? \}\}$/,
-    );
-  });
+  it.each([...BRANCH_RUNS, ...PATH_FILTERED_BRANCH_RUNS])(
+    "%s never cancels a run on a release branch",
+    (file) => {
+      const c = doc(file).concurrency!;
+      // Cancelling is only for a pull request, or a push to main.
+      expect(String(c["cancel-in-progress"])).not.toContain("release/");
+      expect(String(c["cancel-in-progress"])).toMatch(
+        /^\$\{\{ github\.event_name == 'pull_request'( \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\))? \}\}$/,
+      );
+    },
+  );
 
   it("runs the platform suites on a release-branch push only when the shared rule matches its diff", () => {
     expect(reaches(on("cross-platform-nightly.yml").push, "release/**")).toBe(
@@ -176,9 +191,13 @@ describe("release branch CI", () => {
     const jobs = doc("cross-platform-nightly.yml").jobs;
     const script = jobs.push_select.steps!.map((s) => s.run ?? "").join("\n");
     // One matcher for both lanes (docs/process-decisions.md, 2026-12-21).
-    expect(script).toContain('node scripts/ci/cross-platform-match.mjs --git "${BASE:-$BEFORE}" "$HEAD_SHA"');
+    expect(script).toContain(
+      'node scripts/ci/cross-platform-match.mjs --git "${BASE:-$BEFORE}" "$HEAD_SHA"',
+    );
     // Coalesced runs: the diff starts at the last push run that was not dropped.
-    expect(script).toContain('select(.databaseId != $RUN_ID and .conclusion != \\"cancelled\\")');
+    expect(script).toContain(
+      'select(.databaseId != $RUN_ID and .conclusion != \\"cancelled\\")',
+    );
     expect(jobs.cross_platform_test.if).toContain(
       "github.event_name == 'push' && needs.push_select.outputs.match == 'true'",
     );
@@ -186,7 +205,9 @@ describe("release branch CI", () => {
 
   it("never runs the platform suites on a pull request's push, labelled or not", () => {
     const wf = doc("cross-platform-nightly.yml");
-    expect(on("cross-platform-nightly.yml").pull_request.types).not.toContain("labeled");
+    expect(on("cross-platform-nightly.yml").pull_request.types).not.toContain(
+      "labeled",
+    );
     const cond = String(wf.jobs.cross_platform_test.if).replace(/\s+/g, " ");
     expect(cond).not.toContain("pull_request");
     expect(cond).not.toContain("labels");
@@ -215,6 +236,125 @@ describe("release branch CI", () => {
     expect(jobs.cross_platform_test.if).not.toContain("schedule");
     expect(jobs.cross_platform_test.if).toContain(
       "github.event_name == 'workflow_dispatch'",
+    );
+  });
+});
+
+// The landing dry run (docs/release-process.md, "The landing dry run"): on each
+// push to a release branch, the landing report against main, reading the
+// branch's own runs and gate record; it runs no suite and dispatches nothing.
+describe("the landing dry run", () => {
+  type Step = { name?: string; run?: string; uses?: string };
+  const dry = Bun.YAML.parse(
+    readFileSync(path.join(WORKFLOWS, "landing-dry-run.yml"), "utf8"),
+  ) as {
+    concurrency: { group: string; "cancel-in-progress": unknown };
+    jobs: Record<
+      string,
+      { name: string; permissions: Record<string, string>; steps: Step[] }
+    >;
+  };
+
+  it("runs on each push to a release branch, a minor's or a patch line's, and nothing else", () => {
+    expect(on("landing-dry-run.yml")).toEqual({
+      push: { branches: ["release/[0-9]*"] },
+    });
+  });
+
+  it("keeps one group per branch and never cancels a started run", () => {
+    expect(dry.concurrency).toEqual({
+      group: "landing-dry-run-${{ github.ref_name }}",
+      "cancel-in-progress": false,
+    });
+  });
+
+  it("runs only the report: no suite, no gate dispatch, no write permission", () => {
+    expect(Object.keys(dry.jobs)).toEqual(["report"]);
+    const job = dry.jobs.report;
+    expect(Object.values(job.permissions).every((p) => p === "read")).toBe(
+      true,
+    );
+    const script = job.steps.map((s) => s.run ?? "").join("\n");
+    expect(script).not.toContain("workflow run");
+    expect(script).not.toContain("bun test");
+    expect(
+      job.steps.every(
+        (s) => !s.uses || /^actions\/(checkout|setup-node)@/.test(s.uses),
+      ),
+    ).toBe(true);
+    expect(script).toContain(
+      'git update-ref "refs/remotes/origin/$GITHUB_REF_NAME" "$GITHUB_SHA"',
+    );
+    expect(script).toContain(
+      'landing-report.mjs "$line" --dry-run \\\n  --skip-run "$GITHUB_RUN_ID"',
+    );
+    expect(script).toContain('>>"$GITHUB_STEP_SUMMARY"');
+    // Exit 3 (gaps, or flagged for the maintainer) passes; 1 and 2 fail.
+    expect(script).toContain("0 | 3) exit 0 ;;");
+  });
+
+  // Runs the step as the runner does (bash -e), with the report replaced by a
+  // stub that exits with the given code.
+  const runStep = (exit: number) => {
+    const step = dry.jobs.report.steps.find((s) =>
+      s.run?.includes("landing-report.mjs"),
+    )!;
+    const dir = mkdtempSync(path.join(tmpdir(), "landing-dry-run-"));
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "node"),
+      `#!/bin/sh\necho report-body\necho "report-line-${exit}" >&2\nexit ${exit}\n`,
+    );
+    writeFileSync(path.join(bin, "git"), "#!/bin/sh\nexit 0\n");
+    chmodSync(path.join(bin, "node"), 0o755);
+    chmodSync(path.join(bin, "git"), 0o755);
+    const summary = path.join(dir, "summary.md");
+    const r = spawnSync("bash", ["-e", "-c", step.run!], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_REF_NAME: "release/0.29",
+        GITHUB_SHA: "0123456789abcdef",
+        GITHUB_RUN_ID: "1",
+        RUNNER_TEMP: dir,
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    });
+    return {
+      status: r.status,
+      stdout: r.stdout,
+      summary: existsSync(summary) ? readFileSync(summary, "utf8") : "",
+    };
+  };
+
+  // The step only runs on ubuntu-latest, and the stubs need a POSIX PATH.
+  it.skipIf(process.platform === "win32")(
+    "publishes the summary under bash -e and maps the report's exit",
+    () => {
+      for (const exit of [0, 3]) {
+        const r = runStep(exit);
+        expect(r.status).toBe(0);
+        expect(r.summary).toContain("report-body");
+        expect(r.summary).toContain(`report-line-${exit}`);
+      }
+      for (const exit of [1, 2]) {
+        const r = runStep(exit);
+        expect(r.status).toBe(1);
+        expect(r.summary).toContain(`report-line-${exit}`);
+        expect(r.stdout).toContain("::error::");
+      }
+    },
+  );
+
+  it("is advisory: the watcher and merge-when-green leave its check out", async () => {
+    const { IGNORED } = await import("./branch-watch.mjs");
+    const ignored = (name: string) =>
+      (IGNORED as RegExp[]).some((re) => re.test(name));
+    expect(ignored(dry.jobs.report.name)).toBe(true);
+    expect(ignored("Build")).toBe(false);
+    expect(ignored("Cross Platform Tests / Platform: (macOS, Windows)")).toBe(
+      false,
     );
   });
 });

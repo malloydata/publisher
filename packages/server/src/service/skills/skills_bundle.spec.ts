@@ -92,7 +92,7 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
       // Needs no positive control: if this pattern stopped matching, the count
       // would be 0 rather than quietly staying green.
       const nameLines = raw
-         .split("\n")
+         .split(/\r?\n/)
          .filter((l) => l.startsWith(`${indent}"name": `));
       expect(nameLines.length).toBe(skills.length);
 
