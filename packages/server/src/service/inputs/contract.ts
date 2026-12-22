@@ -984,6 +984,27 @@ export function tablesLackingNativeTypes(
       .filter((t) => !Object.hasOwn(held, upstreamTableKey(t)));
 }
 
+/** `PackageWarning.code` of the tables whose column types a contract lacks. */
+export const UPSTREAM_TYPES_UNREAD = "upstream-types-unread";
+
+/** The most tables an `upstream-types-unread` warning names. */
+const UNREAD_TABLES_NAMED = 10;
+
+/** What `upstream-types-unread` says of `tables`, one or more. */
+export function upstreamTypesUnreadMessage(
+   tables: readonly UpstreamTable[],
+): string {
+   const named = tables
+      .slice(0, UNREAD_TABLES_NAMED)
+      .map((t) => `"${t.table}" (connection "${t.connectionName}")`)
+      .join(", ");
+   const more = tables.length - UNREAD_TABLES_NAMED;
+   return (
+      `The version's input contract does not hold the database's column types of ${named}${more > 0 ? ` and ${more} more` : ""}: ` +
+      `they could not be read, or changed while this version loaded. A later load reads them again, and a stored table built from one of these before then may be rebuilt once.`
+   );
+}
+
 /**
  * `contract` with each table column's missing native type taken from the
  * reading it holds of that table, but for a table `leave` names. One it holds

@@ -107,6 +107,11 @@ describe("a version's stored contract", () => {
       await start();
    };
 
+   /** What `pkg` warns of the types its contract does not hold. */
+   const typesUnread = (pkg: Awaited<ReturnType<typeof publish>>) =>
+      (pkg.getPackageMetadata().warnings ?? []).filter(
+         (w) => w.code === "upstream-types-unread",
+      );
    const publish = async (version: string, options: object = {}) => {
       const source = path.join(root, "sources", version);
       writePackageFiles(
@@ -158,7 +163,7 @@ describe("a version's stored contract", () => {
    });
 
    it("holds no earlier reading of a table whose read failed at its publish, and a later load completes it", async () => {
-      await publish("1.0.0");
+      expect(typesUnread(await publish("1.0.0"))).toEqual([]);
       expect(amt(await stored("1.0.0"))).toMatchObject({
          type: "number",
          nativeType: "BIGINT",
@@ -177,8 +182,17 @@ describe("a version's stored contract", () => {
          return run.apply(this, args);
       });
       try {
-         await publish("2.0.0", { refreshSchemas: true });
+         const published = await publish("2.0.0", { refreshSchemas: true });
          expect(refuse).toHaveBeenCalled();
+         expect(typesUnread(published)).toEqual([
+            {
+               code: "upstream-types-unread",
+               severity: "warn",
+               message: expect.stringContaining(
+                  '"ev" (connection "warehouse")',
+               ),
+            },
+         ]);
       } finally {
          refuse.mockRestore();
       }
@@ -190,6 +204,7 @@ describe("a version's stored contract", () => {
       await restart();
       const again = await load("2.0.0");
       expect(again.getInputFindings()).toEqual([]);
+      expect(typesUnread(again)).toEqual([]);
       expect(Object.keys(again.getBuildPlan()!.sources)).toHaveLength(1);
       const completed = await stored("2.0.0");
       expect(amt(completed).nativeType).toBe("VARCHAR");

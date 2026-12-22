@@ -39,6 +39,8 @@ import {
    skippedInputsText,
    tablesLackingNativeTypes,
    unreadOnly,
+   UPSTREAM_TYPES_UNREAD,
+   upstreamTypesUnreadMessage,
    withNativeTypes,
    withReadingsNow,
    withUpstreamReadings,
@@ -902,6 +904,8 @@ export class Package implements LoadGatedPackage {
     * (docs/inputs.md, §2).
     */
    private skippedInputsFinding: LoadFinding | undefined;
+   /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
+   private upstreamTypesUnread: readonly UpstreamTable[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -3349,7 +3353,8 @@ export class Package implements LoadGatedPackage {
     * the capture's catalog read did not get is read again, past any earlier
     * reading of it, unless this load found it changed. Its types are added
     * when that read succeeds and the plan in force read the same; otherwise
-    * the contract goes without them, for a later load to add.
+    * the contract goes without them, for a later load to add, and the package
+    * warns `upstream-types-unread`.
     */
    private async completeInputContract(completes: boolean): Promise<void> {
       const contract = this.inputs?.contract;
@@ -3363,9 +3368,11 @@ export class Package implements LoadGatedPackage {
                f.detail?.connection === t.connectionName,
          );
       // An extract's target has none to read: its binder answers it.
+      const readable = (t: UpstreamTable) =>
+         !namesExtractAddress(t.table) && !changed(t);
       const lacking = tablesLackingNativeTypes(
          withUpstreamReadings(contract, unreadOnly(planned)),
-      ).filter((t) => !namesExtractAddress(t.table) && !changed(t));
+      ).filter(readable);
       const completed = withNativeTypes(
          withUpstreamReadings(
             contract,
@@ -3379,6 +3386,8 @@ export class Package implements LoadGatedPackage {
          ),
          changed,
       );
+      this.upstreamTypesUnread =
+         tablesLackingNativeTypes(completed).filter(readable);
       if (completed === contract) return;
       this.inputs = { ...this.inputs, contract: completed };
       this.completedContract = !this.capturedContract;
@@ -4967,12 +4976,28 @@ export class Package implements LoadGatedPackage {
    /**
     * The input contract's package-level warnings (`load-contract-large`,
     * docs/inputs.md Appendix A): on the publish and dry-run answers, which
-    * capture the contract, and on every load that checks it.
+    * capture the contract, and on every load that checks it; and the tables
+    * whose types it does not hold, on the publish that could not read them
+    * and on each later load that tries again and cannot.
     */
    private inputContractWarnings(): ApiPackageWarning[] {
-      return this.inputFindings
+      const warnings = this.inputFindings
          .filter((f) => f.scope === "package")
-         .map((f) => ({ code: f.code, severity: "warn", message: f.message }));
+         .map(
+            (f): ApiPackageWarning => ({
+               code: f.code,
+               severity: "warn",
+               message: f.message,
+            }),
+         );
+      if (this.upstreamTypesUnread.length > 0) {
+         warnings.push({
+            code: UPSTREAM_TYPES_UNREAD,
+            severity: "warn",
+            message: upstreamTypesUnreadMessage(this.upstreamTypesUnread),
+         });
+      }
+      return warnings;
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
