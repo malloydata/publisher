@@ -478,6 +478,11 @@ Concretely:
   path the environment configures, and `PATH_ACCESS_DENIED` for a path the query or model reads
   itself. The full text, bucket and path included, is in the server
   log.
+- **A package's warnings can quote its model source.** Some `warnings` on the package read carry a
+  compile error's text, which can quote the line of the model it is about. The warning that the build
+  plan could not be derived is one of them; when a model file was refused, it uses fixed words instead.
+  A gateway that lets a user query a package but not read its models should withhold the package's
+  `warnings` from that user.
 - **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
   measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
   requests, URL and headers included, so a signed request's `Authorization` signature and session
