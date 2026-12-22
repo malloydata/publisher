@@ -42,6 +42,25 @@ function storageVersionOf(file: string): number {
 }
 
 /**
+ * {@link storageVersionOf} of a file whose connection has closed. DuckDB lets go
+ * of it only once the connection's handles are garbage-collected, and until then
+ * Windows refuses to open it (`EBUSY`).
+ */
+async function releasedStorageVersionOf(file: string): Promise<number> {
+   const deadline = Date.now() + 4_000;
+   for (;;) {
+      try {
+         return storageVersionOf(file);
+      } catch (error) {
+         const { code } = error as NodeJS.ErrnoException;
+         if (code !== "EBUSY" || Date.now() >= deadline) throw error;
+      }
+      Bun.gc(true);
+      await Bun.sleep(50);
+   }
+}
+
+/**
  * The storage versions DuckDB 1.5 (a Publisher release before DuckDB 2.0) opens. Measured: 1.5.5
  * refuses a 2.0 `latest` file with "Trying to read a database file with
  * version number 999, but we can only read versions between 64 and 68", and
@@ -150,7 +169,7 @@ describe("DuckDB storage compatibility pin", () => {
          await connection.close();
       }
       for (const written of [file, attached]) {
-         const version = storageVersionOf(written);
+         const version = await releasedStorageVersionOf(written);
          expect(version).toBeGreaterThanOrEqual(READABLE_BY_1_5.min);
          expect(version).toBeLessThanOrEqual(READABLE_BY_1_5.max);
       }
