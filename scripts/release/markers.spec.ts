@@ -11,11 +11,13 @@ import path from "node:path";
 import {
   approvesQuarantine,
   exceptionLogged,
+  formatBatchRecord,
   formatMarker,
   maintainerLine,
   maintainerSaid,
   maintainerStatement,
   markerAtHead,
+  newestBatchRecord,
   newestMarker,
   quarantineReviewerTrusted,
   releaseMinor,
@@ -210,6 +212,75 @@ describe("the macOS and Windows suite at one head", () => {
 const SCRIPTS = path.resolve(import.meta.dir, "..");
 /** The files allowed to define these: markers.mjs, the list itself and the decision logs' reader. */
 const OWNERS = new Set(["release/markers.mjs", "release/security-paths.mjs", "release/process-decisions.mjs"]);
+
+describe("batch records", () => {
+  const sha = (c: string) => c.repeat(40);
+  const record = {
+    branch: "release/0.29",
+    commit: sha("c"),
+    tree: sha("d"),
+    prs: [
+      { number: 11, reviewed: sha("1"), merged: sha("2"), security: "none" },
+      { number: 12, reviewed: sha("3"), merged: sha("4"), security: "pass" },
+    ],
+    results: { drift: "pass", "spec:a/b.spec.ts": "pass" },
+  };
+  const text = formatBatchRecord(record);
+  const by = (body: string, extra: Record<string, unknown> = {}) => ({
+    author: { login: "ada" }, authorAssociation: "MEMBER", body, ...extra,
+  });
+  const newest = (comments: unknown[], opts = {}) =>
+    newestBatchRecord({ comments, env: OFF, ...opts });
+
+  it("writes what it reads", () => {
+    expect(text).toBe(
+      [
+        "Batch record (release/0.29): checks ran once, on the combined commit, not at each PR's head",
+        `commit ${sha("c")}`,
+        `tree ${sha("d")}`,
+        `#11 reviewed ${sha("1")} merged ${sha("2")} security none`,
+        `#12 reviewed ${sha("3")} merged ${sha("4")} security pass`,
+        "checks drift=pass,spec:a/b.spec.ts=pass",
+      ].join("\n"),
+    );
+    expect(newest([by(text)])).toEqual(record);
+    expect(newest([by(`${text.replaceAll("\n", "\r\n")}\r\n`)])).toEqual(record);
+  });
+
+  it("counts only from a member with write access, on a comment not hidden", () => {
+    expect(newest([by(text, { authorAssociation: "CONTRIBUTOR" })])).toBeNull();
+    expect(newest([by(text)], { canWrite: () => false })).toBeNull();
+    expect(newest([by(text, { isMinimized: true })])).toBeNull();
+    expect(newest([by(text)], { env: APPS })).toBeNull();
+    expect(newest([by("Ready to merge as a set.")])).toBeNull();
+  });
+
+  it("the newest decides, and a near miss reads as malformed, never as the older one", () => {
+    const later = formatBatchRecord({ ...record, tree: sha("e") });
+    expect(newest([by(text), by(later)])).toEqual({ ...record, tree: sha("e") });
+    const lines = text.split("\n");
+    const bad: Record<string, string> = {
+      "short sha": text.replace(sha("c"), "c".repeat(10)),
+      "a failed check": text.replace("drift=pass", "drift=fail"),
+      "a check twice": text.replace("drift=pass", "drift=pass,drift=pass"),
+      "no checks": lines.slice(0, -1).join("\n"),
+      "empty checks": text.replace(/checks drift.*$/, "checks "),
+      "no tree": lines.filter((l) => !l.startsWith("tree")).join("\n"),
+      "one PR": lines.filter((l) => !l.startsWith("#12")).join("\n"),
+      "a PR twice": text.replace("#12", "#11"),
+      "a security verdict of fail": text.replace("security pass", "security fail"),
+      "no security verdict": text.replace(" security pass", ""),
+      "text after it": `${text}\nmore`,
+      "text before the header": text.replace("Batch record", "- **Batch record**"),
+      "another claim": text.replace("checks ran once, on the combined commit, not at each PR's head", "checks ran at each head"),
+      "another branch form": text.replace("release/0.29", "main"),
+      "a withdrawal": "Batch record withdrawn: a check failed after all.",
+    };
+    for (const [what, body] of Object.entries(bad)) {
+      expect([what, newest([by(text), by(body)])]).toEqual([what, { malformed: true }]);
+    }
+  });
+});
 
 function sources(dir: string, out: string[] = []): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
