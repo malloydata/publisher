@@ -318,9 +318,8 @@ class DroppedStreamWrapper extends DuckDBConnection {}
 
 /**
  * Open a connection on the instance of `dir`, read one row of a stream, and
- * close it with the stream unfinished. Returns its instance and weak
- * references to the wrapper and the stream: nothing else keeps either
- * reachable.
+ * close it with the stream unfinished. Returns its instance and a weak
+ * reference to the wrapper: nothing else keeps it reachable.
  */
 async function dropUnfinishedStream(dir: string) {
    const connection = new DroppedStreamWrapper({
@@ -336,11 +335,7 @@ async function dropUnfinishedStream(dir: string) {
       [Symbol.asyncIterator]();
    await stream.next();
    await connection.close();
-   return {
-      activeDB,
-      wrapper: new WeakRef(connection),
-      stream: new WeakRef(stream),
-   };
+   return { activeDB, wrapper: new WeakRef(connection) };
 }
 
 /**
@@ -421,6 +416,15 @@ function strongPathTo(className: string): string[] | null | undefined {
       }
    }
    return null;
+}
+
+/** What a wrapper that outlived the wait fails with, given its `strongPathTo`. */
+function stillHeld(path: string[] | null): Error {
+   return new Error(
+      path
+         ? `The dropped wrapper is held by a strong path:\n${path.join("\n")}`
+         : "The dropped wrapper is alive, but the heap graph has no strong path to it from a GC root (#2936)",
+   );
 }
 
 /** Count the `closeSync` calls an instance gets, and run them. */
@@ -2903,7 +2907,7 @@ describe("a death is DuckDB's verdict", () => {
       });
    });
 
-   it("names the strong path that holds an object, and none for an object it does not find", () => {
+   it("names the strong path that holds an object, and says when an object has none", () => {
       class HeldForTheProbe {}
       const holder = { held: [new HeldForTheProbe()] };
       (globalThis as Record<string, unknown>).__heldForTheProbe = holder;
@@ -2917,6 +2921,16 @@ describe("a death is DuckDB's verdict", () => {
          delete (globalThis as Record<string, unknown>).__heldForTheProbe;
       }
       expect(strongPathTo("NoSuchClassAnywhere")).toBeUndefined();
+
+      // Held only by this frame, which the heap graph does not show.
+      class HeldByTheStack {
+         readonly alive = true;
+      }
+      const local = new HeldByTheStack();
+      const path = strongPathTo("HeldByTheStack");
+      expect(local.alive).toBe(true);
+      expect(path).toBeNull();
+      expect(stillHeld(path as null).message).toContain("no strong path");
    });
 
    it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", async () => {
@@ -2944,33 +2958,14 @@ describe("a death is DuckDB's verdict", () => {
          };
          await collect(10_000);
          if (closes.calls === 0) {
-            // Still alive (#2936, seen only late in long macOS shards): say
-            // what holds it. A strong path from a root is a leak, in the
-            // product or the test, and fails with that path. No path means
-            // something outside the heap graph holds it, suspected to be a
-            // stale word in a conservatively scanned stack or register, which
-            // this test cannot tell from a leak by timing alone.
+            // Still alive (#2936, seen only late in long macOS shards): fail
+            // with what holds it. No path fails too: a stale word in a
+            // conservatively scanned stack or register is suspected, but the
+            // walk cannot tell that from a leak it does not see.
             const path = strongPathTo(DroppedStreamWrapper.name);
-            if (path === undefined) {
-               // The snapshot's own collection freed it: let the cleanup run.
-               await collect(2_000);
-            } else if (path === null) {
-               console.warn(
-                  "#2936: the dropped wrapper is alive with no strong path from a GC root; something outside the heap graph holds it, so its close is not checked in this run",
-               );
-               // Return what the wrapper's collection would have released,
-               // when its stream is still there to return.
-               const stream = dropped.stream.deref();
-               if (stream) {
-                  await stream.return?.();
-                  expect(pendingDuckDBReleases()).toBe(pendingBefore);
-               }
-               return;
-            } else {
-               throw new Error(
-                  `The dropped wrapper is held by a strong path:\n${path.join("\n")}`,
-               );
-            }
+            if (path !== undefined) throw stillHeld(path);
+            // The snapshot's own collection freed it: let the cleanup run.
+            await collect(2_000);
          }
          expect(dropped.wrapper.deref()).toBeUndefined();
          expect(closes.calls).toBe(1);
