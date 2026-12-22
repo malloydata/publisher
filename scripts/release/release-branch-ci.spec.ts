@@ -328,20 +328,24 @@ describe("the landing dry run", () => {
     };
   };
 
-  it("publishes the summary under bash -e and maps the report's exit", () => {
-    for (const exit of [0, 3]) {
-      const r = runStep(exit);
-      expect(r.status).toBe(0);
-      expect(r.summary).toContain("report-body");
-      expect(r.summary).toContain(`report-line-${exit}`);
-    }
-    for (const exit of [1, 2]) {
-      const r = runStep(exit);
-      expect(r.status).toBe(1);
-      expect(r.summary).toContain(`report-line-${exit}`);
-      expect(r.stdout).toContain("::error::");
-    }
-  });
+  // The step only runs on ubuntu-latest, and the stubs need a POSIX PATH.
+  it.skipIf(process.platform === "win32")(
+    "publishes the summary under bash -e and maps the report's exit",
+    () => {
+      for (const exit of [0, 3]) {
+        const r = runStep(exit);
+        expect(r.status).toBe(0);
+        expect(r.summary).toContain("report-body");
+        expect(r.summary).toContain(`report-line-${exit}`);
+      }
+      for (const exit of [1, 2]) {
+        const r = runStep(exit);
+        expect(r.status).toBe(1);
+        expect(r.summary).toContain(`report-line-${exit}`);
+        expect(r.stdout).toContain("::error::");
+      }
+    },
+  );
 
   it("is advisory: the watcher and merge-when-green leave its check out", async () => {
     const { IGNORED } = await import("./branch-watch.mjs");
