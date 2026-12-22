@@ -452,15 +452,18 @@ the others rebase, get a new review and run the local checks again. They merge a
   and no other release, and waives only the refusal over shared files.
 - **`--admin` skips every check the tool makes, so confirm the rest by hand before each merge:** `DCO`
   passed, the review passed, the security review passed on a [security path](#security-paths), the PR's
-  checks have finished, and the release branch is not red. Both verdicts name the exact head being merged, also after a PR is moved
-  onto the new tip.
+  checks have finished and passed, and the release branch is not red. Both
+  verdicts are markers on the PR that name the head being merged. One exception: a PR moved onto the
+  new tip with its tested tree unchanged keeps the verdicts at the head that was reviewed, and the
+  batch record names both heads.
+- **Record the batch** once its last PR has merged, with a [batch record](#3-release) on that PR. The
+  landing report takes it in place of a marker at each merged head.
 - **Scope freezes when the last batch starts.** A row that is not ready then moves to a later release.
 - **The release's test runs come first.** While a release is merging, its runs go ahead of others in
   the [shared spec queue](../.claude/skills/factory-agent-rules/SKILL.md#pushing), and new patch or
   planning work takes no slot from it.
 
-Follow-ups, neither built nor a rule yet: `merge-when-green.mjs` accepts a batch, and the landing report,
-which today needs a passing review marker at each PR's merged head, reads its record; and, after 0.29.0, a
+Follow-ups, not built and not yet a rule: `merge-when-green.mjs` accepts a batch; and, after 0.29.0, a
 merge tool change so that the database suites GitHub already passed on a commit are not run again
 locally on that commit.
 
@@ -813,7 +816,13 @@ once, as the review of the PR that lands it on `main`.
    access, and a commit's `Co-authored-by` trailers count as its authors. The exception path rests
    on trust: agents post as the maintainer, so nothing in the tooling can tell the maintainer's own
    approval from an agent's. That is why the log is code-owned and on the security paths, and why
-   each use is a file a person can audit.
+   each use is a file a person can audit. A patch's landing (`release/<x.y.z>`, z above 0) takes the
+   maintainer's approval and the marker at the head with no exception file: that approval is the
+   patch's only one, and the comment on the landing PR is its record. The branch's name alone does not
+   make a patch: `merge-when-green.mjs` refuses the landing, whoever approved it, when a commit on the
+   branch has a breaking title (`!`) or a changeset it adds or changes is above `patch`. An edited or
+   hidden approval comment never counts, here or for a code-owned path, because anyone with write
+   access can edit it; post a new one instead.
 6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
    **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect
@@ -849,10 +858,11 @@ the merge guard's markers (`markers.mjs`), from the same authors: a PR needs a p
 for this branch's minor and its shape (one commit of its own, a merge whose second parent is that
 main commit), and is clean when `git merge-tree` of its two parents gives its tree, the same check
 `merge-when-green.mjs` makes before it exempts one; the PR body is never read for this. A clean sync
-needs no review; any other needs a passing review marker at its head. A commit is a PR's squash
+needs no review; any other needs a passing review marker at its head.
+A batch record (below) stands in for both markers of the PRs it names. A commit is a PR's squash
 only when GitHub's merge commit for the PR its subject names (`(#N)`) is that commit; the subject
 alone is a claim. PR titles and commit subjects are escaped in the output, so none can plant a marker. The
-report exits 1 listing the gaps (a PR without its markers, a sync with an unreviewed resolution, a
+report exits 1 listing the gaps (a PR without its markers, a batch record refused, a sync with an unreviewed resolution, a
 sync whose merge into the branch is not the clean merge, a first-parent commit that is neither a
 PR's squash nor a sync's merge, a PR number two commits name, a PR merged into the release branch
 that no first-parent commit is the squash of, a commit without a DCO sign-off, a tip whose latest
@@ -863,6 +873,43 @@ landing PR, or says none is open, and says when the release gates have not been 
 tip. A gate run is never CI to the report: its verdict is its marks. The output is public. `--private-out <path>`
 writes a private appendix, the consumer rows (`--consumer-rows <path>`) and scan counts, to a local
 file only, never to GitHub.
+
+**The batch record.** PRs merged into a release branch as a batch are stacked on one another and checked once, together, on
+the combined commit, so no run exists at each PR's own head for a marker to name. One comment records
+the batch instead. It is the whole body of a comment on the batch's last PR, by an author whose marker
+would count, one line per PR in merge order (`formatBatchRecord` in `markers.mjs`):
+
+```text
+Batch record (release/<minor>): checks ran once, on the combined commit, not at each PR's head
+commit <full sha the checks ran on>
+tree <that commit's full tree sha>
+#<PR> reviewed <full head sha its review read> merged <full head sha it merged at> security <none|pass>
+#<PR> reviewed <full sha> merged <full sha> security <none|pass>
+checks drift=pass,typecheck=pass,lint=pass,spec:<path>=pass
+```
+
+Only the maintainer's main session posts one, as with markers, and only the landing report reads it:
+`merge-when-green.mjs` still needs each PR's own markers. The report counts it only when all of this
+holds, read from git and GitHub:
+
+- Each PR merged into this branch as a squash, at the head the record names, one straight after
+  another in the record's order.
+- The tested commit is on GitHub with the tested tree, and the branch's tree after the batch's last
+  squash is that same tree.
+- Each PR has its own passing review marker naming the full reviewed head, and GitHub's timeline shows
+  that the PR had that head.
+- Each PR whose squash changes a [security path](#security-paths) says `security pass`, and has its own
+  passing security-review marker at the reviewed head.
+- The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed.
+- No review or security-review marker at a reviewed or merged head, or at the tested commit, says
+  anything but pass, and neither does a PR's newest marker of each kind, whatever head it names.
+
+Otherwise the record is a gap and covers no PR, so each one needs its own markers. The newest record
+on the PR decides, and one not in the exact form voids the older, as does a comment that begins
+`Batch record withdrawn`. A withdrawal stays a gap until each PR has its own markers at its merged head
+and both the withdrawal and the record are hidden; hiding the withdrawal alone brings the record back.
+Two things are the poster's word:
+that the merged head is the reviewed change moved onto the new tip, and what the check run concluded.
 
 **The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
 `release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the
@@ -1034,7 +1081,8 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    the fixes already on `main` that the patch ships. What it flags joins the list, and a PR it finds
    without its markers is a gap to close; CI and gate marks are read at the branch's tip instead. The approval names the landing PR's
    head: if any code changes after it, ask again. When the approver is the maintainer,
-   `merge-when-green.mjs` also asks for the review marker at that head and the logged exception
+   `merge-when-green.mjs` also asks for the review marker at that head, and for no exception file. It
+   refuses a branch that carries a breaking title or a changeset above `patch`
    ([section 3](#3-release), step 5). After the landing, the agent
    dispatches the release gates on the candidate commit, that merge commit on `main`, where they
    run in full again (`gate-reuse.mjs` reuses only runs of `main` and `release/<x.y>`):
@@ -1049,9 +1097,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an
    older tagged release is unfinished, fails rather than releasing something else. The patch's
    notes and version count only the changes up to that commit, and a later merge waits for the
-   next patch or minor. The separate `Maintainer read` comment before publishing is dropped: no tool
-   checks for one, though `markers.mjs` still defines its form and `landing-report.mjs`'s header still
-   mentions it, until a tool change removes both.
+   next patch or minor. There is no separate read before publishing.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.

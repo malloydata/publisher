@@ -51,7 +51,7 @@ evidence: Landing report and independent review on #3002
 `node scripts/release/process-decisions.mjs --check` validates every entry; the docs checks run it on
 every pull request, documentation-only ones included.
 
-**The exceptions log** is read by `merge-when-green.mjs`: it lands a release branch on the
+**The exceptions log** is read by `merge-when-green.mjs`: it lands a minor's release branch on the
 maintainer's own approval only when `process-decisions/exceptions/<pr>.md` names that PR on `main`,
 with the independent review's marker at the head. It is code-owned, and each use is a file a person
 can audit.

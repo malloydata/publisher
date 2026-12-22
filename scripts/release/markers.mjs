@@ -9,10 +9,11 @@
 //
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
-//   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
+//   newestMarker, newestMarkerAnywhere, markerAtHead
+//                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
 //   formatMarker                           the same, written
+//   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
-//                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
 //   exceptionLogged                        a named exception, docs/process-decisions/exceptions/<pr>.md
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
 //   markerAuthorTrusted                    whose comment counts
@@ -92,6 +93,16 @@ export function formatMarker({ kind, verdict = "pass", sha, tier, checks }) {
   return `<!-- ${kind}: ${verdict} @${sha}${tier ? ` tier: ${tier}` : ""}${list} -->`;
 }
 
+/** The comments a gate reads: not hidden, by a trusted author (markerAuthorTrusted), and with the Apps on, never edited. */
+function* gateComments({ comments, canWrite, env }) {
+  for (const c of comments ?? []) {
+    if (c.isMinimized) continue;
+    if (appsOn(env) && (c.lastEditedAt || c.editor)) continue;
+    const { author, authorAssociation } = c;
+    if (markerAuthorTrusted({ author, authorAssociation, canWrite, env })) yield c;
+  }
+}
+
 /** Why a marker naming only a prefix of the head does not count. */
 export const SHORT_SHA = "marker names a short sha; post the full sha";
 
@@ -109,10 +120,24 @@ export const SHORT_SHA = "marker names a short sha; post the full sha";
  * comment counts for nothing: the identity GitHub shows is the comment's
  * first author, not its editor.
  */
-export function newestMarker({
+export function newestMarker({ kind, head, comments, canWrite, env }) {
+  return readMarkers({ kind, comments, canWrite, env, counts: (named) => named === head, head });
+}
+
+/**
+ * The newest marker of `kind` at ANY head, by newestMarker's rules, with the
+ * `head` it names, or null. It says only whether a PR's last word was a pass:
+ * a pass here is a pass at that head, never at another.
+ */
+export function newestMarkerAnywhere({ kind, comments, canWrite, env }) {
+  return readMarkers({ kind, comments, canWrite, env, counts: () => true });
+}
+
+function readMarkers({
   kind,
-  head,
   comments,
+  counts,
+  head = null,
   canWrite = () => true,
   env = process.env,
 }) {
@@ -129,23 +154,12 @@ export function newestMarker({
     `^\\s*(?:tier:\\s*(low|medium|high)\\s*)?(?:checks:\\s*(${item}(?:\\s*,\\s*${item})*)\\s*)?$`,
   );
   let found = null;
-  for (const c of comments ?? []) {
-    if (c.isMinimized) continue;
-    if (appsOn(env) && (c.lastEditedAt || c.editor)) continue;
-    if (
-      !markerAuthorTrusted({
-        author: c.author,
-        authorAssociation: c.authorAssociation,
-        canWrite,
-        env,
-      })
-    )
-      continue;
+  for (const c of gateComments({ comments, canWrite, env })) {
     for (const near of String(c.body ?? "").matchAll(loose)) {
       const named = near[2].toLowerCase();
-      if (named !== head) {
+      if (!counts(named)) {
         // Only to say why it does not count: a prefix never passes.
-        if (named.length < 40 && head.startsWith(named)) {
+        if (named.length < 40 && head?.startsWith(named)) {
           found = { verdict: "fail", checks: [], results: {}, why: SHORT_SHA };
         }
         continue;
@@ -165,6 +179,7 @@ export function newestMarker({
       );
       found = {
         verdict,
+        ...(head === null ? { head: named } : {}),
         ...(rest?.[1] ? { tier: rest[1] } : {}),
         checks: Object.keys(results),
         results,
@@ -179,39 +194,97 @@ export function markerAtHead(opts) {
   return newestMarker(opts)?.verdict === "pass";
 }
 
-// ---- Maintainer statements -------------------------------------------------
+// ---- Batch records ---------------------------------------------------------
 
-/**
- * The maintainer's statements, one grammar with a verb per kind:
- * "Maintainer review (YYYY-MM-DD): approved at head <full sha>" (an approval)
- * and "Maintainer read (YYYY-MM-DD): read at head <full sha>" (a recorded read).
- * Only a comment's first line counts, exactly, and the sha is all 40
- * characters: a prefix names every commit that shares it.
- */
-const MAINTAINER_VERB = { review: "approved", read: "read" };
-const MAINTAINER_LINE =
-  /^Maintainer (review|read) \((\d{4}-\d{2}-\d{2})\): (approved|read) at head ([0-9a-f]{40})$/;
+// One record for PRs merged as a batch: stacked on one another, reviewed each
+// at its own head, and checked once, together, on the combined commit. It is
+// a comment's whole body, on the batch's last PR, one line per PR in merge
+// order. Only landing-report.mjs reads it, and verifies it against the branch.
+const BATCH_CLAIM = "checks ran once, on the combined commit, not at each PR's head";
+const BATCH_NEAR = /^\W*batch\W*record\W*(?:\(|withdrawn\b)/im;
+const BATCH_HEADER = /^Batch record \((release\/[\d.]+)\): (.*)$/;
+const BATCH_PR = /^#([1-9]\d*) reviewed ([0-9a-f]{40}) merged ([0-9a-f]{40}) security (none|pass)$/;
 
-/** A maintainer statement, written. */
-export const maintainerLine = (kind, date, sha) =>
-  `Maintainer ${kind} (${date}): ${MAINTAINER_VERB[kind]} at head ${sha}`;
+/** A batch record, written: `{ branch, commit, tree, prs: [{ number, reviewed, merged, security }], results }`. */
+export function formatBatchRecord({ branch, commit, tree, prs, results }) {
+  return [
+    `Batch record (${branch}): ${BATCH_CLAIM}`,
+    `commit ${commit}`,
+    `tree ${tree}`,
+    ...prs.map((p) => `#${p.number} reviewed ${p.reviewed} merged ${p.merged} security ${p.security}`),
+    `checks ${Object.entries(results).map(([c, r]) => `${c}=${r}`).join(",")}`,
+  ].join("\n");
+}
 
-/** `{ kind, date, sha }` of a comment's first line, or null. */
-export function maintainerStatement(body) {
-  const first = String(body ?? "").split(/\r?\n/)[0].trim();
-  const m = first.match(MAINTAINER_LINE);
-  if (!m || MAINTAINER_VERB[m[1]] !== m[3]) return null;
-  return { kind: m[1], date: m[2], sha: m[4] };
+/** The record a comment's whole body holds, exactly, or null. */
+function parseBatchRecord(body) {
+  const lines = String(body).trimEnd().split(/\r?\n/);
+  if (lines.length < 5) return null;
+  const header = lines[0].match(BATCH_HEADER);
+  const commit = lines[1].match(/^commit ([0-9a-f]{40})$/)?.[1];
+  const tree = lines[2].match(/^tree ([0-9a-f]{40})$/)?.[1];
+  const checks = lines.at(-1).match(/^checks (\S+)$/)?.[1].split(",");
+  if (!header || releaseMinor(header[1]) === null || header[2] !== BATCH_CLAIM) return null;
+  if (!commit || !tree || !checks?.every((c) => /^[^\s,=]+=pass$/.test(c))) return null;
+  const rows = lines.slice(3, -1).map((l) => l.match(BATCH_PR));
+  if (rows.length < 2 || rows.includes(null)) return null;
+  const prs = rows.map((m) => ({ number: Number(m[1]), reviewed: m[2], merged: m[3], security: m[4] }));
+  if (new Set(prs.map((p) => p.number)).size !== prs.length) return null;
+  const names = checks.map((c) => c.slice(0, -"=pass".length));
+  if (new Set(names).size !== names.length) return null;
+  return { branch: header[1], commit, tree, prs, results: Object.fromEntries(names.map((c) => [c, "pass"])) };
 }
 
 /**
- * Whether a comment holds the maintainer's `kind` statement at `head` from
- * one of `people` (logins). With the Apps on, the author must also be a
- * maintainer by user id (identities.mjs).
+ * The newest batch record among a PR's comments, by the rules newestMarker
+ * reads a marker by, or null. A comment that looks like one and is not in the
+ * exact form is `{ malformed: true }`, so it never leaves an older one
+ * standing. What it says is only a claim until landing-report.mjs verifies it.
  */
-export function maintainerSaid({ comment, kind, head, people, env = process.env }) {
+export function newestBatchRecord({ comments, canWrite = () => true, env = process.env }) {
+  let found = null;
+  for (const c of gateComments({ comments, canWrite, env })) {
+    const body = String(c.body ?? "");
+    if (BATCH_NEAR.test(body)) found = parseBatchRecord(body) ?? { malformed: true };
+  }
+  return found;
+}
+
+// ---- Maintainer statements -------------------------------------------------
+
+/**
+ * The maintainer's approval:
+ * "Maintainer review (YYYY-MM-DD): approved at head <full sha>".
+ * Only a comment's first line counts, exactly, and the sha is all 40
+ * characters: a prefix names every commit that shares it.
+ */
+const MAINTAINER_LINE =
+  /^Maintainer review \((\d{4}-\d{2}-\d{2})\): approved at head ([0-9a-f]{40})$/;
+
+/** The maintainer's approval, written. */
+export const maintainerLine = (date, sha) => `Maintainer review (${date}): approved at head ${sha}`;
+
+/** `{ date, sha }` of a comment's first line, or null. */
+export function maintainerStatement(body) {
+  const first = String(body ?? "").split(/\r?\n/)[0].trim();
+  const m = first.match(MAINTAINER_LINE);
+  return m ? { date: m[1], sha: m[2] } : null;
+}
+
+/**
+ * Whether a comment holds the maintainer's approval at `head` from one of
+ * `people` (logins). With the Apps on, the author must also be a maintainer by
+ * user id (identities.mjs). An edited or hidden comment never counts, with the
+ * Apps on or off: anyone with write access can edit another person's comment,
+ * and GitHub still shows its first author. The maintainer posts a new one
+ * instead. `gh pr view` reports an edit as `includesCreatedEdit`, GraphQL as
+ * `lastEditedAt` and `editor`.
+ */
+export function maintainerSaid({ comment, head, people, env = process.env }) {
   const s = maintainerStatement(comment.body);
-  if (!s || s.kind !== kind || s.sha !== head) return false;
+  if (s?.sha !== head) return false;
+  const { isMinimized, includesCreatedEdit, lastEditedAt, editor } = comment;
+  if (isMinimized || includesCreatedEdit || lastEditedAt || editor) return false;
   if (!people.has(login(comment.author?.login))) return false;
   return appsOn(env) ? isMaintainer(comment.author) : true;
 }
