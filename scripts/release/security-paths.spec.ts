@@ -60,6 +60,7 @@ describe("SECURITY_PATHS", () => {
       ".github/CODEOWNERS",
       "scripts/release/merge-when-green.mjs",
       "scripts/release/process-decisions.mjs",
+      "scripts/release/upgrade-guide.mjs",
       "scripts/ci/test-gate.mjs",
       "packages/server/src/storage/migrations/0028_x.ts",
       "packages/server/src/mcp/package_scope.ts",

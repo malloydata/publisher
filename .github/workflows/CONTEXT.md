@@ -69,6 +69,13 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
+`landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
+`scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
+and fails only on a conflict with `main` or a report that did not run. It reads the branch's own
+runs and the release gates' record at the tip and never dispatches the gates. Its check, `Landing
+dry run`, is advisory (`IGNORED` in `branch-watch.mjs`); docs/release-process.md, "The landing dry
+run".
+
 The setup every test job shares (Bun, a frozen install, API types, the build that also bakes the
 DuckDB extensions) is the local composite action `.github/actions/setup-workspace`. The SDK time-zone
 runs and the example tests are `scripts/ci-sdk-tests-in-zone.sh` and `scripts/ci-example-tests.sh`,
@@ -172,9 +179,11 @@ integration job), because one job kept hitting its limit
 on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
 catalog specs, the Postgres-gated materialization, component and integration specs, and the
 conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
-Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
-in exactly one job; a new Postgres-gated spec goes in the job whose step it
-fits, and a part that again nears 15 minutes is split the same way.
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every gated spec
+runs in exactly one job, except that the `Postgres store` job runs the crash matrix, and the version and
+run route specs, again with the server's store in Postgres (`store.backend=postgres`); a new Postgres-gated spec goes in the job whose step it
+fits, and a part that again nears 15 minutes is split the same way. The `Postgres store` job names
+its specs one by one: add a new version or run route spec to its list, or it runs on `publisher.db` only.
 
 **A red scheduled or `main` run opens an issue.** `red-run-issue.yml` runs on `workflow_run` when a
 watched workflow's run completes: every workflow with a schedule, and `build`. For a run on this
@@ -279,7 +288,7 @@ or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `
 `hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
 start on it without re-initializing and serve the same, and the pull request's build then reopens it
 without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
-request's build: a server stopped, its store read and edited, moved to another mount path and started on other
+request's build, with the store in `publisher.db` and again in Postgres: a server stopped, its store read and edited, moved to another mount path and started on other
 ports, refused and repaired. Together they are the release-to-release half of `docs/migrations.md`;
 the in-process half (every migration against every release's schema, three released stores upgraded by
 a second process) runs on every pull request in `test:unit` and `test:integration`.
@@ -594,7 +603,7 @@ it is the merge base and not the tag.
   dispatched the gates on a `main` head a skipped push had left untested, is retired with the push
   trigger: no commit is gated unless someone names it. So `main` gets no macOS, Windows,
   main-thread or upgrade run between candidates; a break that merges is found at the next
-  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939, once merged).
+  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939).
   Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
   landing reads them there. A gate `reuse` skipped still gets its roll-up check run
   (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by

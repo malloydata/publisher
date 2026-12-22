@@ -224,35 +224,89 @@ export function surfaceModelDef(
 const withHeld = new WeakMap<ModelDef, ModelDef>();
 
 /**
- * A compile of caller text (`compiled`), with each source of `full`, the
- * model it extended, that the surface took out of the namespace held in its
- * `sourceRegistry` by value, under its `sourceID`: where Malloy holds an
- * import's unexported dependency. The extension's own registry covers only
- * what its namespace reaches, so without this a check that walks a struct
- * back to its declaration could not find a source off the surface that an
- * exported one is built on. `compiled` itself with no rule in force.
+ * What {@link withHiddenSourcesBack} reads from a full model. Its owner
+ * builds it once per model ({@link fullModelIndex}) and keeps it.
  */
-export function withHeldSources(
+export interface FullModelIndex {
+   /** Each source in `contents` with a `sourceID`. */
+   sources: { name: string; id: string; entry: unknown }[];
+   /** Every entry of `contents`. */
+   contents: [string, unknown][];
+}
+
+/** A full model's index, for {@link withHiddenSourcesBack}. */
+export function fullModelIndex(full: ModelDef): FullModelIndex {
+   const index: FullModelIndex = { sources: [], contents: [] };
+   for (const [name, entry] of Object.entries(full.contents)) {
+      if (!entry) continue;
+      index.contents.push([name, entry]);
+      if (!isSourceDef(entry as never)) continue;
+      const id = (entry as { sourceID?: unknown }).sourceID;
+      if (typeof id !== "string") continue;
+      index.sources.push({ name, id, entry });
+   }
+   return index;
+}
+
+/**
+ * A compile of caller text (`compiled`), as the server's own checks read it:
+ * every source the surface took out of its namespace put back, for a check
+ * that walks a struct to its declaration (an inherited `where:` or an
+ * `#(access_filter)` bound to the source that declares it, a `#(filter)`
+ * traced to the ancestor that wrote it). A source the caller cannot name is
+ * still the model's. Never for resolving a name the caller wrote: the caller
+ * cannot write one (its text compiled against the surface), and a source the
+ * caller declares under a name the surface freed is kept, as written.
+ *
+ * - In `sourceRegistry`, by `sourceID`: each source of `full`, the model it
+ *   extended, not in the compile's namespace, as Malloy holds an import's
+ *   unexported dependency.
+ * - In `contents`, by name: each entry of `full` the compile does not hold.
+ *   A source whose name the caller's text declares is held by `sourceID`.
+ *
+ * `compiled` itself with no rule in force. Built once per compile. `full`
+ * gives the index of the model the request is governed by, asked for only
+ * when a rule is in force; the caller keeps it, built once per model.
+ */
+export function withHiddenSourcesBack(
    compiled: ModelDef,
-   full: ModelDef | undefined,
+   full: () => FullModelIndex | undefined,
 ): ModelDef {
-   if (!full || !currentSurfaceRule() || viewsOffForSpec) return compiled;
+   const rule = currentSurfaceRule();
+   if (!rule || viewsOffForSpec) return compiled;
    const known = withHeld.get(compiled);
    if (known) return known;
+   const index = full() ?? { sources: [], contents: [] };
    const registry: ModelDef["sourceRegistry"] = Object.assign(
       Object.create(null),
       compiled.sourceRegistry ?? {},
    );
+   const contents: ModelDef["contents"] = Object.assign(
+      Object.create(null),
+      compiled.contents,
+   );
    let added = false;
-   for (const [name, entry] of Object.entries(full.contents)) {
-      if (!entry || Object.hasOwn(compiled.contents, name)) continue;
-      if (!isSourceDef(entry as never)) continue;
-      const id = (entry as { sourceID?: unknown }).sourceID;
-      if (typeof id !== "string" || Object.hasOwn(registry, id)) continue;
+   for (const { name, id, entry } of index.sources) {
+      // A published name: the compile holds the source itself.
+      if (rule(name)) continue;
+      if (Object.hasOwn(registry, id)) continue;
       registry[id] = { entry: entry as never };
+      // The caller's text declares this name: its own stays, and the hidden
+      // source is held beside it, so the two names answer alike. Never over a
+      // name the text declares: a check would read the hidden source where
+      // the query runs the caller's.
+      if (Object.hasOwn(contents, name) && !Object.hasOwn(contents, id))
+         contents[id] = entry as never;
       added = true;
    }
-   const result = added ? { ...compiled, sourceRegistry: registry } : compiled;
+   for (const [name, entry] of index.contents) {
+      if (Object.hasOwn(contents, name)) continue;
+      contents[name] = entry as never;
+      added = true;
+   }
+   const result = added
+      ? { ...compiled, sourceRegistry: registry, contents }
+      : compiled;
    withHeld.set(compiled, result);
    return result;
 }

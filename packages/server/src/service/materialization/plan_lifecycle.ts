@@ -205,7 +205,7 @@ export class PlanLifecycle {
     * or crash), which a retry can clear, rather than in the plan compute.
     */
    private refreshFailedTransiently = false;
-   /** Why the last derivation failed; undefined after one that succeeded. */
+   /** Why the last derivation failed; undefined once a derived plan is in force. */
    private lastFailure: string | undefined;
    /**
     * Set when a connection edit makes the plan stale, and resolved once a
@@ -468,6 +468,7 @@ export class PlanLifecycle {
       const start = performance.now();
       this.derivationInForce = ++this.derivationsStarted;
       const record = await this.derive(workerPlan);
+      if (record) this.lastFailure = undefined;
       this.state = record
          ? { current: record, lastGood: record, serving: record, failed: false }
          : { current: null, lastGood: null, serving: null, failed: true };
@@ -504,7 +505,6 @@ export class PlanLifecycle {
          reportDerivedPlan(derived, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
          const record = this.recordOf(derived.packagePlan);
-         this.lastFailure = undefined;
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
             workerPlan ? "worker" : "main_thread",
@@ -514,9 +514,10 @@ export class PlanLifecycle {
          if (!reported) {
             reportPlanDiagnostics(found, this.owner.packageName());
          }
-         // Served in the `materialization-plan-rederive-failed` warning: a
-         // DuckDB INTERNAL or FATAL error's text can quote a value or a server
-         // path, so it is recorded as fixed words.
+         // Served in the `materialization-plan-rederive-failed` warning and in
+         // the one for a plan that could not be derived: a DuckDB INTERNAL or
+         // FATAL error's text can quote a value or a server path, so it is
+         // recorded as fixed words.
          this.lastFailure = withheldFatalMessage(err) ?? errMessage(err);
          recordBuildPlanComputeFailed();
          logger.warn("Failed to compute build plan", {
@@ -603,8 +604,8 @@ export class PlanLifecycle {
 
    /**
     * Why the last derivation failed, as its error said it (unredacted, but
-    * fixed words for a DuckDB INTERNAL or FATAL error); undefined when it
-    * succeeded.
+    * fixed words for a DuckDB INTERNAL or FATAL error); undefined once a
+    * derived plan is in force.
     */
    lastDerivationError(): string | undefined {
       return this.lastFailure;
@@ -784,6 +785,7 @@ export class PlanLifecycle {
          this.derivationInForce = derivation;
          this.refreshFailedTransiently = false;
          this.connectionsChangedSinceDerived.clear();
+         this.lastFailure = undefined;
          this.state = {
             current: record,
             lastGood: record,

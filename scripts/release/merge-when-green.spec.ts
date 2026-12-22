@@ -30,6 +30,10 @@ import {
   syncMergeExtra,
   tipVerdict,
 } from "./merge-when-green.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fsTree, run as upgradeGuide } from "./upgrade-guide.mjs";
 import { isGitTransient, requiredCheckNames } from "./required-checks.mjs";
 
 const T0 = Date.parse("2026-12-20T12:00:00Z");
@@ -188,6 +192,8 @@ type Fixture = {
   /** Each file's unified diff, for the review tier. */
   patches?: Record<string, string>;
   removed?: string[];
+  /** Files GitHub lists with no status. */
+  noStatus?: string[];
   /** Files whose diff GitHub omits (large or binary). */
   noPatch?: string[];
   /** The branch watcher's state of the base branch (default green). */
@@ -202,8 +208,10 @@ type Fixture = {
   mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
   /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
   behindBy?: number;
-  /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
+  /** The files the base's commits the head lacks touch (compare head...base), "new<-old" a rename; null: the read fails. */
   lackedFiles?: string[] | null;
+  /** GitHub's merge state of the PR (default MERGEABLE). */
+  mergeable?: string;
   /** The PR's changed_files count (default: the files listed). */
   changedFiles?: number;
   /** The cross-platform matcher's file read exits with this status. */
@@ -233,6 +241,12 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       fx.decisionOutage--;
       return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
     }
+    // As production's jq prints a listed file: name, old name, status.
+    const fileRow = (f: string) => {
+      const [file, previous = ""] = f.split("<-");
+      const status = fx.noStatus?.includes(file) ? "" : fx.removed?.includes(file) ? "removed" : previous ? "renamed" : "modified";
+      return [file, previous, status].join("\t");
+    };
     const tsv = (rows: string[][]) => ({ status: 0, stdout: rows.map((r) => r.join("\t")).join("\n"), stderr: "" });
     if (args[0] === "pr" && args[1] === "merge") {
       merges.push(args);
@@ -277,7 +291,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.some((a) => a.startsWith("(.files"))) {
       if (fx.lackedFiles === null) return { status: 1, stdout: "", stderr: "HTTP 404: Not Found" };
       const lacked = fx.lackedFiles ?? [];
-      return { status: 0, stdout: [String(lacked.length), ...lacked].join("\n") + "\n", stderr: "" };
+      return { status: 0, stdout: [String(lacked.length), ...lacked.map(fileRow)].join("\n") + "\n", stderr: "" };
     }
     if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.includes(".behind_by")) {
       return { status: 0, stdout: `${fx.behindBy ?? 0}\n`, stderr: "" };
@@ -316,15 +330,16 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (args[0] === "api") {
       return fx.filesStatus
         ? { status: fx.filesStatus, stdout: "", stderr: "406" }
-        : { status: 0, stdout: (fx.files ?? []).map((f) => (f.includes("<-") ? f.split("<-").join("\t") : `${f}\t`)).join("\n"), stderr: "" };
+        : { status: 0, stdout: (fx.files ?? []).map(fileRow).join("\n"), stderr: "" };
     }
     if (sub === "checks" && !args.includes("--required")) {
       return { status: 8, stdout: JSON.stringify(fx.allChecks ?? [...(fx.checks ?? []), ...scansPass]), stderr: "" };
     }
     if (sub === "checks") return { status: 8, stdout: JSON.stringify(fx.checks ?? []), stderr: "" };
     if (fields === "headRefOid") return out({ headRefOid: headSequence?.[views++] ?? fx.head ?? HEAD });
-    if (fields === "state,headRefOid,baseRefName,headRefName,isCrossRepository") {
+    if (fields?.startsWith("state,headRefOid,baseRefName,headRefName,isCrossRepository")) {
       return out({
+        ...(fields.endsWith(",mergeable") ? { mergeable: fx.mergeable ?? "MERGEABLE" } : {}),
         isCrossRepository: fx.cross ?? false,
         state: fx.state ?? "OPEN",
         headRefOid: (fx.state === "MERGED" && fx.mergedHead) || (headSequence?.[Math.min(views, headSequence.length - 1)] ?? fx.head ?? HEAD),
@@ -372,6 +387,7 @@ async function run(
     env?: Record<string, string>;
     mergeExtra?: () => unknown;
     platformMatch?: () => unknown;
+    landingTree?: (sha: string) => unknown;
   } = {},
 ) {
   const { gh, merges, calls, dispatches } = fakeGh(fx, opts.heads);
@@ -393,6 +409,7 @@ async function run(
     branchState: () => fx.branch ?? { state: "green" },
     repoAt: () => fakeRepo(fx.repo),
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
+    landingTree: opts.landingTree ?? (() => ({ list: () => [], read: () => null })),
     ...(opts.platformMatch ? { platformMatch: opts.platformMatch } : {}),
     env: opts.env ?? {},
   });
@@ -1224,6 +1241,133 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const ok = await run({ ...landing, commits, comments: [maintainerOk, reviewed], onMain: logged });
     expect(ok.merges[0][3]).toBe("--merge");
   });
+  it("lands a patch line on the maintainer's approval and the review marker at the head, with no exception file", async () => {
+    const patch = { ...landing, headRef: "release/0.28.9", commits: ["kylenesbit\tweb-flow"] };
+    const ok = await run({ ...patch, comments: [maintainerOk, reviewed] });
+    expect(ok.merges).toEqual([["pr", "merge", "7", "--merge", "--admin", "--match-head-commit", HEAD]]);
+    // Either one missing, or naming another head, still refuses.
+    const old = HEAD.replace(/^./, (c) => (c === "0" ? "1" : "0"));
+    const at = (c: typeof maintainerOk, head: string) => ({ ...c, body: c.body.replaceAll(HEAD, head) });
+    for (const comments of [
+      [reviewed],
+      [maintainerOk],
+      [at(maintainerOk, old), reviewed],
+      [maintainerOk, at(reviewed, old)],
+      [maintainerOk, reviewed, member(`<!-- review: fail @${HEAD} -->`)],
+    ]) {
+      const r = await run({ ...patch, comments });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).not.toContain("exceptions/7.md");
+    }
+    // The tip's checks and gates are still needed.
+    const noGates = await run({ ...patch, comments: [maintainerOk, reviewed], allChecks: [...pass, ...scansPass] }, { dryRun: true });
+    expect(noGates.merges).toEqual([]);
+  });
+  it("counts no edited or hidden approval comment, with the Apps on or off", async () => {
+    const patch = { ...landing, headRef: "release/0.28.9", commits: ["kylenesbit\tweb-flow"] };
+    for (const change of [{ includesCreatedEdit: true }, { isMinimized: true }]) {
+      const r = await run({ ...patch, comments: [{ ...maintainerOk, ...change }, reviewed] });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("maintainer approval: no");
+      // A new comment is how an edited approval is given again.
+      const again = await run({ ...patch, comments: [{ ...maintainerOk, ...change }, maintainerOk, reviewed] });
+      expect(again.result.merged).toEqual([7]);
+    }
+    // The same comment does not approve a code-owned path either.
+    const owned = await run({
+      checks: pass, files: [".github/CODEOWNERS"], comments: [{ ...maintainerOk, includesCreatedEdit: true }],
+    });
+    expect(owned.merges).toEqual([]);
+  });
+  it("refuses a patch line that carries a breaking title or a changeset above patch, whoever approves", async () => {
+    const at = ".changeset/x.md";
+    const changeset = (level: string) => `---\n"@malloy-publisher/server": ${level}\n---\n\nA note\n`;
+    const land = (fx: Fixture, text: string | null = null, headRef = "release/0.28.9") =>
+      run(
+        { ...landing, headRef, commits: ["kylenesbit\tweb-flow"], comments: [maintainerOk, reviewed], ...fx },
+        { landingTree: () => ({ list: () => [], read: (f: string) => (f === at ? text : null) }) },
+      );
+    const breaking = { commits: ["kylenesbit\tweb-flow\tfix: a (#8)", "kylenesbit\tweb-flow\tfeat(server)!: drop x (#9)\n\nbody"] };
+    for (const fx of [breaking, { ...breaking, reviews: [approve("ada")] }]) {
+      const r = await land(fx);
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("feat(server)!: drop x (#9)");
+      expect(r.lines).toContain("not a patch");
+    }
+    for (const level of ["minor", "major"]) {
+      const r = await land({ files: ["README.md", at] }, changeset(level));
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain(`${at} (${level})`);
+    }
+    // One that cannot be read is refused, never taken as a patch.
+    for (const text of [null, "no front matter"]) {
+      const r = await land({ files: [at] }, text);
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain(`${at} (unreadable)`);
+    }
+    // A patch changeset, a removed one, the directory's README and "!" in a body are no reason to refuse.
+    expect((await land({ files: [at] }, changeset("patch"))).result.merged).toEqual([7]);
+    expect((await land({ files: [at], removed: [at] })).result.merged).toEqual([7]);
+    expect((await land({ files: [".changeset/README.md"] })).result.merged).toEqual([7]);
+    expect((await land({ commits: ["kylenesbit\tweb-flow\tfix: a (#8)\n\nfeat!: not the subject"] })).result.merged).toEqual([7]);
+    // A minor's landing may carry both, by its own rules.
+    const minor = await land({ ...breaking, files: [at], reviews: [approve("ada")] }, changeset("minor"), "release/0.29");
+    expect(minor.result.merged).toEqual([7]);
+  });
+  it("still needs the exception file for a minor, however its branch is named", async () => {
+    for (const headRef of ["release/0.29", "release/0.29.0"]) {
+      const r = await run({ ...landing, headRef, commits: ["kylenesbit\tweb-flow"], comments: [maintainerOk, reviewed] });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("logged: no");
+    }
+  });
+  it("refuses a landing whose upgrade guide is missing or stale, though a newer push run passed", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "landing-guide-"));
+    try {
+      const dir = path.join(root, "docs/upgrading/0.30");
+      const entry = (n: number) =>
+        writeFileSync(
+          path.join(dir, `${n}.md`),
+          `---\nsection: clients\nbreaking: yes\nsituation: s${n}\nbefore: b\nafter: a\naction: x\n---\n`,
+        );
+      mkdirSync(dir, { recursive: true });
+      const markers = ["entries: authors", "entries: clients", "entries: operators", "rollback", "checks"];
+      writeFileSync(path.join(dir, "GUIDE.md"), markers.map((m) => `<!-- ${m} -->\n`).join("\n"));
+      entry(1);
+      // The pull request's run failed on the missing guide; the push run at the
+      // same commit started later and passed, so it alone counts.
+      const docs = (bucket: string, startedAt: string) => ({ name: "Docs checks", workflow: "build", bucket, startedAt });
+      const allChecks = [...tipGreen, docs("fail", "2026-12-20T10:00:00Z"), docs("pass", "2026-12-20T11:00:00Z")];
+      expect(tipVerdict(allChecks).state).toBe("pass");
+      const pins: string[] = [];
+      const land = () =>
+        run(
+          { ...landing, headRef: "release/0.30", commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")], allChecks },
+          { landingTree: (sha) => (pins.push(sha), fsTree(root)) },
+        );
+      const missing = await land();
+      expect(missing.merges).toEqual([]);
+      expect(missing.lines).toContain("docs/upgrading-to-0.30.md: not assembled");
+      const write = () => expect(upgradeGuide(["0.30", "--write", "--root", root]).code).toBe(0);
+      write();
+      expect((await land()).result.merged).toEqual([7]);
+      entry(2);
+      const stale = await land();
+      expect(stale.merges).toEqual([]);
+      expect(stale.lines).toContain("docs/upgrading-to-0.30.md: differs from docs/upgrading/0.30/");
+      expect(new Set(pins)).toEqual(new Set([HEAD]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("refuses a landing whose tree cannot be read", async () => {
+    const r = await run(
+      { ...landing, commits: ["kylenesbit\tweb-flow"], reviews: [approve("ada")] },
+      { landingTree: () => { throw new Error("git fetch failed; refused"); } },
+    );
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("git fetch failed; refused");
+  });
 });
 
 describe("parseArgs", () => {
@@ -1523,6 +1667,49 @@ describe("a PR into release/* behind its branch", () => {
     const r = await run({ ...into, ...high, lackedFiles: ["README.md", "packages/sdk/src/other.ts"] });
     expect(r.result.merged).toEqual([7]);
     await held({ ...high, lackedFiles: ["packages/sdk/src/a.ts"] }, "touch files it touches (packages/sdk/src/a.ts)");
+  });
+  it("merges behind when the only shared files are docs and GitHub reports the PR mergeable", async () => {
+    const docs = ["docs/upgrading-to-9.9.md"];
+    const r = await run({ ...into, files: [...files, ...docs], lackedFiles: [...docs, "packages/server/src/x.ts"] });
+    expect(r.result.merged).toEqual([7]);
+    expect(r.calls.some((c) => c.includes("state,headRefOid,baseRefName,headRefName,isCrossRepository,mergeable"))).toBe(true);
+  });
+  it("refuses a shared docs file when GitHub reports the PR conflicting or unknown", async () => {
+    const docs = ["docs/upgrading-to-9.9.md"];
+    for (const mergeable of ["CONFLICTING", "UNKNOWN"]) {
+      await held(
+        { files: docs, lackedFiles: docs, mergeable },
+        `touch docs it touches (docs/upgrading-to-9.9.md) and GitHub reports the PR ${mergeable}, not MERGEABLE`,
+      );
+    }
+  });
+  it("refuses a shared docs file beside a shared code file, naming the code file", async () => {
+    const docs = ["docs/upgrading-to-9.9.md"];
+    const r = await held({ files: [...files, ...docs], lackedFiles: [...docs, ...files] }, "touch files it touches (packages/sdk/src/a.ts)");
+    expect(r.lines).not.toContain("touch docs it touches");
+  });
+  it("refuses a shared docs file that is a security path, though GitHub reports the PR mergeable", async () => {
+    const docs = ["docs/security-posture.md"];
+    await held({ files: docs, lackedFiles: docs }, "touch a security path (docs/security-posture.md)");
+  });
+  it("refuses a shared docs file that a commit it lacks renames, though GitHub reports the PR mergeable", async () => {
+    await held({ files: ["docs/x.md"], lackedFiles: ["skills/x/SKILL.md<-docs/x.md"] }, "touch files it touches (docs/x.md)");
+  });
+  it("refuses a shared docs file that the PR renames, though GitHub reports the PR mergeable", async () => {
+    await held({ files: ["skills/x/SKILL.md<-docs/x.md"], lackedFiles: ["docs/x.md"] }, "touch files it touches (docs/x.md)");
+  });
+  it("refuses a shared docs file when either side's rename information is missing", async () => {
+    const docs = ["docs/x.md"];
+    // No status, on either side's listing alone.
+    await held({ files: [...docs, "docs/mine.md"], lackedFiles: docs, noStatus: ["docs/mine.md"] }, "touch files it touches (docs/x.md)");
+    await held({ files: docs, lackedFiles: [...docs, "docs/theirs.md"], noStatus: ["docs/theirs.md"] }, "touch files it touches (docs/x.md)");
+    // A removal may be a rename GitHub did not pair.
+    await held({ files: docs, lackedFiles: docs, removed: docs }, "touch files it touches (docs/x.md)");
+  });
+  it("refuses a shared file that is not Markdown under docs/, though GitHub reports the PR mergeable", async () => {
+    for (const file of ["README.md", "docs/a.json"]) {
+      await held({ files: [file], lackedFiles: [file] }, `touch files it touches (${file})`);
+    }
   });
   it("refuses when the compare lists GitHub's maximum of 300 files", async () => {
     await held({ lackedFiles: Array.from({ length: 300 }, (_, i) => `README${i}.md`) }, "the files it lacks could not all be read");
