@@ -20,12 +20,22 @@ export function toApiRun(
    run: Materialization,
 ): Omit<
    Materialization,
-   "version" | "leaseOwner" | "leaseExpiresAt" | "revision"
+   | "version"
+   | "trigger"
+   | "mode"
+   | "scope"
+   | "leaseOwner"
+   | "leaseExpiresAt"
+   | "revision"
 > {
    // The lease is the server's own bookkeeping, not a field of the resource;
    // the revision is v1's ETag, which v0's Materialization does not declare.
+   // The control fields go out in `metadata`, as the version does.
    const {
       version: _version,
+      trigger: _trigger,
+      mode: _mode,
+      scope: _scope,
       leaseOwner: _leaseOwner,
       leaseExpiresAt: _leaseExpiresAt,
       revision: _revision,

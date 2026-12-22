@@ -58,17 +58,6 @@ describe("a run's trigger, mode and scope as columns", () => {
       });
    });
 
-   it("still finds a run the release before wrote with its fields in metadata alone", async () => {
-      const run = await repo.createMaterialization(envId, "p", "FAILED", {
-         trigger: "scheduler",
-      });
-      await db.run(
-         "UPDATE materializations SET trigger = NULL, mode = NULL, scope = NULL WHERE id = ?",
-         [run.id],
-      );
-      expect(await repo.getLatestScheduledFireAt(envId, "p")).not.toBeNull();
-   });
-
    it("backfills a store's existing runs from their metadata", async () => {
       const run = await repo.createMaterialization(envId, "p", "FAILED", {
          trigger: "on_demand",

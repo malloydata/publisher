@@ -125,7 +125,7 @@ export class MaterializationRepository {
    }
 
    /**
-    * `created_at` of the newest scheduler-fired (metadata.trigger `scheduler`)
+    * `created_at` of the newest scheduler-fired (trigger `scheduler`)
     * materialization for (env, package), or null if none. The standalone
     * scheduler re-anchors `nextFireAt` to `nextAfter(lastScheduledFire)` so a
     * restart fires exactly one catch-up instead of skipping the occurrence.
@@ -139,7 +139,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND coalesce(trigger, metadata->>'trigger') = 'scheduler'
+             AND trigger = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -236,8 +236,8 @@ export class MaterializationRepository {
                options.version ?? null,
                holdsLease ? ownerOf(this.lease) : null,
                holdsLease ? this.leaseExpiry() : null,
-               // The run's control fields as columns; the metadata keeps them
-               // for the release before.
+               // The run's control fields as columns, which are what is read;
+               // the metadata keeps them for the release before.
                controlField(metadata, "trigger"),
                controlField(metadata, "mode"),
                controlField(metadata, "scope"),
@@ -506,6 +506,10 @@ function mapRow(row: Row): Materialization {
          : null,
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
+      // The columns, not the metadata's copies (#2852).
+      trigger: row.trigger != null ? (row.trigger as string) : null,
+      mode: row.mode != null ? (row.mode as string) : null,
+      scope: row.scope != null ? (row.scope as string) : null,
       ...rowTimestamps(row),
       ...rowRevision(row),
       ...leaseOf(row),
