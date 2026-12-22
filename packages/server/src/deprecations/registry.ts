@@ -67,7 +67,7 @@ export const DEPRECATIONS = [
       ],
       docs: "docs/database-sessions.md",
    },
-   // ── Removed in 0.29.0, with the stale-generation fence ─────────────────────
+   // ── Slipped to 0.30.0: the generation refusal and the 0.27.x rollback copy ──
    {
       id: "stored-entry-without-generation",
       kind: "deprecation",
@@ -78,10 +78,20 @@ export const DEPRECATIONS = [
          "the entry's `generation`, the build that last wrote its table, as its build wrote it",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.29.0",
+      removeIn: "0.30.0",
       waitsOn: {
          party: SERVICE,
          note: "the host binds only entries a 0.28.0 build wrote, each with its generation, and echoes `generation` on every stored entry it stores and sends",
+         slips: [
+            {
+               from: "0.29.0",
+               to: "0.30.0",
+               date: "2026-12-22",
+               reason:
+                  "the refusal is not in 0.29.0: it ships with the unconditional stale-generation check",
+               approvedBy: "PENDING: not yet approved",
+            },
+         ],
       },
       uses: [
          {
@@ -90,7 +100,7 @@ export const DEPRECATIONS = [
                "each bound stored entry a build wrote (it names `builtAt` or `builtAddress`) that names no generation, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
             warning: {
                code: "deprecated-stored-entry-without-generation",
-               text: "A bound stored table's manifest entry names no generation. Accepted through 0.28.x, refusal planned for 0.29.0: bind the entry a 0.28.0 build wrote, which carries its generation",
+               text: "A bound stored table's manifest entry names no generation. Accepted through 0.29.x, refusal planned for 0.30.0: bind the entry a 0.28.0 build wrote, which carries its generation",
             },
          },
       ],
@@ -106,7 +116,20 @@ export const DEPRECATIONS = [
          "the run's `writes` records marked `rebuilt`, which 0.28.0 reads; removed once 0.27.x is no longer a supported rollback target",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.29.0",
+      removeIn: "0.30.0",
+      waitsOn: {
+         party: "publisher",
+         note: "its own removal, which is not built: the write stops once 0.27.x is out of the rollback window",
+         slips: [
+            {
+               from: "0.29.0",
+               to: "0.30.0",
+               date: "2026-12-22",
+               reason: "the removal is not in 0.29.0",
+               approvedBy: "PENDING: not yet approved",
+            },
+         ],
+      },
       uses: [],
       uncountedBecause:
          "written by the server for the release it may roll back to: nothing sends it, and 0.28.0 never reads the copy",
@@ -431,7 +454,7 @@ export const DEPRECATIONS = [
       docs: "docs/publisher-v1.md",
    },
 
-   // ── Slipped to 0.29.0 ──────────────────────────────────────────────────────
+   // ── Slipped to 1.0.0, with the unversioned PATCH that writes it ────────────
    {
       id: "content-manifest-location",
       kind: "deprecation",
@@ -442,7 +465,7 @@ export const DEPRECATIONS = [
          "`PUT …/versions/{version}/manifest`, on a published version: a request to this server names the manifest",
       stage: "accepted",
       deprecatedIn: "0.27.0",
-      removeIn: "0.29.0",
+      removeIn: "1.0.0",
       waitsOn: {
          party: "publisher",
          note: "the install record, which keeps a location a request named apart from content: an unversioned `PATCH` writes `manifestLocation` into `publisher.json` and is kept until 1.0.0, so removing the content read first would stop binding what a request named. The record holds only `location` today",
@@ -455,6 +478,14 @@ export const DEPRECATIONS = [
                   "the install record does not yet hold a request-named `manifestLocation`",
                approvedBy: "Kyle Nesbit",
             },
+            {
+               from: "0.29.0",
+               to: "1.0.0",
+               date: "2026-12-22",
+               reason:
+                  "the install record is still not built, and the unversioned `PATCH` that writes the key goes in 1.0.0",
+               approvedBy: "PENDING: not yet approved",
+            },
          ],
       },
       uses: [],
@@ -463,7 +494,7 @@ export const DEPRECATIONS = [
       docs: "docs/security-posture.md",
    },
 
-   // ── Time-boxed: transitional at the address flip, removed in 0.29.0 ───────
+   // ── Time-boxed: transitional at the address flip, slipped to 0.30.0 ───────
    {
       id: "address-leftover-sweep",
       kind: "deprecation",
@@ -474,7 +505,20 @@ export const DEPRECATIONS = [
          "none: every stored table has its text address from 0.28.0, and a build drops its own copies",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.29.0",
+      removeIn: "0.30.0",
+      waitsOn: {
+         party: "publisher",
+         note: "its own removal, which is not built",
+         slips: [
+            {
+               from: "0.29.0",
+               to: "0.30.0",
+               date: "2026-12-22",
+               reason: "the removal is not in 0.29.0",
+               approvedBy: "PENDING: not yet approved",
+            },
+         ],
+      },
       uses: [],
       uncountedBecause:
          "nothing sends it: a crashed 0.27 build left it, and each drop is counted as a reclaim",
