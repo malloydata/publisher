@@ -33,7 +33,8 @@ const NOT_THE_REPOS_COPY: Record<string, string[]> = {
     "packages/create-malloy-package/src/index.spec.ts",
     "packages/create-malloy-package/src/scaffold.spec.ts",
   ],
-  // The merge helper's spec names these as CODEOWNERS and changed-file fixtures; it reads neither.
+  // The merge helper's spec names these as CODEOWNERS and changed-file fixtures; it reads none.
+  ".changeset/README.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/authorize.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/givens.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/security-posture.md": ["scripts/release/merge-when-green.spec.ts"],

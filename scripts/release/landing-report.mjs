@@ -35,6 +35,13 @@
 // The review and security-review markers are the merge guard's
 // (markers.mjs): the newest one naming the PR's merged head, from an author
 // markerAuthorTrusted accepts, on a comment not hidden, and it must say pass.
+// On a release branch, PRs merged as a batch may have one batch record
+// (markers.mjs newestBatchRecord) in place of a marker at each merged head:
+// their checks ran once, on the combined commit. Each PR still needs its own
+// passing markers at the head the record says was reviewed, a head it really
+// had, and no newer marker that is not a pass. The record counts only when
+// verifyBatch finds all this and the branch as it says; otherwise it covers no
+// PR and is itself a gap.
 // Main arrives on a release branch only through a sync PR (a
 // `sync/<minor>-<main sha10>` head, markers.mjs SYNC_BRANCH, whose minor is
 // the branch's; one commit of its own, a merge whose second parent is that
@@ -51,7 +58,8 @@
 // the branch (GitHub's) must also be the clean merge of its parents.
 //
 // Exit 1 lists the gaps: a PR without a passing review marker naming its
-// merged head, a security-path PR without a security-review marker naming it, a
+// merged head, a security-path PR without a security-review marker naming it
+// (a verified batch record stands for both), a batch record refused, a
 // conflicted sync without a review, a sync whose merge into the branch is not
 // the clean merge, a first-parent commit that is neither a PR's squash (by its
 // merge commit) nor a sync PR's merge, a PR number two commits name, a PR
@@ -59,9 +67,8 @@
 // without a DCO sign-off, a tip whose latest CI is not green, or a gate mark
 // missing or failing.
 // Otherwise exit 3 ("flagged for the maintainer") when anything is flagged,
-// and 0 ("nothing flagged") when nothing is. Either way the maintainer's read
-// is still recorded before a patch releases (docs/release-process.md, the
-// patch flow); the flagged section is what that read covers. Exit 2 is a usage
+// and 0 ("nothing flagged") when nothing is. The landing's approval reads the
+// flagged section first, for a patch too (docs/release-process.md). Exit 2 is a usage
 // error. docs/release-process.md has the comment conventions.
 //
 // A release branch's report also names its open landing PR, if any, and says
@@ -82,11 +89,15 @@ import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
 import {
   formatMarker,
+  MARKER_KINDS,
   markerAtHead,
+  newestBatchRecord,
   newestMarker,
+  newestMarkerAnywhere,
   releaseMinor,
   syncBranch,
 } from "./markers.mjs";
+import { deriveChecks, gitRepo } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
 
@@ -263,6 +274,225 @@ function cleanMerge(io, ours, theirs, commit) {
     .split("\n")
     .filter(Boolean);
   return { clean: !conflicted && differs.length === 0, conflicted, differs };
+}
+
+/**
+ * The paths `git diff <args>` prints, one entry each. Always with -z: without
+ * it git quotes a name holding a non-ASCII character, a quote or a backslash
+ * (`"dir/\303\251.ts"`), and a quoted name matches no security path.
+ */
+function diffPaths(io, args) {
+  return io.git(["diff", "-z", ...args]).split("\0").filter(Boolean);
+}
+
+/** Every head a PR has had, as GitHub's timeline lists them: its commits, and both sides of each force push. */
+const PR_HEADS = `query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      timelineItems(first: 100, after: $endCursor, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          ... on PullRequestCommit { commit { oid } }
+          ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } }
+        }
+      }
+    }
+  }
+}`;
+
+function prHeads(io, fullRepo, n) {
+  const [owner, name] = fullRepo.split("/");
+  return new Set(
+    io
+      .gh([
+        "api",
+        "graphql",
+        "--paginate",
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `repo=${name}`,
+        "-F",
+        `pr=${n}`,
+        "-f",
+        `query=${PR_HEADS}`,
+        "--jq",
+        ".data.repository.pullRequest.timelineItems.nodes[] | (.commit, .beforeCommit, .afterCommit) | .oid // empty",
+      ])
+      .split("\n")
+      .filter(Boolean),
+  );
+}
+
+/**
+ * What a PR's own markers say against its entry in a batch record. The record
+ * stands in for a marker at the merged head only: the reviewed head needs a
+ * real pass, and no marker since may say anything else.
+ */
+function markerProblems({ pr, entry, tested, canWrite, env }) {
+  const { comments } = pr;
+  const problems = [];
+  for (const kind of MARKER_KINDS) {
+    const at = (head) =>
+      newestMarker({ kind, head, comments, canWrite, env })?.verdict;
+    const needed = kind === "review" || entry.security === "pass";
+    if (needed && at(entry.reviewed) !== "pass") {
+      problems.push(
+        `#${pr.number} has no passing ${kind} marker at its reviewed head ${short(entry.reviewed)}`,
+      );
+    }
+    const named = new Set([entry.reviewed, entry.merged, tested]);
+    for (const head of named) {
+      if ((at(head) ?? "pass") !== "pass") {
+        problems.push(
+          `#${pr.number} has a failing ${kind} marker at ${short(head)}`,
+        );
+      }
+    }
+    const newest = newestMarkerAnywhere({ kind, comments, canWrite, env });
+    if (newest && newest.verdict !== "pass" && !named.has(newest.head)) {
+      problems.push(
+        `#${pr.number}'s newest ${kind} marker, at ${short(newest.head)}, is not a pass`,
+      );
+    }
+  }
+  return problems;
+}
+
+/** Why GitHub does not show `entry.reviewed` as a head this PR has had, or null. */
+function headProblem({ pr, entry, io, fullRepo }) {
+  if (entry.reviewed === pr.head) return null;
+  let heads;
+  try {
+    heads = prHeads(io, fullRepo, pr.number);
+  } catch (e) {
+    return `could not read the heads #${pr.number} has had (${e.message})`;
+  }
+  return heads.has(entry.reviewed)
+    ? null
+    : `#${pr.number} never had the reviewed head ${short(entry.reviewed)}`;
+}
+
+/**
+ * What is wrong with the batch record on PR `on`, checked against the branch,
+ * and the files each of its squashes changed: `{ problems, files }`. Read
+ * here, not from the record: that each PR is a squash on the branch at the
+ * head it names, one straight after another; that the tested commit has the
+ * tested tree, and the branch had that same tree after the last squash; the
+ * security paths each squash changed; the checks the whole batch derives; and
+ * that each PR had the reviewed head and carries its own passing markers there
+ * (markerProblems). That the merged head is the reviewed change moved onto the
+ * tip, and what the check run concluded, is the record's word.
+ */
+function verifyBatch({
+  record,
+  on,
+  branch,
+  prs,
+  firstParent,
+  io,
+  fullRepo,
+  canWrite,
+  env,
+}) {
+  const files = new Map();
+  if (record.malformed) {
+    return { problems: ["its newest record is not in the exact form"], files };
+  }
+  const problems = [];
+  const last = record.prs.at(-1).number;
+  if (record.branch !== branch) problems.push(`it is for ${record.branch}`);
+  if (last !== on) problems.push(`it belongs on its last PR, #${last}`);
+  const squashes = [];
+  for (const entry of record.prs) {
+    const pr = prs.find((p) => p.number === entry.number);
+    if (!pr) {
+      problems.push(`#${entry.number} is not a PR squashed into ${branch}`);
+      continue;
+    }
+    squashes.push(firstParent.findIndex((c) => c.sha === pr.squash));
+    if (pr.head !== entry.merged) {
+      problems.push(
+        `#${pr.number} merged at ${short(pr.head)}, not ${short(entry.merged)}`,
+      );
+    }
+    problems.push(
+      ...markerProblems({ pr, entry, tested: record.commit, canWrite, env }),
+    );
+    const unknown = headProblem({ pr, entry, io, fullRepo });
+    if (unknown) problems.push(unknown);
+  }
+  // The log is newest first, so each squash sits just before the one it follows.
+  if (squashes.some((at, i) => i > 0 && at !== squashes[i - 1] - 1)) {
+    problems.push("its PRs did not merge one after the other in its order");
+  }
+  if (problems.length) return { problems, files };
+
+  let tested = "";
+  try {
+    tested = io
+      .gh([
+        "api",
+        `repos/${fullRepo}/git/commits/${record.commit}`,
+        "--jq",
+        ".tree.sha",
+      ])
+      .trim();
+  } catch {
+    return {
+      problems: [
+        `could not read the tested commit ${short(record.commit)} on GitHub`,
+      ],
+      files,
+    };
+  }
+  if (tested !== record.tree) {
+    problems.push(
+      `the tested commit ${short(record.commit)} has the tree ${short(tested)}, not ${short(record.tree)}`,
+    );
+  }
+  try {
+    const commits = squashes.map((at) => firstParent[at]);
+    const [from, to] = [commits[0].parents[0], commits.at(-1).sha];
+    const landed = io.git(["rev-parse", `${to}^{tree}`]).trim();
+    if (landed !== record.tree) {
+      problems.push(
+        `the branch's tree after its last squash ${short(to)} is ${short(landed)}, not the tested ${short(record.tree)}`,
+      );
+    }
+    // Without renames, so a file moved off a security path still shows there.
+    const diff = (what, a, b) => diffPaths(io, [what, "--no-renames", a, b]);
+    record.prs.forEach((entry, i) => {
+      const changed = diff(
+        "--name-only",
+        commits[i].parents[0],
+        commits[i].sha,
+      );
+      files.set(entry.number, changed);
+      const secure = matching(changed, ALL_SECURITY_PATHS);
+      if (secure.length && entry.security !== "pass") {
+        problems.push(
+          `#${entry.number} changes a security path (${secure.join(", ")}) and its security verdict is ${entry.security}`,
+        );
+      }
+    });
+    // With -z, a status and its path are two entries.
+    const rows = diff("--name-status", from, to);
+    const whole = [];
+    for (let i = 0; i < rows.length; i += 2) {
+      whole.push({
+        file: rows[i + 1],
+        status: rows[i] === "D" ? "removed" : "modified",
+      });
+    }
+    const lacks = deriveChecks(whole, gitRepo(to, io.git)).filter(
+      (c) => !Object.hasOwn(record.results, c),
+    );
+    if (lacks.length) problems.push(`its checks lack ${lacks.join(", ")}`);
+  } catch (e) {
+    problems.push(`it could not be verified (${e.message})`);
+  }
+  return { problems, files };
 }
 
 /** Read everything the report needs. `io.git` and `io.gh` take an argument list and return stdout. */
@@ -460,6 +690,7 @@ export function collect(opts, io) {
       title: p.title,
       url: p.url,
       head: p.headRefOid,
+      squash: commit.sha,
       files: (p.files ?? []).map((f) => f.path),
       labels: (p.labels ?? []).map((l) => l.name),
       comments: commentsOf(p.number, p.comments),
@@ -495,15 +726,49 @@ export function collect(opts, io) {
     }
   }
 
-  const changed = io
-    .git(["diff", "--name-only", base, tip])
-    .split("\n")
-    .filter(Boolean);
+  // Batch records, on a release branch only. A refused one covers no PR.
+  for (const { number: on, comments } of branch === "main" ? [] : [...prs]) {
+    const record = newestBatchRecord({ comments, canWrite, env });
+    if (!record) continue;
+    const { problems, files } = verifyBatch({
+      record,
+      on,
+      branch,
+      prs,
+      firstParent,
+      io,
+      fullRepo,
+      canWrite,
+      env,
+    });
+    if (problems.length) {
+      gapsFound.push(`#${on}: batch record refused: ${problems.join("; ")}`);
+      continue;
+    }
+    for (const { number, ...entry } of record.prs) {
+      const pr = prs.find((p) => p.number === number);
+      // GitHub lists a stacked PR's files with those of the PRs below it; its squash holds its own.
+      pr.files = files.get(number);
+      pr.batch = {
+        on,
+        ...entry,
+        commit: record.commit,
+        tree: record.tree,
+        checks: markerChecks(record),
+      };
+    }
+  }
+
+  const changed = diffPaths(io, ["--name-only", base, tip]);
   const added = (prefix) =>
-    io
-      .git(["diff", "--name-only", "--diff-filter=A", base, tip, "--", prefix])
-      .split("\n")
-      .filter(Boolean);
+    diffPaths(io, [
+      "--name-only",
+      "--diff-filter=A",
+      base,
+      tip,
+      "--",
+      prefix,
+    ]);
   const migrations = added(MIGRATIONS_PATH)
     .map((f) => f.split("/").pop())
     .filter((f) => MIGRATION_FILE.test(f))
@@ -789,12 +1054,16 @@ export function assess(data) {
 
   const gaps = [];
   for (const pr of prs) {
-    if (!pr.reviewed) {
+    if (!pr.reviewed && !pr.batch) {
       gaps.push(
         `#${pr.number}: no passing review marker (${formatMarker({ kind: "review", sha: pr.head })}) for its merged head${pr.review ? ` (the newest says ${pr.review.verdict})` : ""}`,
       );
     }
-    if (pr.securityFiles.length > 0 && !pr.securityReviewed) {
+    if (
+      pr.securityFiles.length > 0 &&
+      !pr.securityReviewed &&
+      pr.batch?.security !== "pass"
+    ) {
       gaps.push(
         `#${pr.number}: changes a security path (${pr.securityFiles.join(", ")}) and has no passing security-review marker (${formatMarker({ kind: "security-review", sha: pr.head })})`,
       );
@@ -888,12 +1157,23 @@ function prLine(pr) {
   return `- [#${pr.number}](${pr.url}) ${mdText(pr.title)} (head \`${short(pr.head)}\`)`;
 }
 
-/** A PR's review marker at its head: verdict, tier and the checks it names. */
+/** A PR's review marker at its head: verdict, tier and the checks it names; or its batch record. */
 function reviewLine(p) {
+  if (!p.reviewed && p.batch) {
+    const { on, reviewed, merged, commit, checks } = p.batch;
+    return `batch record on #${on}: reviewed at \`${short(reviewed)}\`, merged at \`${short(merged)}\`; the checks ran once, on the combined commit \`${short(commit)}\`, not at this head: ${checks.join(", ")}`;
+  }
   if (!p.review) return "missing";
   const tier = p.review.tier ? `, tier ${p.review.tier}` : "";
   const checks = p.checks.length ? `; checks: ${p.checks.join(", ")}` : "";
   return `${p.review.verdict} at \`${short(p.head)}\`${tier}${checks}`;
+}
+
+function securityLine(p) {
+  if (p.securityReviewed) return `pass at \`${short(p.head)}\``;
+  return p.batch
+    ? `${p.batch.security} in the batch record on #${p.batch.on}`
+    : "missing";
 }
 
 function list(lines, empty = "- None.") {
@@ -958,7 +1238,7 @@ export function renderMarkdown(r) {
     list(
       [...security].map(
         (p) =>
-          `${prLine(p)}\n  - Paths: ${p.securityFiles.map((f) => `${code(f)}`).join(", ")}\n  - Security review: ${p.securityReviewed ? `pass at \`${short(p.head)}\`` : "missing"}\n  - Review: ${reviewLine(p)}`,
+          `${prLine(p)}\n  - Paths: ${p.securityFiles.map((f) => `${code(f)}`).join(", ")}\n  - Security review: ${securityLine(p)}\n  - Review: ${reviewLine(p)}`,
       ),
     ),
     "",
@@ -1116,6 +1396,7 @@ export function run(argv, io) {
             tier: p.review?.tier ?? null,
             checks: p.checks,
             securityReview: p.securityReviewed,
+            batch: p.batch ?? null,
           })),
           migrations: report.migrations,
           changesets: report.changesets,
