@@ -10208,6 +10208,21 @@ class WriteAgainTest(unittest.TestCase):
         self.assertIn("replay_aborted", (self.out / names[0]).read_text())  # the shipped file is kept as loaded
         self.assertIn("rows_moved", (self.out / names[1]).read_text())
 
+    def test_a_rewrite_of_a_rewrite_counts_on_from_the_batchs_own_name(self):
+        """A batch rewritten under its rewrite's name (R facts passes a file's own name) is `_w3`, never
+        `_w2_w2`: that grew past the 63 characters a table name may have, and R end could not write."""
+        name = "opt_workflow_event__ce_w_c1_ud"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
+            self.ship(f"{name}.csv")
+            for n in range(2, 12):
+                last = max(self.out.glob("opt_*.csv"), key=record.name_order).stem
+                rows = [{**r, "reason": f"r{n}"} for r in record.read_rows(self.out, "workflow_event")]
+                record.write_stored(self.out, "workflow_event", last.split("__", 1)[1], rows)
+                self.ship(f"{name}_w{n}.csv")
+        self.assertEqual({f.stem for f in self.out.glob("opt_*.csv")}, {name, *(f"{name}_w{n}" for n in range(2, 12))})
+        self.assertEqual([r["reason"] for r in record.read_rows(self.out, "candidate_event")], ["r11"])
+
     def test_the_same_rows_again_write_nothing_new(self):
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(self.out, "candidate_event", "w_c1_ud", [self.row])

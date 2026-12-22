@@ -1842,6 +1842,10 @@ def shipped(out: pathlib.Path) -> set[str]:
     return names
 
 
+# What `write` adds to the name of a batch written again after it was loaded.
+REWRITE_MARK = re.compile(r"(?:_w\d+)+$")
+
+
 def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False,
           stored: bool = False) -> None:
     """Write one batch of `table`'s rows. `strict` refuses a row that lacks
@@ -1873,7 +1877,9 @@ def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: b
         if tmp.read_bytes() == path.read_bytes():
             tmp.unlink()
             return
-        n = 2
+        # Counted from the batch's own name: a rewrite of `<batch>_w2` is `<batch>_w3`. Added to the rewrite's
+        # name it would be `_w2_w2`, and a few rewrites later no table can be named that.
+        batch, n = REWRITE_MARK.sub("", batch), 2
         while (out / f"{table_name(table, f'{batch}_w{n}', stored=True)}.csv").exists():
             n += 1
         name = table_name(table, f"{batch}_w{n}", stored=True)
