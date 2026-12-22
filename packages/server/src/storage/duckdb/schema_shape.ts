@@ -240,7 +240,7 @@ export const RETIRED_TABLES: ReadonlySet<string> = new Set([
  * store that lacks one, so the release that retires a column is a rollback
  * target for the release that drops it. Keyed `table.column`.
  *
- * Retired in 0.29.0 and dropped by 0.30.0 (#2851):
+ * Retired in 0.29.0 and dropped by 0.31.0 (#2851):
  * - `packages.metadata`: never read, written NULL.
  * - `packages.manifest_path`: never read, always `''`. NOT NULL with no
  *   default, so an INSERT writes `''` while the store has it and leaves it
@@ -248,7 +248,7 @@ export const RETIRED_TABLES: ReadonlySet<string> = new Set([
  * - `version_contracts.contracts_malloy` and `captured_at`: never read; the
  *   first is regenerated from `contract`, the second is inside it.
  * - `versions.git_commit_sha`: always NULL, retired in 0.29.0 (#2851);
- *   0.30.0 drops it.
+ *   0.31.0 drops it.
  */
 export const RETIRED_COLUMNS: ReadonlySet<string> = new Set([
    "packages.metadata",

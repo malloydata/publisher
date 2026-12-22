@@ -695,7 +695,7 @@ type CommittedBuild = {
  * record under another key only names what to drop. A table another run is
  * writing now is left alone, since its copies may be that run's.
  *
- * For one release: removed in 0.29.0, with the old addresses it reads
+ * Transitional: removed in 0.30.0, with the old addresses it reads
  * (deprecation:address-leftover-sweep).
  */
 export function addressLeftovers(
@@ -3439,7 +3439,7 @@ export class Reclaimer {
     * Publisher, which reuses its names. A host that reuses physical names
     * across addresses and rolls replicas drains 0.27 builds before any 0.28
     * build runs, or this may drop an in-flight 0.27 build's backup, then its
-    * only served copy. For one release: removed in 0.29.0
+    * only served copy. Transitional: removed in 0.30.0
     * (deprecation:address-leftover-sweep). Best-effort: never throws.
     * Answers the names dropped.
     */

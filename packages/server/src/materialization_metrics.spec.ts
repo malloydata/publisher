@@ -1059,7 +1059,7 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.28.0, refusal planned for 0.29.0): logged
+   // A deprecated host input (0.28.0, refusal planned for 0.30.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total.
    "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,

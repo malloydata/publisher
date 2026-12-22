@@ -10,5 +10,5 @@ and a run's `trigger`, `mode` and `scope` from their `materializations` columns.
 writes both, so 0.28.x, which reads them, still serves a store 0.29.0 wrote. On its first boot,
 the `owner_and_run_columns` migration gives an owner to any version a release before 0.27.0 left
 without one, as 0.28.x read it, and fills a run's empty control column from its metadata. Nothing
-to do: rollback to 0.28.x keeps working. 0.30.0 stops writing the old copies, and a later release
+to do: rollback to 0.28.x keeps working. 0.31.0 stops writing the old copies, and a later release
 drops `host_owned` ([#2852](https://github.com/malloydata/publisher/issues/2852)).
