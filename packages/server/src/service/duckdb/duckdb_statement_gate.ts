@@ -106,6 +106,7 @@ import { gateRequested, nativeCall } from "./statement_timing";
 /** A native streaming result, as far as the stream body reads it. */
 interface NativeResult {
    closeSync(): void;
+   fetchChunk(): Promise<unknown>;
    yieldRowObjectJson(): AsyncIterable<Record<string, unknown>[]>;
 }
 
@@ -134,13 +135,16 @@ interface Internals {
 /**
  * Close `result`, interrupting its statement first when the stream ended
  * before its end (`early`); never throws. A failed fetch has already closed
- * it, so its close fails quietly.
+ * it, so its close fails quietly. `closeSync` waits on the JS thread for the
+ * statement's tasks still running after the interrupt (a remote read can take
+ * seconds), so an interrupted statement is first awaited in a fetch, which
+ * waits for them off it.
  */
-function closeResult(
+async function closeResult(
    handle: NativeHandle,
    result: NativeResult,
    early: boolean,
-): void {
+): Promise<void> {
    // Nothing on an abandoned instance is freed, and a native call on it is unmeasured.
    if (isOnAbandonedDuckDBInstance(handle)) return;
    if (early) {
@@ -149,6 +153,13 @@ function closeResult(
       } catch {
          // The close below ends the statement all the same.
       }
+      try {
+         await result.fetchChunk();
+      } catch {
+         // The interrupt, as expected.
+      }
+      // The instance may have died, and been abandoned, during that wait.
+      if (isOnAbandonedDuckDBInstance(handle)) return;
    }
    try {
       result.closeSync();
@@ -255,7 +266,7 @@ async function* runSQLStreamDraining(
       ended = true;
       throw error;
    } finally {
-      closeResult(handle, result, !ended);
+      await closeResult(handle, result, !ended);
    }
 }
 

@@ -33,10 +33,7 @@
  */
 
 import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
-import {
-   isDuckDBCatalogMissing,
-   isMissingRelation,
-} from "../../../relation_errors";
+import { isMissingRelation } from "../../../relation_errors";
 import type { Leg as LegName } from "../domain/vocabulary";
 import type {
    GivenValue,
@@ -468,12 +465,10 @@ export function canDegradeToLive(
  * ({@link isMissingRelation}): a column or the table itself missing. The
  * failed-read trigger of the drift handler (`reportIncompatible`), and a
  * stored answer that degrades to live. A name whose catalog is not attached
- * is a misbinding, not drift, though DuckDB 2.0 words it as a missing table
- * ({@link isDuckDBCatalogMissing}).
+ * is a misbinding, not drift, and is not one.
  */
 export function isStoredSchemaError(error: unknown): boolean {
-   const message = error instanceof Error ? error.message : String(error);
-   return isMissingRelation(error) && !isDuckDBCatalogMissing(message);
+   return isMissingRelation(error);
 }
 
 /**

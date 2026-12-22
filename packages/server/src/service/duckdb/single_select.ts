@@ -84,10 +84,43 @@ function resetParserOnFatal(
    });
 }
 
+/** The query nodes that only read, as DuckDB's serialized parse types them. */
+const READ_NODES: ReadonlySet<string> = new Set([
+   "SELECT_NODE",
+   "SET_OPERATION_NODE",
+   "RECURSIVE_CTE_NODE",
+   "CTE_NODE",
+]);
+
+/**
+ * The type of the first query node in a serialized parse that is not one of
+ * {@link READ_NODES} (`INSERT_QUERY_NODE`, `COPY_QUERY_NODE`, or a kind a
+ * later DuckDB adds), or undefined.
+ */
+function writeNodeIn(node: unknown): string | undefined {
+   if (node === null || typeof node !== "object") return undefined;
+   const { type } = node as { type?: unknown };
+   if (
+      typeof type === "string" &&
+      type.endsWith("_NODE") &&
+      !READ_NODES.has(type)
+   ) {
+      return type;
+   }
+   for (const child of Object.values(node)) {
+      const found = writeNodeIn(child);
+      if (found) return found;
+   }
+   return undefined;
+}
+
 /**
  * DuckDB's own parse of `sql`, by `json_serialize_sql`: the statements when
- * all are SELECT, else the error and its type (`parser` for SQL that does not
- * parse, `not implemented` for a statement kind it does not serialize).
+ * all are SELECTs that only read, else the error and its type (`parser` for
+ * SQL that does not parse, `not implemented` for a statement kind it does not
+ * serialize). DuckDB 2.0 parses and serializes a CTE that writes (`WITH x AS
+ * (INSERT … RETURNING *) SELECT …`, or `COPY … TO`), which 1.5 refused as a
+ * parser error; it is one here still, so no caller takes it for a read.
  */
 export async function serializeSQL(sql: string): Promise<{
    error?: boolean;
@@ -109,6 +142,14 @@ export async function serializeSQL(sql: string): Promise<{
          error_message?: string;
          statements?: unknown[];
       };
+      const write = writeNodeIn(parsed.statements);
+      if (write) {
+         return {
+            error: true,
+            errorType: "parser",
+            errorMessage: `A CTE needs a SELECT, and one here holds a ${write}`,
+         };
+      }
       return {
          error: parsed.error,
          errorType: parsed.error_type,
@@ -146,29 +187,11 @@ export async function countStatements(
 export async function classifySelect(
    sql: string,
 ): Promise<{ selects: number } | { refused: string }> {
-   const instance = parserInstance();
-   const connection = await (await instance).connect();
-   try {
-      const prepared = await connection.prepare(
-         "SELECT json_serialize_sql($1::VARCHAR) AS j",
-      );
-      prepared.bindVarchar(1, sql);
-      const rows = await (await prepared.run()).getRowObjectsJson();
-      const parsed = JSON.parse(String(rows[0]?.j)) as {
-         error?: boolean;
-         error_message?: string;
-         statements?: unknown[];
-      };
-      if (parsed.error) {
-         return { refused: parsed.error_message ?? "it could not be parsed" };
-      }
-      return { selects: parsed.statements?.length ?? 0 };
-   } catch (error) {
-      resetParserOnFatal(error, instance);
-      throw error;
-   } finally {
-      connection.closeSync();
+   const parsed = await serializeSQL(sql);
+   if (parsed.error) {
+      return { refused: parsed.errorMessage ?? "it could not be parsed" };
    }
+   return { selects: parsed.statements?.length ?? 0 };
 }
 
 /**

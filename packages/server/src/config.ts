@@ -495,7 +495,10 @@ export const getDuckDBThreads = (): string | undefined => {
  * inherits it; a DuckLake catalog kept in a DuckDB file does not, and nor
  * does SQL that names its own `STORAGE_VERSION`.
  */
-// TODO(duckdb-2.0): drop the pin, and adopt DuckDB's `latest`, a release after the one that moves to DuckDB 2.0.
+// TODO(duckdb-2.0): a release after the one that moves to DuckDB 2.0, raise the
+// pin to a fixed 2.0 version, the oldest release to roll back to. Not `latest`:
+// it follows the engine, so the next DuckDB bump could write files that release
+// cannot open.
 export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
 
 /**

@@ -280,6 +280,9 @@ describe("a stream that ends before its result is read to the end", () => {
       try {
          await readOneRow();
          await expectClosedBeforeNextStatement(probe.events);
+         // The row's fetch, then the one that waits out the interrupt off the
+         // JS thread, so the close does not.
+         expect(probe.fetches).toBe(2);
          // Closed, not read to the end.
          expect(probe.events).not.toContain("fetch:end");
       } finally {

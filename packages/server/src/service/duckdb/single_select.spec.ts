@@ -19,6 +19,13 @@ describe("classifySelect", () => {
       ["a SELECT", "SELECT 1"],
       ["a CTE", "WITH a AS (SELECT 1 AS x) SELECT * FROM a"],
       ["a trailing semicolon", "SELECT 1;"],
+      ["a UNION", "SELECT 1 UNION SELECT 2"],
+      [
+         "a recursive CTE",
+         "WITH RECURSIVE a AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM a WHERE x < 3) SELECT * FROM a",
+      ],
+      ["a materialized CTE", "WITH a AS MATERIALIZED (SELECT 1) FROM a"],
+      ["a string naming a write node", "SELECT 'INSERT_QUERY_NODE' AS type"],
       [
          "a catalog-qualified table it never binds",
          "SELECT * FROM lake.main.orders LIMIT 5",
@@ -40,6 +47,26 @@ describe("classifySelect", () => {
       ["a COPY", "COPY (SELECT 1) TO 'out.csv'"],
       ["a SELECT followed by a statement", "SELECT 1; SET threads = 1"],
       ["text that does not parse", "SELEC 1"],
+      [
+         "an INSERT in a CTE",
+         "WITH x AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM x",
+      ],
+      [
+         "an UPDATE in a CTE",
+         "WITH x AS (UPDATE t SET a = 1 RETURNING *) SELECT * FROM x",
+      ],
+      [
+         "a DELETE in a CTE",
+         "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+      ],
+      [
+         "a COPY TO in a CTE",
+         "WITH x AS (COPY (SELECT 1) TO 'out.csv') SELECT 1",
+      ],
+      [
+         "a write in a nested CTE",
+         "SELECT (WITH x AS (DELETE FROM t RETURNING *) SELECT 1 FROM x)",
+      ],
    ])("refuses %s", async (_label, sql) => {
       expect(await classifySelect(sql)).toHaveProperty("refused");
    });
@@ -76,6 +103,10 @@ describe("assertSingleSelect", () => {
       ["SELECT current_setting('allowed_paths') AS p", "current_setting"],
       ["SELECT * FROM duckdb_variables()", "duckdb_variables"],
       ["SELECT getvariable('v') AS v", "getvariable"],
+      [
+         "SELECT * FROM cloudformation_create_stack('{}', name := 'x', region := 'us-east-1')",
+         "cloudformation_create_stack",
+      ],
       ["SELECT * FROM load_aws_credentials()", "load_aws_credentials"],
       ["SELECT * FROM ducklake_settings('lake')", "ducklake_settings"],
       ["SELECT * FROM ducklake_options('lake')", "ducklake_options"],

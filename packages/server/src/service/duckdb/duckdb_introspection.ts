@@ -29,6 +29,7 @@ const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "current_setting",
    "getvariable",
    "load_aws_credentials",
+   "duckdb_aws_session_id",
    "postgres_query",
    "postgres_execute",
    "postgres_configure_pool",
@@ -62,7 +63,7 @@ const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "duckdb_grammar_extensions",
    // DuckLake's own functions, as DuckDB 1.5.5 registers them: refused as
    // words anywhere, and every other `ducklake_` name as a call
-   // ({@link DUCKLAKE_FUNCTION_PREFIX}).
+   // ({@link REFUSED_CALL_PREFIXES}).
    "ducklake_add_data_files",
    "ducklake_cleanup_old_files",
    "ducklake_commit",
@@ -96,10 +97,21 @@ const INTROSPECTION_PREFIXES: readonly string[] = [
 ];
 
 /**
- * The prefix of DuckLake's functions, refused wherever a name with it is
- * called. Only as a call: a catalog or table may well be named `ducklake_…`.
+ * Prefixes of functions refused wherever a name with one is called: DuckLake's
+ * own, and the ones DuckDB 2.0's `aws` extension (loaded on every DuckLake
+ * connection) registers to list, create and delete CloudFormation stacks, S3
+ * buckets and S3 Tables buckets with the connection's credentials, which
+ * `enable_external_access=false` does not stop. Only as a call: a catalog or
+ * table may well be named `ducklake_…` or `s3_…`.
  */
-export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
+const REFUSED_CALL_PREFIXES: readonly string[] = [
+   "ducklake_",
+   "__aws__",
+   "aws_",
+   "cloudformation_",
+   "s3_",
+   "s3tables_",
+];
 
 /**
  * Names that reach DuckDB's logging, profiling and live query metrics, which
@@ -120,7 +132,7 @@ export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
  * (duckdb_lockdown.ts), which must refuse them too: a build session runs
  * author SQL before any lock, and a name assembled from text at run time
  * (`query_table('a' || 'b')`) is one no lexical check could see. `query` is the
- * exception, refused only where it is called ({@link CALL_ONLY_NAMES}).
+ * exception, refused only where it is called ({@link isRefusedOnlyAsCall}).
  */
 const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "enable_logging",
@@ -151,7 +163,15 @@ const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Refused only as a call: a column or alias named `query` is common. */
-export const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
+const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
+
+/** Whether `word` (lowercased) is refused as a call, and only as one. */
+export function isRefusedOnlyAsCall(word: string): boolean {
+   return (
+      CALL_ONLY_NAMES.has(word) ||
+      REFUSED_CALL_PREFIXES.some((prefix) => word.startsWith(prefix))
+   );
+}
 
 /**
  * Whether `schema` (lowercased) is one of the schemas Postgres keeps its own
@@ -261,18 +281,14 @@ export function isIntrospectionName(word: string): boolean {
 
 /** Whether calling `name` (lowercased) is refused. */
 export function isIntrospectionCall(name: string): boolean {
-   return (
-      isIntrospectionName(name) ||
-      CALL_ONLY_NAMES.has(name) ||
-      name.startsWith(DUCKLAKE_FUNCTION_PREFIX)
-   );
+   return isIntrospectionName(name) || isRefusedOnlyAsCall(name);
 }
 
 /**
  * The first refused introspection name in `sql`, read as raw words with no
  * regard to comments, quotes or strings (so quoting a name hides nothing),
- * then any `ducklake_` name or `query` written as a call, then an attached database's
- * Postgres system schema ({@link attachedSystemSchemaIn}); or undefined.
+ * then any name refused only as a call ({@link isRefusedOnlyAsCall}) written as
+ * one, then an attached database's Postgres system schema ({@link attachedSystemSchemaIn}); or undefined.
  * Lexical: DuckDB's own parse ({@link introspectionCallInParse}) catches a
  * call or a reference this misses.
  */
@@ -284,11 +300,7 @@ export function introspectionNameIn(sql: string): string | undefined {
    for (const match of lower.matchAll(/[a-z0-9_$\u0080-\uffff]+/g)) {
       const word = match[0];
       if (isIntrospectionName(word)) return word;
-      if (
-         call === undefined &&
-         (word.startsWith(DUCKLAKE_FUNCTION_PREFIX) ||
-            CALL_ONLY_NAMES.has(word))
-      ) {
+      if (call === undefined && isRefusedOnlyAsCall(word)) {
          let i = (match.index ?? 0) + word.length;
          if (lower[i] === '"') i++;
          while (i < lower.length && /\s/.test(lower[i])) i++;

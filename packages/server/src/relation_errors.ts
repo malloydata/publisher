@@ -256,7 +256,10 @@ export function isMissingRelation(err: unknown): boolean {
    ) {
       return true;
    }
-   return MISSING_RELATION.some((re) => re.test(errMessage(err)));
+   const message = errMessage(err);
+   // DuckDB 2.0 words a catalog that is not attached as a missing table.
+   if (isDuckDBCatalogMissing(message)) return false;
+   return MISSING_RELATION.some((re) => re.test(message));
 }
 
 const MISSING_RELATION: readonly RegExp[] = [

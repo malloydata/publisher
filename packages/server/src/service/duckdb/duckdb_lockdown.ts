@@ -68,12 +68,11 @@ import {
    attachedSystemSchemaIn,
    attachedSystemSchemaInParts,
    attachedSystemSchemaOfNode,
-   CALL_ONLY_NAMES,
-   DUCKLAKE_FUNCTION_PREFIX,
    introspectionCallInParse,
    introspectionNameIn,
    isIntrospectionCall,
    isIntrospectionName,
+   isRefusedOnlyAsCall,
 } from "./duckdb_introspection";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import { runSQLBounded } from "../core/bounded_sql";
@@ -1528,10 +1527,7 @@ export function refusedOnLockedInstance(
       }
       if (token.kind !== "word") continue;
       codeWords.push(token.value);
-      if (
-         CALL_ONLY_NAMES.has(token.value) ||
-         token.value.startsWith(DUCKLAKE_FUNCTION_PREFIX)
-      ) {
+      if (isRefusedOnlyAsCall(token.value)) {
          const next = tokens.slice(t + 1).find((x) => x.kind !== "comment");
          const previous = tokens
             .slice(0, t)

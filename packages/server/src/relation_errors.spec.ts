@@ -359,6 +359,14 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
 });
 
 describe("isDuckDBCatalogMissing", () => {
+   it("is not a missing relation, so it starts no input re-check", () => {
+      const error = new Error(
+         'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+      );
+      expect(isMissingRelation(error)).toBe(false);
+      expect(startsInputRecheck(error)).toBe(false);
+   });
+
    it("reads DuckDB 2.0's dotted schema as a missing catalog, and a bare one as a missing schema", () => {
       expect(
          isDuckDBCatalogMissing(
