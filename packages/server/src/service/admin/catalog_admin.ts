@@ -534,7 +534,7 @@ const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 const HOLDS_TABLES = "the catalog holds tables";
 
 /** What this server holds of a catalog's snapshots (Reclaimer.withSnapshotHolds). */
-export type SnapshotHolds = <T>(
+type SnapshotHolds = <T>(
    lake: ApiConnection,
    fn: (held: ReadonlyMap<number, SnapshotHold>) => Promise<T>,
 ) => Promise<T>;
