@@ -202,11 +202,17 @@ export function maintainerStatement(body) {
 /**
  * Whether a comment holds the maintainer's approval at `head` from one of
  * `people` (logins). With the Apps on, the author must also be a maintainer by
- * user id (identities.mjs).
+ * user id (identities.mjs). An edited or hidden comment never counts, with the
+ * Apps on or off: anyone with write access can edit another person's comment,
+ * and GitHub still shows its first author. The maintainer posts a new one
+ * instead. `gh pr view` reports an edit as `includesCreatedEdit`, GraphQL as
+ * `lastEditedAt` and `editor`.
  */
 export function maintainerSaid({ comment, head, people, env = process.env }) {
   const s = maintainerStatement(comment.body);
   if (s?.sha !== head) return false;
+  const { isMinimized, includesCreatedEdit, lastEditedAt, editor } = comment;
+  if (isMinimized || includesCreatedEdit || lastEditedAt || editor) return false;
   if (!people.has(login(comment.author?.login))) return false;
   return appsOn(env) ? isMaintainer(comment.author) : true;
 }

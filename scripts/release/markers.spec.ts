@@ -152,6 +152,17 @@ describe("maintainer statements", () => {
     expect(maintainerSaid({ comment: c, head: HEAD, people, env: APPS })).toBe(false);
     const byId = { ...c, author: { login: "kylenesbit", databaseId: 148360916 } };
     expect(maintainerSaid({ comment: byId, head: HEAD, people, env: APPS })).toBe(true);
+    // Anyone with write access can edit it, and GitHub still shows its first author.
+    for (const change of [
+      { isMinimized: true },
+      { includesCreatedEdit: true },
+      { lastEditedAt: "2026-12-21T10:00:00Z" },
+      { editor: { login: "mallory" } },
+    ]) {
+      for (const env of [OFF, APPS]) {
+        expect(maintainerSaid({ comment: { ...byId, ...change }, head: HEAD, people, env })).toBe(false);
+      }
+    }
   });
 });
 

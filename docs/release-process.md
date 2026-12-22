@@ -759,7 +759,11 @@ once, as the review of the PR that lands it on `main`.
    approval from an agent's. That is why the log is code-owned and on the security paths, and why
    each use is a file a person can audit. A patch's landing (`release/<x.y.z>`, z above 0) takes the
    maintainer's approval and the marker at the head with no exception file: that approval is the
-   patch's only one, and the comment on the landing PR is its record.
+   patch's only one, and the comment on the landing PR is its record. The branch's name alone does not
+   make a patch: `merge-when-green.mjs` refuses the landing, whoever approved it, when a commit on the
+   branch has a breaking title (`!`) or a changeset it adds or changes is above `patch`. An edited or
+   hidden approval comment never counts, here or for a code-owned path, because anyone with write
+   access can edit it; post a new one instead.
 6. **Land it.** Set `hold-release`, then `merge-when-green.mjs <landing PR>`: it lands the branch as a
    **merge commit** (`gh pr merge --merge --admin --match-head-commit <sha>`; `LANDING_METHOD` in the
    script), so each PR's squash keeps its title, number and revertable diff on `main`, and bisect

@@ -1263,6 +1263,57 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     const noGates = await run({ ...patch, comments: [maintainerOk, reviewed], allChecks: [...pass, ...scansPass] }, { dryRun: true });
     expect(noGates.merges).toEqual([]);
   });
+  it("counts no edited or hidden approval comment, with the Apps on or off", async () => {
+    const patch = { ...landing, headRef: "release/0.28.9", commits: ["kylenesbit\tweb-flow"] };
+    for (const change of [{ includesCreatedEdit: true }, { isMinimized: true }]) {
+      const r = await run({ ...patch, comments: [{ ...maintainerOk, ...change }, reviewed] });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("maintainer approval: no");
+      // A new comment is how an edited approval is given again.
+      const again = await run({ ...patch, comments: [{ ...maintainerOk, ...change }, maintainerOk, reviewed] });
+      expect(again.result.merged).toEqual([7]);
+    }
+    // The same comment does not approve a code-owned path either.
+    const owned = await run({
+      checks: pass, files: [".github/CODEOWNERS"], comments: [{ ...maintainerOk, includesCreatedEdit: true }],
+    });
+    expect(owned.merges).toEqual([]);
+  });
+  it("refuses a patch line that carries a breaking title or a changeset above patch, whoever approves", async () => {
+    const at = ".changeset/x.md";
+    const changeset = (level: string) => `---\n"@malloy-publisher/server": ${level}\n---\n\nA note\n`;
+    const land = (fx: Fixture, text: string | null = null, headRef = "release/0.28.9") =>
+      run(
+        { ...landing, headRef, commits: ["kylenesbit\tweb-flow"], comments: [maintainerOk, reviewed], ...fx },
+        { landingTree: () => ({ list: () => [], read: (f: string) => (f === at ? text : null) }) },
+      );
+    const breaking = { commits: ["kylenesbit\tweb-flow\tfix: a (#8)", "kylenesbit\tweb-flow\tfeat(server)!: drop x (#9)\n\nbody"] };
+    for (const fx of [breaking, { ...breaking, reviews: [approve("ada")] }]) {
+      const r = await land(fx);
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("feat(server)!: drop x (#9)");
+      expect(r.lines).toContain("not a patch");
+    }
+    for (const level of ["minor", "major"]) {
+      const r = await land({ files: ["README.md", at] }, changeset(level));
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain(`${at} (${level})`);
+    }
+    // One that cannot be read is refused, never taken as a patch.
+    for (const text of [null, "no front matter"]) {
+      const r = await land({ files: [at] }, text);
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain(`${at} (unreadable)`);
+    }
+    // A patch changeset, a removed one, the directory's README and "!" in a body are no reason to refuse.
+    expect((await land({ files: [at] }, changeset("patch"))).result.merged).toEqual([7]);
+    expect((await land({ files: [at], removed: [at] })).result.merged).toEqual([7]);
+    expect((await land({ files: [".changeset/README.md"] })).result.merged).toEqual([7]);
+    expect((await land({ commits: ["kylenesbit\tweb-flow\tfix: a (#8)\n\nfeat!: not the subject"] })).result.merged).toEqual([7]);
+    // A minor's landing may carry both, by its own rules.
+    const minor = await land({ ...breaking, files: [at], reviews: [approve("ada")] }, changeset("minor"), "release/0.29");
+    expect(minor.result.merged).toEqual([7]);
+  });
   it("still needs the exception file for a minor, however its branch is named", async () => {
     for (const headRef of ["release/0.29", "release/0.29.0"]) {
       const r = await run({ ...landing, headRef, commits: ["kylenesbit\tweb-flow"], comments: [maintainerOk, reviewed] });

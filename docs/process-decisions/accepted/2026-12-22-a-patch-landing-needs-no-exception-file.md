@@ -1,0 +1,6 @@
+---
+date: 2026-12-22
+decision: A patch's landing (`release/<x.y.z>`, z above 0) takes the maintainer's approval and the independent review marker, both at the exact head, with no file in the exceptions log. For patches this replaces the logged exception in [The landing PR's approver wrote no commit](2026-12-20-the-landing-pr-s-approver-wrote.md); a minor's landing still needs it. `merge-when-green.mjs` refuses a patch line that carries a breaking title or a changeset above `patch`, and counts no edited or hidden approval comment. The rule is in [Release](../../release-process.md#3-release). The maintainer approved one approval per patch on 2026-12-22. That approval did not cover dropping the exception file, which is for the maintainer to accept by approving the pull request that adds this entry; it takes effect then, and not before.
+why: The exception file is a second pull request into `main`, with its own approval, so with it a patch cannot land on one. What is given up is a step a person could see and audit. Agents post from the maintainer's account, so the tooling cannot tell the maintainer's approval comment from an agent's.
+reopen: A patch lands on an approval the maintainer did not give, or a landing the tool took for a patch carries more than patches.
+---
