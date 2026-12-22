@@ -15,9 +15,9 @@ import fs from "fs";
 import path from "path";
 
 /**
- * What a file system that flushes files but not folders answers for a folder,
- * and EACCES for one this process may write in but not open. Every other
- * failure (EIO, ENOSPC, EDQUOT) means the entries may not be on disk.
+ * What a file system that flushes files but not folders answers for a folder.
+ * Every other failure (EIO, ENOSPC, EDQUOT, EACCES) means the entries may not
+ * be on disk.
  */
 const NO_FOLDER_FLUSH = new Set([
    "EINVAL",
@@ -26,7 +26,6 @@ const NO_FOLDER_FLUSH = new Set([
    "ENOTSUP",
    "EOPNOTSUPP",
    "ENOSYS",
-   "EACCES",
 ]);
 
 const WINDOWS = process.platform === "win32";
@@ -80,19 +79,36 @@ export async function flushDirectory(dir: string): Promise<void> {
 }
 
 /**
- * Make `dir` and each missing folder above it, and flush every folder made
- * with the one that holds it. Does nothing when `dir` is there.
+ * Make `dir`, in a folder that is there, and flush both. Does nothing when
+ * `dir` is there: a folder already made is taken as flushed. So when a flush
+ * fails, the folder this call made is removed again, only while it is empty,
+ * and the next call makes and flushes it.
  */
 export async function makeDirectoryDurably(dir: string): Promise<void> {
-   const first = await fs.promises.mkdir(dir, { recursive: true });
-   if (first === undefined) return;
-   const holder = path.dirname(path.resolve(first));
-   let folder = path.resolve(dir);
-   while (folder !== holder && folder !== path.dirname(folder)) {
-      await flushDirectory(folder);
-      folder = path.dirname(folder);
+   try {
+      await fs.promises.mkdir(dir);
+   } catch (error) {
+      // There already, whichever code says so (a read-only parent has its own).
+      const found = await fs.promises.stat(dir).catch(() => undefined);
+      if (found?.isDirectory()) return;
+      throw error;
    }
-   await flushDirectory(holder);
+   for (const folder of [dir, path.dirname(dir)]) {
+      try {
+         await flushDirectory(folder);
+      } catch (error) {
+         // rmdir, which refuses a folder that holds anything.
+         const left = await fs.promises.rmdir(dir).then(
+            () => "",
+            () =>
+               ` ${dir} could not be removed again, so the next start will not flush it.`,
+         );
+         throw new Error(
+            `Could not flush the folder ${folder} to disk after making ${dir}: ${(error as Error).message}.${left}`,
+            { cause: error },
+         );
+      }
+   }
 }
 
 /** {@link flushDirectory}, best-effort: a failure is ignored. */

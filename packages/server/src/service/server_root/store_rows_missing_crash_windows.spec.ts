@@ -866,6 +866,26 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       60_000,
    );
 
+   it.skipIf(process.platform === "win32")(
+      "a first boot that cannot flush publisher_data fails naming it, and the next one flushes it",
+      async () => {
+         spy(failFlushOf((p) => path.basename(p) === "publisher_data", "EIO"));
+         const s = await emptyBoot();
+         const data = path.join(serverRoot, "publisher_data");
+         expect((await s.getStatus()).initError).toContain(data);
+         expect(fs.existsSync(data)).toBe(false);
+
+         restoreSpies();
+         await closeStore();
+         const flushed: string[] = [];
+         spy(recordFlushes((p) => flushed.push(p)));
+         const again = await boot();
+         expect((await again.getStatus()).initError).toBeUndefined();
+         expect(flushed.slice(0, 2)).toEqual([data, serverRoot]);
+      },
+      60_000,
+   );
+
    it("a publish whose files cannot be flushed commits nothing, and the next one succeeds", async () => {
       const { environment } = await firstBoot();
       const service = environment.getVersionService()!;

@@ -138,32 +138,76 @@ describe("flushTree", () => {
 });
 
 describe("makeDirectoryDurably", () => {
-   it("makes each missing folder, and flushes them with the one they are in", async () => {
+   it("makes the folder, and flushes it with the one that holds it", async () => {
       const flushed: string[] = [];
       spied = recordFlushes((p) => flushed.push(p));
-      const dir = path.join(root, "a", "b");
 
-      await makeDirectoryDurably(dir);
+      await makeDirectoryDurably(path.join(root, "a"));
 
-      expect(fs.statSync(dir).isDirectory()).toBe(true);
-      expect(relative(flushed)).toEqual(WINDOWS ? [] : ["a/b", "a", ""]);
+      expect(fs.statSync(path.join(root, "a")).isDirectory()).toBe(true);
+      expect(relative(flushed)).toEqual(WINDOWS ? [] : ["a", ""]);
    });
 
-   it("flushes nothing when the folder is there", async () => {
-      const flushed: string[] = [];
-      spied = recordFlushes((p) => flushed.push(p));
+   it("leaves a folder that is there alone, and flushes nothing", async () => {
+      spied = failFlushOf(() => true, "EIO");
       await makeDirectoryDurably(root);
-      expect(flushed).toEqual([]);
+      expect(fs.existsSync(root)).toBe(true);
    });
+
+   it("fails where a file has the name, and keeps the file", async () => {
+      tree(["a"]);
+      await expect(
+         makeDirectoryDurably(path.join(root, "a")),
+      ).rejects.toMatchObject({ code: "EEXIST" });
+      expect(fs.readFileSync(path.join(root, "a"), "utf8")).toBe("a");
+   });
+
+   it.skipIf(WINDOWS).each(["a", ""])(
+      "when the flush of <root>/%s fails, names it and removes the folder, so the next call flushes",
+      async (fails) => {
+         const dir = path.join(root, "a");
+         const failing = path.join(root, fails);
+         spied = failFlushOf((p) => p === failing, "EIO");
+         const error = await makeDirectoryDurably(dir).then(
+            () => undefined,
+            (err: unknown) => err as Error,
+         );
+         expect(error?.message).toContain(`${failing} `);
+         expect(error?.message).toContain("EIO");
+         expect(error?.cause).toMatchObject({ code: "EIO" });
+         expect(fs.existsSync(dir)).toBe(false);
+         spied.mockRestore();
+
+         const flushed: string[] = [];
+         spied = recordFlushes((p) => flushed.push(p));
+         await makeDirectoryDurably(dir);
+         expect(relative(flushed)).toEqual(["a", ""]);
+      },
+   );
+
+   it.skipIf(WINDOWS)(
+      "keeps a folder something was put in meanwhile, and says so",
+      async () => {
+         const dir = path.join(root, "a");
+         spied = failFlushOf((p) => {
+            if (p === dir) fs.writeFileSync(path.join(dir, "kept"), "x");
+            return p === dir;
+         }, "EIO");
+         await expect(makeDirectoryDurably(dir)).rejects.toThrow(
+            /could not be removed/,
+         );
+         expect(fs.readdirSync(dir)).toEqual(["kept"]);
+      },
+   );
 });
 
 describe.skipIf(WINDOWS)("flushDirectory", () => {
-   it("fails on a disk error", async () => {
-      spied = failFlushOf(() => true, "EIO");
-      await expect(flushDirectory(root)).rejects.toMatchObject({ code: "EIO" });
+   it.each(["EIO", "EACCES"])("fails on %s", async (code) => {
+      spied = failFlushOf(() => true, code);
+      await expect(flushDirectory(root)).rejects.toMatchObject({ code });
    });
 
-   it.each(["EINVAL", "EBADF", "EISDIR", "ENOTSUP", "EACCES"])(
+   it.each(["EINVAL", "EBADF", "EISDIR", "ENOTSUP"])(
       "goes on where a folder cannot be flushed (%s)",
       async (code) => {
          spied = failFlushOf(() => true, code);

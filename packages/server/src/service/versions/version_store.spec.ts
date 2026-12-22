@@ -259,6 +259,26 @@ describe("VersionStore flushes what it places", () => {
       },
    );
 
+   // Root opens any folder.
+   it.skipIf(WINDOWS || process.getuid?.() === 0)(
+      "a folder that cannot be opened to flush fails the step before the commit",
+      async () => {
+         await store.place(
+            await store.stage("sales", writes({ version: "1.0.0" })),
+            { pending: true },
+         );
+         const folder = path.join(envPath, "sales");
+         fs.chmodSync(folder, 0o300);
+         try {
+            await expect(
+               store.markCommitting("sales", "1.0.0"),
+            ).rejects.toMatchObject({ code: "EACCES" });
+         } finally {
+            fs.chmodSync(folder, 0o700);
+         }
+      },
+   );
+
    it("publishes on a file system that flushes files but not folders", async () => {
       restore.push(failFlushOf((p) => fs.statSync(p).isDirectory(), "EINVAL"));
       await store.place(

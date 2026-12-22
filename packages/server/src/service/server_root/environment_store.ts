@@ -3216,7 +3216,7 @@ export class EnvironmentStore
 
       // mkdir rather than stat: Bun on Windows resolves fs.promises.stat to
       // undefined instead of throwing.
-      await makeDirectoryDurably(this.serverRootPath);
+      await fs.promises.mkdir(this.serverRootPath, { recursive: true });
 
       if (reInit) {
          const uploadDocsPath = path.join(
