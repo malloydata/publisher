@@ -54,6 +54,30 @@ pending, or a run queued longer than `--wait-timeout` minutes (default 90), exit
 found merged at a head other than the pin exits 1. A new push makes every earlier approval and
 marker void. `--dry-run` prints the decisions only.
 
+**One poller for every watcher.** Run one `node scripts/release/pr-poller.mjs` per machine and
+start each watcher with `merge-when-green.mjs --poller <pr>...`. The poller reads every watched PR
+in one GraphQL query a minute (pages of 25): the head, draft state, mergeability, labels, every
+check of the head with whether it is required and its newest run, the head's workflow runs, the
+CodeRabbit threads and whether a member with write access answered each, and each base branch's
+latest commit status. It writes them to `state.json` atomically (a temporary file renamed over it)
+in its directory (`--dir`, else `PUBLISHER_PR_POLLER_DIR`, else `<tmpdir>/publisher-pr-poller`;
+every watcher must use the same one). A watcher registers a PR by a file in the directory's
+`watch/` and removes it when the PR settles; the poller drops the file of a watcher that exited. A
+waiting watcher reads the state, not GitHub, and keeps the rules it read at the start. When the
+state shows anything but waiting (checks passed or failed, the head moved, the PR merged or
+closed, a timeout), the watcher reads the rules and the PR from GitHub again and decides as it
+does without a poller, so the same checks decide the same merges and the state never merges
+anything on its own. A watcher whose PR's head moves exits with `head moved from <pin> to <new
+head>` and unregisters. With no poller running, a stale state (older than three intervals) or a PR
+whose read was cut short, the watcher reads GitHub every round as without `--poller`. A shell
+watcher registers with `pr-poller.mjs register <pr> --head <sha>` and reads its PR with
+`pr-poller.mjs show <pr> --head <sha>`: exit 0 prints the entry, 3 means no fresh entry (read
+GitHub), and 4 means the head moved (the registration is removed). The budget: a watcher without
+the poller makes about five calls a round per PR (the PR, two run listings, its checks, the rules),
+so 25 PRs at a 60-second interval make about 125 calls a minute, past GitHub's 5,000 an hour; with
+the poller they make one GraphQL query a minute (about 14 rate-limit points for 25 PRs) plus a few
+calls per PR when it is decided.
+
 | PR                                            | Needs at the pinned head                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Merged as                   |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | Into `main`                                   | If a changed file matches a CODEOWNERS pattern: the code owner's approval, by a review on the commit or a PR comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at head <the full 40-character sha>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | a squash                    |

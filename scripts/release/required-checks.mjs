@@ -82,6 +82,22 @@ const rank = (c) => {
 };
 
 /**
+ * The newest run of each workflow and check name (the worse on a tie), in the
+ * order first seen. A queued run has no real start time, so it is the newest.
+ * checksVerdict reads only these, so a list reduced by it has the same verdict.
+ */
+export function newestPerRun(checks) {
+  const t = (x) => (!x.startedAt || x.startedAt.startsWith("0001") ? "9999" : x.startedAt);
+  const perRun = new Map();
+  for (const c of checks) {
+    const key = `${c.workflow ?? ""}\u0000${c.name}`;
+    const seen = perRun.get(key);
+    if (!seen || t(c) > t(seen) || (t(c) === t(seen) && rank(c) > rank(seen))) perRun.set(key, c);
+  }
+  return [...perRun.values()];
+}
+
+/**
  * The state of the checks `gh pr checks --json name,bucket,state,startedAt,workflow`
  * reports: "pass", "fail" or "pending". The newest run of each workflow and name
  * decides (the worse on a tie), so a run a newer run replaced does not count;
@@ -93,16 +109,8 @@ const rank = (c) => {
  * reports again. With no checks at all the state is pending.
  */
 export function checksVerdict(checks, required) {
-  // A queued run has no real start time; it is the newest.
-  const t = (x) => (!x.startedAt || x.startedAt.startsWith("0001") ? "9999" : x.startedAt);
-  const perRun = new Map();
-  for (const c of checks) {
-    const key = `${c.workflow ?? ""}\u0000${c.name}`;
-    const seen = perRun.get(key);
-    if (!seen || t(c) > t(seen) || (t(c) === t(seen) && rank(c) > rank(seen))) perRun.set(key, c);
-  }
   const newest = new Map();
-  for (const c of perRun.values()) {
+  for (const c of newestPerRun(checks)) {
     const seen = newest.get(c.name);
     if (!seen || rank(c) > rank(seen)) newest.set(c.name, c);
   }
