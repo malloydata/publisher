@@ -1162,7 +1162,7 @@ never byte for byte, so the same instant echoed at another precision or offset i
 
 **Garbage collection.** A host never drops a `*__head` table, which its listing of the destination shows beside the generation tables. A host may drop `<address>__g<n>` only when no stored manifest bound to a
 loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`,
-any generation on that table included (an incremental generation shares its base's table). Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off, which would pin expiry for every table on a shared catalog.
+any generation on that table included (an incremental generation shares its base's table). Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires (the admin API's `POST …/snapshot-expirations` with `snapshotIds`) an explicit list of every snapshot of the catalog that none of them names, not only the dropped generation's: a dropped table's files go once no surviving snapshot falls in that table's lifetime, from the commit that created it up to the one that dropped it, whoever committed that snapshot. Two warnings go with that list. On a catalog others write it holds their snapshots, so the host must own the catalog's retention. And a build in flight has committed a snapshot no manifest names yet, so take the list from the snapshots older than any running build (`GET …/snapshots` answers the newest 1000, with no cursor). A cut-off is no substitute, since it spares every tagged snapshot.
 Publisher drops an extract's tables only (a) a failed build's tables it created itself, (b) in
 `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no
 stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded
@@ -1198,7 +1198,9 @@ the guarantee. Each generation dropped logs `Reclaimed a superseded extract gene
 generation table dropped counts once in
 `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, so an incremental
 chain whose generations share one table logs each generation and counts one drop. Its snapshots are
-then expired, and the files go at the next storage file cleanup, whose cut-off protects a read of a
+then expired. That alone frees no file while another surviving snapshot falls in the dropped table's
+lifetime (from the commit that created it up to the one that dropped it), whoever committed it; once
+none does, a later storage file cleanup deletes the files, its cut-off protecting a read of a
 just-expired snapshot. If expiry fails after the drop, the server logs
 `Could not expire dropped extract generations' snapshots` (with the destination) and the snapshots
 stay until the next reclaim of that serving line, which expires again the snapshots of superseded

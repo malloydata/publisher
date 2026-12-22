@@ -340,7 +340,12 @@ describe("a storage destination is handled by its type", () => {
          ],
       });
       expect(await cleanup(lake)).toEqual({
-         value: { expiredSnapshots: 0, deletedFiles: 0 },
+         value: {
+            expiredSnapshots: 0,
+            expired: [],
+            kept: [],
+            deletedFiles: 0,
+         },
          attaches: ["read-write lake"],
          // Expiry names an explicit version list (none here), sparing every
          // extract generation's snapshot.

@@ -60,6 +60,52 @@ function sendAdminRefusal(
    });
 }
 
+const invalidRequest = (message: string) =>
+   new CatalogAdminError(400, "INVALID_REQUEST", message);
+
+function refuseQueryParameters(req: express.Request): void {
+   if (Object.keys(req.query).length > 0) {
+      throw invalidRequest("The request takes no query parameters.");
+   }
+}
+
+const MAX_SNAPSHOT_IDS = 1000;
+
+function snapshotCutoff(raw: unknown): Date {
+   const at = typeof raw === "string" ? new Date(raw) : null;
+   if (!at || Number.isNaN(at.getTime())) {
+      throw invalidRequest("'olderThan' is required: an ISO 8601 date-time.");
+   }
+   return at;
+}
+
+/** What a snapshot expiration selects: a cutoff, or a list of ids. */
+function snapshotSelection(
+   body: Record<string, unknown>,
+): Date | { snapshotIds: number[] } {
+   const { olderThan, snapshotIds: ids, ...rest } = body;
+   if (
+      Object.keys(rest).length > 0 ||
+      (olderThan === undefined) === (ids === undefined)
+   ) {
+      throw invalidRequest(
+         "The body takes exactly one of 'olderThan' and 'snapshotIds'.",
+      );
+   }
+   if (olderThan !== undefined) return snapshotCutoff(olderThan);
+   if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > MAX_SNAPSHOT_IDS ||
+      !ids.every((id) => Number.isSafeInteger(id) && id >= 0)
+   ) {
+      throw invalidRequest(
+         `'snapshotIds' is 1 to ${MAX_SNAPSHOT_IDS} snapshot ids, integers from 0 to 2^53 - 1.`,
+      );
+   }
+   return { snapshotIds: [...new Set<number>(ids)] };
+}
+
 /**
  * A JSON route: the handler's value is the body with `status`; an admin refusal
  * answers its own status with `{code, message, reason}`; anything else maps as
@@ -247,13 +293,7 @@ export function registerAdminRoutes(
    app.post(
       `${table}/compactions`,
       adminRoute(catalogs, (c, req) => {
-         if (Object.keys(req.query).length > 0) {
-            throw new CatalogAdminError(
-               400,
-               "INVALID_REQUEST",
-               "The request takes no query parameters.",
-            );
-         }
+         refuseQueryParameters(req);
          return c.compactTable(
             req.params.catalogName,
             req.params.schemaName,
@@ -279,19 +319,24 @@ export function registerAdminRoutes(
          c.listSnapshots(req.params.catalogName, listLimit(req)),
       ),
    );
+   // Deprecated: the expiration below, by cutoff only.
    app.delete(
       `${catalog}/snapshots`,
+      adminRoute(catalogs, async (c, req) =>
+         c.deleteSnapshots(
+            req.params.catalogName,
+            snapshotCutoff(req.query.olderThan),
+         ),
+      ),
+   );
+   app.post(
+      `${catalog}/snapshot-expirations`,
       adminRoute(catalogs, async (c, req) => {
-         const raw = req.query.olderThan;
-         const olderThan = typeof raw === "string" ? new Date(raw) : null;
-         if (!olderThan || Number.isNaN(olderThan.getTime())) {
-            throw new CatalogAdminError(
-               400,
-               "INVALID_REQUEST",
-               "'olderThan' is required: an ISO 8601 date-time.",
-            );
-         }
-         return c.deleteSnapshots(req.params.catalogName, olderThan);
+         refuseQueryParameters(req);
+         return c.deleteSnapshots(
+            req.params.catalogName,
+            snapshotSelection(req.body ?? {}),
+         );
       }),
    );
 }

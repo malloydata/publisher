@@ -757,7 +757,7 @@ paths:
         by the caller. The key deviates from `Idempotency-Key` in
         `api-doc.v1.yaml` in two further ways: a record lasts as long as its
         snapshot, which may be shorter or longer than 24 hours (`DELETE
-        …/snapshots?olderThan` expires snapshots, and the key with them, as does
+        …/snapshot-expirations` expires snapshots, and the key with them, as does
         a storage destination's cleanup on the caller's `snapshotsOlderThan`);
         and a duplicate that arrives while the first is running waits for it,
         up to 30 seconds, then replays it if it committed (otherwise it runs
@@ -1055,19 +1055,15 @@ paths:
       tags: [snapshots]
       operationId: delete-snapshots
       summary: Delete old snapshots, and the storage only they held
+      deprecated: true
       description: |
-        Expires every snapshot older than `olderThan` (never the latest), which
-        retires the data files only those snapshots referenced. Then deletes the
-        files that have been retired for longer than the catalog's
-        `fileDeletionGrace` (`1 day` when it records none), so a reader still
-        scanning a file of a just-expired snapshot is not cut off; files this
-        call retires go on a later call. Only files the catalog itself recorded
-        and retired are deleted, never an untracked file under the data path.
+        Deprecated: send `{"olderThan": …}` to `POST …/snapshot-expirations`,
+        which this does, with the same answer. A request body is not read here.
       parameters:
         - name: olderThan
           in: query
           required: true
-          description: Expire the snapshots taken before this time.
+          description: Expire the snapshots taken before this time, never the latest or a tagged one.
           schema:
             type: string
             format: date-time
@@ -1086,6 +1082,87 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/NotConfigured"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /catalogs/{catalogName}/snapshot-expirations:
+    parameters:
+      - $ref: "#/components/parameters/catalogName"
+    post:
+      tags: [snapshots]
+      operationId: expire-snapshots
+      summary: Expire snapshots, and delete the storage only they held
+      description: |
+        Expires the snapshots the body names, which retires the data files only
+        they referenced. Then deletes the files that have been retired for
+        longer than the catalog's `fileDeletionGrace` (`1 day` when it records
+        none), so a reader still scanning a file of a just-expired snapshot is
+        not cut off; files this call retires go on a later call. Only files the
+        catalog itself recorded and retired are deleted, never an untracked file
+        under the data path. It takes no query parameter.
+
+        The body is exactly one of two selectors.
+
+        `olderThan` expires every snapshot taken before it, except the latest
+        and every tagged one (an extract generation's commit). It reads no
+        manifest and no run history, and `kept` lists only the latest, when the
+        latest is older than the cutoff.
+
+        `snapshotIds` expires the listed snapshots, tagged or not, except the
+        latest and each one this server holds; `kept` says which and why. The
+        server holds a snapshot a loaded package is bound to (`bound`), and one
+        a restart would bind, or a registered manifest names (`stored`), in
+        every environment whose storage destinations use a catalog of this
+        name. If any of that cannot be read, or a materialization run is active
+        in such an environment, nothing is expired (`409
+        SNAPSHOT_HOLDERS_UNREADABLE`). While it runs, those environments load
+        and publish no package.
+
+        Dropping a table frees no storage by itself. A dropped table's files go
+        once no surviving snapshot falls in that table's lifetime, from the
+        commit that created it up to the one that dropped it, whoever
+        committed that snapshot. So a host that wants them gone lists every
+        snapshot of the catalog (`GET …/snapshots`) that no stored or bound
+        manifest and no serving replica of its own names, not only the dropped
+        generation's. Two warnings. On a catalog others write, that list holds
+        their snapshots, so the host must own the catalog's retention. And a
+        build in flight has committed a snapshot no manifest names yet, so take
+        the list from the snapshots older than any running build. `GET
+        …/snapshots` answers the newest 1000 and has no cursor.
+
+        The holds above are this server's alone. Another server's, or anything a
+        host reads at a snapshot, is protected only by not being listed. A
+        listener with no environments (`PUBLISHER_ROLE=admin`) holds nothing
+        but the latest, so the host's list is then the only guard. Deleting the
+        newest materialization rolls a package back to the one before it, which
+        reads nothing once its snapshot is expired.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SnapshotExpirationRequest"
+      responses:
+        "200":
+          description: What was expired, what was kept, and what was reclaimed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotDeletion"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: What holds a snapshot could not be read, so nothing was expired (`SNAPSHOT_HOLDERS_UNREADABLE`, a `snapshotIds` request only; the message names the environment, package or manifest); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           content:
             application/json:
               schema:
@@ -1796,14 +1873,65 @@ components:
           type: ["string", "null"]
           description: The message the commit carried, such as a load's `commitMessage`; null when none was set
 
+    SnapshotExpirationRequest:
+      type: object
+      description: Exactly one of `olderThan` and `snapshotIds`
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        olderThan:
+          type: string
+          format: date-time
+          description: Expire the snapshots taken before this time.
+        snapshotIds:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: integer
+            format: int64
+            minimum: 0
+          description: The snapshots to expire, as `GET …/snapshots` gives their `id`. A repeated id counts once.
+
     SnapshotDeletion:
       type: object
-      required: [snapshotsExpired, filesDeleted]
+      required: [snapshotsExpired, expired, kept, filesDeleted]
       properties:
         snapshotsExpired:
           type: integer
+          description: How many snapshots were expired
+        expired:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: The ids expired
+        kept:
+          type: array
+          items:
+            $ref: "#/components/schemas/KeptSnapshot"
+          description: |
+            The snapshots asked for that were not expired. With `olderThan`,
+            only the latest, when it is older than the cutoff.
         filesDeleted:
           type: integer
+
+    KeptSnapshot:
+      type: object
+      required: [snapshotId, reason]
+      properties:
+        snapshotId:
+          type: integer
+          format: int64
+        reason:
+          type: string
+          description: |
+            An open set; a client treats a value it does not know as kept.
+            `latest`: the catalog's newest snapshot, which DuckLake never
+            expires. `bound`: a loaded package of this server reads at it.
+            `stored`: a restart of this server would bind it, or a registered
+            manifest names it. `not-found`: the catalog has no such snapshot.
 
     WatchMode:
       type: object
@@ -1849,7 +1977,10 @@ components:
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
             TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED,
-            ENVIRONMENT_NOT_FOUND.
+            ENVIRONMENT_NOT_FOUND, SNAPSHOT_HOLDERS_UNREADABLE.
+            `SNAPSHOT_HOLDERS_UNREADABLE` (409): a snapshot expiry by id could
+            not read everything that may hold a snapshot, or found a run still
+            building, so it expired nothing.
             `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
             on HTTP/1.0) or names a host that is not loopback and not in
             `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and

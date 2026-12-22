@@ -9,6 +9,7 @@
  */
 
 import type { BoundBuild } from "./domain/types";
+import type { Lock } from "../locks";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
    Materialization,
@@ -328,6 +329,10 @@ export interface MaterializationEnvironment {
    getStorageDestination(destinationName: string): ApiConnection;
    /** Every configured storage destination (see `BuildEnvironment`). */
    listStorageDestinations?(): readonly ApiConnection[];
+   /** Destinations that may be in `lake`'s catalog, by schema name alone. */
+   destinationsInSchemaOf(lake: ApiConnection): string[];
+   /** Whether that list is what was stored, not a fallback for one that could not be read. */
+   hasAuthoritativeStorageDestinations(): boolean;
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
 
    getPackage(
@@ -350,6 +355,19 @@ export interface MaterializationEnvironment {
     */
    replanIfContainersAppeared?(pkg: MaterializationPackage): Promise<boolean>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
+   /** See Environment.withPackageLockRequests. */
+   withPackageLockRequests<T>(
+      fn: (
+         request: (
+            packageName: string,
+         ) => Pick<Lock, "acquire" | "holding"> & { versionOrder: string },
+      ) => Promise<T>,
+   ): Promise<T>;
+   /** Every version's lock of the package, in version order (Environment.withEveryVersionLock). */
+   withEveryVersionLock<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it
     * (`Environment.hasLoadedPackage`). A run's start reads it under the
@@ -428,7 +446,9 @@ export interface MaterializationEnvironment {
     * one an unarchived one names (Reclaimer.reclaimSupersededGenerations).
     * Required: an environment without it refuses every drop.
     */
-   registeredManifests(): Promise<RegisteredManifest[]>;
+   registeredManifests(options?: {
+      strict?: boolean;
+   }): Promise<RegisteredManifest[]>;
    /**
     * The entries of the manifest at `manifestLocation` as its bytes read
     * now, rejecting after the manifest fetch timeout.
@@ -474,6 +494,8 @@ export type RunStore = Pick<
    | "getMaterializationById"
    | "getVersion"
    | "listEnvironmentMaterializations"
+   | "listEnvironments"
+   | "listPackages"
    | "listMaterializations"
    | "listRunHistory"
    | "listVersionsByEnvironment"
@@ -509,6 +531,8 @@ export interface MaterializationHost {
    ): Promise<MaterializationEnvironment>;
    /** The environments in memory, without loading any. */
    getLoadedEnvironments(): MaterializationEnvironment[];
+   /** Settles once the boot has loaded what it could. */
+   readonly finishedInitialization?: Promise<void>;
 }
 
 /**

@@ -27,6 +27,7 @@ import type { components } from "../../api";
 import { BadRequestError } from "../../errors";
 import { managedSchemas, normalizeReadableSchemas } from "./connection_type";
 import { connectionDialectOf } from "./types";
+import { effectiveMetadataSchema } from "./types/ducklake";
 import {
    DEFAULT_DESTINATION_SCHEMA,
    destinationSchemaOf,
@@ -44,6 +45,21 @@ function overlapOf(
       return undefined;
    }
    return overlap(connection, destination);
+}
+
+/**
+ * The DuckLake destinations whose metadata schema is `lake`'s, at whatever
+ * database address: for a caller that must not miss one.
+ */
+export function destinationsInSchemaOf(
+   lake: ApiConnection,
+   destinations: readonly ApiConnection[],
+): string[] {
+   const schema = (c: ApiConnection) =>
+      effectiveMetadataSchema(c.ducklakeConnection?.catalog?.metadataSchema);
+   return destinations
+      .filter((d) => d.type === lake.type && schema(d) === schema(lake))
+      .map((d) => d.name ?? "");
 }
 
 /** Every connection that reaches a destination, with why, whether it names the same catalog, the destination's build schema, and whether the connection can read that schema. */

@@ -51,7 +51,9 @@ a sync's schema.
   a create, drop or load. A destination's build schema and a sync's schema
   are refused for writes (`SCHEMA_IS_DESTINATION`).
 - **Snapshot** (`CatalogSnapshot`): DuckLake's own snapshots, listed and
-  deleted (with a file-deletion grace).
+  expired, by cutoff or by list, then the files past their grace deleted. A
+  list spares what this server holds (`SnapshotHolds`, which
+  `Reclaimer.withSnapshotHolds` answers under the package and version locks).
 - **Load** (`LoadOptions`, `LoadFormat`: `csv`, `parquet`, `xlsx`, `json`;
   `LoadResult`, `LoadRecord`): a file read under the catalog's data path into
   a table in one DuckLake transaction. A load records itself in the commit

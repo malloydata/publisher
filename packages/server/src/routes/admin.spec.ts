@@ -492,6 +492,92 @@ describe("the admin listener", () => {
       ).toEqual([{ name: "t", sizeBytes: 1 }]);
    });
 
+   const expiry = (kept: { snapshotId: number; reason: string }[]) => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            deleteSnapshots: async (c, which) => {
+               seen.push([c, which]);
+               return {
+                  snapshotsExpired: 1,
+                  expired: [2],
+                  kept,
+                  filesDeleted: 0,
+               } as never;
+            },
+         }),
+         watch,
+      );
+      return { app, seen };
+   };
+   const EXPIRATIONS = "/api/v0/catalogs/ds_x/snapshot-expirations";
+
+   it("routes a snapshot expiration by id: duplicates count once, and what was left comes back", async () => {
+      const kept = [{ snapshotId: 3, reason: "bound" }];
+      const { app, seen } = expiry(kept);
+      const done = await request(app)
+         .post(EXPIRATIONS)
+         .send({ snapshotIds: [2, 3, 3] });
+      expect([done.status, done.body]).toEqual([
+         200,
+         { snapshotsExpired: 1, expired: [2], kept, filesDeleted: 0 },
+      ]);
+      expect(seen).toEqual([["ds_x", { snapshotIds: [2, 3] }]]);
+   });
+
+   it("refuses a snapshot expiration with both selectors or neither, a list that is not 1 to 1000 ids, and a query parameter", async () => {
+      const { app, seen } = expiry([]);
+      const many = Array.from({ length: 1001 }, (_, i) => i);
+      for (const bad of [
+         {},
+         { snapshotIds: [1], olderThan: "2026-01-01T00:00:00Z" },
+         { snapshotIds: [1], dryRun: true },
+         { olderThan: "yesterday" },
+         { olderThan: 5 },
+         { snapshotIds: [] },
+         { snapshotIds: [1.5] },
+         { snapshotIds: [-1] },
+         { snapshotIds: "3" },
+         { snapshotIds: [2 ** 53] },
+         { snapshotIds: [null] },
+         { snapshotIds: many },
+         [1],
+      ]) {
+         const res = await request(app).post(EXPIRATIONS).send(bad);
+         expect([bad, res.status, res.body.reason]).toEqual([
+            bad,
+            400,
+            "INVALID_REQUEST",
+         ]);
+      }
+      const query = await request(app)
+         .post(`${EXPIRATIONS}?olderThan=2026-01-01T00:00:00Z`)
+         .send({ snapshotIds: [2] });
+      expect(query.status).toBe(400);
+      expect(seen).toEqual([]);
+      const most = await request(app)
+         .post(EXPIRATIONS)
+         .send({ snapshotIds: many.slice(0, 1000) });
+      expect(most.status).toBe(200);
+   });
+
+   it("takes a cutoff by POST or by the deprecated DELETE alias, and answers both the same", async () => {
+      const { app, seen } = expiry([{ snapshotId: 9, reason: "latest" }]);
+      const at = "2026-01-01T00:00:00Z";
+      const post = await request(app).post(EXPIRATIONS).send({ olderThan: at });
+      const alias = await request(app)
+         .delete(`/api/v0/catalogs/ds_x/snapshots?olderThan=${at}`)
+         // A body is no selector there.
+         .send({ snapshotIds: [5] });
+      expect([post.status, alias.status]).toEqual([200, 200]);
+      expect(alias.body).toEqual(post.body);
+      expect(post.body.kept).toEqual([{ snapshotId: 9, reason: "latest" }]);
+      expect(seen).toEqual([
+         ["ds_x", new Date(at)],
+         ["ds_x", new Date(at)],
+      ]);
+   });
+
    it("refuses a snapshot delete without a valid olderThan", async () => {
       const app = createAdminApp(catalogs({}), watch);
       const res = await request(app).delete("/api/v0/catalogs/ds_x/snapshots");

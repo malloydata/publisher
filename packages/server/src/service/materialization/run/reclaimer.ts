@@ -70,6 +70,7 @@ import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
    committedAt,
    isVersionOwnedRun,
+   newestIncrementalEntries,
    newestServingEntries,
    readsRun,
    type ServingReader,
@@ -99,6 +100,8 @@ import {
    dropStorageTable,
    expireGenerationSnapshots,
    listStorageTables,
+   SnapshotHoldersUnreadableError,
+   type SnapshotHold,
 } from "./storage_admin";
 import {
    backupNameOf,
@@ -110,6 +113,7 @@ import { isGeneration } from "../domain/generation";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
+import type { Lock } from "../../locks";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { redactSecrets } from "../../../redaction";
 import { packageOwner } from "./table_mark_sql";
@@ -1289,11 +1293,16 @@ function registeredReadersOf(
       .flatMap((v) => [{ versionId: v }, { versionId: v, owned: v }]);
 }
 
-function servingReadersOf(runs: Materialization[]): ServingReader[] {
+function servingReadersOf(
+   runs: Materialization[],
+   /** Versions that read the package's runs though none wrote one. */
+   alsoVersions: readonly string[] = [],
+): ServingReader[] {
    const readers: ServingReader[] = [{}];
-   const versions = new Set(
-      runs.map((m) => m.version).filter((v): v is string => v !== null),
-   );
+   const versions = new Set([
+      ...alsoVersions,
+      ...runs.map((m) => m.version).filter((v): v is string => v !== null),
+   ]);
    for (const v of versions) {
       readers.push({ versionId: v }, { versionId: v, owned: v });
    }
@@ -3898,8 +3907,11 @@ export class Reclaimer {
     */
    private async registeredManifestLocations(
       environment: MaterializationEnvironment,
+      options: { strict?: boolean } = {},
    ): Promise<Map<string, string>> {
-      return unarchivedLocations(await environment.registeredManifests());
+      return unarchivedLocations(
+         await environment.registeredManifests(options),
+      );
    }
 
    /**
@@ -3917,6 +3929,11 @@ export class Reclaimer {
     */
    private async registeredManifestEntries(
       environment: MaterializationEnvironment,
+      /**
+       * An unusable manifest is `unreadable` too, rather than naming nothing,
+       * and the packages that did not load are read.
+       */
+      options: { strict?: boolean } = {},
    ): Promise<
       | {
            entries: ManifestEntry[];
@@ -3930,7 +3947,9 @@ export class Reclaimer {
       let listed: RegisteredManifest[];
       let locations: Map<string, string>;
       try {
-         listed = await environment.registeredManifests();
+         listed = await environment.registeredManifests(options);
+         const broken = listed.find((m) => m.unreadable);
+         if (broken) return { unreadable: manifestLabel(broken) };
          locations = unarchivedLocations(listed);
       } catch (error) {
          return { unreadable: "the registered manifests", error };
@@ -3953,7 +3972,12 @@ export class Reclaimer {
       for (const [index, result] of results.entries()) {
          if (result.status === "rejected") {
             // Nothing usable is there, so it binds nothing.
-            if (result.reason instanceof ManifestUnusableError) continue;
+            if (
+               result.reason instanceof ManifestUnusableError &&
+               !options.strict
+            ) {
+               continue;
+            }
             return {
                unreadable: [...all.values()][index],
                error: result.reason,
@@ -3976,6 +4000,201 @@ export class Reclaimer {
          }
       }
       return { entries, builds, names, locations };
+   }
+
+   /**
+    * `fn` with every snapshot of the catalog `lake` this server holds, over
+    * the environments it is a storage destination of: what a loaded copy is
+    * bound to (`bound`); and what each reader's newest committed run would bind
+    * again, what each incremental source's next build extends, and what a
+    * registered manifest names (`stored`). Every package's lock and every
+    * version's is held from the reading until `fn` settles, so no run, bind or
+    * record delete changes the answer under it. A holder that cannot be read,
+    * a run in progress among them, throws
+    * {@link SnapshotHoldersUnreadableError} and `fn` never runs.
+    */
+   async withSnapshotHolds<T>(
+      lake: ApiConnection,
+      fn: (held: ReadonlyMap<number, SnapshotHold>) => Promise<T>,
+   ): Promise<T> {
+      // An environment still loading has not said what it holds.
+      await this.deps.host.finishedInitialization;
+      const sites = await this.snapshotSites(lake);
+      const decide = async () => {
+         const held = new Map<number, SnapshotHold>();
+         for (const site of sites) await this.readSnapshotHolds(site, held);
+         return fn(held);
+      };
+      // Every package lock before any version's. The package locks of all the
+      // environments are asked for under every registry's lock at once, so two
+      // expiries cannot each hold what the other waits for.
+      const request = (
+         i: number,
+         asked: (() => PackageLockRequest[])[],
+      ): Promise<PackageLockRequest[]> =>
+         i === sites.length
+            ? Promise.resolve(asked.flatMap((ask) => ask()))
+            : sites[i].environment.withPackageLockRequests((lockOf) =>
+                 request(i + 1, [
+                    ...asked,
+                    () => sites[i].packages.map(lockOf),
+                 ]),
+              );
+      const packageLocks = await request(0, []);
+      // In the version locks' own order.
+      const slotKeys = sites
+         .flatMap(({ environment, packages }) =>
+            packages.map((name) => ({ environment, name })),
+         )
+         .map((slot, i) => ({ ...slot, key: packageLocks[i].versionOrder }))
+         .sort((a, b) => (a.key < b.key ? -1 : 1));
+      const underVersionLocks = slotKeys.reduceRight<() => Promise<T>>(
+         (next, { environment, name }) =>
+            () =>
+               environment.withEveryVersionLock(name, next),
+         decide,
+      );
+      const releases = await Promise.all(
+         packageLocks.map((lock) => lock.acquire()),
+      );
+      try {
+         return await packageLocks.reduceRight(
+            (next, lock) => () => lock.holding(next),
+            underVersionLocks,
+         )();
+      } finally {
+         for (const release of releases.reverse()) release();
+      }
+   }
+
+   /** The environments `lake` is a storage destination of, and what is read of each before its locks. */
+   private async snapshotSites(lake: ApiConnection): Promise<SnapshotSite[]> {
+      const loaded = new Map(
+         this.deps.host
+            .getLoadedEnvironments()
+            .map((e) => [e.getEnvironmentName(), e]),
+      );
+      const sites: SnapshotSite[] = [];
+      for (const row of await this.repository.listEnvironments()) {
+         const environment = loaded.get(row.name);
+         const where = `environment '${row.name}'`;
+         if (!environment) throw unreadableHolder(`${where} is not loaded`);
+         if (!environment.hasAuthoritativeStorageDestinations()) {
+            throw unreadableHolder(
+               `the storage destinations of ${where} could not be read`,
+            );
+         }
+         // Not by database address: this server may reach it by another than
+         // the admin listener's, and a hold missed is a snapshot lost.
+         const destinations = new Set(environment.destinationsInSchemaOf(lake));
+         if (destinations.size === 0) continue;
+         const named = await this.registeredManifestEntries(environment, {
+            strict: true,
+         });
+         if ("unreadable" in named) {
+            throw unreadableHolder(
+               `the manifests of ${where} could not be read at ${named.unreadable}`,
+            );
+         }
+         // A package the store has no row for yet may still be loaded.
+         const packages = new Set([
+            ...(await this.repository.listPackages(row.id)).map((p) => p.name),
+            ...environment.getLoadedPackages().map((p) => p.getPackageName()),
+         ]);
+         sites.push({
+            environment,
+            environmentId: row.id,
+            destinations,
+            packages: [...packages],
+            named,
+         });
+      }
+      // The registry locks' own order.
+      return sites.sort((x, y) =>
+         x.environment.getEnvironmentName() < y.environment.getEnvironmentName()
+            ? -1
+            : 1,
+      );
+   }
+
+   /** Add what `site` holds to `held`, `bound` over `stored`; called under its locks. */
+   private async readSnapshotHolds(
+      {
+         environment,
+         environmentId,
+         destinations,
+         packages,
+         named,
+      }: SnapshotSite,
+      held: Map<number, SnapshotHold>,
+   ): Promise<void> {
+      const where = `environment '${environment.getEnvironmentName()}'`;
+      const hold = (
+         entries: Iterable<ManifestEntry>,
+         reason: SnapshotHold,
+      ): void => {
+         for (const entry of entries) {
+            const snapshot = entry.extract?.snapshot;
+            const destination = entryDestination(entry);
+            if (snapshot === undefined || !destination) continue;
+            if (!destinations.has(destination)) continue;
+            if (reason === "bound" || !held.has(snapshot)) {
+               held.set(snapshot, reason);
+            }
+         }
+      };
+      const locations = await this.registeredManifestLocations(environment, {
+         strict: true,
+      }).catch(() => undefined);
+      if (!locations || !sameKeys(locations, named.locations)) {
+         throw unreadableHolder(
+            `the registered manifests of ${where} changed while they were read`,
+         );
+      }
+      hold(named.entries, "stored");
+      const versions =
+         await this.repository.listVersionsByEnvironment(environmentId);
+      for (const packageName of packages) {
+         const holder = `package '${packageName}' of ${where}`;
+         const runs = await readRunHistory(
+            this.repository,
+            environmentId,
+            packageName,
+         ).catch(() => {
+            throw unreadableHolder(`the runs of ${holder} could not be read`);
+         });
+         // What it has committed and not yet recorded, nothing names.
+         if (runs.some((m) => isActiveRun(m.status))) {
+            throw unreadableHolder(
+               `${holder} has a materialization in progress`,
+            );
+         }
+         const rows = versions.filter((v) => v.packageName === packageName);
+         for (const reader of servingReadersOf(
+            runs,
+            rows.map((v) => v.versionId),
+         )) {
+            hold(Object.values(newestServingEntries(runs, reader)), "stored");
+            hold(
+               Object.values(newestIncrementalEntries(runs, reader)),
+               "stored",
+            );
+         }
+      }
+      for (const copy of [
+         ...environment.getLoadedPackages(),
+         ...versions.flatMap(
+            (v) => environment.peekVersion(v.packageName, v.versionId) ?? [],
+         ),
+      ]) {
+         const bound = copy.boundTables?.();
+         if (!bound) {
+            throw unreadableHolder(
+               `a loaded copy of package '${copy.getPackageName()}' of ${where} does not say what it binds`,
+            );
+         }
+         hold(bound.boundExtractEntries(), "bound");
+      }
    }
 
    /**
@@ -5519,6 +5738,28 @@ function manifestKey(m: RegisteredManifest): string {
       m.unreadable ?? null,
    ]);
 }
+
+type PackageLockRequest = Pick<Lock, "acquire" | "holding"> & {
+   versionOrder: string;
+};
+
+/** One environment's share of a catalog's snapshot holders (`withSnapshotHolds`). */
+interface SnapshotSite {
+   environment: MaterializationEnvironment;
+   environmentId: string;
+   /** Its storage destinations over the catalog, by name. */
+   destinations: ReadonlySet<string>;
+   packages: string[];
+   named: {
+      entries: ManifestEntry[];
+      locations: Map<string, string>;
+   };
+}
+
+const unreadableHolder = (what: string) =>
+   new SnapshotHoldersUnreadableError(
+      `Nothing was expired: ${what}, so what it holds is unknown.`,
+   );
 
 /** A registered manifest, as a refusal names it. */
 function manifestLabel(m: RegisteredManifest): string {

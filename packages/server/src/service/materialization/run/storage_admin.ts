@@ -248,11 +248,34 @@ export async function listStorageTables(params: {
    });
 }
 
-/** What one storage file cleanup reclaimed. */
-interface StorageFileCleanupResult {
+/** What on this server holds a snapshot: a loaded copy, or what a restart would bind. */
+export type SnapshotHold = "stored" | "bound";
+
+/** `fn` with the catalog's held snapshots, which stay all there are until it settles. */
+export type HoldingSnapshots = <T>(
+   fn: (held: ReadonlyMap<number, SnapshotHold>) => Promise<T>,
+) => Promise<T>;
+
+/** Why a snapshot an expiry was asked for, or cut off, stays. */
+export interface KeptSnapshot {
+   snapshotId: number;
+   reason: "latest" | SnapshotHold | "not-found";
+}
+
+/** What one expiry reclaimed, and left. */
+interface SnapshotExpiry {
    expiredSnapshots: number;
+   expired: number[];
+   kept: KeptSnapshot[];
+}
+
+/** What one storage file cleanup reclaimed. */
+interface StorageFileCleanupResult extends SnapshotExpiry {
    deletedFiles: number;
 }
+
+/** A holder of a catalog's snapshots could not be read; the message names it. */
+export class SnapshotHoldersUnreadableError extends Error {}
 
 /**
  * The snapshots expiry may name: every one of `all` but the newest (the
@@ -380,16 +403,16 @@ export async function expireGenerationSnapshots(params: {
  * Reclaim object-storage bytes in a DuckLake destination.
  *
  * Dropping a DuckLake table only retires it in the catalog; its files stay while
- * any snapshot references them. Two calls, in order:
+ * any snapshot between its creation and its drop survives, whoever committed
+ * it. Two calls, in order:
  *
  *  1. `ducklake_expire_snapshots(versions => [...])` — forgets an explicit
- *     list: every snapshot older than `snapshotsOlderThan` but the catalog's
- *     head and an extract generation's (domain/extract_snapshots.ts), which a
- *     bound manifest or a serving replica may read `AT (VERSION => …)`; this
- *     server cannot see every replica's binding, so it keeps them all, and a
- *     host expires a generation's snapshot itself once nothing names it. It
- *     schedules the files only those snapshots referenced; the cutoff is the
- *     recovery window for a dropped table.
+ *     list, never the catalog's head. By `snapshotsOlderThan`: every older
+ *     snapshot but an extract generation's (domain/extract_snapshots.ts), which
+ *     a bound manifest or a serving replica may read `AT (VERSION => …)`. By
+ *     `snapshots`: those listed, a generation's included, but each `holding`
+ *     says is held; this server cannot see every replica's binding, so the
+ *     caller names only what no other reader reads.
  *  2. `ducklake_cleanup_old_files(older_than)` — deletes files scheduled before
  *     `filesOlderThan`, protecting a reader still scanning a just-expired
  *     snapshot.
@@ -398,19 +421,22 @@ export async function expireGenerationSnapshots(params: {
  * files, which include another catalog's live files on a shared data path and a
  * concurrent build's uncommitted ones. Non-DuckLake destinations are refused.
  */
-export async function cleanupStorageFiles(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   snapshotsOlderThan: Date;
-   filesOlderThan: Date;
-}): Promise<StorageFileCleanupResult> {
+export async function cleanupStorageFiles(
+   params: {
+      destinationName: string;
+      destinationConnection: ApiConnection;
+      filesOlderThan: Date;
+   } & (
+      | { snapshotsOlderThan: Date; snapshots?: never; holding?: never }
+      | {
+           snapshots: readonly number[];
+           holding: HoldingSnapshots;
+           snapshotsOlderThan?: never;
+        }
+   ),
+): Promise<StorageFileCleanupResult> {
    refuseUnderSimulation("cleaning up a storage destination's files");
-   const {
-      destinationName,
-      destinationConnection,
-      snapshotsOlderThan,
-      filesOlderThan,
-   } = params;
+   const { destinationName, destinationConnection, filesOlderThan } = params;
    if (!isCatalogDestination(destinationConnection)) {
       throw new BadRequestError(
          `Storage destination '${destinationName}' is type ` +
@@ -418,46 +444,104 @@ export async function cleanupStorageFiles(params: {
             `'ducklake' destinations.`,
       );
    }
-   return withLockedDestination(
-      destinationName,
-      destinationConnection,
-      "cleanup",
-      async (session) => {
-         const { head, listed } = await headAndSnapshots(
-            session,
-            destinationName,
-            `snapshot_time < TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}'`,
-         );
-         const tagged = await taggedSnapshots(
-            async (sql) => resultRows(await runSQLBounded(session, sql)),
-            destinationName,
-            undefined,
-         );
-         const expire = expirableSnapshots(
-            [...listed, ...head],
-            new Set(tagged.map((t) => t.snapshot)),
-         );
-         const call = expireSnapshotsSql(destinationName, expire);
-         // Counted only, and read whole: a limit would fail a cleanup
-         // that already ran.
-         const expired = call
-            ? resultRows(
-                 await session.runSQL(call, {
-                    rowLimit: Number.MAX_SAFE_INTEGER,
-                 }),
-              )
-            : [];
-         const deleted = resultRows(
-            await session.runSQL(
-               `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
-                  `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
-               { rowLimit: Number.MAX_SAFE_INTEGER },
-            ),
-         );
-         return {
-            expiredSnapshots: expired.length,
-            deletedFiles: deleted.length,
-         };
-      },
+   const locked = <T>(fn: (session: DuckDBConnection) => Promise<T>) =>
+      withLockedDestination(
+         destinationName,
+         destinationConnection,
+         "cleanup",
+         fn,
+      );
+   const deleteOldFiles = async (session: DuckDBConnection) =>
+      // Counted only, and read whole: a limit would fail a cleanup that
+      // already ran.
+      resultRows(
+         await session.runSQL(
+            `CALL ducklake_cleanup_old_files('${escapeSQL(destinationName)}', older_than => ` +
+               `TIMESTAMPTZ '${filesOlderThan.toISOString()}')`,
+            { rowLimit: Number.MAX_SAFE_INTEGER },
+         ),
+      ).length;
+   if (params.snapshots === undefined) {
+      const { snapshotsOlderThan } = params;
+      return locked(async (session) => ({
+         ...(await expireOlder(session, destinationName, snapshotsOlderThan)),
+         deletedFiles: await deleteOldFiles(session),
+      }));
+   }
+   // The files go after the holds are let go: deleting them can take a while,
+   // and frees nothing a holder reads.
+   const expiry = await params.holding((held) =>
+      locked((session) =>
+         expireListed(session, destinationName, params.snapshots, held),
+      ),
+   );
+   return { ...expiry, deletedFiles: await locked(deleteOldFiles) };
+}
+
+async function expireVersions(
+   session: DuckDBConnection,
+   catalog: string,
+   versions: number[],
+   kept: KeptSnapshot[],
+): Promise<SnapshotExpiry> {
+   const call = expireSnapshotsSql(catalog, versions);
+   // Read whole: a limit would fail an expiry that already ran.
+   if (call) {
+      await session.runSQL(call, { rowLimit: Number.MAX_SAFE_INTEGER });
+   }
+   return { expiredSnapshots: versions.length, expired: versions, kept };
+}
+
+async function expireOlder(
+   session: DuckDBConnection,
+   catalog: string,
+   olderThan: Date,
+): Promise<SnapshotExpiry> {
+   const { head, listed } = await headAndSnapshots(
+      session,
+      catalog,
+      `snapshot_time < TIMESTAMPTZ '${olderThan.toISOString()}'`,
+   );
+   const tagged = await taggedSnapshots(
+      async (sql) => resultRows(await runSQLBounded(session, sql)),
+      catalog,
+      undefined,
+   );
+   return expireVersions(
+      session,
+      catalog,
+      expirableSnapshots(
+         [...listed, ...head],
+         new Set(tagged.map((t) => t.snapshot)),
+      ),
+      head
+         .filter((s) => listed.includes(s))
+         .map((snapshotId) => ({ snapshotId, reason: "latest" })),
+   );
+}
+
+async function expireListed(
+   session: DuckDBConnection,
+   catalog: string,
+   snapshots: readonly number[],
+   held: ReadonlyMap<number, SnapshotHold>,
+): Promise<SnapshotExpiry> {
+   const { head, listed } = await headAndSnapshots(session, catalog, "true");
+   const present = new Set(listed);
+   return expireVersions(
+      session,
+      catalog,
+      expirableSnapshots(
+         [...snapshots.filter((s) => present.has(s)), ...head],
+         new Set(held.keys()),
+      ),
+      snapshots.flatMap((snapshotId) => {
+         const reason = head.includes(snapshotId)
+            ? "latest"
+            : !present.has(snapshotId)
+              ? "not-found"
+              : held.get(snapshotId);
+         return reason ? [{ snapshotId, reason }] : [];
+      }),
    );
 }

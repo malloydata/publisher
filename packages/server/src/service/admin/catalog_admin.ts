@@ -66,6 +66,10 @@ import {
    cleanupStorageFiles,
    dropStorageTable,
    schemaExists,
+   SnapshotHoldersUnreadableError,
+   type HoldingSnapshots,
+   type KeptSnapshot,
+   type SnapshotHold,
 } from "../materialization/run/storage_admin";
 import { parseS3Endpoint } from "../connections/gcs_s3_utils";
 import { canonicalSha } from "../core/package_revision";
@@ -536,14 +540,25 @@ const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 /** The refusal a failed create's removal raises on a catalog that holds tables. */
 const HOLDS_TABLES = "the catalog holds tables";
 
+/** What this server holds of a catalog's snapshots (Reclaimer.withSnapshotHolds). */
+export type SnapshotHolds = <T>(
+   lake: ApiConnection,
+   fn: (held: ReadonlyMap<number, SnapshotHold>) => Promise<T>,
+) => Promise<T>;
+
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
    readonly slots: LoadSlots;
 
-   /** `environments` is read at each write for the destinations whose build schema is refused; a standalone admin listener has none. */
+   /**
+    * `environments` is read at each write for the destinations whose build
+    * schema is refused, and `snapshotHolds` at each expiry by id for what
+    * they hold; a standalone admin listener has neither.
+    */
    constructor(
       private readonly config: CatalogAdminConfig,
       private readonly environments?: LoadedEnvironmentsReader,
+      private readonly snapshotHolds?: SnapshotHolds,
    ) {
       this.slots = new LoadSlots(
          config.loadSlots ?? 1,
@@ -1400,15 +1415,22 @@ export class CatalogAdmin {
    }
 
    /**
-    * Expires the snapshots older than `olderThan` (never the latest), then deletes
-    * the data files that have been retired for longer than the catalog's
-    * file-deletion grace. Files this call retires are deleted by a later call,
-    * once their grace has passed, so a reader still scanning one is not cut off.
+    * Expires the snapshots older than a date (an extract generation's aside),
+    * or those listed that this server holds none of, never the latest either
+    * way; then deletes the data files that have been retired for longer than
+    * the catalog's file-deletion grace. Files this call retires are deleted by
+    * a later call, once their grace has passed, so a reader still scanning one
+    * is not cut off.
     */
    async deleteSnapshots(
       name: string,
-      olderThan: Date,
-   ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
+      which: Date | { snapshotIds: readonly number[] },
+   ): Promise<{
+      snapshotsExpired: number;
+      expired: number[];
+      kept: KeptSnapshot[];
+      filesDeleted: number;
+   }> {
       refuseUnderSimulation("expiring a catalog's snapshots");
       attachableCatalogName(name, "catalog");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
@@ -1436,17 +1458,32 @@ export class CatalogAdmin {
          },
       );
       try {
+         const lake = this.connection(name, owner);
+         // With no environment loaded, nothing here holds a snapshot.
+         const holding: HoldingSnapshots = (fn) =>
+            this.snapshotHolds ? this.snapshotHolds(lake, fn) : fn(new Map());
          const result = await cleanupStorageFiles({
             destinationName: name,
-            destinationConnection: this.connection(name, owner),
-            snapshotsOlderThan: olderThan,
+            destinationConnection: lake,
             filesOlderThan,
+            ...(which instanceof Date
+               ? { snapshotsOlderThan: which }
+               : { snapshots: which.snapshotIds, holding }),
          });
          return {
             snapshotsExpired: result.expiredSnapshots,
+            expired: result.expired,
+            kept: result.kept,
             filesDeleted: result.deletedFiles,
          };
       } catch (error) {
+         if (error instanceof SnapshotHoldersUnreadableError) {
+            throw new CatalogAdminError(
+               409,
+               "SNAPSHOT_HOLDERS_UNREADABLE",
+               error.message,
+            );
+         }
          throw this.redacted(error);
       }
    }
