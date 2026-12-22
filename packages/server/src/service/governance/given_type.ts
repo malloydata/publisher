@@ -8,7 +8,7 @@
  */
 
 /** Malloy's public `Given.type` (a `GivenTypeDef`, which the package root does not export). */
-export interface GivenType {
+interface GivenType {
    type: string;
    filterType?: string;
    /** Present when `type` is `array`; carries the element's own type def. */

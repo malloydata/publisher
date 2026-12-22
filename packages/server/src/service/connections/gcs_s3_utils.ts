@@ -30,7 +30,7 @@ type ApiAzureStorageConnection =
  * not an attached database a person declares (their `azure` entry reads one
  * file URL through a SAS token or a service principal), so a type of its own.
  */
-export interface AzureStorageAttachment {
+interface AzureStorageAttachment {
    name?: string;
    type: "azure_storage";
    azureStorageConnection?: ApiAzureStorageConnection;

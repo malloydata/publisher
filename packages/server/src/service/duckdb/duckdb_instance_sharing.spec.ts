@@ -57,7 +57,10 @@ import {
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import { Environment } from "../environment/environment";
-import { availableCpus, cgroupCpuLimit } from "../../settings/registry/storage";
+import {
+   availableCpus,
+   cgroupQuotaCores,
+} from "../../settings/registry/storage";
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,
@@ -630,14 +633,16 @@ describe("the per-instance thread cap", () => {
       });
    });
 
-   it("reads a cgroup CPU quota as whole CPUs, and no quota as none", () => {
-      expect(cgroupCpuLimit("200000", "100000")).toBe(2);
-      expect(cgroupCpuLimit("50000", "100000")).toBe(1);
-      expect(cgroupCpuLimit("150000", "100000")).toBe(2);
-      // v2 and v1 spellings of "no quota", and a file that held nothing.
-      expect(cgroupCpuLimit("max", "100000")).toBeUndefined();
-      expect(cgroupCpuLimit("-1", "100000")).toBeUndefined();
-      expect(cgroupCpuLimit("", undefined)).toBeUndefined();
+   it("reads a cgroup CPU quota, and no quota as none", () => {
+      // The reader answers every path, so this is the v2 file's text.
+      const quota = (line: string) => cgroupQuotaCores(() => line);
+      expect(quota("200000 100000")).toBe(2);
+      expect(quota("50000 100000")).toBe(0.5);
+      expect(quota("150000 100000")).toBe(1.5);
+      // No quota, in either spelling, and a file that held nothing.
+      expect(quota("max 100000")).toBeUndefined();
+      expect(quota("-1 100000")).toBeUndefined();
+      expect(quota("")).toBeUndefined();
       expect(availableCpus()).toBeGreaterThanOrEqual(1);
    });
 

@@ -22,7 +22,7 @@ export interface Resolving {
  * startup, so it cannot change meaning when the deprecated name goes; a value
  * both read the same way still works.
  */
-export interface TodayReading {
+interface TodayReading {
    /**
     * How a boolean's variable is read today:
     * - `exactly-true`: on only for the exact text `true`; anything else is off.
@@ -44,7 +44,7 @@ export interface TodayReading {
  * A setting's deprecated names, ones that shipped before its derived names,
  * each read with a deprecation warning.
  */
-export interface Aliases {
+interface Aliases {
    env?: readonly string[];
    /**
     * Flags. A boolean's flag takes no value: `--no-x` sets it off and any other
@@ -63,9 +63,9 @@ export interface Aliases {
  * as a whole, `launch` settings decide which file is read (or must not come
  * from one), and every other setting is `server`.
  */
-export type SettingKind = "server" | "launch" | "structured";
+type SettingKind = "server" | "launch" | "structured";
 
-export type DefaultValue<T> = T | ((resolving: Resolving) => T);
+type DefaultValue<T> = T | ((resolving: Resolving) => T);
 
 export interface Setting<K extends string = string, T = unknown> {
    readonly key: K;

@@ -36,6 +36,9 @@ generated build companions still declare their build sources with Malloy's
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 `plan/` has no public files of its own. The rest of the server enters
 materialization through [`../index.ts`](../index.ts) and `../domain/` (lint
 rule R10 in `packages/server/eslint.config.mjs`). `index.ts` re-exports

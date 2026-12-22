@@ -24,6 +24,8 @@ It does not hold the extract scan, plan, bind or re-root: those are
 
 ## Interface
 
+**Public files:** `domain/` and `index.ts`.
+
 Outside this directory, code imports only [`index.ts`](./index.ts) and
 [`domain/`](domain/README.md) (lint rule R10). This module declares its
 surface in `packages/server/eslint.config.mjs`, not in `module_public.mjs`.

@@ -209,7 +209,9 @@ export const BIND_POLICY: Readonly<Record<BindSite, BindPolicy>> = {
       database: "recompile",
       extracts: "changed",
    },
-   // A run's commit binds its own manifest into the slot it built.
+   // A run's commit binds its own manifest into the slot it built. Its
+   // recompile is skipped, as a host manifest's is, when the entries a
+   // compile reads are unchanged (`ifChanged`).
    loadRunManifest: {
       ...NO_GUARDS,
       atomicTiers: true,

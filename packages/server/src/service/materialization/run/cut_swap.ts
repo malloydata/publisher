@@ -45,7 +45,7 @@ import { readBuildStamp } from "./table_ownership";
 import { databaseTableSite } from "./table_site";
 
 /** A build a committed manifest may name: its table, at its address and generation. */
-export interface CommittedBuildQuery {
+interface CommittedBuildQuery {
    physicalTableName: string;
    address: string;
    generation: number;
@@ -413,7 +413,7 @@ async function settleBesideServed(
 }
 
 /** What finishing a recorded settle did ({@link finishParkedSettle}). */
-export interface ParkedSettleFinished {
+interface ParkedSettleFinished {
    /** Nothing of the settle is left to do: its record may be cleared. */
    done: boolean;
    /** A table was put back under the name. */

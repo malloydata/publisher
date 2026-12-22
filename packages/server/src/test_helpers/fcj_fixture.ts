@@ -257,8 +257,8 @@ export async function openTempDb(
    };
 }
 
-export const FCJ_ENVIRONMENT = "env";
-export const FCJ_PACKAGE = "fixture";
+const FCJ_ENVIRONMENT = "env";
+const FCJ_PACKAGE = "fixture";
 
 export interface FcjFixture {
    /** The Package stand-in, with the `retrieval` settings the caller gave (the defaults by default). */

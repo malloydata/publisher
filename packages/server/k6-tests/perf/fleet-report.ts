@@ -25,17 +25,19 @@ export const BOOT_RATIO = 2;
  * few milliseconds, 3 → 5 ms is timer noise, not growth.
  */
 export const FLOOR_MS = 5;
-/** Ops that touch one package (or one environment) and must stay flat in N. */
+/** Ops that touch one package and must stay flat in N. */
 export const PER_PACKAGE_OPS = [
-   "env_get",
    "pkg_get",
    "models",
    "versions",
    "query_hot",
    "query_any",
 ];
-/** Ops that read the whole environment or server: may grow with N, no faster. */
-export const LISTING_OPS = ["pkg_list", "status"];
+/**
+ * Ops that read the whole environment or server: may grow with N, no faster.
+ * `env_get` is one: `GET /environments/{env}` embeds the package list.
+ */
+export const LISTING_OPS = ["env_get", "pkg_list", "status"];
 
 export interface LoadedRun {
    dir: string;

@@ -53,7 +53,7 @@ export function assertPairLeafKeysPassed(
 }
 
 /** One pair table a build reads with its join put back. */
-export interface PairLeafReliance {
+interface PairLeafReliance {
    /** The pair table's source, when the plan names it. */
    sourceID: string | undefined;
    /** Its name, as a refusal gives it. */

@@ -79,20 +79,7 @@ import {
    SNOWFLAKE_TEMPLATES,
 } from "./snowflake_describe";
 
-export type {
-   ExtractDescribedColumn,
-   ExtractDescription,
-   ExtractStringPath,
-   TextComparison,
-} from "./extract_types";
-export type {
-   ExtractEdit,
-   ExtractFinding,
-   ExtractFindingCode,
-   ExtractFix,
-   ExtractNotice,
-   ExtractTarget,
-} from "./extract_findings";
+export type { ExtractDescription } from "./extract_types";
 
 /** How one dialect's origin describes an extract query's columns. */
 export interface OriginDescriber {
@@ -127,7 +114,7 @@ export interface OriginDescriber {
 }
 
 /** Each dialect that describes, by Malloy's dialect name. */
-export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
+const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
    postgres: {
       describe: describePostgresColumns,
       castTypes: POSTGRES_CAST_TYPES,
@@ -189,7 +176,7 @@ export interface ExtractQuery {
 }
 
 /** Where the extract is declared, and the text it acknowledges. */
-export interface DescribeExtractOptions {
+interface DescribeExtractOptions {
    /** The model file declaring the extract, for findings. */
    readonly file?: string;
    /** The extract's target, as the plan names it, for findings and fixes. */
@@ -321,7 +308,7 @@ export async function describeExtractColumns(
 const BROKER_RETRY_DELAY_MS = 1_000;
 
 /** A description that refuses the whole extract query with one finding, which no edit fixes. */
-export function refusal(
+function refusal(
    code: ExtractFindingCode,
    at: { readonly file?: string; readonly target?: ExtractTarget },
    message: string,

@@ -35,8 +35,6 @@ import type {
 } from "./types";
 
 export type {
-   ConnectionAttributes,
-   ConnectionDialect,
    ConnectionType,
    CoreConnectionEntry,
    FederatedSourceType,

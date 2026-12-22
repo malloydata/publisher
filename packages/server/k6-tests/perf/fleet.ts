@@ -223,7 +223,7 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       } else positional.push(a);
    }
    const known = new Set(
-      USAGE.match(/--[a-z-]+/g)!
+      USAGE.match(/--[a-z][a-z0-9-]*/g)!
          .map((f) => f.slice(2))
          .concat(["help"]),
    );
@@ -696,6 +696,11 @@ class Runner {
               ? "THRESHOLD CROSSED (error rate)"
               : `k6 exit ${exitCode}`;
       console.log(`[fleet]     ${note} in ${(wallMs / 1000).toFixed(1)}s`);
+      if (sampler.skippedTicks > 0) {
+         console.log(
+            `[fleet]     sampler skipped ${sampler.skippedTicks} tick(s): a /metrics scrape outlasted its interval`,
+         );
+      }
       return {
          k6ExitCode: exitCode,
          summary: path.basename(summaryPath),

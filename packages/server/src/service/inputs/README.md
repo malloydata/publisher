@@ -31,9 +31,9 @@ What it does not do:
 
 ## Interface
 
-Declared public files in `MODULE_PUBLIC`
-([`module_public.mjs`](../../../module_public.mjs)): `contract` and
-`binding_check`. The other outside imports below are ratchet entries in
+**Public files:** `binding_check.ts` and `contract.ts`.
+
+The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
 
 - [`contract.ts`](./contract.ts): `VersionContract`, `InputContract`,

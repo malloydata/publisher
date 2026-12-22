@@ -42,7 +42,7 @@ type ToolHandler<Shape extends z.ZodRawShape> = (
 ) => Promise<ToolResult>;
 
 /** The longest a stored tool call's arguments are kept, in characters. */
-export const MAX_STORED_ARGUMENT_CHARS = 16_000;
+const MAX_STORED_ARGUMENT_CHARS = 16_000;
 
 /**
  * The argument keys whose values are given or filter values, at any depth:
@@ -221,7 +221,7 @@ function emitToolCallEvent(
 }
 
 /** What a tool's config may carry beyond its description and input schema. */
-export interface ToolConfigExtras {
+interface ToolConfigExtras {
    title?: string;
    annotations?: Record<string, unknown>;
    _meta?: Record<string, unknown>;

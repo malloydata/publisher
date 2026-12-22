@@ -80,7 +80,7 @@ export const PICK_ATTEMPT_MS = 6_000;
 export const MAX_RERANK_DEADLINE_MS = 60_000;
 
 /** The time box 5 may take. */
-export interface RerankBounds {
+interface RerankBounds {
    /** One pick attempt's limit. */
    attemptMs: number;
    /** The whole stage's limit: every pick call, and the ordering call. */
@@ -145,7 +145,7 @@ export interface RankedSource {
 }
 
 /** One pick call, for the trace. */
-export interface PickCall {
+interface PickCall {
    source: string;
    /** Which of the source's calls, from 1, when its targets took several. */
    batch?: number;
@@ -277,7 +277,7 @@ export const PERIOD_TARGET_TEXT =
  * ask, or whose offers are all fields of other sources reached through its
  * joins, gets no call.
  */
-export function askedOf(
+function askedOf(
    group: SourceGroup,
    targets: readonly Target[],
 ): { asked: Target[]; view: SourceGroup } {
@@ -318,7 +318,7 @@ export function askedOf(
 export const TARGETS_PER_PICK_CALL = 8;
 
 /** One pick call: a kept source and the batch of its targets it asks about. */
-export interface PickJob {
+interface PickJob {
    group: SourceGroup;
    /** The batch's place among the source's calls, from 0. */
    batch: number;
@@ -632,7 +632,7 @@ export async function rerank(args: {
  * Caller-visible: a value target whose pick reply named a stored value that
  * was not among those listed. The value is dropped, with no second call.
  */
-export function unlistedValueWarnings(
+function unlistedValueWarnings(
    targets: readonly Target[],
    unlisted: readonly number[],
 ): string[] {
@@ -669,7 +669,7 @@ const NOT_SENT =
  * for, by name and reason, and what that means for the answer. Names no
  * setting.
  */
-export function leftOutWarnings(
+function leftOutWarnings(
    index: FcjIndex,
    calls: readonly PickCall[],
 ): string[] {

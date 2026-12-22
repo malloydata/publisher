@@ -100,7 +100,7 @@ export function pageAt(
  * that matched each search text). Stops when it fits or only first fields
  * are left.
  */
-export function dropFields(
+function dropFields(
    card: SourceCard,
    room: number,
 ): { card: SourceCard; dropped: number; ids: string[] } {

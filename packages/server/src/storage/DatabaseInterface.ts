@@ -36,7 +36,6 @@ export type {
 // the ones the store's callers import from here are re-exported.
 export type {
    BuildManifestResult,
-   IncrementalStrategy,
    ManifestEntry,
    MaterializationStatus,
 } from "../service/materialization/domain/types";

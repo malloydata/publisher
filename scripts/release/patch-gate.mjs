@@ -59,7 +59,7 @@ export const SURFACES = [
 ];
 
 /** Files whose prose literals are message templates a consumer may match. */
-const MESSAGE_FILES = [
+export const MESSAGE_FILES = [
   `${SRC}errors.ts`,
   `${SRC}mcp/error_messages.ts`,
   `${SRC}mcp/malloy_error_text.ts`,
@@ -72,7 +72,7 @@ const MESSAGE_FILES = [
   // caller), so its log line is seen to move, not to vanish.
   `${SRC}test_helpers/environment_connections.ts`,
 ];
-const MESSAGE_DIRS = [`${SRC}service/`, `${SRC}usecases/`];
+export const MESSAGE_DIRS = [`${SRC}service/`, `${SRC}usecases/`];
 
 /** The log lines a rollout check counts (docs/consumer-contract.md). */
 export const LOG_LINES = ["Model compilation failed", "Error loading package"];

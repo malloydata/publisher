@@ -57,7 +57,7 @@ export interface DatabricksOperation {
 }
 
 /** The part of a driver session the read uses. */
-export interface DatabricksSession {
+interface DatabricksSession {
    executeStatement(sql: string): Promise<DatabricksOperation>;
    close(): Promise<unknown>;
 }

@@ -54,7 +54,7 @@ import {
  * is the grain caveat, not the model file. A source that is itself a hit
  * carries its doc in full.
  */
-export const SOURCE_DOC_MAX_CHARS = 500;
+const SOURCE_DOC_MAX_CHARS = 500;
 const JOIN_DOC_MAX_CHARS = 200;
 
 export function truncateDoc(doc: string, max: number): string {
@@ -266,7 +266,7 @@ export function sliceRange(
  * coordinates yields confident text that is not the view. A model with no
  * snapshot (a `.malloynb`, a compile failure) yields no view code.
  */
-export function makeSourceTextReader(
+function makeSourceTextReader(
    pkg: Package,
 ): (url: string) => string | undefined {
    const cache = new Map<string, string | undefined>();

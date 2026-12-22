@@ -153,7 +153,7 @@ export function readContainersOf(
 }
 
 /** One location a build reads, with the containers read there. */
-export interface ReadLocation {
+interface ReadLocation {
    location: string;
    containers: string[];
 }

@@ -16,8 +16,7 @@ here; this directory holds the readers.
 
 ## Interface
 
-The module is declared `"open"` in `packages/server/module_public.mjs`: every
-file is public.
+**Public files:** every file (an open library).
 
 - [`malloynb.ts`](./malloynb.ts): `isMalloynbPath`, `parseMalloynb`,
   `listMalloynbCellFindings`, and the codes `malloynb-cell-refused`,

@@ -31,8 +31,8 @@ import type { PackageLookup } from "../service/server_root/environment_ports";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "watch-mode-spec-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-// Windows, and macOS at times, report a created file as an add and then a change, so they can announce a new file twice, and recompile for each.
-const EVENTS_PER_SAVE = process.platform === "linux" ? 1 : 2;
+// Every platform can report a created file as an add and then a change (Windows often, macOS and Linux under load), so a new file can be announced twice, and recompiled for each.
+const EVENTS_PER_SAVE = 2;
 
 /** How long a write may go unreported before {@link writeUntil} writes it again. */
 const RESAVE_MS = 1_000;

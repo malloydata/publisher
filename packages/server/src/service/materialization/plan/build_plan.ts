@@ -503,7 +503,7 @@ export async function classifyPersistSourceGate(
  * source found in its model by sourceID, a persisted query's run target, or
  * a planned persist source ({@link gateEntryPointOf}).
  */
-export interface GateEntryPoint {
+interface GateEntryPoint {
    sourceID: string;
    def: SourceDef;
 }
@@ -3051,7 +3051,7 @@ const NEVER_RECOMPUTED =
  * a join only its read applies, which its build never reads: the plan's
  * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
-export function buildReadsTable(
+function buildReadsTable(
    compiled: Pick<
       Omit<FinishedBuildPlan, "connections">,
       "tables" | "connectionDigests"

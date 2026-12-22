@@ -45,7 +45,7 @@ import {
    unhandledErrorMiddleware,
 } from "./json_route";
 
-export const ADMIN_API_PREFIX = "/api/v0";
+const ADMIN_API_PREFIX = "/api/v0";
 
 /** An admin refusal answers its own status with `{code, message, reason}`, logged once. */
 function sendAdminRefusal(
@@ -127,7 +127,7 @@ function listAfter(req: express.Request): string | undefined {
    return raw;
 }
 
-export function registerAdminRoutes(
+function registerAdminRoutes(
    app: express.Express,
    apiPrefix: string,
    catalogs: CatalogAdmin | null,
@@ -307,7 +307,7 @@ export function registerAdminRoutes(
  * DELETE turns it off. The live-reload event stream a dashboard listens to stays
  * on the main API.
  */
-export function registerWatchModeRoutes(
+function registerWatchModeRoutes(
    app: express.Express,
    apiPrefix: string,
    watchMode: WatchModeController,

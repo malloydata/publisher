@@ -46,6 +46,11 @@ function fakeGitHub() {
   const refs = new Set<string>();
   const state = {
     me: MAINTAINER,
+    /** Actions runs by id; null answers 404, any other id a pull request's run. */
+    runs: {} as Record<number, Record<string, unknown> | null>,
+    /** Run attempts by `<run>/<attempt>`, and jobs by id; others answer 404. */
+    attempts: {} as Record<string, Record<string, unknown>>,
+    jobs: {} as Record<number, Record<string, unknown>>,
     quarantine: { $comment: "x", files: [] as Record<string, unknown>[] },
   };
   let next = 100;
@@ -64,6 +69,33 @@ function fakeGitHub() {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     calls.push({ method, path: `${path}${u.search}`, body });
     let m: RegExpExecArray | null;
+    if ((m = /^\/actions\/runs\/(\d+)$/.exec(path)) && method === "GET") {
+      const id = Number(m[1]);
+      const r = state.runs[id];
+      if (r === null) return new Response("Not Found", { status: 404 });
+      return json(
+        r ?? {
+          id,
+          html_url: `https://github.com/${R}/actions/runs/${id}`,
+          repository: { full_name: R },
+          event: "pull_request",
+          head_branch: "fix/x",
+          head_repository: { full_name: R },
+          conclusion: "failure",
+        },
+      );
+    }
+    if (
+      (m = /^\/actions\/runs\/(\d+)\/attempts\/(\d+)$/.exec(path)) &&
+      method === "GET"
+    ) {
+      const a = state.attempts[`${m[1]}/${m[2]}`];
+      return a ? json(a) : new Response("Not Found", { status: 404 });
+    }
+    if ((m = /^\/actions\/jobs\/(\d+)$/.exec(path)) && method === "GET") {
+      const j = state.jobs[Number(m[1])];
+      return j ? json(j) : new Response("Not Found", { status: 404 });
+    }
     if (method === "GET" && path === "/issues") {
       return page(
         u,
@@ -374,6 +406,163 @@ describe("flake.mjs sighting", () => {
       (c) => c.method === "POST" && c.path === "/issues",
     )!.body.body as string;
     expect(body).toContain("`` pings @\u2060kylenesbit about `x` ``");
+  });
+});
+
+describe("flake.mjs agent-ok at creation", () => {
+  const ghRun = (id: number, over: Record<string, unknown> = {}) => ({
+    id,
+    html_url: run(id),
+    repository: { full_name: R },
+    name: "build",
+    path: ".github/workflows/build.yml",
+    event: "push",
+    head_branch: "main",
+    head_repository: { full_name: R },
+    conclusion: "failure",
+    run_attempt: 1,
+    ...over,
+  });
+  const labels = () => gh.issues[0].labels.map((l) => l.name);
+
+  it("labels the issue agent-ok when the first sighting is a failed main push run", async () => {
+    gh.state.runs[1] = ghRun(1);
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake", "agent-ok"]);
+    expect(gh.calls).toContainEqual({
+      method: "GET",
+      path: "/actions/runs/1",
+      body: {},
+    });
+  });
+
+  it("labels it for a dispatched run on a release branch", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      event: "workflow_dispatch",
+      head_branch: "release/0.29",
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake", "agent-ok"]);
+  });
+
+  it("labels it when an earlier attempt failed and the rerun passed", async () => {
+    gh.state.runs[1] = ghRun(1, { conclusion: "success", run_attempt: 2 });
+    gh.state.attempts["1/1"] = { id: 1, conclusion: "failure" };
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake", "agent-ok"]);
+  });
+
+  it("labels it when the named job belongs to the run and failed", async () => {
+    gh.state.runs[1] = ghRun(1, { conclusion: "success", run_attempt: 2 });
+    gh.state.jobs[9] = { id: 9, run_id: 1, conclusion: "failure" };
+    await sight(1, { runUrl: `${run(1)}/job/9` });
+    expect(labels()).toEqual(["ci:flake", "agent-ok"]);
+  });
+
+  it("does not label it when the run succeeded on every attempt", async () => {
+    gh.state.runs[1] = ghRun(1, { conclusion: "success", run_attempt: 2 });
+    gh.state.attempts["1/1"] = { id: 1, conclusion: "success" };
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it when the named job cannot be matched to the run", async () => {
+    gh.state.runs[1] = ghRun(1);
+    await sight(1, { runUrl: `${run(1)}/job/9` });
+    expect(labels()).toEqual(["ci:flake"]);
+
+    gh = fakeGitHub();
+    globalThis.fetch = gh.fetchMock as unknown as typeof fetch;
+    gh.state.runs[1] = ghRun(1);
+    gh.state.jobs[9] = { id: 9, run_id: 2, conclusion: "failure" };
+    await sight(1, { runUrl: `${run(1)}/job/9` });
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it when the named job passed", async () => {
+    gh.state.runs[1] = ghRun(1);
+    gh.state.jobs[9] = { id: 9, run_id: 1, conclusion: "success" };
+    await sight(1, { runUrl: `${run(1)}/job/9` });
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it for a scan workflow's run, whatever its name", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      event: "schedule",
+      path: ".github/workflows/security-scan.yml",
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it when only the run's page differs from the link", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      html_url: "https://github.com/someone/publisher/actions/runs/1",
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it when only the run's repository differs", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      repository: { full_name: "someone/publisher" },
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("labels it for a failed scheduled run on main", async () => {
+    gh.state.runs[1] = ghRun(1, { event: "schedule" });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake", "agent-ok"]);
+  });
+
+  it("does not label it when GitHub answers with a different run", async () => {
+    gh.state.runs[1] = ghRun(2);
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it for a fork's pull request run", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      event: "pull_request",
+      head_repository: { full_name: "someone/publisher" },
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it for a pull_request run from this repository", async () => {
+    gh.state.runs[1] = ghRun(1, {
+      event: "pull_request",
+      head_branch: "fix/x",
+    });
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("does not label it when the run cannot be read", async () => {
+    gh.state.runs[1] = null;
+    await sight(1);
+    expect(labels()).toEqual(["ci:flake"]);
+  });
+
+  it("never adds the label from a later sighting, and never removes it", async () => {
+    gh.state.runs[2] = ghRun(2);
+    await sight(1);
+    await sight(2);
+    expect(labels()).not.toContain("agent-ok");
+
+    gh = fakeGitHub();
+    globalThis.fetch = gh.fetchMock as unknown as typeof fetch;
+    gh.state.runs[1] = ghRun(1);
+    gh.state.runs[2] = ghRun(2, { event: "pull_request" });
+    await sight(1);
+    await sight(2);
+    expect(labels()).toContain("agent-ok");
+    expect(
+      gh.calls.filter((c) => c.path.startsWith("/actions/runs/")),
+    ).toHaveLength(1);
   });
 });
 
