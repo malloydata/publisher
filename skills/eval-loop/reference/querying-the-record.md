@@ -206,8 +206,10 @@ filters on no stored text.
     fix. No number is an average of tries. It is the reading `R show`
     prints (`compare_rules.series_reading`). Compare a row only with the one
     `compared_with` names (its `check_key`): the newest earlier measurement
-    of the same questions and goldens. `set_change` says where the set
-    changed, and rows on either side of it are never compared.
+    of the same questions and goldens that could score the same ones.
+    `set_change` says what changed since the row before: the questions, the
+    goldens, or which questions could be scored (`scored`, with how many more
+    in `scored_more`).
 
         run: quality_history -> {
           where: target = '<target>'

@@ -5,3 +5,5 @@
 Eval skills: an improve-quality run can work for the first search, not only for right answers
 
 `R begin` and `eval.py optimize` take `--objective`. The default, `answer_quality`, stops as before once every working question is right on every try. With `first_search`, right answers alone do not stop the run while the first search still misses a working question and a search edit can act on it. The objective is set once, when the run begins, and a resume keeps it.
+
+Before a baseline, `R measure` now has the golden agent write the routes that scorable goldens lack, in one paid call. A route is a query over the model that gives a golden's value, and search is judged against it. Every set's version (`datasetSha`) changes once, because it is now a hash of the content and leaves out empty fields.
