@@ -60,7 +60,8 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    for a wire, reason-value, message or default change, the `cross-platform` label for processes,
    signals, file paths, links or locks ([For PR authors](../../../docs/release-process.md#for-pr-authors)).
    For an annotation- or API-surface change into a release branch, say whether the PR matches a plan
-   the maintainer approved, naming the plan's row. Anything outside it (a new name, code, field or
+   the maintainer approved, naming the plan's row. Read the plan as merged on `main`, never as this PR
+   edits it; a patch's plan does not count. Anything outside it (a new name, code, field or
    behavior) is a blocking finding until the maintainer answers
    ([Annotation and API changes](../../../docs/release-process.md#annotation-and-api-changes)).
    For any change to stored state (`publisher.db` tables, columns, enum or status strings;

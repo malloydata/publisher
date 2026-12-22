@@ -183,8 +183,9 @@ Its files and lease are set in the process doc's
   without that dispatch. The plan refuses a commit off `main`'s line since the last release or
   without the three gate marks. Later merges ride the next patch or minor.
 - A patch gets one approval, at its landing. Before asking, run `landing-report.mjs <x.y.z>`: exit 1
-  lists gaps to close, exit 3 that something is flagged, exit 0 that nothing is. Put everything
-  flagged, security fixes included, at the top of the request
+  lists gaps to close, exit 3 that something is flagged, exit 0 that nothing is. Run it with
+  `--patch <x.y.z> <prev-tag>..<the main commit the branch contains>` too, for the fixes already on
+  `main` that the patch ships. Put everything flagged, security fixes included, at the top of the request
   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If any code changes after the
   approval, ask again.
 - A patch ledger ends with a `sync-release-branch` step when a minor's release branch is open,

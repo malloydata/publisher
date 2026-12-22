@@ -154,8 +154,9 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
    only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z>` and close the
-   gaps if it exits 1. Put everything it flags (exit 3), security fixes included, at the top of the
-   request, with any fix already on `main` that the patch also ships. If any code changes after the
+   gaps if it exits 1. For the fixes already on `main` that the patch also ships, run it with
+   `--patch <x.y.z> <prev-tag>..<the main commit the branch contains>` too. Put everything either one
+   flags, security fixes included, at the top of the request. If any code changes after the
    approval, ask again. Then dispatch the release gates on the
    candidate, that landing's merge commit on `main`: `gh workflow run release-gates.yml --ref main -f commit=<full sha>` (no push starts
    them). A patch releases when its gates are green on that commit and the release is announced

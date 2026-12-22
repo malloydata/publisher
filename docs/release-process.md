@@ -416,6 +416,9 @@ A PR into a release branch that adds or changes the annotation surface or the AP
 the maintainer approved
 ([decision of 2026-12-22](process-decisions/accepted/2026-12-22-api-and-annotation-prs-follow-the-approved-plan.md)).
 
+- **An approved plan is the plan as merged on `main` with the maintainer's review.** An edit to it in
+  the same PR, or on the release branch, does not count until it merges there. A patch's plan, which
+  gets no such review, never counts, so a patch's annotation or API change goes to the maintainer first.
 - **The independent reviewer says whether it matches,** naming the plan's row. No tool checks this:
   `merge-when-green.mjs` asks for no code owner's approval into a release branch.
 - **Anything outside the plan goes to the maintainer first,** such as a new name, code, field or
@@ -448,8 +451,9 @@ the others rebase, get a new review and run the local checks again. They merge a
   directly with `--admin` needs the maintainer's yes for that named batch. A yes covers no other batch
   and no other release, and waives only the refusal over shared files.
 - **`--admin` skips every check the tool makes, so confirm the rest by hand before each merge:** `DCO`
-  passed, the review passed, the security review passed on a [security path](#security-paths), and the
-  release branch is not red.
+  passed, the review passed, the security review passed on a [security path](#security-paths), the PR's
+  checks have finished, and the release branch is not red. Both verdicts name the exact head being merged, also after a PR is moved
+  onto the new tip.
 - **Scope freezes when the last batch starts.** A row that is not ready then moves to a later release.
 - **The release's test runs come first.** While a release is merging, its runs go ahead of others in
   the [shared spec queue](../.claude/skills/factory-agent-rules/SKILL.md#pushing), and new patch or
@@ -1025,8 +1029,10 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    one** ([decision of 2026-12-22](process-decisions/accepted/2026-12-22-a-patch-needs-one-approval-at-its-landing.md)).
    Before asking for it, the agent runs `node scripts/release/landing-report.mjs <x.y.z>`: exit 1 means
    a gap to close first; exit 3, something is flagged; exit 0, nothing is. The request opens with
-   everything flagged, security fixes included. The report covers the branch only, so a fix already on
-   `main` that this patch also ships is added to that list by hand. The approval names the landing PR's
+   everything flagged, security fixes included. That report covers the branch only, so the agent
+   also runs `landing-report.mjs --patch <x.y.z> <prev-tag>..<the main commit the branch contains>`, for
+   the fixes already on `main` that the patch ships. What it flags joins the list, and a PR it finds
+   without its markers is a gap to close; CI and gate marks are read at the branch's tip instead. The approval names the landing PR's
    head: if any code changes after it, ask again. When the approver is the maintainer,
    `merge-when-green.mjs` also asks for the review marker at that head and the logged exception
    ([section 3](#3-release), step 5). After the landing, the agent
