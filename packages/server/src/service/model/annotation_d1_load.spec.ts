@@ -471,6 +471,15 @@ describe("D1: an owned # tag where it does not attach", () => {
       );
    });
 
+   it("# artifact on a view", async () => {
+      await expectRefused(
+         `${HEADER}source: s is raw extend {\n  # artifact { title="t" }\n  view: v is { group_by: category }\n}\n`,
+         "artifact-misplaced",
+         4,
+         "named query",
+      );
+   });
+
    it("still loads # drill on a dimension", async () => {
       await expectLoads(
          `${HEADER}source: s is raw extend {\n  # drill { to="r" }\n  dimension: c is category\n}\n`,
