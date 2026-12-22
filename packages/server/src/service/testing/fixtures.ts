@@ -372,6 +372,12 @@ export async function buildFixtureDatabases(
    connections: readonly string[],
    outDir: string,
    clock: { now?: string; timezone?: string },
+   /**
+    * The DuckDB options that confine a connection to `root`: the run's
+    * `localLockedDuckDBOptions` (duckdb_lockdown.ts), passed in so this
+    * module stays below the DuckDB layer.
+    */
+   lockdown: (root: string) => Record<string, unknown>,
 ): Promise<{ connections: FixtureConnection[]; problems: FixtureProblem[] }> {
    fs.mkdirSync(outDir, { recursive: true });
    const problems: FixtureProblem[] = [];
@@ -442,7 +448,14 @@ export async function buildFixtureDatabases(
             `${connection}${catalog ? `.${catalog}` : ""}.duckdb`,
          );
          fs.rmSync(file, { force: true });
-         await writeDatabase(file, list, build, inlineByTable, problems);
+         await writeDatabase(
+            file,
+            list,
+            build,
+            inlineByTable,
+            problems,
+            lockdown,
+         );
          files.push(file);
          lines.push(
             `ATTACH ${duckdbLiteral(file)} AS ${ident(catalog || mainAlias)} (READ_ONLY);`,
@@ -494,10 +507,14 @@ async function writeDatabase(
    build: FixtureBuild,
    inlineByTable: Map<string, TestRow[]>,
    problems: FixtureProblem[],
+   lockdown: (root: string) => Record<string, unknown>,
 ): Promise<void> {
+   // Locked to the set's directory, as the run's fixture connections are:
+   // `read_csv` and its siblings read the set's own files and nothing else.
    const db = new DuckDBConnection({
       name: "fixture_builder",
       databasePath: file,
+      ...lockdown(build.set?.dir || path.dirname(file)),
    });
    try {
       for (const table of tables) {

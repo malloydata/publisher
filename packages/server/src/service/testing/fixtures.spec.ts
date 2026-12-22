@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { localLockedDuckDBOptions } from "../duckdb/duckdb_lockdown";
 import {
    buildFixtureDatabases,
    localWallTime,
@@ -13,6 +14,16 @@ import {
    sqlLiteral,
    type FixtureSet,
 } from "./fixtures";
+
+/** Build through the run's own DuckDB lockdown. */
+const buildLocked = (
+   ...args: Parameters<typeof buildFixtureDatabases> extends [
+      ...infer Head,
+      unknown,
+   ]
+      ? Head
+      : never
+) => buildFixtureDatabases(...args, localLockedDuckDBOptions);
 
 const temps: string[] = [];
 function tempDir(): string {
@@ -226,7 +237,9 @@ describe("readFixtureSets", () => {
          },
       });
       const { problems } = readFixtureSets(dir);
-      expect(problems.map((p) => p.code)).toEqual(["test-fixture-default-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual([
+         "test-fixture-default-invalid",
+      ]);
    });
 });
 
@@ -241,7 +254,7 @@ describe("buildFixtureDatabases", () => {
    it("loads CSV rows, and a default fills a column the CSV lacks", async () => {
       const set = setOf({ "shop.orders.csv": ORDERS_CSV });
       set.defaults = { "shop.orders": { status: "complete" } };
-      const { connections, problems } = await buildFixtureDatabases(
+      const { connections, problems } = await buildLocked(
          { set, inline: [] },
          ["shop"],
          tempDir(),
@@ -270,7 +283,7 @@ describe("buildFixtureDatabases", () => {
             "order_id,region,order_total,note\n1,EMEA,120.00,first\n2,AMER,80.50,second\n",
       });
       set.defaults = { "shop.orders": { region: "APAC" } };
-      const { connections, problems } = await buildFixtureDatabases(
+      const { connections, problems } = await buildLocked(
          {
             set,
             inline: [
@@ -295,29 +308,48 @@ describe("buildFixtureDatabases", () => {
 
    it("refuses a fixture for a connection the environment does not declare", async () => {
       const set = setOf({ "shops.orders.csv": ORDERS_CSV });
-      const { connections, problems } = await buildFixtureDatabases(
+      const { connections, problems } = await buildLocked(
          { set, inline: [] },
          ["shop"],
          tempDir(),
          {},
       );
       expect(connections.map((c) => c.connection)).toEqual(["shop"]);
-      expect(problems.map((p) => p.code)).toEqual(["test-fixture-name-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual([
+         "test-fixture-name-invalid",
+      ]);
    });
 
    it("inline rows for a column the file lacks are a test-fixture-unknown-column problem", async () => {
       const set = setOf({ "shop.orders.csv": ORDERS_CSV });
-      const { problems } = await buildFixtureDatabases(
+      const { problems } = await buildLocked(
          { set, inline: [{ table: "shop.orders", rows: [{ nope: 1 }] }] },
          ["shop"],
          tempDir(),
          {},
       );
-      expect(problems.map((p) => p.code)).toContain("test-fixture-unknown-column");
+      expect(problems.map((p) => p.code)).toContain(
+         "test-fixture-unknown-column",
+      );
+   });
+
+   it("reads a set's files through the DuckDB lockdown: a fixture that reaches outside the set is unreadable", async () => {
+      const set = setOf({ "shop.orders.csv": ORDERS_CSV });
+      // A file outside the set, named in place of the set's own.
+      const outside = path.join(tempDir(), "secret.csv");
+      fs.writeFileSync(outside, "secret\nhunter2\n");
+      set.tables.get("shop.orders")!.file = outside;
+      const { problems } = await buildLocked(
+         { set, inline: [] },
+         ["shop"],
+         tempDir(),
+         {},
+      );
+      expect(problems.map((p) => p.code)).toEqual(["test-fixture-unreadable"]);
    });
 
    it("inline rows for a table with no file create it from the rows' values", async () => {
-      const { connections, problems } = await buildFixtureDatabases(
+      const { connections, problems } = await buildLocked(
          {
             inline: [
                {
@@ -348,7 +380,7 @@ describe("buildFixtureDatabases", () => {
       const set = setOf({
          "shop.analytics.events.csv": "id,kind\n1,click\n2,view\n",
       });
-      const { connections } = await buildFixtureDatabases(
+      const { connections } = await buildLocked(
          { set, inline: [] },
          ["shop"],
          tempDir(),
@@ -363,7 +395,7 @@ describe("buildFixtureDatabases", () => {
 
    it("a three-part name lands in an attached catalog", async () => {
       const set = setOf({ "shop.warehouse.sales.items.csv": "sku\na\nb\nc\n" });
-      const { connections, problems } = await buildFixtureDatabases(
+      const { connections, problems } = await buildLocked(
          { set, inline: [] },
          ["shop"],
          tempDir(),
@@ -382,7 +414,7 @@ describe("buildFixtureDatabases", () => {
    });
 
    it("every named connection gets a database, and duckdb is left alone", async () => {
-      const { connections } = await buildFixtureDatabases(
+      const { connections } = await buildLocked(
          { inline: [] },
          ["shop", "other", "duckdb"],
          tempDir(),
@@ -393,7 +425,7 @@ describe("buildFixtureDatabases", () => {
 
    it("attaches the databases read-only", async () => {
       const set = setOf({ "shop.orders.csv": ORDERS_CSV });
-      const { connections } = await buildFixtureDatabases(
+      const { connections } = await buildLocked(
          { set, inline: [] },
          ["shop"],
          tempDir(),
@@ -411,23 +443,27 @@ describe("buildFixtureDatabases", () => {
    });
 
    it("an inline table not named <connection>.<handle> is a problem", async () => {
-      const { problems } = await buildFixtureDatabases(
+      const { problems } = await buildLocked(
          { inline: [{ table: "orders", rows: [{ a: 1 }] }] },
          ["shop"],
          tempDir(),
          {},
       );
-      expect(problems.map((p) => p.code)).toEqual(["test-fixture-name-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual([
+         "test-fixture-name-invalid",
+      ]);
    });
 
    it("an inline table with an empty part is a problem, as a file name is", async () => {
-      const { problems } = await buildFixtureDatabases(
+      const { problems } = await buildLocked(
          { inline: [{ table: "shop..orders", rows: [{ a: 1 }] }] },
          ["shop"],
          tempDir(),
          {},
       );
-      expect(problems.map((p) => p.code)).toEqual(["test-fixture-name-invalid"]);
+      expect(problems.map((p) => p.code)).toEqual([
+         "test-fixture-name-invalid",
+      ]);
    });
 
    // The setup SQL pins Malloy's `now` (LOCALTIMESTAMP on DuckDB) by defining
@@ -438,7 +474,7 @@ describe("buildFixtureDatabases", () => {
          now?: string;
          timezone?: string;
       }) {
-         const { connections } = await buildFixtureDatabases(
+         const { connections } = await buildLocked(
             { inline: [] },
             ["shop"],
             tempDir(),
@@ -480,7 +516,7 @@ describe("buildFixtureDatabases", () => {
       });
 
       it("the pin holds in an expression Malloy writes for `now - 7 days`", async () => {
-         const { connections } = await buildFixtureDatabases(
+         const { connections } = await buildLocked(
             { inline: [] },
             ["shop"],
             tempDir(),

@@ -877,9 +877,11 @@ export async function planRun(
             plan.sets = read.sets;
             problems.push(...read.problems.map((p) => fixtureProblem(p, plan)));
             // Discovery reads schemas only: the union of every set's tables.
+            // Its directory holds every set, so its reads stay under the
+            // fixture builder's lockdown.
             const union: FixtureSet = {
                name: "__discovery",
-               dir: "",
+               dir: path.join(pkg.dir, FIXTURES_DIRECTORY),
                tables: new Map(),
                defaults: {},
             };
@@ -899,6 +901,7 @@ export async function planRun(
                plan.connections,
                discoveryDir,
                {},
+               localLockedDuckDBOptions,
             );
             plan.statements = readStatements(
                new Map(
@@ -1156,6 +1159,7 @@ export async function prepareFixtureLoad(
          group.plan.connections,
          dir,
          { now: group.now, timezone: group.timezone },
+         localLockedDuckDBOptions,
       );
       if (built.problems.length > 0) {
          // A problem with a test's own rows fails that group's tests only.
