@@ -8590,7 +8590,8 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
     {"label", "content", "mode"}, kept in the state for the checks that follow."""
     from boxes import pin
     import search_probe
-    items = [{"qid": it["qid"], "question": it.get("question") or ""} for it in pin.workload(a.set_dir).items
+    items = [{"qid": it["qid"], "question": it.get("question") or "",
+              **({"givens": it["givens"]} if it.get("givens") else {})} for it in pin.workload(a.set_dir).items
              if it.get("question")]
     if not items:
         raise Refused("no question of the set has a question text to probe with.", "R measure --search")

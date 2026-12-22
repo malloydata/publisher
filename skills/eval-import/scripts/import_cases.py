@@ -298,6 +298,9 @@ def check_case(case: dict[str, Any], where: str,
             "both keep the qid and re-stamp the seal")
 
     findings += search_target_findings(case, where, qid)
+    if "givens" in case and not (isinstance(case["givens"], dict) and case["givens"]):
+        findings.append(f"{where} {qid}: Invalid `givens`: expected an object of given names and values, got "
+                        f"{case['givens']!r}. Fix: {{\"REGION\": \"West\"}}, or leave the field out")
 
     golden = case.get("golden")
     if golden is None:

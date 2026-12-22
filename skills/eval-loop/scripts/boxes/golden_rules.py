@@ -484,11 +484,14 @@ FIXED_PART = ("authority", "kind", "value", "path", "definitions", "mustState", 
 
 
 def fixed_part(case: dict[str, Any]) -> dict[str, Any]:
-    """The fixed part of a case's golden, and the evidence the judge reads on
-    its `context` (what is not workload: values.CONTEXT_FIELDS). Empty for a
-    case with no golden."""
+    """The fixed part of a case's golden, with the case's `givens` (the value is
+    right for that caller, and another caller has another), and the evidence
+    the judge reads on its `context` (what is not workload:
+    values.CONTEXT_FIELDS). Empty for a case with no golden."""
     g = case.get("golden") if isinstance(case.get("golden"), dict) else {}
     out = {k: g[k] for k in FIXED_PART if k in g}
+    if out and case.get("givens"):
+        out["givens"] = case["givens"]
     context = case.get("context") if isinstance(case.get("context"), dict) else {}
     evidence = {k: v for k, v in context.items() if k not in values.CONTEXT_FIELDS}
     if evidence:

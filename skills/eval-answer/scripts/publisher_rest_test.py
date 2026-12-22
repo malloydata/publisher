@@ -51,6 +51,29 @@ class PackageVersionTests(unittest.TestCase):
         self.assertEqual(got, {"id": "1.2.0", "latest": False, "contentHash": None, "archived": None})
 
 
+class Givens(unittest.TestCase):
+    """What a gated model needs of a question's givens, read off the model the server serves."""
+
+    DENIED = 'HTTP 403: {"reason": "ACCESS_DENIED", "message": "Access denied for source \\"sales\\"."}'
+    MODEL = {"givens": [{"name": "STORES"}],
+             "sources": [{"name": "sales", "authorize": ["'north' in $STORES"]}]}
+
+    def ask(self, f, *a):
+        with unittest.mock.patch.object(publisher_rest, "model_doc", return_value=self.MODEL):
+            return f(*a)
+
+    def test_only_the_givens_the_model_declares_are_sent(self):
+        self.assertEqual(self.ask(publisher_rest.givens_taken, "u", "e", "p", "m", {"STORES": ["north"], "X": 1}),
+                         {"STORES": ["north"]})
+        self.assertIsNone(self.ask(publisher_rest.givens_taken, "u", "e", "p", "m", {"X": 1}))
+
+    def test_a_refusal_names_the_given_the_gate_reads(self):
+        why = lambda error, givens: self.ask(publisher_rest.access_refusal, error, givens, "u", "e", "p", "m")  # noqa: E731
+        self.assertIn("no value for the given STORES", why(self.DENIED, None))
+        self.assertIn("does not let in the value", why(self.DENIED, {"STORES": ["x"]}))
+        self.assertIsNone(why("HTTP 400: no such field", None))
+
+
 class ServedPackageDirTests(unittest.TestCase):
     """A published version lives in <package>/<version>/; latest's is the one served."""
 

@@ -63,9 +63,10 @@ def model_fields(a) -> list[dict[str, Any]] | None:
     return pin.fields(pin.server_of(a.set_dir))[0]
 
 
-def search(R, a, st, term: str, kinds: list[str]) -> tuple[list[str], str | None]:
+def search(R, a, st, term: str, kinds: list[str], givens: Any = None) -> tuple[list[str], str | None]:
     """(the entity ids one search for the term's words returns, None), or ([], why it could not run). The
-    request and its reading are the search check's own (boxes/measure_search.py); no agent is asked."""
+    request and its reading are the search check's own (boxes/measure_search.py); no agent is asked. `givens`
+    are those of a question that uses the term."""
     import mcp_payload
     import run_baseline
     from boxes import measure_search, pin
@@ -74,7 +75,8 @@ def search(R, a, st, term: str, kinds: list[str]) -> tuple[list[str], str | None
     except R.Refused as exc:
         return [], str(exc).splitlines()[0]
     s = pin.server_of(a.set_dir)
-    args = measure_search.request_for({"searchTargets": [{"target_type": k, "search_text": term} for k in kinds]},
+    args = measure_search.request_for({"searchTargets": [{"target_type": k, "search_text": term} for k in kinds],
+                                       **({"givens": givens} if givens else {})},
                                       {"environment": s.environment, "package": s.package})
     payload, error, _ = measure_search.ask(args, lambda x: run_baseline.mcp_call(
         s.mcp_url, "get_context", x, headers=s.mcp_headers))
@@ -188,13 +190,14 @@ def logged_queries(a, term: str) -> list[dict[str, Any]]:
     hits.sort(key=lambda r: -float(r.get("count") or 1))
     shown = itertools.islice((r for r in hits if not propose_rules.leaks(
         "\n".join("+" + x for x in r["query"].splitlines()), a.set_dir)), MAX_QUERIES)
-    return [{"id": str(r["qid"]), "ran": r.get("count") or 1, "query": r["query"]} for r in shown]
+    return [{"id": str(r["qid"]), "ran": r.get("count") or 1, "query": r["query"],
+             **({"givens": r["givens"]} if r.get("givens") else {})} for r in shown]
 
 
 def ask(R, a, st, terms: list[dict[str, Any]], files: dict[str, str]) -> list[dict[str, Any]]:
     """The one agent call: what it said, by term. It reads a copy of the package's files."""
     import ledger
-    questions = {c["qid"]: c.get("question") for c in ledger.read_cases(a.set_dir) if not ledger.is_held_out(c)}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir) if not ledger.is_held_out(c)}
     R.use_default_agent(a)
     with tempfile.TemporaryDirectory() as tmp:
         for path, text in files.items():
@@ -202,12 +205,21 @@ def ask(R, a, st, terms: list[dict[str, Any]], files: dict[str, str]) -> list[di
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(text, errors="replace")
         got = R.agent_call(a, st, "conductor", {"task": "define", "files": tmp, "terms": [
-            {"term": t["term"], "questions": [{"qid": q, "question": questions.get(q)} for q in t["qids"]],
+            {"term": t["term"], "questions": [
+                {"qid": q, "question": cases.get(q, {}).get("question"),
+                 **({"givens": cases[q]["givens"]} if cases.get(q, {}).get("givens") else {})} for q in t["qids"]],
              "queries": t["queries"]} for t in terms]}, "definitions") or {}
     return [x for x in got.get("terms") or [] if isinstance(x, dict)]
 
 
 # ---------------------------------------------------------------- one definition, checked and committed
+
+def _givens(a, p: dict[str, Any]) -> dict[str, Any] | None:
+    """The givens of the first question that uses the term and carries any."""
+    import ledger
+    return next((c["givens"] for c in ledger.read_cases(a.set_dir)
+                 if c.get("qid") in p["questions"] and c.get("givens")), None)
+
 
 def try_definition(R, a, st, repo: Repo, p: dict[str, Any], base: str, before: list[dict[str, Any]] | None, who: str
                    ) -> tuple[str, list[dict[str, Any]] | None, str | None]:
@@ -232,7 +244,7 @@ def try_definition(R, a, st, repo: Repo, p: dict[str, Any], base: str, before: l
     new, why = propose_rules.new_definition_fields(before, after)
     if why:
         return "", None, why
-    ids, why = search(R, a, st, p["term"], sorted({f["kind"] for f in new}))
+    ids, why = search(R, a, st, p["term"], sorted({f["kind"] for f in new}), _givens(a, p))
     if why:
         return "", None, f"the search for its words could not run: {why}"
     if not {(f["source"], f["name"]) for f in new} & {score_rules.split_id(i)[1:] for i in ids}:

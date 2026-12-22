@@ -1530,5 +1530,69 @@ class TheValueWhateverTheColumnsAreNamed(unittest.TestCase):
         self.assertFalse(self.held({"value": 2.5}, [{"p": "ON"}, {"p": "QC"}]))
 
 
+class Givens(Base):
+    """A question's `givens` (the case field get_context already sends) go with every query run for it."""
+    Q = "run: order_items -> { aggregate: revenue is total_sales }"
+    COPY = Q.replace("order_items", "overview")
+    OTHER = "run: order_items -> { aggregate: revenue is order_count }"
+    G = {"STORES": ["north"]}
+
+    def setUp(self):
+        super().setUp()
+        cases = [{**c, "givens": self.G} if c["qid"] in ("rev", "count") else c for c in CASES]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.sent: list[tuple] = []
+
+        def gated(*a, givens=None):
+            """A gated server: refused without the given, as Publisher says it (it names the source alone)."""
+            self.sent.append((a[-1], givens))
+            if givens != self.G:
+                return {"rows": [], "path": None, "httpStatus": 403,
+                        "error": 'HTTP 403: {"code":403,"message":"Access denied for source \\"order_items\\".",'
+                                 '"reason":"ACCESS_DENIED"}'}
+            return answer([{"revenue": 3.0 if "order_count" in a[-1] else 10.0}],
+                          source="overview" if "overview" in a[-1] else "order_items", measures=["total_sales"])
+        doc = {"sources": [{"name": "order_items", "authorize": ["'north' in $STORES"]}]}
+        for patch in (mock.patch.object(gr, "SEND", side_effect=gated),
+                      mock.patch.object(gr, "ENTITIES", lambda *a: {**ENTITIES, "overview": {"measure:total_sales"}}),
+                      mock.patch.object(gr, "SOURCES", lambda repo: {
+                          "order_items": {"parent": None, "file": "m.malloy"},
+                          "overview": {"parent": "order_items", "file": "o.malloy"}}),
+                      mock.patch.object(gr.publisher_rest, "model_doc", lambda *a, **k: doc)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_every_query_run_for_a_question_carries_its_givens(self):
+        reply = {"questions": [
+            {"qid": "rev", "routes": [{"query": self.Q}], "settled": [
+                {"term": "revenue", "field": "measure:order_items:total_sales",
+                 "alsoFits": [{"field": "measure:order_items:order_count", "query": self.OTHER}]}]},
+            {"qid": "count", "routes": [], "missing": [{"term": "customer", "why": "no field"}],
+             "derivation": [{"query": self.Q + " // by hand"}]}]}
+        res = gr.check(self.set, reply, self.server)
+        self.assertEqual([q["state"] for q in res["questions"]], ["reproduces", "nothing_to_find"])
+        gr.verify(self.set, self.server)
+        gr.add_answer_routes(self.set, self.server, [{"qid": "rev", "query": self.OTHER, "from": "r1"}])
+        self.hash = "hash-2"
+        gr.rerun(self.set, self.server)
+        self.assertEqual({q for q, _ in self.sent}, {self.Q, self.COPY, self.OTHER, self.Q + " // by hand"})
+        self.assertEqual([x for x in self.sent if x[1] != self.G], [])
+
+    def test_a_route_refused_for_a_missing_given_names_it_and_is_no_disagreement(self):
+        cases = ledger.read_jsonl(self.set / "cases.jsonl")
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({k: v for k, v in c.items() if k != "givens"}) + "\n" for c in cases))
+        res = gr.check(self.set, self.reply(rev=[self.Q]), self.server)
+        [said] = res["flagged"]
+        self.assertIn("rev: no route runs on this model: access to the source order_items was refused, so this says "
+                      "nothing of the value: the question sends no value for the given STORES.", said)
+        self.assertEqual(gr.cases_by_qid(self.set)["rev"]["golden"]["status"], "verified")
+
+    def test_a_changed_given_makes_a_stored_route_stale(self):
+        """The value is right for one caller: its hash covers which."""
+        c = gr.cases_by_qid(self.set)["rev"]
+        self.assertNotEqual(gr.golden_sha(c), gr.golden_sha({**c, "givens": {"STORES": ["south"]}}))
+
+
 if __name__ == "__main__":
     unittest.main()

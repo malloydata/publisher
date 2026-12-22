@@ -922,6 +922,24 @@ class Promotion(unittest.TestCase):
         (self.tmp / "gold" / "q1.json").write_text(json.dumps(
             {"truthRows": truth, "verifyRows": second}))
 
+    def test_both_derivations_carry_the_givens_the_truth_model_declares(self):
+        """A server answers 400 to a given it does not know, so a raw truth package is sent only its own."""
+        sent = []
+
+        def fake(*a, givens=None, **k):
+            sent.append((a[-1], givens))
+            return [{"x": 42}], None
+        case = {**self.case(canonicalQuery="run: t -> one", value={"x": 42}, **self.SECOND),
+                "givens": {"STORES": ["north"], "NOT_THERE": 1}}
+        doc = {"givens": [{"name": "STORES"}]}
+        import publisher_rest
+        with unittest.mock.patch.object(verify_goldens, "try_query", fake), \
+                unittest.mock.patch.object(publisher_rest, "model_doc", lambda *a: doc):
+            self.write(case)
+            verify(self.tmp, "http://truth", "samples", promote=True, quiet=True)
+        self.assertEqual(sent, [("run: t -> one", {"STORES": ["north"]}),
+                                ("run: t -> other_route", {"STORES": ["north"]})])
+
     def test_a_verification_note_with_no_query_and_no_rows_does_not_promote(self):
         # It names the axes of a second route nobody ran. It used to count.
         r, stored = self.run_promote(self.case(

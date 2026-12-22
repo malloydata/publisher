@@ -170,7 +170,7 @@ from check_must_not_use import candidate as must_not_use_candidate
 from json_scan import json_objects  # noqa: E402
 import golden_rows
 import ledger
-from publisher_rest import get_json, try_query  # the direct paths to a Publisher
+from publisher_rest import access_refusal, get_json, givens_taken, try_query  # the direct paths to a Publisher
 
 # Golden's rules (eval-loop's boxes/golden_rules.py) own the number and row
 # comparisons, the value columns and the statuses: this file asks them.
@@ -208,15 +208,22 @@ def g_in_file(case: dict[str, Any]) -> bool:
             and bool(g.get("path")))
 
 
-def truth_rows(a: argparse.Namespace, q: str) -> tuple[list[dict[str, Any]], str | None]:
-    """One query on the truth package: (rows, error). Never raises, so one bad golden reports and the
-    sweep continues."""
-    if a.rewrite:
-        q = rewrite_table_refs(q)
+def truth_rows(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[dict[str, Any]], str | None]:
+    """One query on the truth package, with those of the question's `givens` the truth model declares:
+    (rows, error). Never raises, so one bad golden reports and the sweep continues. A hosted truth package
+    is sent none (hosted_query has no such argument)."""
+    return ask_truth(a, rewrite_table_refs(q) if a.rewrite else q, givens)
+
+
+def ask_truth(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[dict[str, Any]], str | None]:
+    """truth_rows, with the query sent exactly as it is written."""
     if getattr(a, "hosted", None):
         return hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
-    return try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q,
-                     version=getattr(a, "truth_version", None))
+    where = (a.publisher, a.environment, a.truth_package, a.truth_model)
+    version = getattr(a, "truth_version", None)
+    sent = givens_taken(*where, givens, version)
+    rows, err = try_query(*where, q, version=version, **({"givens": sent} if sent else {}))
+    return rows, access_refusal(err, sent, *where, version) or err
 
 
 SAID_EMPTY = re.compile(r"\b(?:no|0|zero) (?:\w+ )?(?:rows?|results?|records?|matches)\b|"
@@ -243,7 +250,7 @@ def expects_nothing(result: Any) -> bool:
         return bool(SAID_EMPTY.search(text))
 
 
-def refusal_check(g: dict[str, Any], a: argparse.Namespace | None) -> tuple[str | None, str]:
+def refusal_check(g: dict[str, Any], a: argparse.Namespace | None, givens: Any = None) -> tuple[str | None, str]:
     """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
     `a` is None with no truth server.
 
@@ -260,7 +267,7 @@ def refusal_check(g: dict[str, Any], a: argparse.Namespace | None) -> tuple[str 
     if a is None:
         return None, f"nothing was run: it carries {len(queries)} query(s) and no truth server is given"
     for name, q, empty in queries:
-        rows, err = truth_rows(a, q)
+        rows, err = truth_rows(a, q, givens)
         if err:
             return f"its {name} failed on the truth package, so the gap is not confirmed: {err[:160]}", ""
         if empty and not found_nothing(rows):
@@ -313,7 +320,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                     "re-derivable, so not verifiable. `--promote` after you "
                     "add one", None)
         return "error", "no canonicalQuery: this golden cannot be re-derived", None
-    rows, err = truth_rows(a, q)
+    rows, err = truth_rows(a, q, case.get("givens"))
     if err:
         if "not queryable" in err:
             # The single most likely state of a set authored before its truth
@@ -731,11 +738,7 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
         return None
     if same_query((case.get("golden") or {}).get("canonicalQuery"), q):
         return SAME_QUERY
-    if getattr(a, "hosted", None):
-        rows, err = hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
-    else:
-        rows, err = try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q,
-                              version=getattr(a, "truth_version", None))
+    rows, err = ask_truth(a, q, case.get("givens"))
     if err:
         return f"the second derivation (verifyQuery) failed: {err[:160]}"
     try:
@@ -1685,7 +1688,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 ran = ""
                 if g["kind"] == "unanswerable":
-                    why, ran = refusal_check(g, None if server_absent else a)
+                    why, ran = refusal_check(g, None if server_absent else a, c.get("givens"))
                     if why:
                         promotion_notes.append(f"{c['qid']}: not promoted, {why}")
                         continue

@@ -655,6 +655,68 @@ def package_models(base: str, environment: str, package: str,
     return out
 
 
+GIVEN_READ = re.compile(r"\$([A-Za-z_]\w*)")
+DENIED_SOURCE = re.compile(r'Access denied for source \\?"([^"\\]+)')
+
+
+def model_doc(base: str, environment: str, package: str, model: str, version: str | None = None) -> dict[str, Any]:
+    """One model file as the server describes it (its `givens`, and each source's gates)."""
+    return get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+                          f"{urllib.parse.quote(package)}/models/{urllib.parse.quote(model, safe='')}"
+                          f"{version_query(version)}") or {}
+
+
+def as_givens(raw: Any) -> dict[str, Any] | None:
+    """`givens` as a non-empty dict, else None. A client may send the object as a JSON string; anything that
+    does not parse to an object is dropped rather than recorded as one."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    return raw if isinstance(raw, dict) and raw else None
+
+
+def givens_taken(base: str, environment: str, package: str, model: str, givens: dict[str, Any] | None,
+                 version: str | None = None) -> dict[str, Any] | None:
+    """The question's givens this model declares. A server answers 400 to one it does not know, and a truth
+    package of raw tables declares none: its query writes the filter itself. A model that cannot be read is
+    sent them all, so the server says what is wrong."""
+    if not givens:
+        return None
+    try:
+        known = {g.get("name") for g in model_doc(base, environment, package, model, version).get("givens") or []}
+    except (OSError, ValueError):
+        return givens
+    return {k: v for k, v in givens.items() if k in known} or None
+
+
+def access_refusal(error: str | None, givens: dict[str, Any] | None, base: str, environment: str, package: str,
+                   model: str, version: str | None = None) -> str | None:
+    """Why the server refused a question's query for access, naming the givens the source's gates read; None
+    when the error is no access refusal. The server's own answer names the source and no given."""
+    if not (error or "").startswith("HTTP 403") or "ACCESS_DENIED" not in (error or ""):
+        return None
+    m = DENIED_SOURCE.search(error or "")
+    source = m.group(1) if m else ""
+    try:
+        src = next((x for x in model_doc(base, environment, package, model, version).get("sources") or []
+                    if x.get("name") == source), {})
+    except (OSError, ValueError):
+        src = {}
+    reads = list(dict.fromkeys(GIVEN_READ.findall(" ".join(
+        str(x) for k in ("authorize", "accessFilter") for x in src.get(k) or []))))
+    missing = [g for g in reads if g not in (givens or {})]
+    what = f"access to the source {source or 'it reads'} was refused, so this says nothing of the value: "
+    if missing:
+        return (f"{what}the question sends no value for the given {', '.join(missing)}. Fix: put it in the "
+                f"case's `givens`, {{\"{missing[0]}\": <a value a real caller has>}}")
+    if givens:
+        return (f"{what}its gate does not let in the value the question sends for {', '.join(reads or givens)}. "
+                f"Fix: give the case's `givens` a value a real caller has")
+    return f"{what}the question sends no givens. Fix: put the ones the source's gate reads in the case's `givens`"
+
+
 IMPORTED = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s*from\s+)?["']([^"']+)["']""", re.M)
 
 

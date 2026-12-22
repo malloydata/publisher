@@ -71,6 +71,7 @@ Map an arriving JSONL explicitly, and write the mapping in `sourceNote`:
 | `criteria`, `rubric`, `assertions`, `must_include` | prose criteria | apply `SKILL.md` step 4 to EACH one |
 | `id`, `case_id`, `uuid` | their id | keep it, prefixed, or two sets collide |
 | `difficulty`, `category`, `tags` | their labels | copy into the case's `tags` (a `category` of `joins` becomes the tag `joins`) so a slice can select them. Never make one the `split` |
+| `user`, `role`, `tenant`, a filter their app sets | the givens the question is asked with | when the model declares givens, the case's `givens`: `{"REGION": "West"}`. Without them a gated model refuses every query for it |
 | `critical`, `must_pass`, a priority | a question that must stay right | add the tag `critical` only when they said so. The keep rule asks for judgement before keeping an edit that loses it |
 
 A field you cannot map goes verbatim under `sourceFields` on the case, and is a

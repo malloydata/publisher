@@ -12,6 +12,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -79,7 +80,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
     def text(self):
         return (self.repo / "m.malloy").read_text()
 
-    def search(self, R, a, st, term, kinds):
+    def search(self, R, a, st, term, kinds, givens=None):
         return [f"{k}:s:{n}" for k, n in FIELD.findall(self.text()) if not n.startswith("hidden")], None
 
     def agent(self, words):
@@ -343,6 +344,21 @@ class SearchCheckTest(unittest.TestCase):
             "scopes": [{"environment": "e", "package": "p"}]})])
         self.assertIn("dimension:s:is_active", got[0])
         self.assertIsNone(got[1])
+
+    def test_the_search_sends_the_givens_of_a_question_that_uses_the_term(self):
+        import run_baseline
+        from boxes import pin
+        sent = []
+        server = record.argparse.Namespace(mcp_url="http://m/mcp", environment="e", package="p", mcp_headers={})
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pin, "server_of", lambda d: server), \
+                mock.patch.object(run_baseline, "mcp_call", lambda url, tool, args, **k: sent.append(args)), \
+                mock.patch.object(record, "wait_for_index", lambda a, st: True):
+            d = pathlib.Path(tmp)
+            (d / "cases.jsonl").write_text(json.dumps({"qid": "q", "givens": {"STORES": ["north"]}}) + "\n")
+            a = record.argparse.Namespace(set_dir=d)
+            definitions.search(record, a, {}, "active user", ["dimension"], definitions._givens(a, {"questions": ["q"]}))
+        self.assertEqual(sent[0]["givens"], {"STORES": ["north"]})
 
 
 if __name__ == "__main__":
