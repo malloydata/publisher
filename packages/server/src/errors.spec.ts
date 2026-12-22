@@ -1335,8 +1335,10 @@ describe("statementRejection", () => {
       // A compilation error at large, a missing object or a missing grant,
       // and a session with no current database stay the connection's.
       for (const [code, sqlState] of [
-         ["000904", "42000"],
          ["002003", "42S02"],
+         ["002003", "02000"],
+         // Another 42000 compilation error: not one only the statement causes.
+         ["002043", "42000"],
          ["003001", "42501"],
          ["090105", "22000"],
       ]) {
@@ -1348,6 +1350,77 @@ describe("statementRejection", () => {
       expect(
          statementRejection(
             Object.assign(new Error("division by zero"), { sqlState: "22012" }),
+         ),
+      ).toBeUndefined();
+   });
+});
+
+describe("statementRejection: Snowflake's 42000, by its own code (#2663)", () => {
+   it("answers a syntax error (001003) and an invalid identifier (000904) as a 400 with Snowflake's message", () => {
+      // Wording as Snowflake's documentation shows it, for each code.
+      for (const [code, message] of [
+         [
+            "001003",
+            "SQL compilation error:\nsyntax error line 1 at position 7 unexpected 'FORM'.",
+         ],
+         [
+            "000904",
+            "SQL compilation error: error line 1 at position 7\ninvalid identifier 'SCHEMAID'",
+         ],
+      ]) {
+         const classified = statementRejection(
+            new Error("Failed to run SQL", {
+               cause: snowflakeServerError(code, "42000", message),
+            }),
+         );
+         expect([code, classified]).toEqual([
+            code,
+            expect.any(InvalidArgumentError),
+         ]);
+         expect(isStatementDataRejection(classified)).toBe(false);
+         expect(internalErrorToHttpError(classified!)).toEqual({
+            status: 400,
+            json: { code: 400, message, retry: "none", scope: "all" },
+         });
+      }
+   });
+
+   it("never answers 002003, does not exist or not authorized, as the statement's", () => {
+      for (const sqlState of ["42S02", "02000", "42000"]) {
+         expect(
+            statementRejection(
+               snowflakeServerError(
+                  "002003",
+                  sqlState,
+                  "SQL compilation error:\nDatabase 'SALES_DB' does not exist or not authorized.",
+               ),
+            ),
+         ).toBeUndefined();
+      }
+   });
+
+   it("reads the code only with Snowflake's 42000, and only on snowflake-sdk's error", () => {
+      // The same number under another SQLSTATE is not the compilation error.
+      expect(
+         statementRejection(snowflakeServerError("001003", "22000", "refused")),
+      ).toBeUndefined();
+      // A `code` of 001003 on another driver's error is not Snowflake's.
+      expect(
+         statementRejection(
+            Object.assign(new Error("syntax error"), {
+               code: "001003",
+               sqlState: "42000",
+            }),
+         ),
+      ).toBeUndefined();
+   });
+
+   it("leaves a marked session-setup failure to the 502 (#2664)", () => {
+      expect(
+         statementRejection(
+            markSessionSetupFailure(
+               snowflakeServerError("001003", "42000", "syntax error"),
+            ),
          ),
       ).toBeUndefined();
    });

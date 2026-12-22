@@ -583,7 +583,8 @@ const POSTGRES_UNDEFINED_TABLE = "42P01";
  * setting such as a serializable isolation level on a hot standby raises on
  * the caller's statement, and the generic 22000 and 42000, which Snowflake
  * also answers for a session with no current database and for compilation
- * errors at large.
+ * errors at large (two of which it names by its own code instead,
+ * {@link SNOWFLAKE_STATEMENT_CODES}).
  */
 const STATEMENT_DATA_SQLSTATES = new Set([
    "22P02", // invalid_text_representation: Postgres's cast of a bad value
@@ -640,6 +641,27 @@ export function isSessionSetupFailure(error: unknown): boolean {
 const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
 
 /**
+ * Snowflake's SQLSTATE for any SQL compilation error. It is also what a
+ * session with no current database answers, so it is read only with one of
+ * {@link SNOWFLAKE_STATEMENT_CODES}.
+ */
+const SNOWFLAKE_COMPILATION_SQLSTATE = "42000";
+
+/**
+ * Snowflake's own error codes, in `code`, for a statement it could not compile
+ * that only the statement can fix (#2663), as Snowflake's documentation words
+ * them: `001003 (42000): SQL compilation error: syntax error line <n> at
+ * position <m> unexpected '<string>'.` and `000904 (42000): SQL compilation
+ * error: error line <n> at position <m> invalid identifier '<name>'`. Never
+ * 002003, "does not exist or not authorized", which can be the connection's
+ * own database or schema ({@link snowflakeObjectMissing}).
+ */
+const SNOWFLAKE_STATEMENT_CODES = new Set([
+   "001003", // syntax error
+   "000904", // invalid identifier: a column the statement names
+]);
+
+/**
  * The one wording of 42P01 that means a table is physically absent. Postgres
  * raises the same code for `missing FROM-clause entry for table "x"` -- an
  * alias the statement never declared, with every real table present -- and
@@ -661,9 +683,9 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * connection's.
  *
  * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
- * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
- * authorized", and its 42000 is any compilation error); MySQL's driver loses
- * it.
+ * {@link STATEMENT_DATA_SQLSTATES} (its 42S02 also means "not authorized"),
+ * and its 42000, which is any compilation error, only for the codes in
+ * {@link SNOWFLAKE_STATEMENT_CODES}; MySQL's driver loses it.
  * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
  * could not parse or resolve (a syntax error, a reserved word as an alias,
  * an unknown name), answered 400 with its message; every other reason
@@ -686,6 +708,9 @@ export function statementRejection(
       }
       if (snowflakeStatementData(current)) {
          return statementDataRejection(current.message);
+      }
+      if (snowflakeStatementRejected(current)) {
+         return new InvalidArgumentError(current.message);
       }
       if (
          typeof code !== "string" ||
@@ -728,6 +753,20 @@ function snowflakeStatementData(error: Error): boolean {
       error.name === SNOWFLAKE_STATEMENT_FAILED &&
       typeof sqlState === "string" &&
       STATEMENT_DATA_SQLSTATES.has(sqlState)
+   );
+}
+
+/** Whether `error` is Snowflake failing to compile the statement itself (#2663). */
+function snowflakeStatementRejected(error: Error): boolean {
+   const { code, sqlState } = error as Error & {
+      code?: unknown;
+      sqlState?: unknown;
+   };
+   return (
+      error.name === SNOWFLAKE_STATEMENT_FAILED &&
+      sqlState === SNOWFLAKE_COMPILATION_SQLSTATE &&
+      typeof code === "string" &&
+      SNOWFLAKE_STATEMENT_CODES.has(code)
    );
 }
 
@@ -4736,8 +4775,8 @@ const CONNECTION = {
    scope: "all",
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres and BigQuery, and Snowflake's data exceptions, see
-   // statementRejection), because ConnectionError does not distinguish a
+   // Postgres and BigQuery, and Snowflake's data exceptions, syntax errors and
+   // invalid identifiers, see statementRejection), because ConnectionError does not distinguish a
    // rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
