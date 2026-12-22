@@ -4,6 +4,7 @@
 No model is spawned here: these pin the parts that decide whether a reply is
 believed and how the score is computed. The judgement itself is checked by
 `check_coverage.py --self-check`, which costs one call and is not run in CI."""
+import argparse
 import json
 import pathlib
 import shutil
@@ -678,6 +679,91 @@ class MainWiring(unittest.TestCase):
             "b": {"verdict": "RULE_UNWRITTEN", "why": "w", "entities": []}})
         kinds = {r["qid"]: r["rule_kind"] for r in out["cases_detail"]}
         self.assertEqual(kinds, {"a": "arbitrary", "b": "unstated"})
+
+
+class AModelTooLongForOnePrompt(unittest.TestCase):
+    """The sources a question could use are read first, and a gap is reported only once the rest was read."""
+
+    FILES = {"shop.malloy": "\n".join(
+        ["given: STORES :: string[]",
+         "source: orders is duckdb.table('o') extend {\n  join_one: buyers is customers on buyer_id = buyers.id\n"
+         "  measure: order_total is sum(amount)\n}",
+         "source: customers is duckdb.table('c') extend { dimension: region is state }",
+         *(f"source: filler_{i} is duckdb.table('f{i}') extend {{ dimension: x{i} is {'1 + ' * 60}1 }}" for i in range(6))])}
+    CASE = {"qid": "a", "question": "What was the order total by region?", "givens": {"STORES": ["north"]}}
+
+    def judge(self, reply, *, partial=None, sources=("orders",)):
+        """judge_case over FILES with small limits. `reply(prompt)` is what the reader answers. Returns the row
+        and the prompts."""
+        prompts = []
+
+        def fake(cmd, **kw):
+            prompts.append(cmd[2])
+            got = reply(cmd[2])
+            return [{"type": "assistant"}], got if isinstance(got, str) else json.dumps(got), "", 1, 0.1
+        a = argparse.Namespace(agent_model="m", set_dir=".", timeout=1, retries=0, partial=partial, mcp_url="http://m",
+                               environment="e", package="p", surface="", pieces=cc.model_parts.pieces(self.FILES))
+        self.search = mock.Mock(return_value={})
+        with mock.patch.object(cc, "MAX_PROMPT", len(cc.PROMPT) + 900), mock.patch.object(cc, "PART_CHARS", 700), \
+             mock.patch.object(cc, "run_cli", side_effect=fake), \
+             mock.patch.object(cc.check_findable, "get_context", self.search), \
+             mock.patch.object(cc, "entity_hits", return_value=[{"source": s} for s in sources]):
+            row = cc.judge_case(self.CASE, "x" * (len(cc.PROMPT) + 901), a, cc.verdicts())
+        return row, prompts
+
+    GAP = {"verdict": "MISSING", "why": "no region", "entities": []}
+    OK_REPLY = {"verdict": "MODELLED", "why": "w", "entities": ["orders.order_total"]}
+
+    @staticmethod
+    def is_rest(prompt):
+        return "THE GAP THE OTHER READER FOUND" in prompt
+
+    def test_a_modelled_question_is_one_call_over_its_sources_and_what_they_join(self):
+        row, prompts = self.judge(lambda p: self.OK_REPLY)
+        self.assertEqual((row["verdict"], len(prompts)), ("MODELLED", 1))
+        self.assertIn("source: customers", prompts[0])
+        self.assertIn("given: STORES", prompts[0])
+        self.assertNotIn("source: filler_0", prompts[0])
+        self.assertEqual(row["read"]["sources"], ["customers", "orders"])
+        self.assertFalse(row["read"]["wholeModel"])
+        self.assertEqual(self.search.call_args.kwargs["givens"], {"STORES": ["north"]})
+
+    def test_a_gap_stands_only_once_every_other_source_was_read(self):
+        row, prompts = self.judge(lambda p: {"sources": []} if self.is_rest(p) else self.GAP)
+        self.assertEqual(row["verdict"], "MISSING")
+        self.assertTrue(row["read"]["wholeModel"])
+        for i in range(6):
+            self.assertEqual(sum(f"source: filler_{i} " in p for p in prompts), 1)
+
+    def test_a_source_the_rest_names_is_read_again_beside_the_first_ones(self):
+        def reply(p):
+            if self.is_rest(p):
+                return {"sources": ["filler_4"] if "source: filler_4 " in p else []}
+            return self.OK_REPLY if "source: filler_4 " in p else self.GAP
+        row, prompts = self.judge(reply)
+        self.assertEqual((row["verdict"], row["read"]["readAgain"]), ("MODELLED", ["filler_4"]))
+        self.assertIn("source: orders", prompts[-1])
+
+    def test_a_part_that_cannot_be_read_leaves_the_question_undecided(self):
+        row, _ = self.judge(lambda p: "no idea" if self.is_rest(p) else self.GAP)
+        self.assertIsNone(row["verdict"])
+        self.assertIn("not a model gap", row["why"])
+
+    def test_files_the_server_did_not_give_still_make_every_gap_undecided(self):
+        row, _ = self.judge(lambda p: {"sources": []} if self.is_rest(p) else self.GAP, partial="1 file unread")
+        self.assertIsNone(row["verdict"])
+        self.assertIn("1 file unread", row["why"])
+
+    def test_the_words_of_the_question_choose_when_search_finds_nothing(self):
+        row, prompts = self.judge(lambda p: self.OK_REPLY, sources=())
+        self.assertEqual(row["read"]["chosenBy"], "words")
+        self.assertIn("source: orders", prompts[0])
+
+    def test_the_report_says_the_model_was_read_in_parts(self):
+        row, _ = self.judge(lambda p: self.OK_REPLY)
+        s = cc.summarise([row])
+        self.assertEqual((s["coverage"], s["readInParts"]["cases"]), (1.0, 1))
+        self.assertIn("1 questions were read in parts (1 calls)", cc.report([row], s, None))
 
 
 class SetConventions(unittest.TestCase):

@@ -20,3 +20,9 @@ Fixes from running the loop on a large package:
 - `workload_from_logs.py --given NAME=VALUE` supplies a value the logs do not hold.
 - `simulate.py` recognizes a lookup measure (a stored figure read only when one row is in scope) and proposes a rollup over its full key, after checking that the key is unique. Row counts send the workload's givens, and an unknown row count prints "cannot tell", not "no gain".
 - A replay prints the fastest time the connection allows beside the target, and names queries whose timings are too noisy to use.
+- A question can carry `givens` (`{"REGION": "West"}`), sent on every query and search a script runs for it, so goldens on an access-gated model can be verified. A route refused for a missing given says which one.
+- The coverage check works on a model over 400,000 characters: it reads the sources a question could use first, and reports a gap only once it has read the rest.
+- An answer that ends on a promise to answer is asked once more, and if it is still unfinished is counted as not right and reported apart from the model's failures.
+- The answer judge is shown the sources the question, the golden and the queries use, not the whole model, and a third judge is asked only when the first two do not settle it.
+- A replay leaves a query that found no data here out of its timings and says why, and `workload_from_logs.py` weighs a question repeated across many sessions as one session of it.
+- `serve.py` refuses a port anything answers on over IPv4 or IPv6, and a run stops when another server starts answering on its port.

@@ -176,6 +176,41 @@ class TheQueryAnAnswerRestsOn(unittest.TestCase):
         self.assertEqual(set(M.FINAL_QUERY_SOURCES), {"lead_figure", "declared", "last_ok", "last"})
 
 
+class AnAnswerNeverWritten(unittest.TestCase):
+    def test_a_turn_that_ends_on_a_promise_is_unfinished(self):
+        for text in ("I'll write the answer now.",
+                     "All the numbers check out. Now let me write up the final answer.",
+                     "I have everything I need. Writing the answer now.",
+                     "Great. **Let me put together the summary:**",
+                     "I\u2019ll now compose the answer for 2024."):
+            self.assertTrue(M.unfinished(["Sales were 5,120 in the first query.", text]), text)
+
+    def test_a_promise_to_look_counts_only_when_nothing_was_answered(self):
+        self.assertTrue(M.unfinished(["Let me check the totals by region."]))
+        self.assertFalse(M.unfinished(["Sales were 5,120 in 2024.", "Let me verify the total once more."]))
+
+    def test_an_answer_a_refusal_or_a_question_back_is_never_unfinished(self):
+        for text in ("North leads with 5,120 in sales.",
+                     "North leads. I'll write up the rest now.",
+                     "The top region is North.",
+                     "I'll report that the top region is North.",
+                     "Summary for 2024 sales",
+                     "I'll answer North.",
+                     "Running shoes lead.",
+                     "Answer for the north: hats",
+                     "The model has no refund data, so I can't answer this. I'll report that as the answer.",
+                     "I will not give a figure for refunds.",
+                     "Which year do you mean? I'll then write the answer.",
+                     "I'll give you the total once you pick a year.",
+                     "I'll answer for calendar 2024 if that is what you mean.",
+                     "Let me know which region to report.",
+                     "I'll report net sales: North 5,120.",
+                     "I have everything I need.",
+                     ""):
+            self.assertFalse(M.unfinished([text]), text)
+        self.assertFalse(M.unfinished([]))
+
+
 class WhoPickedTheFields(unittest.TestCase):
     """The owner, 2026-12-14: every search number so far was measured with no model configured, and no number
     said so. A get_context answer says whether the server's model picked its fields. That is read from the

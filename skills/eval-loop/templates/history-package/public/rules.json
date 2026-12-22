@@ -194,7 +194,8 @@
    "another_definition": "Another definition",
    "another_population": "Another population",
    "outside_tolerance": "Just outside the tolerance",
-   "statement_left_out": "A required statement left out"
+   "statement_left_out": "A required statement left out",
+   "unfinished": "No answer was written"
   }
  },
  "gates": {

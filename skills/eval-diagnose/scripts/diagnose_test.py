@@ -612,6 +612,12 @@ class SelectingWhatToDiagnose(unittest.TestCase):
         self.assertEqual(excluded_passes, {})
         self.assertEqual(len(f) + sum(len(v) for v in excluded.values()), 0)
 
+    def test_an_unfinished_answer_is_not_diagnosed_and_is_still_counted_as_not_passing(self):
+        events = [{"kind": "score", "qid": "q0", "sample": None, "phase": "baseline", "verdict": "no_match",
+                   "wrong_tag": "unfinished", "reason": "unfinished: ..."}]
+        failed, _, _, excluded = self.select(events, self.cases(1))
+        self.assertEqual((failed, excluded), ([], {"unfinished, the answer was never written": ["q0"]}))
+
     def test_contamination_still_outranks_the_split(self):
         cases = self.cases(1, split="holdout")
         events = [{"kind": "score", "qid": "q0", "sample": None,

@@ -171,7 +171,7 @@ from agent_harness import (default_manifest,  # noqa: E402
                            skills_roots)
 from boxes import golden_rules, loop_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
 from boxes.measure_answer import (RESOURCE, _strip_v, answer_all, parse_scope,  # noqa: E402
-                                  recover_voided, recovery_marker, resource_json, result_text)
+                                  recover_voided, recovery_marker, resource_json, result_text, server_alive)
 from boxes import score_answer  # noqa: E402
 from boxes.score_answer import JUDGE_PROMPT, VOTE_ONLY_KEYS, golden_refusal, settle_verdict  # noqa: E402
 
@@ -618,7 +618,8 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     cmd = [sys.executable, str(script), "--set", str(a.set_dir),
            "--publisher", a.publisher, "--environment", a.environment,
            "--package", a.package, "--out", str(out),
-           "--parallel", str(a.parallel)]
+           "--parallel", str(a.parallel),
+           *(["--mcp-url", a.mcp_url] if getattr(a, "mcp_url", None) else [])]
     # `--only` narrows the arm, so it must narrow this too: without it a
     # one-case re-run paid a claude -p call for every case in the set.
     if a.only:
@@ -626,7 +627,8 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     print("measuring coverage: can the model express each answer at all "
           "(reads the model; no answerer, no judge, no warehouse)", flush=True)
     try:
-        r = subprocess.run(cmd, timeout=a.timeout * 2)
+        # A guard against a hang. A model read in parts asks up to about seven times for a gap, not once.
+        r = subprocess.run(cmd, timeout=a.timeout * 6)
     except Exception as e:  # noqa: BLE001 -- any failure is the same call here
         a.coverage_failed = str(e)
         print(f"  ! coverage not measured ({e}); the covered? step will be "
@@ -671,6 +673,7 @@ def run_retrieval_gate(a: argparse.Namespace) -> str:
     where = (publisher, getattr(a, "environment", None), getattr(a, "package", None))
     model = (pin_rules.model_state(*where)
              if getattr(a, "target", "local") != "platform" and publisher else None)
+    a.boot_id = (model or {}).get("bootId")  # each attempt's check compares it (measure_answer.server_alive)
     ok, said, _ = pin_rules.ready(None, model=model, where=where)
     if not ok:
         raise SystemExit(said)
@@ -1133,6 +1136,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   failed: list[str] | None = None,
                   left_out: bool = False,
                   recovered: list[str] | None = None,
+                  unfinished: list[str] | None = None,
                   contamination_reasons: dict[str, int] | None = None,
                   max_turns: int | None = None,
                   rerun_flags: str = "",
@@ -1279,6 +1283,10 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                      f"                  eval.py run --set {set_dir} --label "
                      f"{out.name} --rebuild --recover"
                      + (f" {rerun_flags}" if rerun_flags else "")] if not left_out else [])]
+    if unfinished:
+        lines += [f"  unfinished    {len(unfinished)} ended the turn on a promise to answer and wrote none. Counted "
+                  f"as not right,",
+                  f"                and not failures of the model: {', '.join(unfinished)}"]
     if recovered:
         lines += [f"  recovered     {len(recovered)} answered a second time "
                   f"(first attempts kept under voided/)",
@@ -1753,7 +1761,8 @@ def case_model_src(a, case: dict[str, Any], attempt: dict[str, Any], files: dict
                    partial: str | None) -> str:
     """The model text the judge of THIS case is shown (score_answer.model_for_judge). A package holds many
     model files, and a judge shown one of them reports a good golden as `suspect` ("no such field")."""
-    about = json.dumps([case.get("question"), case.get("golden"), attempt.get("final_query")], default=str)
+    about = json.dumps([case.get("question"), case.get("golden"), attempt.get("queries"),
+                        attempt.get("final_query")], default=str)
     return score_answer.model_for_judge(files, case.get("modelPath") or a.model_path, about, partial)
 
 
@@ -2157,6 +2166,7 @@ def attempt_event(c: dict[str, Any], att: dict[str, Any], phase: str | None,
         num_turns=att.get("num_turns"),
         wall_seconds=att.get("wall_seconds"),
         answer_text=att.get("answer_text"),
+        **({"unfinished": True} if att.get("unfinished") else {}),
         run_error=att.get("error"),
         # Present only on a case answered a second time: why the first attempt
         # was voided, what it cost, and the turn cap this one ran under.
@@ -2391,7 +2401,8 @@ def main(argv: list[str] | None = None) -> int:
                          "conductor does not use, and points a doubted golden at what R "
                          "says of it")
     ap.add_argument("--recover", action="store_true",
-                    help="answer each truncated, contaminated or failed case once more "
+                    help="answer each truncated, contaminated or failed case once more (an "
+                         "unfinished one always is, except on a rebuild) "
                          "(a truncated one at double --max-turns), keeping the "
                          "first attempt under voided/. With --rebuild it "
                          "finishes a run that ended incomplete, in place. A run "
@@ -2893,6 +2904,7 @@ def main(argv: list[str] | None = None) -> int:
         # an edit to an imported file moves it where a sha of --model-path does not.
         packageSha=served_identity.get("sourceContentSha"),
         servedRevision=served_identity.get("servedRevision"),
+        bootId=getattr(a, "boot_id", None),
         environment=a.environment, package=a.package,
         modelPath=a.model_path, modelSha=pinned_sha,
         # The model repo, when the caller names one. It used to be the tree
@@ -2944,12 +2956,14 @@ def main(argv: list[str] | None = None) -> int:
     # Measure is handed the items alone: the answerer never holds a golden.
     items = {c["qid"]: pin.item_of(c) for c in cases}
     attempts, aborted, abort_reason = answer_all(list(items.values()), a, art)
+    if not a.rebuild:
+        server_alive(a)  # once more: the last answers too came from the server the run began with
     if aborted:
         cases = [c for c in cases if c["qid"] in attempts]
 
     recovered = (recover_voided([items[c["qid"]] for c in cases if rejudge_only is None
                                  or c["qid"] in rejudge_only], attempts, a, art)
-                 if a.recover and not aborted else [])
+                 if (a.recover or not a.rebuild) and not aborted else [])
     # A rebuild re-derives each attempt from its transcript, which does not
     # say the case was answered twice. The marker beside the first attempt does.
     for qid, att in attempts.items():
@@ -3176,6 +3190,7 @@ def main(argv: list[str] | None = None) -> int:
             unscorable=unscorable, unparseable=unparseable,
             unjudged=sorted(set(judge_errors) - set(unparseable)),
             truncated=truncated, contaminated=contaminated, failed=failed,
+            unfinished=sorted(q for q, v in verdicts.items() if v.get("wrong_tag") == measure_rules.UNFINISHED),
             aborted=aborted,
             left_out=left_out, recovered=recovered_all,
             contamination_reasons=contamination_reasons,

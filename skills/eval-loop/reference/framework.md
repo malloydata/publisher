@@ -303,7 +303,7 @@ failures.
 | O4 | Wrong | The value does not match, a forbidden field was used, or an unclear question is handled against the policy | Wrong, with a tag for how. |
 <!-- end table -->
 
-A wrong answer carries one tag for how it was wrong:
+A wrong one has one tag:
 
 <!-- table: tags -->
 | Tag on a wrong answer |
@@ -312,6 +312,7 @@ A wrong answer carries one tag for how it was wrong:
 | Another population |
 | A required statement left out |
 | Just outside the tolerance |
+| No answer was written |
 <!-- end table -->
 
 ### What search did for one try

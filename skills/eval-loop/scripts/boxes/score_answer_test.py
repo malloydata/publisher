@@ -90,17 +90,24 @@ class ModelForJudge(unittest.TestCase):
              "base.malloy": "source: base is t", "other.malloy": "source: other is u"}
 
     def test_the_whole_package_when_it_fits(self):
-        text = sa.model_for_judge(self.FILES, "index.malloy", "")
+        text = sa.model_for_judge(self.FILES, "index.malloy", "", whole=1000)
         self.assertTrue(all(t in text for t in self.FILES.values()))
         self.assertNotIn("Not the whole model", text)
         self.assertIn("one file unread", sa.model_for_judge(self.FILES, "index.malloy", "", "one file unread"))
 
     def test_a_large_package_keeps_what_the_question_reads_and_names_the_rest(self):
-        cap = sum(len(self.FILES[f]) for f in ("index.malloy", "orders.malloy", "base.malloy"))
-        text = sa.model_for_judge(self.FILES, "index.malloy", "run: orders -> { aggregate: n }", cap=cap)
+        text = sa.model_for_judge(self.FILES, "index.malloy", "run: orders -> { aggregate: n }", whole=10)
         self.assertIn("source: base is t", text)
         self.assertNotIn("source: other", text)
-        self.assertIn("1 file(s) of the package left out for length: other.malloy", text)
+        self.assertIn("1 source(s) this question does not name were left out: other.", text)
+        self.assertIn("never call it missing", text)
+
+    def test_two_sources_of_one_file_are_not_both_paid_for(self):
+        files = {"shop.malloy": "source: orders is t\nsource: returns is u\n"}
+        text = sa.model_for_judge(files, "shop.malloy", "run: returns -> { aggregate: n }", whole=10)
+        self.assertNotIn("orders is t", text)
+        # Nothing named: the case's own file is shown whole.
+        self.assertIn("orders is t", sa.model_for_judge(files, "shop.malloy", "how many?", whole=10))
 
 
 class VerdictObject(unittest.TestCase):
@@ -909,6 +916,29 @@ class RunJudgeVoting(unittest.TestCase):
                               "golden": {"status": "verified", "value": 1}},
                              {"answer_text": "x", "submitted": True}, a, self.tmp, "", "", False)
         self.assertEqual((again["verdict"], again["judge_votes"]), ("match", "no_match,match,match"))
+
+    def test_a_third_judge_is_not_paid_for_when_two_already_agree(self):
+        # A third vote cannot change the verdict, so the miss is judged twice, not three times.
+        self.replies = [self.reply("no_match", 9), self.reply("no_match", 8)]
+        v = self.judge({"q": "pass"})
+        self.assertEqual((self.calls, v["verdict"], v["judge_votes"]), (2, "no_match", "no_match,no_match"))
+        self.assertFalse((self.tmp / "q" / "judge-3.md").exists())
+
+    def test_two_votes_that_agree_but_are_both_unsure_get_the_third(self):
+        self.replies = [self.reply("no_match", 4), self.reply("no_match", 5), self.reply("no_match", 9)]
+        self.assertEqual((self.judge()["verdict"], self.calls), ("no_match", 3))
+
+    def test_an_unfinished_answer_counts_as_not_right_under_its_own_tag_and_no_judge_reads_it(self):
+        case = {"qid": "q", "question": "?", "golden": {"status": "verified", "kind": "scalar", "value": {"n": 1}}}
+        att = {"answer_text": "I'll write the answer now.", "submitted": True, "unfinished": True}
+        a = argparse.Namespace(rebuild=False, rejudge=False, set_dir=None)
+        v = sa.run_judge(case, att, a, self.tmp, "", "", False)
+        self.assertEqual((v["verdict"], v["wrong_tag"], self.calls), ("no_match", "unfinished", 0))
+        self.assertEqual(sa.score_rules.try_outcome(v["verdict"], tag=v["wrong_tag"]), ("wrong", "unfinished"))
+        self.assertEqual(sa.score_rules.tally([v])["failed"], 1)
+        # The tag is a script's: a judge that writes it is not believed.
+        self.assertNotIn("wrong_tag", sa.parse_verdict(json.dumps(
+            {"verdict": "no_match", "wrong_tag": "unfinished", "why": "w", "confidence": 9})))
 
     def test_a_script_verdict_replaces_the_replies_of_an_earlier_judging(self):
         self.replies = [self.reply("no_match", 9)]

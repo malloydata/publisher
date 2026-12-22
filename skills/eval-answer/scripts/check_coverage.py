@@ -56,11 +56,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 SKILLS_ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
+import check_findable  # noqa: E402
 import config  # noqa: E402
+import model_parts  # noqa: E402
 from json_scan import json_objects  # noqa: E402
 from verify_goldens import model_text as local_model_text  # noqa: E402
 from check_findable import current_entities  # noqa: E402
-from publisher_rest import package_models, served_model_files  # noqa: E402
+from mcp_payload import entity_hits  # noqa: E402
+from publisher_rest import auth_headers, package_models, served_model_files  # noqa: E402
 
 # The `claude -p` invocation lives once, in the harness, rather than being
 # rewritten here. It costs this script a reach into a sibling skill, which the
@@ -95,6 +98,9 @@ OK = "MODELLED"
 # an over-long argv fails as an opaque OSError from the exec rather than as
 # anything a reader can act on.
 MAX_PROMPT = 400_000
+# A model over that is read in parts of this many characters: under Linux's cap on one argument, and under
+# the size from which a verdict stops depending on the text (reference/coverage-limits.md).
+PART_CHARS = 100_000
 
 
 def diagnose_codes(skills_root: pathlib.Path | None = None) -> set[str]:
@@ -414,30 +420,160 @@ def majority(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "stable": len(counts) == 1}
 
 
+def files_in(text: str) -> dict[str, str]:
+    """`served_model_text`'s text as {path: text}, by the `-- path` line it writes above each file."""
+    parts = re.split(r"^-- (\S+\.malloy)$", text, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2])) if len(parts) > 1 else {"model": text}
+
+
+# Asked of every part the first read left out, before a gap found in the first is reported.
+REST_PROMPT = """A semantic model is too long to read at once. Another reader read some of its sources
+to see whether the model can express an answer to a question, and found a gap. You are shown other
+sources of the same model. Say which of THEM, if any, could close that gap: a source holding a
+quantity that was not found, a field or doc that writes the rule that was missing, or a doc that says
+which of several candidates the question means.
+
+THE QUESTION: {question}
+
+CONCEPTS THE QUESTION NEEDS: {concepts}
+
+WHAT THE BUSINESS MEANS BY IT: {conventions}
+
+THE GAP THE OTHER READER FOUND: {verdict}. {why}
+
+THE OTHER SOURCES:
+{model}
+
+FIELDS THE COMPILED MODEL EXPOSES ON THEM (a field listed only here is real and queryable): {surface}
+
+You are not answering the question, and you have no data access. When you are unsure whether a source
+could close the gap, name it: it is read again in full beside the others. Return ONLY a JSON object, no
+prose around it: {{"why": "one sentence", "sources": ["each source that could close it, or [] when none could"]}}
+"""
+
+
+def searched_sources(case: dict[str, Any], a: argparse.Namespace) -> list[str]:
+    """The sources get_context returns for the question and its concepts, best first. [] when it cannot be
+    asked: the words of the question choose then."""
+    if not getattr(a, "mcp_url", None):
+        return []
+    said = [case.get("question") or ""]
+    targets = [{"target_type": "source", "search_text": said[0]}] + [
+        {"target_type": kind, "search_text": text}
+        for text in (case.get("requiresConcepts") or said) for kind in ("measure", "dimension")]
+    try:
+        payload = check_findable.get_context(a.mcp_url, targets, a.environment, a.package, givens=case.get("givens"))
+        return list(dict.fromkeys(h["source"] for h in entity_hits(payload) if h.get("source")))
+    except Exception as exc:            # noqa: BLE001 -- the search only orders the reading
+        print(f"! {case.get('qid')}: get_context could not be asked ({exc}); its sources are chosen by the words "
+              f"of the question", file=sys.stderr)
+        return []
+
+
+def surface_of(a: argparse.Namespace, shown: list[model_parts.Piece]) -> str:
+    """The compiled field list of the sources shown, and of no other."""
+    names = model_parts.declared(shown)
+    return "\n".join(line for line in (getattr(a, "surface", "") or "").splitlines() if line.split(":")[0] in names)
+
+
+def judge_in_parts(case: dict[str, Any], a: argparse.Namespace, allowed: tuple[str, ...]) -> dict[str, Any]:
+    """The verdict on a model too long for one prompt.
+
+    The sources this question could use are read first: the ones search returns for it (or its words name),
+    with what they join and are built on. What they express stands. A gap is only a gap once the rest was
+    read too, so every other part is asked whether it could close it; the sources named are read again in
+    full with the first ones, and that verdict is the case's. A part that could not be read leaves the case
+    undecided. `read` on the row says what was read."""
+    found = a.pieces
+    total = sum(len(p.text) for p in found)
+    searched = [n for n in searched_sources(case, a) if n in model_parts.declared(found)]
+    words = " ".join([case.get("question") or "", *(case.get("requiresConcepts") or [])])
+    by_words = sorted((p for p in found if p.names), key=lambda p: -word_overlap(words, p.text))
+    wanted = searched or [n for p in by_words[:3] for n in p.names]
+    shown = model_parts.choose(found, wanted, PART_CHARS)
+    read = {"sources": sorted(model_parts.declared(shown)), "chosenBy": "search" if searched else "words",
+            "chars": sum(len(p.text) for p in shown), "modelChars": total, "calls": 1, "wholeModel": False}
+
+    def verdict_on(pieces_shown: list[model_parts.Piece]) -> dict[str, Any]:
+        text = model_parts.render(found, pieces_shown) + ("\n\n-- These are some of the sources of a larger model. "
+                                                          "Judge what is shown here; the rest is read separately.")
+        return ask_verdict(case, text, surface_of(a, pieces_shown), a, allowed)
+
+    first = verdict_on(shown)
+    if first["verdict"] not in FAIL_VERDICTS or first["verdict"] == "UNDERSPECIFIED":
+        return {**first, "read": read}
+    ids = {id(p) for p in shown}
+    named: list[str] = []
+    for group in model_parts.split([p for p in found if p.names and id(p) not in ids], PART_CHARS):
+        prompt = REST_PROMPT.format(**case_words(case, a), verdict=first["verdict"], why=first["why"],
+                                    model=model_parts.render(found, group),
+                                    surface=surface_of(a, group) or "(unavailable)")
+        text, failed = ask(prompt, a)
+        read["calls"] += 1
+        reply = next((v for v in reversed(json_objects(text or "")) if isinstance(v.get("sources"), list)), None)
+        if failed or reply is None:
+            return {**first, "verdict": None, "read": read, **({"error": failed} if failed else {}),
+                    "why": f"not a model gap: {first['verdict']} was read from {len(shown)} of the model's sources, "
+                           f"and a part of the rest could not be read ({failed or 'no JSON object in the reply'})"}
+        read["chars"] += sum(len(p.text) for p in group)
+        names = model_parts.declared(group)
+        named += [str(s) for s in reply["sources"] if str(s) in names]
+    read["wholeModel"] = True
+    if not named:
+        return {**first, "read": read}
+    again = model_parts.choose(found, [*named, *wanted], PART_CHARS)
+    read.update(calls=read["calls"] + 1, readAgain=sorted(set(named)))
+    last = verdict_on(again)
+    unread = [n for n in named if n not in model_parts.declared(again)]
+    if unread and last["verdict"] in FAIL_VERDICTS:
+        last.update(verdict=None, why=f"not a model gap: {', '.join(unread)} may close it and did not fit beside the "
+                                      f"others. The judge said {last['why']}")
+    return {**last, "read": read}
+
+
+def word_overlap(words: str, text: str) -> int:
+    """How many of the question's words (four letters or more) a source's text holds."""
+    lower = text.lower()
+    return sum(w in lower for w in set(re.findall(r"[a-z]{4,}", words.lower())))
+
+
+def case_words(case: dict[str, Any], a: argparse.Namespace) -> dict[str, str]:
+    """What every prompt about one question says of it."""
+    mine = conventions_for(case.get("qid"), getattr(a, "conventions", None) or [])
+    return {"question": case.get("question", ""), "concepts": ", ".join(case.get("requiresConcepts") or []) or "(none named)",
+            "conventions": "\n".join(convention_line(c) for c in mine) or "(none stated)"}
+
+
 def judge_case(case: dict[str, Any], model: str, a: argparse.Namespace,
                allowed: tuple[str, ...]) -> dict[str, Any]:
-    concepts = case.get("requiresConcepts") or []
-    mine = conventions_for(case.get("qid"), getattr(a, "conventions", None) or [])
-    prompt = PROMPT.format(model=model,
-                           surface=getattr(a, "surface", "") or "(unavailable)",
-                           conventions="\n".join(convention_line(c) for c in mine) or "(none stated)",
-                           question=case.get("question", ""),
-                           concepts=", ".join(concepts) or "(none named)")
+    out = (judge_in_parts(case, a, allowed) if len(model) + len(getattr(a, "surface", "") or "") > MAX_PROMPT
+           and getattr(a, "pieces", None) else ask_verdict(case, model, getattr(a, "surface", ""), a, allowed))
+    if out["verdict"] in FAIL_VERDICTS and getattr(a, "partial", None) and out["verdict"] != "UNDERSPECIFIED":
+        # Part of the model was not shown, so what this judge did not find may
+        # be in the rest. A pass still stands: it names what it found.
+        out.update(verdict=None, why=f"not a model gap: {a.partial}. The judge said "
+                                     f"{out['verdict']} of the part it was shown: {out['why']}")
+    return {"qid": case["qid"], **out}
+
+
+def ask_verdict(case: dict[str, Any], model: str, surface: str, a: argparse.Namespace,
+                allowed: tuple[str, ...]) -> dict[str, Any]:
+    """One verdict on one question over the model text given."""
+    prompt = PROMPT.format(model=model, surface=surface or "(unavailable)", **case_words(case, a))
     if len(prompt) > MAX_PROMPT:
-        # Narrowing to one file is no way out: nothing resolves `import`, so
-        # the judge answers MISSING for concepts the rest of the model holds.
-        # That is a false gap that lands in a published trend
-        # (reference/coverage-limits.md), and this message used to recommend
-        # exactly that. The honest outcome is a failed measurement.
-        narrow = ("this is a failed measurement, not a number to rescue: "
-                  "do NOT narrow to one file, that drops imported "
-                  "sources and manufactures MISSING verdicts "
-                  "(reference/coverage-limits.md). Record coverage as "
-                  "not measured for this package version")
-        return {"qid": case["qid"], "verdict": None,
-                "why": f"model text too large for one prompt "
-                       f"({len(prompt)} chars > {MAX_PROMPT}); {narrow}",
-                "entities": []}
+        # One source longer than a prompt. Cutting inside it would drop fields the judge then calls missing.
+        return {"verdict": None, "why": f"model text too large for one prompt ({len(prompt)} chars > {MAX_PROMPT}), "
+                                        f"and it cannot be cut into sources. Record coverage as not measured for "
+                                        f"this question (reference/coverage-limits.md)", "entities": []}
+    text, failed = ask(prompt, a)
+    out = parse_reply(text, allowed)
+    if out["verdict"] is None and failed:
+        out.update(why=f"the judge call failed: {failed}", error=failed)
+    return out
+
+
+def ask(prompt: str, a: argparse.Namespace) -> tuple[str, str | None]:
+    """The reply to one prompt, and what went wrong with the call or None."""
     cmd = ["claude", "-p", prompt, "--model", a.agent_model,
            "--output-format", "stream-json", "--verbose",
            # Two turns, not one: with no tools granted a single turn is enough,
@@ -458,22 +594,15 @@ def judge_case(case: dict[str, Any], model: str, a: argparse.Namespace,
     # the `error_max_turns`-with-no-text case above unretried.
     events, text, stderr, _, _ = run_cli(cmd, cwd=str(a.set_dir), timeout=a.timeout,
                                     retry_when=no_text, retries=a.retries)
-    out = parse_reply(text, allowed)
     # The CLI's own report that the call failed. Its text (an API error) is
     # not a reply, so nothing in it is read as a verdict.
     broke = next((e for e in events if e.get("type") == "result" and e.get("is_error")), None)
-    if out["verdict"] is None and (broke or not text.strip()):
-        said = next((str(x).strip() for x in ((stderr or ""), text, (broke or {}).get("result"),
-                                              (broke or {}).get("subtype")) if x and str(x).strip()),
-                    "it returned nothing")
-        out.update(why=f"the judge call failed: {said[:200]}", error=said[:200])
-    elif out["verdict"] in FAIL_VERDICTS and getattr(a, "partial", None) \
-            and out["verdict"] != "UNDERSPECIFIED":
-        # Part of the model was not shown, so what this judge did not find may
-        # be in the rest. A pass still stands: it names what it found.
-        out.update(verdict=None, why=f"not a model gap: {a.partial}. The judge said "
-                                     f"{out['verdict']} of the part it was shown: {out['why']}")
-    return {"qid": case["qid"], **out}
+    if not (broke or not text.strip()):
+        return text, None
+    said = next((str(x).strip() for x in ((stderr or ""), text, (broke or {}).get("result"),
+                                          (broke or {}).get("subtype")) if x and str(x).strip()),
+                "it returned nothing")
+    return text, said[:200]
 
 
 def judge_case_repeated(case: dict[str, Any], model: str,
@@ -501,11 +630,15 @@ def summarise(rows: list[dict[str, Any]], partial: str | None = None) -> dict[st
     decided = sum(n for k, n in by.items() if k != "undecided")
     ok = by.get(OK, 0)
     errors = [r["error"] for r in rows if r.get("error")]
+    parts = [r["read"] for r in rows if r.get("read")]
     return {"cases": len(rows), "decided": decided, "ok": ok,
             # Calls that failed: undecided, and not a judgement at all.
             "errors": len(errors), "firstError": errors[0] if errors else None,
             "coverage": (ok / decided) if decided and not partial else None,
             "notMeasured": partial,
+            # A model too long for one prompt: how many questions were read in parts, and the calls they took.
+            **({"readInParts": {"cases": len(parts), "calls": sum(p["calls"] for p in parts),
+                                "modelChars": parts[0]["modelChars"]}} if parts else {}),
             "by_verdict": by}
 
 
@@ -614,6 +747,11 @@ def report(rows: list[dict[str, Any]], s: dict[str, Any],
                    + (f", {s['cases']} cases" if s["cases"] != s["decided"] else "")
                    + ")" + at)
     out.append("  " + "  ".join(f"{k} {n}" for k, n in sorted(s["by_verdict"].items())))
+    if s.get("readInParts"):
+        p = s["readInParts"]
+        out.append(f"  the model is {p['modelChars']:,} characters, too long for one prompt, so {p['cases']} questions were "
+                   f"read in parts ({p['calls']} calls): the sources a question could use first, and the rest of the "
+                   f"model before any gap was reported")
     if s.get("errors"):
         out.append(f"! {s['errors']} of {s['cases']} judge calls failed, which says nothing about the model. "
                    f"The first error: {s['firstError']}")
@@ -722,6 +860,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model-path", dest="one_model", default=None,
                     help="with --publisher: measure one model file rather than "
                          "every model in the package")
+    ap.add_argument("--mcp-url", default=None,
+                    help="with --publisher: where get_context answers, asked which sources a question could use "
+                         "when the model is too long for one prompt. Default: [model] in the set's eval.toml")
     ap.add_argument("--version", default=None,
                     help="the version label to stamp the report with, for a "
                          "trend across published versions")
@@ -776,6 +917,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--set is required (or --self-check)")
     if a.model_path:
         model = local_model_text(a.model_path)
+        found = [a.model_path] if a.model_path.is_file() else config.malloy_files(a.model_path)
+        files = {f.name if a.model_path.is_file() else f.relative_to(a.model_path).as_posix(): f.read_text()
+                 for f in found}
         if not model:
             raise SystemExit(f"no .malloy text under {a.model_path}")
     elif a.publisher:
@@ -791,9 +935,13 @@ def main(argv: list[str] | None = None) -> int:
         if not model:
             raise SystemExit(f"{a.publisher} served no model text for "
                              f"{a.environment}/{a.package}")
+        files = files_in(model)
+        a.mcp_url = a.mcp_url or cfg.model_mcp_url()
+        check_findable.TRANSPORT.headers = auth_headers(a.mcp_url)
     else:
         raise SystemExit("pass --model <path>, or --publisher <url>")
 
+    a.pieces = model_parts.pieces(files)
     if a.partial:
         print(f"! only part of the model was read: {a.partial}. A question the judge finds a gap for is left "
               f"undecided. Fix: pass --model <the package's folder>", file=sys.stderr)

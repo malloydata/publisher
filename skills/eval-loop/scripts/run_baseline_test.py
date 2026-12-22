@@ -335,6 +335,48 @@ class ContaminatedVerdict(unittest.TestCase):
                 self.assertIn(reason, schema)
 
 
+class AnotherServer(unittest.TestCase):
+    """A second server on the run's port stops the run; the check is the one every attempt already makes."""
+
+    def serve(self, boots):
+        import http.server
+        import threading
+        asked = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"bootId": boots[min(len(asked), len(boots)) - 1]}).encode())
+
+            def log_message(self, *a):
+                pass
+        s = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return f"http://127.0.0.1:{s.server_port}", asked
+
+    def test_the_run_stops_before_the_next_question_and_names_both(self):
+        url, asked = self.serve(["one", "one", "two"])
+        a = argparse.Namespace(target="local", publisher=url, environment="e", package="p", rebuild=False,
+                               rejudge=False, no_retrieval_gate=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rb.run_retrieval_gate(a)
+        self.assertEqual(a.boot_id, "one")
+        self.assertTrue(ma.server_alive(a))
+        with self.assertRaises(SystemExit) as e:
+            ma.server_alive(a)
+        self.assertIn("another server answered", str(e.exception))
+        self.assertIn("bootId one and now says two", str(e.exception))
+        self.assertEqual(len(asked), 3)  # one request a check, as before
+
+    def test_a_server_that_names_no_boot_id_is_not_compared(self):
+        url, _ = self.serve([None])
+        self.assertTrue(ma.server_alive(argparse.Namespace(target="local", publisher=url, boot_id="one")))
+
+
 class GoldenStatusGate(unittest.TestCase):
     """A verdict is refused against a golden nobody has established.
 
@@ -516,6 +558,11 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         # not have to know the line exists to notice it is missing.
         body = self.summary()
         self.assertIn("unreadable    0", body)
+
+    def test_an_unfinished_answer_is_named_apart_from_the_models_failures(self):
+        body = self.summary(unfinished=["cq-03"])
+        self.assertIn("unfinished    1 ended the turn on a promise to answer", body)
+        self.assertIn("not failures of the model: cq-03", body)
 
     def test_the_score_line_says_what_the_app_says(self):
         # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
@@ -2434,7 +2481,7 @@ class Recovery(unittest.TestCase):
         self.out = pathlib.Path(tempfile.mkdtemp())
         self.art = self.out / "artifacts"
         self.a = argparse.Namespace(out=self.out, max_turns=30, parallel=2,
-                                    rebuild=True, rejudge=False)
+                                    rebuild=True, rejudge=False, recover=True)
         self.cases = [{"qid": q} for q in ("ok", "cut", "dirty", "ok2")]
         self.attempts = {
             "ok": {"qid": "ok", "cost_usd": 0.1},
@@ -2487,6 +2534,17 @@ class Recovery(unittest.TestCase):
         self.attempts["ok2"]["calls"] = [call("degraded")]
         again, _ = self.recover()
         self.assertNotIn("ok2", again)
+
+    def test_an_unfinished_answer_is_answered_once_more_even_without_recover(self):
+        # The trial: an agent said it would write the answer now and stopped. Both tries are kept.
+        self.a.recover = False
+        self.attempts["ok2"]["unfinished"] = True
+        done, seen = self.recover(result={"ok2": {"qid": "ok2", "cost_usd": 0.2, "unfinished": True}})
+        self.assertEqual((done, sorted(seen)), (["ok2"], ["ok2"]))      # the voided ones wait for --recover
+        self.assertEqual(ma.recovery_marker(self.out, "ok2")["reason"], "unfinished")
+        self.assertTrue((self.out / "voided" / "ok2" / "answerer.jsonl").exists())
+        self.assertIsNone(ma.voided_reason(self.attempts["ok2"]))       # never void: it stays in the score
+        self.assertEqual(self.recover()[0], [])                         # once, ever
 
     def test_a_dead_server_is_failed_never_contaminated(self):
         # The server died before the answer: an error and a breach that says

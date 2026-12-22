@@ -170,6 +170,9 @@ WRONG_TAGS = {
     "another_population": "Another population",
     "statement_left_out": "A required statement left out",
     "outside_tolerance": "Just outside the tolerance",
+    # A script's, never the judge's: the answerer stopped before it wrote the answer, twice
+    # (measure_rules.unfinished). Not right, and not a failure of the model.
+    measure_rules.UNFINISHED: "No answer was written",
 }
 # What the judge says of an unclear question's handling (O3), when the set's
 # policy applies to it (golden_rules.policy_applies).
@@ -395,10 +398,11 @@ def score_line(p: dict[str, Any], rate: str | None = None, tries: int = 1) -> st
 
 
 # ------------------------------------------------------------ judging
-# How many judge votes an answer gets when one is not enough to trust.
+# The most judge votes an answer gets when one is not enough to trust. The
+# last is not asked for once the others settle it (score_answer.votes_settled).
 # Chosen by judgement, not measured: the smallest odd number with a majority.
 JUDGE_VOTES = 3
-# A first vote at or under this confidence earns the two more votes. Chosen by
+# A first vote at or under this confidence is not enough alone. Chosen by
 # judgement, not measured.
 LOW_CONFIDENCE = 7
 # A vote at or under this confidence is "judges not sure" (needs_human), and

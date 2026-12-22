@@ -75,7 +75,7 @@ import ledger  # noqa: E402
 import slices  # noqa: E402
 import cluster_failures  # noqa: E402
 import golden_rows  # noqa: E402
-from boxes import diagnose_rules, golden_rules  # noqa: E402
+from boxes import diagnose_rules, golden_rules, measure_rules  # noqa: E402
 import score_retrieval  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
@@ -673,6 +673,9 @@ def select_cases(events: list[dict[str, Any]],
             key = (qid, e.get("sample"), e.get("phase"))
             if retrieval_finding(case, events, key, verdict):
                 retrieval_only.append(qid)
+        elif e.get("wrong_tag") == measure_rules.UNFINISHED:
+            # The answerer stopped before it answered, twice: nothing the model or search did to explain.
+            exclude("unfinished, the answer was never written", qid)
         elif verdict not in want_verdicts:
             exclude(f"{verdict}, not in --verdicts", qid)
         else:

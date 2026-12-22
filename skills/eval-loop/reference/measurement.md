@@ -136,6 +136,11 @@ answers are answered again, never written off:
 4. A run with more than `VOID_SHARE_LIMIT` of its answers voided is refused,
    and not recovered. That is a broken harness, not a measurement.
 
+An **unfinished** answer is not voided. The agent ended its turn on a promise
+to answer and wrote none, with nothing outside it to blame. It gets the same one
+second attempt, on every run, and unfinished again it counts as not right, under
+its own tag and apart from the model's failures.
+
 **The run's status** (`measure_rules.run_status`, written to `run.json`):
 
 - `aborted`: the runner stopped before trying every answer: four answers in a
