@@ -23,6 +23,7 @@ import { isSessionSetupFailure } from "../../errors";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { instanceKeyOf } from "./duckdb_instance_sharing";
 import {
+   allowFileForLockdown,
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
@@ -222,11 +223,21 @@ async function expectCommonVectorsRefused(
       "SELECT * FROM which_secret('s3://b/x', 's3')",
       "SELECT * FROM duckdb_settings()",
       "SELECT * FROM postgres_query('db', 'SELECT 1')",
-      "SELECT * FROM postgres_scan('dbname=x', 'public', 't')",
-      "SELECT * FROM postgres_scan_pushdown('dbname=x', 'public', 't')",
       "SELECT * FROM postgres_execute('db', 'SELECT 1')",
-      "SELECT * FROM postgres_attach('dbname=x')",
       "SELECT * FROM postgres_configure_pool(max_connections := 1)",
+      "SELECT postgres_pin_connection('db') AS p",
+      "SELECT postgres_close_pinned_connection('db') AS p",
+      "SELECT * FROM postgres_clear_cache()",
+      // New in DuckDB 2.0.
+      "SELECT * FROM duckdb_live_query_metrics()",
+      "SELECT * FROM duckdb_available_metrics()",
+      "SELECT * FROM duckdb_extension_repositories()",
+      "SELECT * FROM duckdb_secret_type_parameters()",
+      "SELECT * FROM duckdb_eviction_queues()",
+      "SELECT * FROM duckdb_external_resources()",
+      "SELECT * FROM duckdb_grammar_extensions()",
+      "SELECT * FROM add_grammar_extension('x')",
+      "SELECT * FROM create_external_resource('t', {}, 'r', 'h')",
       "SELECT * FROM __ducklake_metadata_lake.ducklake_metadata",
       'SELECT * FROM "__DuckLake_Metadata_lake".main.ducklake_metadata',
       "SELECT 1 AS a /* duckdb_databases() */",
@@ -342,6 +353,13 @@ async function expectCommonVectorsRefused(
    expect(
       rowsOf(await connection.runSQL("SELECT 1 AS query, 2 AS duckdb_log")),
    ).toEqual([{ query: 1, duckdb_log: 2 }]);
+   // Nor is a string that reads like a call to one.
+   expect(
+      rowsOf(await connection.runSQL("SELECT 'aws_lambda (x86)' AS svc")),
+   ).toEqual([{ svc: "aws_lambda (x86)" }]);
+   expect(
+      await refused(connection, "SELECT * FROM cloudformation_list_stacks()"),
+   ).toContain("locked down");
    // Nothing the refused statements could have set up reaches the metadata
    // stand-in.
    await refused(
@@ -1222,6 +1240,42 @@ describe("a networked instance with a DuckLake catalog: setup, then lock", () =>
 
    it("is idempotent on a locked instance", async () => {
       await lockDownDuckDBSession(connection);
+   });
+});
+
+describe("a single file its setup records", () => {
+   it("reads that file after the lock, and nothing beside it", async () => {
+      const dir = fs.mkdtempSync(path.join(root, "one-file-"));
+      const recorded = path.join(dir, "ca.csv");
+      const beside = path.join(dir, "other.csv");
+      fs.writeFileSync(recorded, "a\n1\n");
+      fs.writeFileSync(beside, "a\n2\n");
+      const connection = new DuckDBConnection({
+         name: "one_file_conn",
+         databasePath: ":memory:",
+         ...networkedDuckDBOptions("attached", "spec-one-file"),
+      });
+      try {
+         allowFileForLockdown(connection, recorded);
+         await lockDownDuckDBSession(connection);
+         expect(
+            rowsOf(
+               await connection.runSQL(`SELECT * FROM read_csv('${recorded}')`),
+            ),
+         ).toEqual([{ a: "1" }]);
+         await refused(connection, `SELECT * FROM read_csv('${beside}')`);
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("is a local absolute path, never a relative one or a URL", () => {
+      expect(() => allowFileForLockdown({}, "ca.pem")).toThrow(
+         "Not an absolute local file path",
+      );
+      expect(() => allowFileForLockdown({}, "s3://bucket/ca.pem")).toThrow(
+         "Not an absolute local file path",
+      );
    });
 });
 

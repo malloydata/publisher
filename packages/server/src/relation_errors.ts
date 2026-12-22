@@ -87,6 +87,21 @@ function withoutRelationNames(message: string): string {
       .replace(/[\w$-]+(?:[.:][\w$-]+)+/g, " ");
 }
 
+/**
+ * Whether `message` is DuckDB 2.0's answer to a three-part name whose catalog
+ * is not attached: `Catalog Error: Table with name "c.s.t" does not exist
+ * because schema "c.s" does not exist.` A schema missing from an attached
+ * catalog is named alone (`schema "s"`), so a dotted schema says its catalog
+ * is the part missing. DuckDB 1.x worded it `Binder Error: Catalog "c" does
+ * not exist!`. A two-part name (`c.t`) cannot tell a catalog from a schema in
+ * either version.
+ */
+export function isDuckDBCatalogMissing(message: string): boolean {
+   return /does not exist because schema "[^"]+\.[^"]+" does not exist/.test(
+      message,
+   );
+}
+
 /** A permission denied, at any level. */
 const PERMISSION_DENIED =
    /permission denied|access denied|insufficient privileges|command denied|permission was denied|PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS|does not have (\w+ )?permission/i;
@@ -127,6 +142,7 @@ export function isContainerGone(err: unknown): boolean {
    // DuckDB's missing catalog is an attach that did not happen (or failed),
    // not a database that is gone.
    if (/\bCatalog with name\b/i.test(message)) return false;
+   if (isDuckDBCatalogMissing(message)) return false;
    return CONTAINER_GONE.some((re) => re.test(message));
 }
 
@@ -240,7 +256,10 @@ export function isMissingRelation(err: unknown): boolean {
    ) {
       return true;
    }
-   return MISSING_RELATION.some((re) => re.test(errMessage(err)));
+   const message = errMessage(err);
+   // DuckDB 2.0 words a catalog that is not attached as a missing table.
+   if (isDuckDBCatalogMissing(message)) return false;
+   return MISSING_RELATION.some((re) => re.test(message));
 }
 
 const MISSING_RELATION: readonly RegExp[] = [

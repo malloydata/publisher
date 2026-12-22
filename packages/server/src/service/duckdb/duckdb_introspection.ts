@@ -12,8 +12,9 @@
  * tables, and Publisher's own reads of these run as internal statements
  * (duckdb_lockdown.ts).
  *
- * Checked against DuckDB 1.5.5's function catalog with postgres, ducklake,
- * httpfs and json loaded. Matched as words, anywhere in the text, as
+ * Checked against DuckDB 2.0.1's function catalog with postgres, ducklake,
+ * httpfs, excel, json and icu loaded, and its diff from 1.5.5's. Matched as
+ * words, anywhere in the text, as
  * the lockdown's other refused names are: none is a plausible column or table
  * name.
  */
@@ -22,17 +23,21 @@ const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "database_list",
    "duckdb_secrets",
    "which_secret",
+   "duckdb_secret_type_parameters",
    "duckdb_settings",
    "duckdb_variables",
    "current_setting",
    "getvariable",
    "load_aws_credentials",
+   "duckdb_aws_session_id",
    "postgres_query",
-   "postgres_scan",
-   "postgres_scan_pushdown",
    "postgres_execute",
-   "postgres_attach",
    "postgres_configure_pool",
+   // DuckDB 2.0's postgres extension: a pinned connection of its own, and
+   // its cache of the attached database's catalog.
+   "postgres_pin_connection",
+   "postgres_close_pinned_connection",
+   "postgres_clear_cache",
    // DuckDB's own pg_catalog views over a refused function: pg_settings
    // reads duckdb_settings(), pg_database duckdb_databases(), and
    // pg_prepared_statements the connection's prepared statements (with
@@ -44,13 +49,21 @@ const INTROSPECTION_NAMES: ReadonlySet<string> = new Set([
    "pg_prepared_statements",
    "duckdb_prepared_statements",
    // Listings of the instance's own files: the remote files its file cache
-   // holds, its spill files, and its extensions with their install paths.
+   // holds, its spill files, and its extensions with their install paths and
+   // the repositories it installs them from; and, new in DuckDB 2.0, its
+   // buffer eviction queues, its registered external resources and their
+   // types, and the grammar extensions its parser runs.
    "duckdb_external_file_cache",
    "duckdb_temporary_files",
    "duckdb_extensions",
+   "duckdb_extension_repositories",
+   "duckdb_eviction_queues",
+   "duckdb_external_resources",
+   "duckdb_external_resource_types",
+   "duckdb_grammar_extensions",
    // DuckLake's own functions, as DuckDB 1.5.5 registers them: refused as
    // words anywhere, and every other `ducklake_` name as a call
-   // ({@link DUCKLAKE_FUNCTION_PREFIX}).
+   // ({@link REFUSED_CALL_PREFIXES}).
    "ducklake_add_data_files",
    "ducklake_cleanup_old_files",
    "ducklake_commit",
@@ -84,19 +97,33 @@ const INTROSPECTION_PREFIXES: readonly string[] = [
 ];
 
 /**
- * The prefix of DuckLake's functions, refused wherever a name with it is
- * called. Only as a call: a catalog or table may well be named `ducklake_…`.
+ * Prefixes of functions refused wherever a name with one is called: DuckLake's
+ * own, and the ones DuckDB 2.0's `aws` extension (loaded on every DuckLake
+ * connection) registers to list, create and delete CloudFormation stacks, S3
+ * buckets and S3 Tables buckets with the connection's credentials, which
+ * `enable_external_access=false` does not stop. Only as a call: a catalog or
+ * table may well be named `ducklake_…` or `s3_…`.
  */
-export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
+const REFUSED_CALL_PREFIXES: readonly string[] = [
+   "ducklake_",
+   "__aws__",
+   "aws_",
+   "cloudformation_",
+   "s3_",
+   "s3tables_",
+];
 
 /**
- * Names that reach DuckDB's logging and profiling, which DuckDB 1.5.5's
+ * Names that reach DuckDB's logging, profiling and live query metrics, which
  * `lock_configuration` does not cover (a locked session could otherwise log
  * other callers' query text and the signed request headers of the instance's
- * own reads, and read them back), or that run SQL taken from text the gate
- * cannot see through (`query`, `query_table`, `json_execute_serialized_sql`,
- * `import_database`). Checked against `duckdb_functions()` on 1.5.5 with
- * json, icu, excel, ducklake and httpfs loaded.
+ * own reads, and read them back, or watch every connection's metrics), that
+ * run SQL taken from text the gate cannot see through (`query`,
+ * `query_table`, `json_execute_serialized_sql`, `import_database`), or, new
+ * in DuckDB 2.0, that change the instance itself: a grammar extension
+ * changes how it parses SQL the gate has already read, and an external
+ * resource is instance-wide state. Checked against `duckdb_functions()` on
+ * 2.0.1 with json, icu, excel, ducklake, postgres and httpfs loaded.
  *
  * Refused wherever the name appears as a word (in code, a comment, a string
  * literal, at any depth): none is a plausible column or table name, so the
@@ -105,7 +132,7 @@ export const DUCKLAKE_FUNCTION_PREFIX = "ducklake_";
  * (duckdb_lockdown.ts), which must refuse them too: a build session runs
  * author SQL before any lock, and a name assembled from text at run time
  * (`query_table('a' || 'b')`) is one no lexical check could see. `query` is the
- * exception, refused only where it is called ({@link CALL_ONLY_NAMES}).
+ * exception, refused only where it is called ({@link isRefusedOnlyAsCall}).
  */
 const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "enable_logging",
@@ -120,15 +147,31 @@ const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "disable_profiling",
    "enable_profile",
    "disable_profile",
-   "all_profiling_output",
    "duckdb_profiling_settings",
+   "duckdb_live_query_metrics",
+   "duckdb_available_metrics",
+   "add_grammar_extension",
+   "remove_grammar_extension",
+   "create_external_resource",
+   "register_external_resource",
+   "register_external_resource_type",
+   "destroy_external_resource",
+   "deregister_external_resource",
    "query_table",
    "json_execute_serialized_sql",
    "import_database",
 ]);
 
 /** Refused only as a call: a column or alias named `query` is common. */
-export const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
+const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
+
+/** Whether `word` (lowercased) is refused as a call, and only as one. */
+export function isRefusedOnlyAsCall(word: string): boolean {
+   return (
+      CALL_ONLY_NAMES.has(word) ||
+      REFUSED_CALL_PREFIXES.some((prefix) => word.startsWith(prefix))
+   );
+}
 
 /**
  * Whether `schema` (lowercased) is one of the schemas Postgres keeps its own
@@ -238,41 +281,58 @@ export function isIntrospectionName(word: string): boolean {
 
 /** Whether calling `name` (lowercased) is refused. */
 export function isIntrospectionCall(name: string): boolean {
-   return (
-      isIntrospectionName(name) ||
-      CALL_ONLY_NAMES.has(name) ||
-      name.startsWith(DUCKLAKE_FUNCTION_PREFIX)
-   );
+   return isIntrospectionName(name) || isRefusedOnlyAsCall(name);
 }
 
 /**
  * The first refused introspection name in `sql`, read as raw words with no
  * regard to comments, quotes or strings (so quoting a name hides nothing),
- * then any `ducklake_` name or `query` written as a call, then an attached database's
- * Postgres system schema ({@link attachedSystemSchemaIn}); or undefined.
- * Lexical: DuckDB's own parse ({@link introspectionCallInParse}) catches a
- * call or a reference this misses.
+ * then an attached database's Postgres system schema
+ * ({@link attachedSystemSchemaIn}); or undefined.
  */
-export function introspectionNameIn(sql: string): string | undefined {
-   const lower = sql.toLowerCase();
-   let call: string | undefined;
+function introspectionNameIn(sql: string): string | undefined {
    // One pass over the words, linear in the text: no backtracking pattern
    // runs on caller SQL.
-   for (const match of lower.matchAll(/[a-z0-9_$\u0080-\uffff]+/g)) {
-      const word = match[0];
-      if (isIntrospectionName(word)) return word;
-      if (
-         call === undefined &&
-         (word.startsWith(DUCKLAKE_FUNCTION_PREFIX) ||
-            CALL_ONLY_NAMES.has(word))
-      ) {
-         let i = (match.index ?? 0) + word.length;
-         if (lower[i] === '"') i++;
-         while (i < lower.length && /\s/.test(lower[i])) i++;
-         if (lower[i] === "(") call = word;
-      }
+   for (const match of sql.toLowerCase().matchAll(WORDS)) {
+      if (isIntrospectionName(match[0])) return match[0];
    }
-   return call ?? attachedSystemSchemaIn(sql);
+   return attachedSystemSchemaIn(sql);
+}
+
+const WORDS = /[a-z0-9_$\u0080-\uffff]+/g;
+
+/**
+ * The first name refused only as a call ({@link isRefusedOnlyAsCall}) that
+ * raw text writes before a `(`, or undefined. For SQL DuckDB cannot
+ * serialize: it takes a string, a comment or a CTE's column list for a call.
+ */
+function refusedCallIn(sql: string): string | undefined {
+   const lower = sql.toLowerCase();
+   for (const match of lower.matchAll(WORDS)) {
+      const word = match[0];
+      if (!isRefusedOnlyAsCall(word)) continue;
+      let i = match.index + word.length;
+      if (lower[i] === '"') i++;
+      while (i < lower.length && /\s/.test(lower[i])) i++;
+      if (lower[i] === "(") return word;
+   }
+   return undefined;
+}
+
+/**
+ * What `sql` names that it may not, or undefined: a refused name anywhere in
+ * its text, then a call or a reference in `statements`, DuckDB's own parse of
+ * it. The names refused only as a call are common in data (`s3_…`, `aws_…`),
+ * so the parse alone judges them; the text does when there is none.
+ */
+export function introspectionIn(
+   sql: string,
+   statements: unknown[] | undefined,
+): string | undefined {
+   return (
+      introspectionNameIn(sql) ??
+      (statements ? introspectionCallInParse(statements) : refusedCallIn(sql))
+   );
 }
 
 /**
@@ -281,7 +341,7 @@ export function introspectionNameIn(sql: string): string | undefined {
  * or an attached database's Postgres system schema it reads (as
  * `catalog.schema`). Undefined when there is none.
  */
-export function introspectionCallInParse(parsed: unknown): string | undefined {
+function introspectionCallInParse(parsed: unknown): string | undefined {
    let found: string | undefined;
    const walk = (node: unknown): void => {
       if (found || node === null || typeof node !== "object") return;

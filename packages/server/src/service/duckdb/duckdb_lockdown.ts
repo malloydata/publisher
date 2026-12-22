@@ -68,12 +68,10 @@ import {
    attachedSystemSchemaIn,
    attachedSystemSchemaInParts,
    attachedSystemSchemaOfNode,
-   CALL_ONLY_NAMES,
-   DUCKLAKE_FUNCTION_PREFIX,
-   introspectionCallInParse,
-   introspectionNameIn,
+   introspectionIn,
    isIntrospectionCall,
    isIntrospectionName,
+   isRefusedOnlyAsCall,
 } from "./duckdb_introspection";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import { runSQLBounded } from "../core/bounded_sql";
@@ -566,8 +564,28 @@ export function differsOnlyInLockedSetup(keyA: string, keyB: string): boolean {
 
 // --- The post-setup lock -----------------------------------------------------
 
-/** Paths each networked connection's own setup says it reads. */
-const allowedByConnection = new WeakMap<object, Set<string>>();
+/**
+ * Paths each networked connection's own setup says it reads: directory and
+ * URL prefixes ({@link allowForLockdown}) and single local files
+ * ({@link allowFileForLockdown}).
+ */
+const allowedByConnection = new WeakMap<
+   object,
+   { prefixes: Set<string>; files: Set<string> }
+>();
+
+/** What `connection`'s setup has recorded, made on first use. */
+function allowedOf(connection: object): {
+   prefixes: Set<string>;
+   files: Set<string>;
+} {
+   let allowed = allowedByConnection.get(connection);
+   if (!allowed) {
+      allowed = { prefixes: new Set(), files: new Set() };
+      allowedByConnection.set(connection, allowed);
+   }
+   return allowed;
+}
 
 /**
  * Record that `connection`'s setup reads `prefix` (a data path, a bucket
@@ -581,12 +599,20 @@ export function allowForLockdown(connection: object, prefix: string): void {
          `The storage location ${redactUrlQuery(prefix)} has a '.' or '..' path segment: name its directory without one.`,
       );
    }
-   let allowed = allowedByConnection.get(connection);
-   if (!allowed) {
-      allowed = new Set();
-      allowedByConnection.set(connection, allowed);
+   allowedOf(connection).prefixes.add(prefix);
+}
+
+/**
+ * Record that `connection`'s setup reads the one local file `file`, so
+ * {@link lockDownDuckDBSession} allows that file, and nothing beside it, as
+ * an `allowed_paths` entry. For a file an extension opens itself after the
+ * lock (the bigquery extension's CA bundle), never for a directory.
+ */
+export function allowFileForLockdown(connection: object, file: string): void {
+   if (hasUrlScheme(file) || !path.isAbsolute(file)) {
+      throw new Error(`Not an absolute local file path: ${file}`);
    }
-   allowed.add(prefix);
+   allowedOf(connection).files.add(file);
 }
 
 /** `url` without its query and fragment, which may carry a credential. */
@@ -596,7 +622,12 @@ function redactUrlQuery(url: string): string {
 
 /** The prefixes recorded for `connection` ({@link allowForLockdown}). */
 export function allowedForLockdown(connection: object): string[] {
-   return [...(allowedByConnection.get(connection) ?? [])];
+   return [...(allowedByConnection.get(connection)?.prefixes ?? [])];
+}
+
+/** The single files recorded for `connection` ({@link allowFileForLockdown}). */
+export function allowedFilesForLockdown(connection: object): string[] {
+   return [...(allowedByConnection.get(connection)?.files ?? [])];
 }
 
 /** A DuckDB string literal. */
@@ -922,7 +953,10 @@ async function lockDownOnce(
    }: {
       /** Directories and URL prefixes, beyond those its setup recorded. */
       allow?: string[];
-      /** Single files (its own database file and WAL), as `allowed_paths`. */
+      /**
+       * Single files (its own database file and WAL), as `allowed_paths`,
+       * beyond those its setup recorded ({@link allowFileForLockdown}).
+       */
       paths?: string[];
       lockConfiguration?: boolean;
       /**
@@ -1018,13 +1052,16 @@ async function lockDownOnce(
    await step("secret manager start", () =>
       runSQLBounded(connection, "SELECT count(*) FROM duckdb_secrets()"),
    );
+   const files = [
+      ...new Set([...paths, ...allowedFilesForLockdown(connection)]),
+   ];
    await step("allowlist", async () => {
       await connection.runSQL(
          `SET allowed_directories=[${[...entries].map(duckdbLiteral).join(",")}]`,
       );
-      if (paths.length > 0) {
+      if (files.length > 0) {
          await connection.runSQL(
-            `SET allowed_paths=[${paths.map(duckdbLiteral).join(",")}]`,
+            `SET allowed_paths=[${files.map(duckdbLiteral).join(",")}]`,
          );
       }
    });
@@ -1441,6 +1478,7 @@ export function remotePathHasDotSegment(value: string): boolean {
 
 export function refusedOnLockedInstance(
    sql: string,
+   callsParsed = false,
    depth = 0,
 ): string | undefined {
    const words = rawWords(sql);
@@ -1480,7 +1518,11 @@ export function refusedOnLockedInstance(
       }
       if (token.kind === "string" || token.kind === "comment") {
          if (depth < 8) {
-            const inner = refusedOnLockedInstance(token.value, depth + 1);
+            const inner = refusedOnLockedInstance(
+               token.value,
+               callsParsed,
+               depth + 1,
+            );
             if (inner) return inner;
          } else {
             return "SQL nested too deeply to read";
@@ -1489,10 +1531,7 @@ export function refusedOnLockedInstance(
       }
       if (token.kind !== "word") continue;
       codeWords.push(token.value);
-      if (
-         CALL_ONLY_NAMES.has(token.value) ||
-         token.value.startsWith(DUCKLAKE_FUNCTION_PREFIX)
-      ) {
+      if (!callsParsed && isRefusedOnlyAsCall(token.value)) {
          const next = tokens.slice(t + 1).find((x) => x.kind !== "comment");
          const previous = tokens
             .slice(0, t)
@@ -1525,8 +1564,9 @@ export function refusedOnLockedInstance(
  * parse is refused (DuckDB would refuse it too); other statement kinds are
  * left to {@link refusedOnLockedInstance}, which reads every statement.
  */
-async function refusedByParser(sql: string): Promise<string | undefined> {
-   const parsed = await serializeSQL(sql);
+function refusedByParser(
+   parsed: Awaited<ReturnType<typeof serializeSQL>>,
+): string | undefined {
    if (parsed.error) {
       return /^parser/i.test(parsed.errorType ?? "")
          ? "SQL DuckDB's parser rejects"
@@ -1708,7 +1748,10 @@ export async function assertStatementAllowed(
 ): Promise<void> {
    if (!isConfigurationFrozen(connection)) return;
    const internal = isInternalStatement(sql);
-   const reason = refusedOnLockedInstance(sql) ?? (await refusedByParser(sql));
+   const parsed = await serializeSQL(sql);
+   const reason =
+      refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
+      refusedByParser(parsed);
    if (reason && !internal) throw new DuckDBStatementRefusedError(reason);
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a
@@ -1858,12 +1901,10 @@ export async function authorSqlRefusals(
          separator("a raw SQL expression");
          continue;
       }
-      const name =
-         introspectionNameIn(fragments.join(" ")) ??
-         introspectionCallInParse(
-            (await serializeSQL(`SELECT ${fragments.join(" NULL ")}`))
-               .statements,
-         );
+      const name = introspectionIn(
+         fragments.join(" "),
+         (await serializeSQL(`SELECT ${fragments.join(" NULL ")}`)).statements,
+      );
       if (name) {
          introspection("a raw SQL expression", name);
       } else if (
@@ -1877,9 +1918,7 @@ export async function authorSqlRefusals(
          separator("a .sql() source");
          continue;
       }
-      const name =
-         introspectionNameIn(sql) ??
-         introspectionCallInParse((await serializeSQL(sql)).statements);
+      const name = introspectionIn(sql, (await serializeSQL(sql)).statements);
       if (name) introspection("a .sql() source", name);
       else if (!(await isOneSelect(sql))) refuse("a .sql() source", sql);
    }
@@ -1889,11 +1928,10 @@ export async function authorSqlRefusals(
          continue;
       }
       // Malloy reads a DuckDB table path as written, after FROM.
-      const name =
-         introspectionNameIn(tablePath) ??
-         introspectionCallInParse(
-            (await serializeSQL(`SELECT * FROM ${tablePath}`)).statements,
-         );
+      const name = introspectionIn(
+         tablePath,
+         (await serializeSQL(`SELECT * FROM ${tablePath}`)).statements,
+      );
       if (name) introspection("a .table() source", name);
    }
    return refusals;

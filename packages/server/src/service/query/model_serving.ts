@@ -111,6 +111,7 @@ import {
    canDegradeToLive,
    isDestinationCatalogUnavailableError,
    isStoredDecimalArithmeticError,
+   isStoredSchemaError,
    liveFallbackAnswer,
    LIVE_ANSWER,
    type Leg,
@@ -118,7 +119,7 @@ import {
    type ServedFrom,
    servedFromOf,
 } from "../materialization/serve/leg";
-import { isMissingRelation, startsInputRecheck } from "../../relation_errors";
+import { startsInputRecheck } from "../../relation_errors";
 import {
    liveRoundsBigIntegersAsPostgres,
    type ResultRows,
@@ -1942,7 +1943,7 @@ export class ModelServing {
          // A stored table that no longer holds what the query reads: fail it
          // closed, and have its package read and bind its tables again
          // (the drift handler's failed-read trigger).
-         if (answer.leg !== "live" && isMissingRelation(error)) {
+         if (answer.leg !== "live" && isStoredSchemaError(error)) {
             this.host.reportIncompatible([
                ...new Set([
                   ...(answer.answer.tablesRead ?? []).map(

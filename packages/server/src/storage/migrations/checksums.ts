@@ -56,7 +56,7 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0024_rows_without_api_json":
       "042132e0e3ca933f72402e7166fff1b383b8a0f1bd9f870f6f3c62771eeec011",
    "0025_version_lineage":
-      "12aab7841a047a64dc21089b6f4de8187e8eeaf4a5019ef25f8e067ea15edf34",
+      "e43fb1eaf2ce9f657d42721f689c4af43fdec6ef8e24f4a3e012a2d0e3713d82",
    "0026_version_seq_unique":
       "c46b59a9458e7d9398509a36014f0a6f79f37c98a3d6a83b1b33d0faf36e1901",
    "0027_run_control_columns":
@@ -96,5 +96,8 @@ export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<
    ],
    "0016_versions_host_owned": [
       "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
+   ],
+   "0025_version_lineage": [
+      "12aab7841a047a64dc21089b6f4de8187e8eeaf4a5019ef25f8e067ea15edf34",
    ],
 };

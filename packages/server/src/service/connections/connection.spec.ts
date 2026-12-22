@@ -33,7 +33,7 @@ import {
 } from "./connection";
 import { buildCloudStorageSecretSQL } from "./cloud_storage_secret";
 import { storageSecretScope } from "./types/ducklake_catalog";
-import { bigQueryAttachSQL } from "./types/bigquery";
+import { bigQueryAttachSQL, bigQueryCaBundlePath } from "./types/bigquery";
 import { snowflakeAttachSQL } from "./types/snowflake";
 import { buildPgConnectionString } from "./postgres_conninfo";
 import { countStatements } from "../duckdb/single_select";
@@ -5306,10 +5306,67 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
       "evil\nSELECT 1",
    ];
 
+   it("finds the CA bundle the bigquery extension would: an absolute SSL_CERT_FILE, then its system bundles in order", () => {
+      const readable = (files: string[]) => (file: string) =>
+         files.includes(file);
+      expect(
+         bigQueryCaBundlePath(
+            "/opt/ca.pem",
+            readable(["/opt/ca.pem", "/etc/ssl/certs/ca-certificates.crt"]),
+         ),
+      ).toBe("/opt/ca.pem");
+      expect(
+         bigQueryCaBundlePath(
+            // Not undefined, which reads the host's own SSL_CERT_FILE.
+            "",
+            readable(["/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"]),
+         ),
+      ).toBe("/etc/pki/tls/certs/ca-bundle.crt");
+      // An SSL_CERT_FILE that is missing, or relative, is passed over.
+      expect(
+         bigQueryCaBundlePath(
+            "/missing.pem",
+            readable(["/etc/ssl/certs/ca-certificates.crt"]),
+         ),
+      ).toBe("/etc/ssl/certs/ca-certificates.crt");
+      expect(
+         bigQueryCaBundlePath(
+            "relative/ca.pem",
+            readable(["relative/ca.pem", "/etc/ssl/cert.pem"]),
+         ),
+      ).toBe("/etc/ssl/cert.pem");
+      expect(bigQueryCaBundlePath(undefined, () => false)).toBeUndefined();
+   });
+
    it("keeps a valid name's BigQuery ATTACH as it was, but quoted", () => {
-      expect(bigQueryAttachSQL("sales_bq", "my-project")).toBe(
-         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY);`,
+      expect(
+         bigQueryAttachSQL(
+            "sales_bq",
+            "my-project",
+            "secret_bigquery_sales_bq",
+         ),
+      ).toBe(
+         `ATTACH 'project=my-project' AS "sales_bq" (TYPE bigquery, READ_ONLY, ` +
+            `SECRET secret_bigquery_sales_bq);`,
       );
+   });
+
+   // Under the lockdown's enable_external_access=false, the extension
+   // answers only through an attachment made before the lock that bound its
+   // credentials at ATTACH (hafenkran/duckdb-bigquery#244): the named SECRET.
+   it("attaches BigQuery naming its secret, so the attachment keeps it under the lockdown", () => {
+      const sql = bigQueryAttachSQL("sales_bq", "my-project", "secret_x");
+      expect(sql).toContain("SECRET secret_x");
+      expect(sql).toContain("READ_ONLY");
+      // A build's federation runs bigquery_execute, refused on a read-only one.
+      expect(
+         bigQueryAttachSQL("sales_bq", "my-project", "secret_x", {
+            readOnly: false,
+         }),
+      ).not.toContain("READ_ONLY");
+      expect(() =>
+         bigQueryAttachSQL("sales_bq", "my-project", "secret x; DROP"),
+      ).toThrow("Not a BigQuery secret name");
    });
 
    it("keeps a valid name's Snowflake statements as they were, but quoted", () => {
@@ -5329,7 +5386,7 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
 
    for (const name of hostileNames) {
       it(`quotes and escapes a hostile name (${JSON.stringify(name)})`, async () => {
-         const bigquery = bigQueryAttachSQL(name, "p'roj");
+         const bigquery = bigQueryAttachSQL(name, "p'roj", "secret_x");
          expect(bigquery).toContain(`AS "${name.replace(/"/g, '""')}"`);
          expect(bigquery).toContain(`'project=p''roj'`);
          expect(await countStatements(bigquery)).toBe(1);
@@ -5364,7 +5421,7 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
          databasePath: ":memory:",
       });
       try {
-         const alias = bigQueryAttachSQL("Sales_Db", "x").match(
+         const alias = bigQueryAttachSQL("Sales_Db", "x", "secret_x").match(
             / AS ("[^"]+") /,
          )?.[1];
          expect(alias).toBe(`"Sales_Db"`);

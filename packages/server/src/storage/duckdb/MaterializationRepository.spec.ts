@@ -9,7 +9,6 @@ import {
 } from "./MaterializationRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { Client } from "pg";
-import { withRolledBackTransaction } from "../../test_helpers/rolled_back_transaction";
 import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 
 // Capture the SQL + params of reads (all) and writes (run) without touching a
@@ -490,24 +489,21 @@ describe("MaterializationRepository.updateFrom while latest (both backends)", ()
          try {
             await mover.query(`SET search_path TO "${schema}"`);
             let settled = false;
-            const { writing } = await withRolledBackTransaction(
-               (sql) => mover.query(sql),
-               async () => {
-                  await mover.query(
-                     "UPDATE packages SET latest_version = '2.0.0' WHERE environment_id = $1 AND name = $2",
-                     [ENV_ID, PKG],
-                  );
-                  const writing = commit(repo, run.id).finally(() => {
-                     settled = true;
-                  });
-                  await new Promise((resolve) => setTimeout(resolve, 300));
-                  // Held by the move's row lock, not answered from the
-                  // value before it.
-                  expect(settled).toBe(false);
-                  return { writing };
-               },
-               { commit: true },
+            // A failed expectation before the COMMIT leaves the move to
+            // mover.end(), which ends its session and so rolls it back.
+            await mover.query("BEGIN TRANSACTION");
+            await mover.query(
+               "UPDATE packages SET latest_version = '2.0.0' WHERE environment_id = $1 AND name = $2",
+               [ENV_ID, PKG],
             );
+            const writing = commit(repo, run.id).finally(() => {
+               settled = true;
+            });
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            // Held by the move's row lock, not answered from the value
+            // before it.
+            expect(settled).toBe(false);
+            await mover.query("COMMIT");
             expect(await writing).toBeNull();
          } finally {
             await mover.end();

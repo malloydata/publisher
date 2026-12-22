@@ -20,8 +20,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { BadRequestError } from "../../errors";
 import {
    attachedSystemSchemaIn,
-   introspectionCallInParse,
-   introspectionNameIn,
+   introspectionIn,
    isAttachedSystemSchema,
 } from "./duckdb_introspection";
 import { authorSqlInventory } from "../model/author_sql_inventory";
@@ -123,16 +122,13 @@ describe("the rule", () => {
 
    it.each(REFUSED)("finds %p lexically or in DuckDB's parse", async (sql) => {
       const parsed = (await serializeSQL(sql)).statements;
-      expect(
-         introspectionNameIn(sql) ?? introspectionCallInParse(parsed),
-      ).toBeDefined();
+      expect(introspectionIn(sql, parsed)).toBeDefined();
    });
 
    it.each(ALLOWED)("finds nothing in %p", async (sql) => {
       expect(attachedSystemSchemaIn(sql)).toBeUndefined();
-      expect(introspectionNameIn(sql)).toBeUndefined();
       expect(
-         introspectionCallInParse((await serializeSQL(sql)).statements),
+         introspectionIn(sql, (await serializeSQL(sql)).statements),
       ).toBeUndefined();
    });
 });
