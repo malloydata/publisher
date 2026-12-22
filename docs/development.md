@@ -118,7 +118,8 @@ When several agents run specs on one machine, run each local spec command throug
 sized to the machine's memory less Docker's VM (`SPEC_SLOTS` overrides it), and `--exclusive`,
 only for a run against the local Postgres (`PG_URL`), also takes a lock that serializes those runs. `scripts/dev/spec-slot.sh status` shows who holds what.
 A slot limits runs, not processes, and one suite starts many, so never run a suite or a load loop
-outside the queue ([decision of 2026-12-22](process-decisions/decisions/2026-12-22-local-runs-are-sized-to-memory.md)).
+outside the queue; a push runs the pre-push suites, so queue it too. A stopped run keeps its slot
+until all its processes are gone ([decision of 2026-12-22](process-decisions/decisions/2026-12-22-local-runs-are-sized-to-memory.md)).
 
 A change to `get_context` retrieval (`packages/server/src/retrieval/`) is checked by the retrieval
 replay, which compares the whole response of a fixed set of calls with committed snapshots.

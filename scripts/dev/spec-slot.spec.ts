@@ -145,8 +145,112 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
     expect(readdirSync(slots)).toEqual([]);
   });
 
-  // The default size reads the machine through uname, sysctl, getconf and
-  // docker. Stubs first on PATH stand in for all four, so no real figure is used.
+  // A grandchild that records its pid and, on TERM, stays until the test makes
+  // `go`. Its parent dies on TERM at once, so it outlives it.
+  const STAYS =
+    'trap \'touch "$0/term"; while [ ! -e "$0/go" ]; do sleep 0.05; done; touch "$0/done-gc"; exit 0\' TERM; echo $$ > "$0/gc.tmp"; mv "$0/gc.tmp" "$0/started-gc"; while :; do sleep 0.05; done';
+  const STUBBORN =
+    'trap "" TERM; echo $$ > "$0/gc.tmp"; mv "$0/gc.tmp" "$0/started-gc"; while :; do sleep 0.05; done';
+
+  // A run of `sh`, whose child is the grandchild `script`, then `then`.
+  const tree = (script: string, grace: number, then = "wait") =>
+    Bun.spawn(
+      [
+        "bash",
+        ...[SCRIPT, "run", "--", "sh", "-c"],
+        `sh -c "$1" "$0" & while [ ! -e "$0/started-gc" ]; do sleep 0.05; done; ${then}`,
+        ...[out, script],
+      ],
+      {
+        env: { ...env(1), SPEC_SLOT_GRACE: String(grace) },
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+  const grandchild = () =>
+    Number(readFileSync(path.join(out, "started-gc"), "utf8"));
+  // `ps` prints nothing for a pid that is gone; a zombie is gone too.
+  const running = (pid: number) =>
+    /^[^Z]/.test(
+      spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+        encoding: "utf8",
+      }).stdout.trim(),
+    );
+  async function appears(name: string) {
+    for (let i = 0; i < 400; i++) {
+      if (existsSync(path.join(out, name))) return;
+      await Bun.sleep(25);
+    }
+    throw new Error(`never appeared: ${name}`);
+  }
+
+  for (const [signal, code] of [
+    ["SIGTERM", 143],
+    ["SIGINT", 130],
+  ] as const) {
+    it(`holds the slot after ${signal} until a grandchild has gone`, async () => {
+      const run = tree(STAYS, 60);
+      await appears("started-gc");
+      run.kill(signal);
+      await appears("term");
+      // The parent is dead or dying and the grandchild is not: still taken.
+      const next = queue(1, "next", 0);
+      await Bun.sleep(400);
+      expect(status(1)).toContain(`slot 1: ${run.pid} `);
+      expect(existsSync(path.join(out, "started-next"))).toBe(false);
+      writeFileSync(path.join(out, "go"), "");
+      expect(await run.exited).toBe(code);
+      expect(await next.exited).toBe(0);
+      expect(seen("next")).toContain("done-gc");
+      expect(readdirSync(slots)).toEqual([]);
+    }, 20_000);
+  }
+
+  it("kills a grandchild that ignores TERM, then frees the slot", async () => {
+    const run = tree(STUBBORN, 1);
+    await appears("started-gc");
+    run.kill("SIGTERM");
+    expect(await run.exited).toBe(143);
+    expect(running(grandchild())).toBe(false);
+    expect(readdirSync(slots)).toEqual([]);
+  }, 20_000);
+
+  it("stops what a finished command left running, and keeps its exit code", async () => {
+    const run = tree(STUBBORN, 1, "exit 3");
+    expect(await run.exited).toBe(3);
+    expect(running(grandchild())).toBe(false);
+    expect(readdirSync(slots)).toEqual([]);
+  }, 20_000);
+
+  it("does not reclaim a dead owner's slot while a grandchild is left", async () => {
+    const run = tree(STAYS, 60);
+    await appears("started-gc");
+    const command = Number(
+      readFileSync(path.join(slots, "slot1", "child"), "utf8"),
+    );
+    run.kill("SIGKILL");
+    await run.exited;
+    process.kill(command, "SIGKILL");
+    const next = queue(1, "next", 0);
+    await Bun.sleep(400);
+    expect(existsSync(path.join(out, "started-next"))).toBe(false);
+    writeFileSync(path.join(out, "go"), "");
+    process.kill(grandchild(), "SIGTERM");
+    expect(await next.exited).toBe(0);
+    expect(seen("next")).toContain("done-gc");
+  }, 20_000);
+
+  it("rejects a slot count with a leading zero", () => {
+    const r = spawnSync("bash", [SCRIPT, "status"], {
+      env: { ...env(1), SPEC_SLOTS: "00" },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(2);
+  });
+
+  // The default size reads the machine through uname, sysctl, getconf, docker
+  // and ps. Stubs first on PATH stand in for all of them, so no real figure is
+  // used.
   describe("default slots", () => {
     const GIB = 1024 ** 3;
 
@@ -154,6 +258,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
       os: "Darwin" | "Linux",
       totalGiB: number,
       docker: string,
+      processes = "echo /sbin/launchd",
       override?: string,
     ): number {
       const bin = path.join(root, "bin");
@@ -172,6 +277,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
           : "exit 1",
       );
       stub("docker", docker);
+      stub("ps", processes);
       const e: Record<string, string | undefined> = {
         ...env(1),
         PATH: `${bin}:${process.env.PATH}`,
@@ -205,11 +311,30 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
     });
 
     it("is overridden by SPEC_SLOTS", () => {
-      expect(slotCount("Darwin", 48, vm(24), "9")).toBe(9);
+      expect(slotCount("Darwin", 48, vm(24), undefined, "9")).toBe(9);
     });
 
-    it("assumes half the machine when docker does not answer", () => {
-      expect(slotCount("Darwin", 48, "exec sleep 30")).toBe(2);
-    }, 20_000);
+    // The size is unknown in each of these; only the process list can say that
+    // there is no VM.
+    const VM_RUNS =
+      "echo /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine";
+    for (const [name, docker] of [
+      ["is missing", "exit 127"],
+      ["fails", "echo 'permission denied' >&2; exit 1"],
+      ["reports no memory", "echo 0"],
+      ["does not answer", "exec sleep 30"],
+    ] as const) {
+      it(`is 1 when docker ${name} and a VM is running`, () => {
+        expect(slotCount("Darwin", 48, docker, VM_RUNS)).toBe(1);
+      }, 20_000);
+    }
+
+    it("is 1 when neither docker nor the process list answers", () => {
+      expect(slotCount("Darwin", 48, "exit 1", "exit 1")).toBe(1);
+    });
+
+    it("subtracts nothing when docker is missing and no VM is running", () => {
+      expect(slotCount("Darwin", 48, "exit 127")).toBe(5);
+    });
   });
 });

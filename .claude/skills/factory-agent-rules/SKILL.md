@@ -52,7 +52,8 @@ name the blocked step in your report.
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
 - **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`).
-  Never run a suite, review-tier or a load loop outside it.
+  Never run a suite, review-tier or a load loop outside it. The pre-push checks are suites, so queue
+  the push too: `scripts/dev/spec-slot.sh run -- git push …`.
 - **Size slots to memory.** A slot limits runs, not processes, and one run starts many. The default
   counts total memory less Docker's VM; before raising `SPEC_SLOTS`, count what is free, Docker included.
 

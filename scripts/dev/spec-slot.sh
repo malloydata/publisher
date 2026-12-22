@@ -15,8 +15,15 @@
 # takes the Postgres lock plus one slot: Postgres runs are serialized against
 # each other only. Plain runs never read Postgres (its specs skip
 # without PG_URL), so they run beside it. A slot or lock whose owner process is
-# gone is reclaimed. Waits poll every $SPEC_SLOT_POLL seconds (default 20),
-# with no time limit.
+# gone, with everything it started, is reclaimed. Waits poll every
+# $SPEC_SLOT_POLL seconds (default 20), with no time limit.
+#
+# A slot is held until every process of the run is gone, or the next run would
+# start beside them. The command gets its own process group. When the command
+# ends, or the wrapper gets INT or TERM, whatever is left in the group gets TERM,
+# then KILL after $SPEC_SLOT_GRACE seconds (default 10). If something is still
+# there after as long again, the wrapper says so and exits, and the slot stays
+# taken until it goes. A process that moves to a group of its own is not seen.
 #
 # A slot limits runs, not processes: one suite or review-tier run starts many.
 # So $SPEC_SLOTS, unless set, is sized to the machine's memory:
@@ -27,8 +34,12 @@
 # 48 GiB with a 24 GiB Docker VM gives (48 - 24 - 8) / 8 = 2; without the VM, 5.
 # Both 8 GiB figures are estimates: 198 bun processes once held 39 GiB with 6
 # slots, about 6.5 GiB a slot, rounded up. The VM counts at its full limit, which
-# it can grow to. Only macOS has one to subtract: on Linux, containers share the
-# host's memory and are not counted, so set SPEC_SLOTS lower beside big ones.
+# it can grow to. If `docker info` gives no size (docker is missing, fails, or is
+# silent for 5 s), the process list decides: with no VM process there is nothing
+# to subtract; with one, or no list, its size is unknown and the default is 1.
+# The VM is subtracted on macOS only. On Linux nothing is: not containers, which
+# share the host's memory, not a Docker Desktop VM, and not a memory limit on a
+# container this runs in. Set SPEC_SLOTS lower for those.
 # Free memory at the moment is not consulted: macOS has no reliable figure for
 # it, and a size that moved as runs started would count those runs twice.
 #
@@ -39,6 +50,7 @@
 # The slots live in $SPEC_SLOT_DIR (default ${TMPDIR:-/tmp}/publisher-spec-slots),
 # which every agent on the machine must share. $SPEC_SLOT_LABEL, if set, is
 # written beside the owner's pid so `status` says whose run holds a slot.
+# Needs perl and ps.
 
 set -euo pipefail
 
@@ -55,14 +67,19 @@ total_mib() { # the machine's memory; empty if unknown
   echo $((bytes / 1048576))
 }
 
-docker_vm_mib() { # $1 = total MiB; 0 when Docker has no VM or is not running
+vm_may_run() { # is a VM that could be Docker's running? yes if unknown
+  local list
+  list=$(ps -axo comm= 2>/dev/null) || return 0
+  grep -Eiq 'virtualmachine|com\.docker\.|qemu-system|hyperkit|vfkit|krunkit|orbstack' <<<"$list"
+}
+
+docker_vm_mib() { # 0 when there is no VM to subtract; empty if its size is unknown
   local bytes rc=0
   if [ "$(uname -s)" != Darwin ]; then
     echo 0
     return
   fi
-  # A stuck daemon never answers and macOS has no `timeout`, so stop asking after
-  # 5 s and assume half the machine, Docker Desktop's default limit.
+  # A stuck daemon never answers, and macOS has no `timeout`.
   bytes=$(
     exec 2>/dev/null
     docker info --format '{{.MemTotal}}' &
@@ -74,23 +91,24 @@ docker_vm_mib() { # $1 = total MiB; 0 when Docker has no VM or is not running
     kill "$watchdog" || true
     exit "$rc"
   ) || rc=$?
-  if [ "$rc" = 137 ]; then
-    echo $(($1 / 2))
-    return
+  case "$bytes" in '' | *[!0-9]* | 0) rc=1 ;; esac
+  if [ "$rc" = 0 ]; then
+    echo $((bytes / 1048576))
+  elif ! vm_may_run; then
+    echo 0
   fi
-  case "$bytes" in '' | *[!0-9]*) bytes=0 ;; esac
-  echo $((bytes / 1048576))
 }
 
 default_slots() {
-  local total n
+  local total vm n
   total=$(total_mib 2>/dev/null)
-  case "$total" in '' | *[!0-9]*)
+  vm=$(docker_vm_mib)
+  case "$total" in *[!0-9]*) total="" ;; esac
+  if [ -z "$total" ] || [ -z "$vm" ]; then
     echo 1
     return
-    ;;
-  esac
-  n=$(((total - $(docker_vm_mib "$total") - 8192) / 8192))
+  fi
+  n=$(((total - vm - 8192) / 8192))
   if [ "$n" -lt 1 ]; then n=1; fi
   if [ "$n" -gt 6 ]; then n=6; fi
   echo "$n"
@@ -98,19 +116,37 @@ default_slots() {
 
 N="${SPEC_SLOTS:-$(default_slots)}"
 POLL="${SPEC_SLOT_POLL:-20}"
-case "$N" in '' | *[!0-9]* | 0)
+GRACE="${SPEC_SLOT_GRACE:-10}"
+case "$N" in '' | *[!0-9]* | 0*)
   echo "spec-slot.sh: SPEC_SLOTS must be a positive integer, got '$N'" >&2
   exit 2
   ;;
 esac
-mkdir -p "$DIR"
+case "$GRACE" in '' | *[!0-9]*)
+  echo "spec-slot.sh: SPEC_SLOT_GRACE must be whole seconds, got '$GRACE'" >&2
+  exit 2
+  ;;
+esac
+if ! mkdir -p "$DIR" || ! [ -w "$DIR" ]; then
+  echo "spec-slot.sh: cannot write to $DIR" >&2
+  exit 2
+fi
 held=()
 
 alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 owner_pid() { awk '{print $1}' "$1/owner" 2>/dev/null || true; }
 older_than_a_minute() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
 
-# A slot is stale when its owner and the owner's command are both gone. One
+# Is anything left of the run whose command had pid $1, which is also its process
+# group? Zombies hold no memory and do not count. If ps fails, assume so.
+run_alive() {
+  local list
+  [ -n "${1:-}" ] || return 1
+  list=$(ps -axo pgid=,pid=,stat= 2>/dev/null) || return 0
+  awk -v g="$1" '($1 == g || $2 == g) && $3 !~ /^Z/ { found = 1 } END { exit !found }' <<<"$list"
+}
+
+# A slot is stale when its owner and the owner's whole run are both gone. One
 # with no owner file is a take in progress, stale only after a minute (a take
 # killed between its mkdir and its owner write).
 stale() {
@@ -120,7 +156,7 @@ stale() {
     older_than_a_minute "$d"
     return
   fi
-  ! alive "$pid" && ! alive "$(cat "$d/child" 2>/dev/null || true)"
+  ! alive "$pid" && ! run_alive "$(cat "$d/child" 2>/dev/null || true)"
 }
 
 # Remove $1 if it is stale, under a short-lived lock so two waiters that both
@@ -191,32 +227,75 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 
-child=""
-stop() {
-  if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi
-  exit "$1"
+for tool in perl ps; do
+  command -v "$tool" >/dev/null || {
+    echo "spec-slot.sh: needs $tool" >&2
+    exit 2
+  }
+done
+if [ -t 0 ]; then exec </dev/null; fi # another process group cannot read the terminal
+
+signal_run() { # $1 = signal, $2 = the run; the pid alone if it has no group yet
+  kill "-$1" -- "-$2" 2>/dev/null || kill "-$1" "$2" 2>/dev/null || true
 }
-trap release EXIT
-trap 'stop 130' INT
-trap 'stop 143' TERM
+
+wait_gone() { # $1 = the run; fails if it is still there after $GRACE seconds
+  local end=$((SECONDS + GRACE))
+  while run_alive "$1"; do
+    if [ "$SECONDS" -ge "$end" ]; then return 1; fi
+    sleep 0.2
+  done
+}
+
+end_run() { # $1 = the run; fails if some of it will not die
+  if ! run_alive "$1"; then return 0; fi
+  signal_run TERM "$1"
+  if wait_gone "$1"; then return 0; fi
+  signal_run KILL "$1"
+  wait_gone "$1"
+}
+
+# Every way out goes through here. $! is the command, set as soon as it exists.
+finish() {
+  trap '' INT TERM
+  local run="${!:-}"
+  if [ -n "$run" ] && ! end_run "$run"; then
+    echo "spec-slot: process group $run survived KILL; ${held[*]} stays taken until it is gone" >&2
+    return
+  fi
+  release
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+queued=0
+wait_turn() { # $1 = what we wait for
+  if [ "$queued" = 0 ]; then
+    echo "spec-slot: $$ waits for $1 in $DIR" >&2
+    queued=1
+  fi
+  sleep "$POLL"
+}
 
 if [ "$excl" = 1 ]; then
-  until try_take "$DIR/pg"; do sleep "$POLL"; done
+  until try_take "$DIR/pg"; do wait_turn "the Postgres lock"; done
+  queued=0
 fi
 while :; do
   for i in $(seq 1 "$N"); do
     if try_take "$DIR/slot$i"; then break 2; fi
   done
-  sleep "$POLL"
+  wait_turn "one of $N slots"
 done
 
 echo "spec-slot: $$ holds ${held[*]}" >&2
 # The command runs in the background so a signal reaches the trap at once, and
 # its pid is recorded so a slot is not reclaimed while it outlives a killed
-# wrapper. The explicit <&0 keeps its stdin. A script's background command starts
-# with SIGINT ignored, and so would everything it starts; perl restores it (bash
-# cannot) and execs the command under the same pid.
-perl -e '$SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or do { warn "spec-slot.sh: $ARGV[0]: $!\n"; exit 127 }' -- "$@" <&0 &
+# wrapper. The explicit <&0 keeps its stdin. perl gives it its own process group
+# and restores SIGINT, which a script's background command starts with ignored
+# (bash cannot undo that), then execs it under the same pid.
+perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or do { warn "spec-slot.sh: $ARGV[0]: $!\n"; exit 127 }' -- "$@" <&0 &
 child=$!
 for d in "${held[@]}"; do echo "$child" >"$d/child"; done
 rc=0
