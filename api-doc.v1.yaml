@@ -104,7 +104,9 @@ info:
     `buildInstructions` and `status`. A field set on create is writable on create and never
     changes after (`x-immutable`): a `name`, a package's and a version's `location`, a destination's `destinationSchema`,
     and a run's `versionId`, `trigger`, `callerRunId`, `options` and `buildInstructions`. A write that sends an
-    `x-immutable` field with a different value answers 400 `INVALID_REQUEST` naming it; the same value is accepted. A
+    `x-immutable` field with a different value answers 400 `INVALID_REQUEST` naming it; the same value is accepted.
+    Amendment (proposed 2026-12-17, R1–R4; pending maintainer approval): the entries of a version's `serving` object are the exception, since a host
+    echoes them whole; their catalog-local fields are ignored on a bind (see `ManifestEntry`). A
     field with a `default` need not be sent on create. A run's `status` is the one field a client changes later, and only by `PATCH`: a create that sends it answers 400. One
     field is both
     set by the server and sent back: a report's `contentHash`, the precondition of the report write. An object schema no
@@ -6330,7 +6332,10 @@ components:
       type: object
       description: "The one error body every operation answers with. Branch on `status` and `reason`, never on `message`: the
         message is for people, may change between releases, and is fixed text wherever the driver's own words could name
-        a host or a user. `details` is typed per reason where a client acts on it."
+        a host or a user. `details` is typed per reason where a client acts on it.
+        Amendment (proposed 2026-12-17, R1–R4; pending maintainer approval): `retry` and `scope`, taken from two
+        columns of the server's error table, are what a host acts on, and it never parses `reason` or `details`. With generation-fenced binds and
+        identity-keyed run creates, a 504 on a host operation is `retry: same_target`. Finding items are `Problem`."
       required:
         - status
         - retry
@@ -6391,6 +6396,9 @@ components:
       type: string
       description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
+        Amendment (proposed 2026-12-17, R1–R4; pending maintainer approval): `reason` is an open string, not a closed enum, so a
+        generated client with no unknown-enum default (Java) does not break on a new reason; the values listed here are
+        the documented known values, and no host routing decision depends on them (`Error.retry` and `Error.scope` do).
         A query that read an extract (a `.table()` of a target the package declares with `#(extract) into=`) whose own
         table cannot answer it (none for the target here, or refused when the package loaded) answers SOURCE_REFUSED
         (409) since 0.25.0, with the finding `load-table-unbuilt` or its own `extract-*` code. One past its freshness
@@ -6810,11 +6818,15 @@ components:
         previous generation kept serving).
 
 
-        A host may drop the table `<address>__g<n>` only when no stored
-        manifest bound to a loaded version names it AND no serving replica's
-        `/status` reports it as an extract's `generation`, any generation on
-        that table included: an incremental generation shares its base's
-        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
+        A host may drop the table `<address>__g<n>` only under the table-drop
+        rule (the maintainer's decision of 2026-12-20, one rule for stored
+        tables and extracts): (a) no live version's newest serving generation
+        names it; (b) every copy that was sent a generation naming it now
+        reports a newer one or is gone, a BI sidecar counting as a copy; (c) no
+        in-flight run reads it; and (d) 15 minutes have passed since (a) and (b)
+        first held, timed from a `released_at` the host persists. Any
+        generation on that table counts: an incremental generation shares its
+        base's table. The host decides; a worker executes the drop. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
         build's tables it created itself, (b) in `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded (the retention rule below); it then expires the
         snapshots of the generations it dropped. In `auto` mode, once a standalone run commits and its package binds it, each extract keeps the generation that run bound and the one before it; an older generation of the same serving line is dropped once no committed run off that line, active run, loaded copy or registered manifest names it, and only once the run that superseded it committed longer ago than the longest a query may run (the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour). With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own, and the hour (or `query.timeoutMs`, if longer) is only a fallback; set `query.maxTimeoutMs` to keep the guarantee.
         Deleting a run is record-only. Every other generation, including one
@@ -8108,7 +8120,11 @@ components:
         which reports `awaiting_build` with `problem`. A run's manifest also carries `dataAsOf` on every database entry it
         built or carried with one: the start of the run that built or last refreshed the table (or the oldest table that
         build read), which an extract over the table measures its age from; a host echoes it. The server sets the rest,
-        `tableId` when it binds the entries; a run's manifest carries `tableId` on every entry."
+        `tableId` when it binds the entries; a run's manifest carries `tableId` on every entry.
+        Amendment (proposed 2026-12-17, R1–R4; pending maintainer approval): a host's version receives its entries inline in its `serving`
+        object's `entries`, each entry returned whole as Publisher wrote it. A field the server
+        does not recognise is ignored, not preserved and not refused; the catalog-local fields of an echoed entry
+        (`entryId`, `tableId`) are ignored on a bind rather than refused, so a host strips nothing."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object
@@ -8128,11 +8144,12 @@ components:
                 `extract.address`), as the build instruction chose it or, for a
                 standalone run, as Publisher minted it. A carry-forward, a reuse
                 and a refresh that applied nothing keep it; a delta is a new one.
-                Echoed unchanged. A host may bind an older extract generation
-                again (a rollback to the last good table) by echoing its entry,
-                since each full extract generation is a table of its own; a
-                stored table's generations overwrite one table, so an older
-                stored entry is never a rollback, and a bind may decline a stored
+                Echoed unchanged. Rolling a version back to an older generation
+                is a rebuild, for an extract as for a stored table (the
+                table-drop rule, the maintainer's decision of 2026-12-20): an
+                extract no longer keeps the generation before. A stored table's
+                generations overwrite one table, so an older stored entry is
+                never a rollback, and a bind may decline a stored
                 entry older than the newest bound for its `builtAddress`.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
@@ -8462,7 +8479,12 @@ components:
     ModelEntities:
       type: object
       readOnly: true
-      description: What one `.malloy` model file declares, in the form an indexer reads. See `GET …/entities`.
+      description: "What one `.malloy` model file declares, in the form an indexer reads. See `GET …/entities`.
+        Amendment (proposed 2026-12-17, R1–R4; pending maintainer approval): the answer is meant to be stored whole by a host,
+        so it carries its provenance: the format version, the Publisher and compiler versions, the capture time, the
+        version's `contentHash` and the `schemaAsOf` of the compile it read. Entities carry source schemas read at
+        load, so a `:reload` is a recapture and a host writes a new object for it; written once means once per content
+        and schema read."
       required:
         - modelPath
         - fields
@@ -10436,7 +10458,10 @@ components:
       type: object
       description: "The server's state, and every version it knows with its serving state: what an orchestrator reconciles
         from. The one unpaged snapshot in the API, narrowable with `?environmentName=`. Reading it loads nothing. Not a
-        resource, so it carries no `resource`."
+        resource, so it carries no `resource`. Amendment (proposed 2026-12-17, R1–R4; pending maintainer approval): the
+        answer is complete: it lists every version this copy holds, so a version not listed is not held here, and it
+        never fails for one version: a version it cannot describe is listed with `status: failed`. Only before its first
+        read of the version records does it withhold the list, by answering `status: initializing`."
       required:
         - status
         - serverVersion
@@ -12156,7 +12181,11 @@ components:
         loadingStartedAt:
           type: string
           format: date-time
-          description: When the load or recompile in progress began. Absent when none is.
+          description: "When the load or recompile in progress began. Absent when none is. Amendment
+            (proposed 2026-12-17, R1–R4; pending maintainer approval): replaced by `statusChangedAt`, when this copy
+            entered its current `status` (in any state, `not_started` and `ready` across a generation change included),
+            beside `serving.servingGeneration`, the serving generation this copy has applied in full: a copy reports G only
+            once it reads only G's tables, and keeps reporting the previous one until then."
           readOnly: true
         lastReadAt:
           type: string

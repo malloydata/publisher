@@ -170,20 +170,22 @@ and every other route answers 403 `ROLE_NOT_SERVING`:
 That is v0's list, as `routes/role_guard.ts` holds it today. On `/api/v1` it is replaced, when v1's host
 slice is built, by this one ([publisher-v1 A82](publisher-v1.md#the-host-slice-of-apiv1), decided 2026-12-17):
 
-| Method and path (v1) | What for |
-| --- | --- |
-| `GET /health`, `/health/liveness`, `/health/readiness` | Kubernetes probes |
-| `GET /metrics` | the observability bar |
-| `GET /api/v1/status` | read-only; its `bootId` tells the host at once that a runner restarted and lost its run |
-| `POST /api/v1/environments` | the environment push: a fresh runner starts with an empty catalog, so it creates its environment |
-| `PATCH …/environments/{environmentName}` | a re-push to the environment it holds, such as a storage destination the first push missed |
-| `PUT …/packages/{packageName}/versions/{versionId}` | the placement: the version with its `serving` object, which holds its upstream entries and its `contractLocation` |
-| `POST …/runs`, `GET …/runs/{runId}` | the run's start and read |
-| `GET …/runs/{runId}/manifest` | the run's manifest, which v1 serves on its own route: the entries the host binds on a serving worker |
-| `PATCH …/runs/{runId}` with `status: "cancelled"` | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped |
+| Method and path (v1)                                   | What for                                                                                                          |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `GET /health`, `/health/liveness`, `/health/readiness` | Kubernetes probes                                                                                                 |
+| `GET /metrics`                                         | the observability bar                                                                                             |
+| `GET /api/v1/status`                                   | read-only; its `bootId` tells the host at once that a runner restarted and lost its run                           |
+| `POST /api/v1/environments`                            | the environment push: a fresh runner starts with an empty catalog, so it creates its environment                  |
+| `PATCH …/environments/{environmentName}`               | a re-push to the environment it holds, such as a storage destination the first push missed                        |
+| `PUT …/packages/{packageName}/versions/{versionId}`    | the placement: the version with its `serving` object, which holds its upstream entries and its `contractLocation` |
+| `POST …/runs`, `GET …/runs/{runId}`                    | the run's start and read                                                                                          |
+| `GET …/versions/{versionId}/build-plan`                | the plan: Credible's planner plans from this read on the runner (decided 2026-12-20)                              |
+| `GET …/runs/{runId}/manifest`                          | the run's manifest, which v1 serves on its own route: the entries the host binds on a serving worker              |
+| `PATCH …/runs/{runId}` with `status: "cancelled"`      | cancel: a user's cancel, or a superseded run, must stop the build before its tables are dropped                   |
 
-A v1 runner has no build-plan route (the host reads the plan from a Publisher that holds the version
-and records it on the run at start, and the finalize uses the recorded plan), no rebind
+A v1 runner answers the build-plan read, and of the planner's reads only that one: `BUILD_ROUTES` never
+admits `GET` package (the maintainer's decision of 2026-12-20, which amends A82's "no build-plan route";
+the host records the plan on the run at start, and the finalize uses the recorded plan). It has no rebind
 `PATCH …/versions/{versionId}`, so no `archived` or `pinned`, and nothing that writes another version or
 environment. It gets its upstream entries in the placement, not in `buildInstructions.upstreamTables`
 (v1's form of v0's `referenceManifest`), which v1's run create does not carry, nor an extract instruction's
@@ -228,6 +230,12 @@ host acts on:
 
 A 413 (an archive over its size limit, or expanding past its bound) answers with no `reason`, and is terminal.
 
+*Decided 2026-12-20 (the maintainer's decision; closes R4):* runners are built before v1's host
+slice, as the service side has already built them. Until the `serving` object is on every cell, runners
+keep binding through #2641's signed manifest links. In the slice a runner places its version with the
+version `PUT` (no `PATCH`, synchronous; decision A82): its `serving` object carries the contract's
+location and the upstream tables' entries, so there is no separate bind and no manifest fetch.
+
 **Decision 2 (decided): where the manifest and run status go.** Nowhere new, as the ingest design's
 authors proposed ([ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)). The
 host reads the manifest and the run status from the runner's run API (v0 `Materialization`, v1
@@ -246,7 +254,10 @@ does. For a dbt run the batch's content is set by the outcome mapping in
 [dbt §4](dbt.md#4-plan-run-and-manifest): `changed[]` names every relation the run wrote whose node
 succeeded (a `no-op` node excluded), `failed[]` names every node that failed (a failing
 error-severity test fails its tested model), and `asOf` is the run's start. Options not taken: (b)
-the host, from the manifest it distributes; (c) both, deduplicated by run.
+the host, from the manifest it distributes; (c) both, deduplicated by run. *Decided 2026-12-20 (the
+maintainer's decision), where the signal travels:* in the run's terminal report. The host reads that
+report to finalize, stores it whole, deletes the runner, and acts on the signal itself; there is no new
+wire, and nothing is written to the bucket.
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
