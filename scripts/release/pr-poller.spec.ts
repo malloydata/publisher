@@ -353,8 +353,8 @@ function directGh(fx: Fx) {
     if (args[0] === "pr" && args[1] === "checks") return ok(JSON.stringify(fx.checks ?? []), 8);
     if (fields === "headRefOid") return ok(JSON.stringify({ headRefOid: HEAD }));
     if (fields === "labels") return ok(JSON.stringify({ labels: [] }));
-    if (fields === "state,headRefOid,baseRefName,headRefName,isCrossRepository") {
-      return ok(JSON.stringify({ state: "OPEN", headRefOid: fx.head ?? HEAD, baseRefName: "main", headRefName: "fix/x", isCrossRepository: false }));
+    if (fields?.startsWith("state,headRefOid,baseRefName,headRefName,isCrossRepository")) {
+      return ok(JSON.stringify({ state: "OPEN", headRefOid: fx.head ?? HEAD, baseRefName: "main", headRefName: "fix/x", isCrossRepository: false, mergeable: "MERGEABLE" }));
     }
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };

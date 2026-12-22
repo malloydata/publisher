@@ -23,7 +23,7 @@ finding, once.
 
 ## Model
 
-**Model:** Opus 5.5 (`claude-opus-5-5`), full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
+**Model:** Opus, full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
 lower tier does not count and is run again.
 
 ## Trigger and input

@@ -69,6 +69,13 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
+`landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
+`scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
+and fails only on a conflict with `main` or a report that did not run. It reads the branch's own
+runs and the release gates' record at the tip and never dispatches the gates. Its check, `Landing
+dry run`, is advisory (`IGNORED` in `branch-watch.mjs`); docs/release-process.md, "The landing dry
+run".
+
 The setup every test job shares (Bun, a frozen install, API types, the build that also bakes the
 DuckDB extensions) is the local composite action `.github/actions/setup-workspace`. The SDK time-zone
 runs and the example tests are `scripts/ci-sdk-tests-in-zone.sh` and `scripts/ci-example-tests.sh`,
@@ -594,7 +601,7 @@ it is the merge base and not the tag.
   dispatched the gates on a `main` head a skipped push had left untested, is retired with the push
   trigger: no commit is gated unless someone names it. So `main` gets no macOS, Windows,
   main-thread or upgrade run between candidates; a break that merges is found at the next
-  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939, once merged).
+  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939).
   Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
   landing reads them there. A gate `reuse` skipped still gets its roll-up check run
   (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by
