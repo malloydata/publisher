@@ -133,7 +133,7 @@ test('a question that is not scored says why, and what to do', () => {
   const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
   assert.equal(disagreed.why, 'two ways of working out the answer give different values; both are kept until someone says which is right, and why')
   assert.match(disagreed.todo, /R review --accept/)
-  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no truth model checked it')
+  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, "no truth model checked it, or it rests on the model's definition and no route on the model gave its value")
   const held = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })
   assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)

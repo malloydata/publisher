@@ -950,8 +950,8 @@
                "size": 267411
             },
             "templates/history-package/public/words.test.mjs": {
-               "digest": "sha256:9680d4c814dd762b8e1757a1a50a625308dd58a529f033f88438e117d1a88d45",
-               "size": 252045
+               "digest": "sha256:ca6a9d097e2738be3bc5441a295c0d4a09506d8b485b8f060cbda5808c5c7a63",
+               "size": 252125
             },
             "templates/history-package/questions.malloy": {
                "digest": "sha256:4a8c6519bcdf75f98f8eb565dd997dad24c711bb456b9a7f082e134a960c948b",
