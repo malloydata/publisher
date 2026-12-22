@@ -2658,8 +2658,9 @@ class ReadersOfStoredRows(Served):
     named derived sources. `steps` gave one row a step with no `event` column, so the resume crashed.
     `measurements` left out the search measurements, so the resume lost the run's search phase."""
 
-    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag.
-    VOLATILE = ("rows_dir", "audit_marks", "tag")
+    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag,
+    # and the set's own folder, which is the one the caller passed (a new temporary one here).
+    VOLATILE = ("rows_dir", "audit_marks", "tag", "set_dir")
 
     def fetched(self, name: str, wf: str) -> pathlib.Path:
         """The rows of the queries the resume prints, run through the Publisher and saved as the docs say."""
