@@ -23,9 +23,13 @@ import {
    withStorageCompatibility,
    withThreadCap,
 } from "./duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 
-installDuckDBHardClose();
+// In connection.ts's order: each patches a prototype every spec in the process
+// shares, and the gate goes in before the hard close.
 installDuckDBInstanceSharing();
+installDuckDBStatementGate();
+installDuckDBHardClose();
 
 /**
  * The storage version a DuckDB file's main header records: a little-endian
