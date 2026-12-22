@@ -668,8 +668,8 @@ source: orders is lake.virtual('shop.orders')::OrdersT
 
 `freshness.window` is the author's cadence as the ingest design has it today; its spelling and
 meaning are pending the annotation pass across freshness and schedules, so this sketch does not
-settle it. Ownership is one package per landing schema, the first to publish into it
-([inputs](inputs.md#ownership)). The ingest checks the staged rows against `OrdersT` before it
+settle it. Ownership is one package per landing schema, the first to pull into it
+([ingest §3](ingest-design.md#3-the-streams-table)). The ingest checks the staged rows against `OrdersT` before it
 commits, so a stream that drifts from the type fails that run and never lands in the table readers
 see.
 

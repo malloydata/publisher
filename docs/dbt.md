@@ -451,7 +451,7 @@ stale a dependent's answer may be.
 - **What the second package gets.** It loads and serves, but its dbt runs do not start, and it
   carries a warning naming the owner. The load is never refused, since
   dbt, not Publisher, decides where a project writes; the ingest design's rule for one
-  landing schema refuses the second publish.
+  landing schema is the same at publish, a warning, and refuses only the second package's pull.
 - **Checking at run time** (decided). Publish does not parse, so
   at publish the names compared are those in each committed manifest. The child contract has no
   reply channel once stdin closes, so the check is its own step: Publisher first starts a
