@@ -211,7 +211,9 @@ def fetch_truth(a, into: pathlib.Path) -> list[str]:
                            f"({which}) at {a.truth_url}: HTTP {exc.code} {body}. Its model list names "
                            f"{', '.join(served) or 'nothing'}. {pin}")
     if not models.get(a.truth_model, "").strip():
-        raise TruthMissing(f"{a.truth_package} ({which}) has no text for {a.truth_model}. {pin}")
+        raise TruthMissing(f"{a.truth_package} ({which}) has no text for {a.truth_model}. A server leaves "
+                           f"out the text of an unlisted file that imports another: write the truth model as one "
+                           f"file. {pin}")
     for path, text in models.items():
         dest = into / path
         dest.parent.mkdir(parents=True, exist_ok=True)

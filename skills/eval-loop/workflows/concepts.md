@@ -24,7 +24,8 @@ person publishes.
 ## The words
 
 - **history package**: one package per environment, named `optimization`.
-  It holds the history model over the stored tables (`history.malloy`), its
+  It holds the history model over the stored tables (`history.malloy` and the
+  files beside it), `index.malloy`, which publishes the sources to query, its
   data app, and each quality target's frozen truth model in
   `truth/<target>/`. It holds every golden, so only modelers read it; it is
   never a target and never served to an answerer. A run only adds rows; a

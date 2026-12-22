@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Lay the history package down: the template's static Malloy files, the
-record file the set's storage reads, and history.malloy, which imports them
-and holds the few sources still written as SQL. Stdlib only, apart from
+record file the set's storage reads, history.malloy, which imports them
+and holds the few sources still written as SQL, and index.malloy, which
+publishes the sources something reads (PUBLISHED). Stdlib only, apart from
 DuckDB to give a local store an empty file for each table it lacks.
 
   python3 history_model.py --set <set> [--out history.malloy]
@@ -31,7 +32,8 @@ reshaping those tables; they move to static Malloy with it, and then this
 script writes no model at all.
 
 With --package (the history package, `optimization`, one per environment),
-the model goes to <copy>/history.malloy, the template page to <copy>/public/,
+the model goes to <copy>/history.malloy and the package's surface to
+<copy>/index.malloy, the template page to <copy>/public/,
 the dollar views over each target's price card to cost.malloy, truth/ gets
 its note, and the copy's publisher.json gets the next patch version (a
 published version never changes, so every rebuild is a new one). The model
@@ -461,6 +463,8 @@ source: search_comparisons is {db}.sql(\"\"\"{search_comparisons}\"\"\") extend 
 """
 
 
+HISTORY = "history.malloy"
+
 # The model files the template ships as they are: every one but the record,
 # which is laid down in one of its two forms (place_record).
 STATIC_MODELS = ('set.malloy',
@@ -486,6 +490,75 @@ STATIC_MODELS = ('set.malloy',
 FILTER_RULE = ("a where: is never written inside an inline `X extend { ... }` that a `-> { ... }` follows. Write "
                "it in the query stage (`X extend { joins } -> { where: ... }`), or name the filtered source "
                "(`source: y is X extend { where: ... }`) and build on `y`")
+
+
+# What index.malloy publishes: every source a reader names, and no other. This is the list's one home. A reader
+# queries the package through index.malloy (record.HISTORY_INDEX), so a source it starts to read is added here;
+# history_index_test.py reads the app, the scripts and the pages and names one that is missing, and one that
+# nothing reads any more.
+#
+# The sources the app's queries name (public/app.js).
+APP_SOURCES = (
+    "answer_queries", "answer_routes", "answers", "attention", "built_tables", "candidate_events",
+    "candidate_evidence", "candidate_routes", "candidate_runs", "candidates", "check_splits", "checks", "decisions",
+    "domain_results", "flips", "forecast_measured", "golden_authority", "golden_history", "host_build_units",
+    "host_builds", "issues", "kept_changes", "latency_history", "log_samples", "measurement_splits", "measurements",
+    "messages", "model_edits", "model_findings", "names", "needs", "option_rows", "options", "quality_history",
+    "quality_points", "query_pairs", "question_routes", "questions", "recently_asked", "retrieval_needs",
+    "retrieval_points", "run_model_findings", "search_answers", "search_candidates", "search_checks", "search_hits",
+    "search_items", "search_moves", "search_targets", "search_tries", "set_audits", "set_events", "set_meta",
+    "targets", "timeline", "timing_calls", "timings", "tool_calls", "workflows")
+# The sources only a page sends a person or an agent to (reference/, workflows/).
+PAGE_SOURCES = (
+    "candidate_status", "goldens", "measurement_totals", "question_stability", "search_calls", "search_cards",
+    "search_comparisons", "search_scorecards", "search_try_pairs", "set_measured", "try_fields")
+# The stored tables no reader reads as stored (the transcripts are read through `messages`). Every other one is
+# published as stored_<table>: a run that resumes on another machine reads each of its rows back.
+UNREAD_TABLES = ("message",)
+PUBLISHED = (*APP_SOURCES, *PAGE_SOURCES, *record.RESUME_SOURCES.values(),
+             *(record.stored_source(t) for t in record.SCHEMA if t not in UNREAD_TABLES))
+
+
+def index_text(form: str) -> str:
+    """index.malloy, the package's surface: each PUBLISHED source, imported by name from the file that declares
+    it. A file hands an importer only what it declares itself, never what it imports, so history.malloy alone
+    would not do."""
+    homes = {s: n for n, text in ((HISTORY, build(form)),
+                                  *((n, (PACKAGE_TEMPLATE / n).read_text()) for n in STATIC_MODELS))
+             for s in re.findall(r"^source: (\w+) is", text, re.M)}
+    stored = {record.stored_source(t): s for t, s in record_sources(form).items()}
+    takes: dict[str, list[str]] = {}
+    for s in PUBLISHED:
+        if s in stored:
+            takes.setdefault("record.malloy", []).append(f"{s} is {stored[s]}")
+        elif s in homes:
+            takes.setdefault(homes[s], []).append(s)
+        else:
+            raise ValueError(f"No model file declares the published source {s!r}. Fix: take it out of "
+                             f"history_model.PUBLISHED, or give the model a source of that name.")
+    imports = "\n".join(f"import {{\n  {(',' + chr(10) + '  ').join(names)}\n}} from \"{home}\""
+                        for home, names in takes.items())
+    return f"""// Written by eval-loop/scripts/history_model.py from its PUBLISHED list. Do not edit: write it again.
+// What this package publishes: the sources the app, the scripts and the pages read. Query them here.
+// Every other source is a building block, in the file that declares it.
+{imports}
+
+export {{
+  {(',' + chr(10) + '  ').join(PUBLISHED)}
+}}
+"""
+
+
+def keep_hidden_queryable(publisher_json: pathlib.Path) -> None:
+    """index.malloy decides what the package lists. By default it also decides what answers a query, and that
+    would refuse the truth models, which this package holds and goldens are derived and checked on by path
+    (truth/<target>/). `"queryableSources": "all"` keeps a file that is not listed answering by its path. It is
+    deprecated and goes at Publisher 1.0: before then the truth models need a package of their own."""
+    if not publisher_json.is_file():
+        return
+    meta = json.loads(publisher_json.read_text())
+    if meta.get("queryableSources") != "all":
+        publisher_json.write_text(json.dumps({**meta, "queryableSources": "all"}, indent=2) + "\n")
 
 
 def inline_filters(text: str) -> list[tuple[int, str]]:
@@ -573,7 +646,8 @@ def model_text(form: str = "local") -> str:
 
 
 def place_models(home: pathlib.Path, form: str) -> str:
-    """Beside history.malloy: record.malloy in `form`, and the template's static model files."""
+    """Beside history.malloy: record.malloy in `form`, the template's static model files, and index.malloy."""
+    (home / record.HISTORY_INDEX).write_text(index_text(form))
     for name in STATIC_MODELS:
         shutil.copyfile(PACKAGE_TEMPLATE / name, home / name)
     return place_record(home, form)
@@ -872,6 +946,7 @@ def main(argv: list[str]) -> int:
     a.out.write_text(build(form))
     said = place_models(home, form)
     print(f"{a.out}: over the {form} record")
+    print(f"{record.HISTORY_INDEX}: publishes {len(PUBLISHED)} sources")
     print(said)
     if a.package:
         cfg = None
@@ -895,6 +970,7 @@ def main(argv: list[str]) -> int:
               f"eval.py serve truth --set <set> --watch-env {env}, adding --reinit on a release before 0.28.0 "
               f"(reference/optimizing-locally.md); a "
               f"server started without --watch-env keeps serving the version it published", file=sys.stderr)
+    keep_hidden_queryable(home / "publisher.json")
     return 0
 
 
