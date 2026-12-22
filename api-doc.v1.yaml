@@ -1219,7 +1219,8 @@ paths:
         so. On a stored version the files cannot change: it checks the version's tables for drift, answers when the
         check is done, and never changes the version's input contract, so using a new column means publishing a new
         version. A stored version is compiled only when it has no usable compiled-model store entry or its contract is
-        not complete; then what is missing is read and the entry replaced. A compile that fails answers 400
+        not complete; then what is missing is read and the entry replaced. Whether a reload of a stored version also
+        retries a failed build plan or a failed index build is open, for the v1 API review to settle. A compile that fails answers 400
         `COMPILE_ERROR`, not 424 (the version then keeps serving its last good compile, and its status says `stale`); a
         version whose stored content cannot be read answers 424 `VERSION_LOAD_FAILED`. It answers the version's status,
         as `:unload` does: for a live package, the receipt that the edit is served (`contentHash`, `loadId`), with the
@@ -4905,7 +4906,8 @@ components:
             `ready` plan with no `sources`. `not_started`: the version was published with `profile=light` and nothing
             has read its plan; a read starts the derivation and answers `in_progress`. `in_progress`: the plan is being
             derived; the 200 carries `Retry-After`, so read again then. `failed`: the plan could not be derived at load
-            (see `error`); `:reload` derives it again."
+            (see `error`); on a live package `:reload` derives it again, and whether it does on a stored version is open
+            (see `reload-version`)."
         error:
           readOnly: true
           description: Why the plan is `failed`.
@@ -5705,7 +5707,8 @@ components:
         is keyed by content, it is the package's latest loaded version's index whatever the path names, and `versionId`
         and `resource` name that version, which may differ from the path. With no version of the package loaded,
         `status` is `not_started` and `versionId` is absent. A build starts when a version loads (for a `profile=light`
-        publish, on the index's first use), and `:reload` on the version starts a failed one again.
+        publish, on the index's first use), and `:reload` on a live package starts a failed one again; whether it does on a stored version is open (see
+        `reload-version`).
       required:
         - resource
         - status
@@ -5720,7 +5723,8 @@ components:
             `in_progress`: a build is running and retrieval ranks lexically meanwhile; the 200 carries `Retry-After`.
             `ready`: the index serves; with no embedding provider configured it is lexical, its steady state, and
             `builtAt` is absent. `failed`: the build failed or stopped short (`error` says why) and retrieval ranks
-            lexically; `:reload` on the version builds it again, or wait for `retryAt`."
+            lexically; wait for `retryAt`, or on a live package `:reload` builds it again (open on a stored version, see
+            `reload-version`)."
         builtAt:
           type: string
           format: date-time
@@ -5743,7 +5747,7 @@ components:
                     - PROVIDER_ERROR
                     - CREDENTIAL_WITHHELD
                   description: "`INDEX_COOLDOWN`: the embedding provider is rate-limiting; the server builds again at
-                    `retryAt`, or `:reload` starts it sooner. `PROVIDER_ERROR`: the provider failed. `CREDENTIAL_WITHHELD`:
+                    `retryAt`, or on a live package `:reload` starts it sooner (open on a stored version, see `reload-version`). `PROVIDER_ERROR`: the provider failed. `CREDENTIAL_WITHHELD`:
                     a provider is configured, but its credential file says there is no key for now, so the index ranks
                     lexically until a key arrives; it comes with `status: ready` and no `retryAt`. (The index has no
                     entity cap, so there is no reason for exceeding one.)"
@@ -6436,7 +6440,8 @@ components:
         route on a managed connection was refused because the version's `#(extract)` declarations could not be read; a
         retry fails the same way until the version reloads (`:reload`) with models that load.
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
-        than its files: `:reload` derives it again, a retry does not. BUILD_PLAN_REFRESHING (503, `Retry-After`) means
+        than its files: a retry does not derive it again, and on a live package `:reload` does (open on a stored version,
+        see `reload-version`). BUILD_PLAN_REFRESHING (503, `Retry-After`) means
         the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
         (422) means a valid materialization declaration this server will not build, the refusal's `RefusalReason` in
         `details`; a run records a refusal on the run itself (`SourceFailure.reason`, `BuildPlan.refusedSources`), so
@@ -12269,7 +12274,7 @@ components:
           type: string
           description: "On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
             `:reload`; left out of `GET /status`. An opaque identifier minted per load, which moves on every load and
-            reload whether or not content changed. Not a `revision`: never send it as `If-Match`."
+            on a reload that compiles, whether or not content changed. Not a `revision`: never send it as `If-Match`."
         contentHash:
           type: string
           description: On a version's own status read (`GET …/versions/{versionId}/status`) and in the answer of
@@ -12285,7 +12290,7 @@ components:
           type: array
           description: On a version's own status read and in the answer of `:reload`, while a compiled copy is
             served; left out of `GET /status`. Non-fatal findings from the compile being served, as the version's
-            `publisher.json`, models and reports produced it. Every load and reload computes them again, which is why
+            `publisher.json`, models and reports produced it. Every load, and every reload that compiles, computes them again, which is why
             they are here and not on the version's record.
           items:
             $ref: "#/components/schemas/Problem"

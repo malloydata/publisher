@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 > [the plan's decision register](publisher-v1.md#6-decisions).
 > The plan that builds this API, moves every client to it and retires v0 in Publisher 1.0.0 is [publisher-v1.md](publisher-v1.md).
 > The whole API is reviewed and simplified [before any of it is built](publisher-v1.md#before-any-code-the-api-review),
-> so what follows may get smaller. Its routes ship as 0.31.x patches at the earliest, marked preview until all of v1 is served.
+> so what follows may get smaller. Its routes ship as 0.31.x patches at the earliest, after a change to the release rules, marked preview until all of v1 is served.
 
 ## Two surfaces
 
@@ -82,7 +82,7 @@ These are the rules the spec's `info` states, in the same words where they can b
   compiled-model store has it), as each such operation's description says; read `VersionStatus.status` first to know
   what a read will cost. A version that cannot load (its models no longer compile, or its stored content cannot be
   read) answers 424 `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, the version `PUT` and a run
-  included, and its status reads `failed`; the next such operation tries the load again. `:reload` is the exception: a
+  included, and its status reads `failed`; the next such operation tries the load again. `:reload` is the exception: where it compiles, a
   compile that fails is its 400 `COMPILE_ERROR`, and the version keeps serving its last good compile, its status
   `stale` with `error` set. `:unload` and `:reload` each answer the version's `VersionStatus`, whose
   `warnings` are the load's non-fatal findings. A version loads whole, and a `{path}` that names no file answers 404
@@ -220,7 +220,7 @@ Each row names its operations by `operationId`, which the generated clients use.
 | `POST …/versions` | `publish-version`: fetch the package location and publish the version its `publisher.json` declares, or `<parent>+republish.N` (`origin: republish`) when that version exists with other content. From a new location (the body's `location`), which becomes the package's recorded one, or with no body from the recorded one; a location that cannot be fetched answers `PACKAGE_FETCH_FAILED` (424, or 502 when its host is unreachable). 201 with the version it made; 200 with the current version when nothing changed. `?dryRun=true` always answers 200, with the `Version` it would make (no `resource`, `revision` or timestamps) and no `ETag`; a `publisher.json` with no `version` is 400 `PACKAGE_VERSION_MISSING`; `?profile=light` defers what a draft does not need (the build plan, report lint, the discovery index, data-file row counts) to its first read. |
 | `GET …/versions/{versionId}/status` | `get-version-status`: the `VersionStatus` of one version, with the fields `/status` leaves out (`loadId`, `contentHash`, `bindings`, `warnings`). Loads nothing. |
 | `POST …/versions/{versionId}:unload` | `unload-version`: drain the version's queries and unload it from this server (409 `VERSION_BUILDING` while a run builds it); answers the `VersionStatus`. Changes no record. The next content read or the version `PUT` loads it again. |
-| `POST …/versions/{versionId}:reload` | `reload-version`: a live package's edit loop, which recompiles its files against current warehouse schemas; on a stored version, a drift check that never changes its contract. Waits for the result. Makes no version and changes no record. Answers the `VersionStatus` (on `live`, the receipt that the edit is served: `contentHash`, `loadId`, `warnings`), with no `ETag`; a failed compile is 400 `COMPILE_ERROR`. |
+| `POST …/versions/{versionId}:reload` | `reload-version`: a live package's edit loop, which recompiles its files against current warehouse schemas; on a stored version, a drift check that never changes its contract (whether it also retries a failed build plan or index is open, for the API review). Waits for the result. Makes no version and changes no record. Answers the `VersionStatus` (on `live`, the receipt that the edit is served: `contentHash`, `loadId`, `warnings`), with no `ETag`; a failed compile is 400 `COMPILE_ERROR`. |
 | `GET …/versions/{versionId}/models`, `GET …/models/{path}` | `list-models`, `get-model`: model files (`?include=sources` adds each model's sources, with `Source.exported`); one model's sources, views and givens (`?include=content,modelInfo,sourceInfos` for the larger parts). |
 | `POST …/versions/{versionId}/models/{path}:query` | `query-model`: run a query. See [request shapes](#query-request-shapes). |
 | `POST …/versions/{versionId}/models/{path}:compile` | `compile-model`: compile-check Malloy text at `append`, `file` or `package` scope. Answers `problems` and the `versionId` compiled against; the compile failed exactly when a problem has `severity` `error`. |
