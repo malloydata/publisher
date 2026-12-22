@@ -122,6 +122,7 @@ there is no order; materialization's own R5–R12 still apply inside it. Entry: 
 | `service/sessions/` | Database sessions pooled per connection by the broker. | 8 | L9–L12 | `broker.ts`, `scope.ts` |
 | `service/model/` (`ir/`) | The model layer: compiling one model file, its load checks, and the one reader of Malloy's compiled IR. | 9 | L10–L12 | open library |
 | `service/governance/` | Access control: gates, givens, filters, classification, the surface, the access record. | 9 | L10–L12 | open library |
+| `service/testing/` (`run/`) | Malloy tests: reading `#(test)` notes, the skip rule for test files, fixtures, comparing and storing results; `run/` runs them and holds a server's test runs. | 9; `run/` 3 | L10–L12, `model/` (same layer); `run/` L4–L12 and `usecases/query.ts` (same layer) | `test_files.ts`, `test_note.ts`, `results_store.ts`, `context_notes.ts`, `run/runner.ts`, `run/test_runs.ts` |
 | `service/reports/` | What makes a file a report: `## artifact` text, manifest, lint. | 9 | L10–L12 | open library |
 | `service/core/` (`annotations/`) | Leaf utilities: Malloy text and identity, quoting, package facts, deadlines; `annotations/` reads the annotation routes Publisher owns. | 10 | L11–L12, `materialization/domain` (R15) | open library |
 | `storage/` (`duckdb/ postgres/ migrations/ records/ mappers/`) | The catalog store: its port (`DatabaseInterface.ts`, `records/`) and its drivers. | 11 | L12 | `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts`, `mappers/` |
