@@ -34,7 +34,8 @@ node scripts/release/process-decisions.mjs
 ## Adding an entry
 
 Add a new file; never edit another PR's entry. The fields are front matter, one
-`key: value` line each; a decision's text follows the front matter as Markdown. Links are relative
+`key: value` line each; a decision's text follows the front matter as Markdown. An entry for a decision
+of the maintainer's quotes their own words and says what would reopen it. Links are relative
 to the entry's own file (`../../release-process.md`). The slug is lowercase words joined by `-`.
 
 ```markdown
@@ -50,7 +51,7 @@ evidence: Landing report and independent review on #3002
 `node scripts/release/process-decisions.mjs --check` validates every entry; the docs checks run it on
 every pull request, documentation-only ones included.
 
-**The exceptions log** is read by `merge-when-green.mjs`: it lands a release branch on the
+**The exceptions log** is read by `merge-when-green.mjs`: it lands a minor's release branch on the
 maintainer's own approval only when `process-decisions/exceptions/<pr>.md` names that PR on `main`,
 with the independent review's marker at the head. It is code-owned, and each use is a file a person
 can audit.
