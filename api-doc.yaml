@@ -17612,7 +17612,9 @@ components:
             output. Before a delta, and before a refresh that finds nothing
             new, the run reads the types again and compares them; when they
             differ, the table is rebuilt in full once (step reason
-            `upstream_types_changed`), so it never holds rows of two types.
+            `upstream_types_changed`). A `.sql()` read's types are the
+            database's own on DuckDB, without their precision on Postgres, and
+            Malloy's on BigQuery and Snowflake.
             Opaque: its form may change. Returned verbatim like every other
             field. When it is missing, the bound manifest entry's
             `upstreamSchemas` are compared instead, if that entry is the build

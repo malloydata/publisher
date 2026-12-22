@@ -250,6 +250,35 @@ describe("an incremental table whose upstream is retyped after the version was p
       expect(await addresses()).toEqual(before);
    });
 
+   for (const [from, to] of [
+      ["DECIMAL(10,2)", "DECIMAL(12,4)"],
+      ["FLOAT", "DOUBLE"],
+   ]) {
+      it(`rebuilds in full when a column is retyped from ${from} to ${to}, which Malloy types alike`, async () => {
+         await sql(`ALTER TABLE ev ALTER COLUMN amt TYPE ${from}`);
+         await build();
+         await insert(2, 120, "6");
+         expect(refreshes(await build())).toEqual({
+            by_table: "delta",
+            by_sql: "delta",
+         });
+         const before = await addresses();
+         await sql(`ALTER TABLE ev ALTER COLUMN amt TYPE ${to}`);
+         await insert(3, 60, "7.1234");
+         expect(refreshes(await build())).toEqual({
+            by_table: "full",
+            by_sql: "full",
+         });
+         expect(await stored("by_sql")).toEqual(await stored("by_table"));
+         await insert(4, 30, "8");
+         expect(refreshes(await build())).toEqual({
+            by_table: "delta",
+            by_sql: "delta",
+         });
+         expect(await addresses()).toEqual(before);
+      });
+   }
+
    it("stays incremental when a column the source does not read is retyped or added", async () => {
       await build();
       await sql("ALTER TABLE ev ALTER COLUMN note TYPE VARCHAR");

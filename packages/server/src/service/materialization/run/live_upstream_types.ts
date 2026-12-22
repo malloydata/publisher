@@ -9,10 +9,12 @@
  * types with those its table's last full build recorded, and rebuilds the
  * table in full when they differ (incremental_build.ts).
  *
- * The value is the text address's own upstream fold (`upstreamFold`): what
- * the source reads of each table, and every output column of each `.sql()`
- * read. So two values are equal exactly when the address would not move, and
- * a column the source does not read changes nothing.
+ * The value is spelled as the text address's own upstream fold
+ * (`upstreamFold`): what the source reads of each table, and the output
+ * columns of each `.sql()` read, so a column the source does not read changes
+ * nothing. A `.sql()` read's types are the database's own where it can say
+ * them without running the SQL (DuckDB; Postgres, which names no precision),
+ * which the address, folding Malloy's, does not tell apart.
  *
  * Effects: catalog reads on the source's connections, never cached.
  */
@@ -39,8 +41,11 @@ import {
    type UpstreamTypes,
    upstreamTableKey,
 } from "../domain/upstream_schemas";
+import { errMessage } from "../../../utils";
 import { redactConnectionSecrets } from "./connection_redaction";
+import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { readUpstreamSchemas } from "./upstream_schema_read";
+import { describedNativeTypeReads } from "./warehouse_sql";
 
 /** A connection a live read runs on: its catalog and its `.sql()` describes. */
 type LiveConnection = UpstreamReadConnection & {
@@ -113,7 +118,7 @@ async function liveSqlOutput(
    read: SourceColumnRead,
    selectStr: string | undefined,
 ): Promise<{ columns: UpstreamColumns; dialect?: string }> {
-   const what = `a .sql() source on connection ${read.connectionName}`;
+   const what = `the SQL source on connection ${read.connectionName}`;
    if (selectStr === undefined) {
       throw unreadTypes(what, "its SQL was not recorded");
    }
@@ -139,7 +144,37 @@ async function liveSqlOutput(
          redactConnectionSecrets(answer.error ?? "no schema", conn),
       );
    }
-   return output;
+   return withOutputTypes(output, conn, selectStr).catch((err: unknown) => {
+      throw unreadTypes(what, redactConnectionSecrets(errMessage(err), conn));
+   });
+}
+
+/**
+ * `output` with each column's type as the database itself names it, where it
+ * says so without running the SQL (`describedNativeTypeReads`): Malloy's own
+ * types make one `number` of every decimal, and one of a float and a double.
+ * Elsewhere `output`. Sent as the author's SQL, which a locked connection
+ * judges as it judges the describe above.
+ */
+async function withOutputTypes(
+   output: { columns: UpstreamColumns; dialect?: string },
+   conn: LiveConnection,
+   selectStr: string,
+): Promise<{ columns: UpstreamColumns; dialect?: string }> {
+   const names = output.columns.map((c) => c.name);
+   const read = describedNativeTypeReads(conn.dialectName, selectStr, names);
+   if (!read) return output;
+   const { rows } = await inMetadataLane("upstream", () =>
+      conn.runSQL(read.statement, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+   );
+   const types = read.typesOf(rows as Record<string, unknown>[]);
+   return {
+      ...output,
+      columns: output.columns.map((c) => ({
+         ...c,
+         nativeType: types.get(c.name) ?? c.nativeType,
+      })),
+   };
 }
 
 function unreadTypes(what: string, why: string): Error {

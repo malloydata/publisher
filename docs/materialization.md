@@ -795,7 +795,11 @@ records the tables it read on its manifest entry (`upstreamSchemas`).
 <a id="a-retyped-column-under-an-incremental-table"></a>**A retyped column under an incremental
 table.** From 0.30.0 a full build of a `refresh="incremental"` table records, on its ledger entry
 (`LedgerEntry.upstreamTypes`), the types of the upstream columns it read, taken from the database just
-before its SQL ran. Before each later refresh the run reads those types again, one catalog read per
+before its SQL ran. Each type is the database's own, precision included (`DECIMAL(10,2)`), but for the
+output of an `.sql()` source outside DuckDB and MotherDuck: Postgres names its type without the
+precision (`numeric`), and on BigQuery and Snowflake it is Malloy's type, which is `number` for every
+number. A change those types do not show does not rebuild the table: rebuild it with `--reseed`.
+Before each later refresh the run reads those types again, one catalog read per
 upstream table and one describe per `.sql()` read, and compares. When they differ, that refresh is one
 full rebuild, which records the new types, and the next is incremental again; a column the source does
 not read changes nothing. When the types cannot be read, the refresh fails and the table keeps its rows
