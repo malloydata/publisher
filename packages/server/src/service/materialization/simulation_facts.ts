@@ -845,7 +845,7 @@ function collationFacts(table: PredictedTable): Fact[] {
 const HOST_FACTS: readonly Fact[] = [
    {
       fact: "freshness",
-      value: "fresh locally, since a simulated table is built now; whether the host serves it within its window depends on the host's build times",
+      value: "fresh locally: a simulated table never ages; whether the host serves it within its window depends on the host's build times",
       basis: "not_knowable_locally",
    },
    {

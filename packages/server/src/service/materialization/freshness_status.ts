@@ -52,6 +52,11 @@ interface TableFreshnessInput {
     * claimed that nothing here will act on.
     */
    schedule?: string | null;
+   /**
+    * Whether the bound table is simulated: it never ages and no run builds
+    * it, so it is never due.
+    */
+   simulated?: boolean;
    /** The table's bound entry, if a table is bound. */
    bound?: FreshnessAwareManifestEntry;
    /** Why this server's last run skipped its refresh, if it did. */
@@ -83,7 +88,7 @@ export function tableFreshnessStatus(
             : "table";
    }
    if (input.bound) out.freshnessState = freshnessOf(input.bound, input.now);
-   const nextDue = nextDueOf(input, window);
+   const nextDue = input.simulated ? undefined : nextDueOf(input, window);
    // A time past the last a `Date` holds has no ISO form: left unreported
    // rather than failing the whole status.
    const due = nextDue === undefined ? undefined : new Date(nextDue);

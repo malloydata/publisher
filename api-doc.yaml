@@ -7180,7 +7180,8 @@ components:
             when nothing here makes it due: no window and no schedule (a
             table built once), or a schedule this server does not arm (its
             scheduler is off, a host owns the binding, or the policy
-            disarms it, as a window beside it does).
+            disarms it, as a window beside it does), or a simulated table,
+            which never ages.
         lastSkipReason:
           type: string
           description: >-
@@ -7867,7 +7868,8 @@ components:
             when nothing here makes it due: no window and no schedule (a
             table built once), or a schedule this server does not arm (its
             scheduler is off, a host owns the binding, or the policy
-            disarms it, as a window beside it does).
+            disarms it, as a window beside it does), or a simulated table,
+            which never ages.
         lastSkipReason:
           type: string
           description: >-

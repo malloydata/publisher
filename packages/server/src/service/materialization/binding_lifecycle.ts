@@ -34,7 +34,7 @@ import {
    keyUniquenessOfContract,
    parseContract,
 } from "./domain/column_contract";
-import { declaredFreshnessIndex } from "./run/freshness_stamp";
+import { servedFreshnessIndex } from "./run/freshness_stamp";
 import { splitManifestEntries } from "./run/manifest_loader";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
@@ -983,8 +983,11 @@ export class BindingLifecycle implements BoundTables {
       // and max, whatever its manifest entry carried (domain/freshness.ts).
       // Sources sharing a table hold it to the strictest of theirs: the
       // narrowest window and max, and `refuse` over `live`
-      // (declaredFreshnessIndex).
-      const declared = declaredFreshnessIndex(this.plan.servingPlan());
+      // (declaredFreshnessIndex). A simulated table has no window or max.
+      const declared = servedFreshnessIndex(
+         this.plan.servingPlan(),
+         this.mode() === "simulated",
+      );
       const bindings = observed.bindings.map((b) => {
          const stamped = withDeclaredFreshness(
             b,
