@@ -3,6 +3,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
+import * as jsc from "bun:jsc";
 import { describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "crypto";
 import * as fs from "fs";
@@ -42,6 +43,7 @@ import {
    isKeptDownDuckDBInstance,
    onDuckDBInstanceDead,
    ownDuckDBConnection,
+   pendingDuckDBReleases,
    resetDuckDBDeathForTests,
    attachesCatalog,
 } from "./duckdb_hard_close";
@@ -311,20 +313,114 @@ async function openIn(dir: string): Promise<DuckDBConnection> {
    return connection;
 }
 
+/** A wrapper whose class name only the dropped-stream test uses, so a heap snapshot finds it. */
+class DroppedStreamWrapper extends DuckDBConnection {}
+
 /**
  * Open a connection on the instance of `dir`, read one row of a stream, and
- * close it with the stream unfinished. Returns its instance and a weak
- * reference to it: nothing else keeps the wrapper reachable.
+ * close it with the stream unfinished. Returns its instance and weak
+ * references to the wrapper and the stream: nothing else keeps either
+ * reachable.
  */
 async function dropUnfinishedStream(dir: string) {
-   const connection = await openIn(dir);
+   const connection = new DroppedStreamWrapper({
+      name: "duckdb",
+      databasePath: ":memory:",
+      workingDirectory: dir,
+      threads: 2,
+   });
+   await connection.runSQL("SELECT 1");
    const activeDB = activeDBOf(connection);
    const stream = connection
       .runSQLStream("SELECT i FROM range(10000) t(i)", { rowLimit: 10000 })
       [Symbol.asyncIterator]();
    await stream.next();
    await connection.close();
-   return { activeDB, wrapper: new WeakRef(connection) };
+   return {
+      activeDB,
+      wrapper: new WeakRef(connection),
+      stream: new WeakRef(stream),
+   };
+}
+
+/**
+ * The shortest chain of strong references from a GC root to an object of
+ * class `className`, as `root(<reason>) -> Class` then `<edge> -> Class`
+ * steps; null when the object is alive but no root in the heap graph reaches
+ * it (it is held from outside the graph, as by a conservatively scanned
+ * stack word); undefined when no such object is alive (the snapshot's own
+ * collection freed it).
+ */
+function strongPathTo(className: string): string[] | null | undefined {
+   // Bun's own heap snapshot of the GC graph, which bun:jsc's types omit.
+   const snapshot = (
+      jsc as unknown as { generateHeapSnapshotForDebugging(): unknown }
+   ).generateHeapSnapshotForDebugging() as {
+      nodes: Array<number | string>;
+      nodeClassNames: string[];
+      edges: number[];
+      edgeTypes: string[];
+      edgeNames: string[];
+      roots: number[];
+      labels: string[];
+   };
+   // Nodes are [id, size, class, flags, label, cell, wrapped]; edges are
+   // [from, to, type, name]; roots are [node, reason, reachability].
+   const classOf = new Map<number, string>();
+   for (let i = 0; i < snapshot.nodes.length; i += 7) {
+      classOf.set(
+         snapshot.nodes[i] as number,
+         snapshot.nodeClassNames[snapshot.nodes[i + 2] as number],
+      );
+   }
+   const targets = new Set(
+      [...classOf].filter(([, c]) => c === className).map(([id]) => id),
+   );
+   if (targets.size === 0) return undefined;
+   const out = new Map<number, Array<[number, string]>>();
+   for (let i = 0; i < snapshot.edges.length; i += 4) {
+      const [from, to, type, name] = snapshot.edges.slice(i, i + 4);
+      const kind = snapshot.edgeTypes[type];
+      const label =
+         kind === "Index"
+            ? `[${name}]`
+            : kind === "Internal"
+              ? "(internal)"
+              : snapshot.edgeNames[name];
+      // Appended in place: copying the list per edge is quadratic in a large heap.
+      const edges = out.get(from);
+      if (edges) edges.push([to, label]);
+      else out.set(from, [[to, label]]);
+   }
+   const reachedFrom = new Map<number, [number, string]>();
+   const queue: number[] = [];
+   for (let i = 0; i < snapshot.roots.length; i += 3) {
+      const id = snapshot.roots[i];
+      if (reachedFrom.has(id)) continue;
+      reachedFrom.set(id, [
+         -1,
+         `root(${snapshot.labels[snapshot.roots[i + 1]]})`,
+      ]);
+      queue.push(id);
+   }
+   for (let head = 0; head < queue.length; head++) {
+      const id = queue[head];
+      if (targets.has(id)) {
+         const path: string[] = [];
+         for (let at = id; at !== -1; ) {
+            const [from, label] = reachedFrom.get(at)!;
+            path.unshift(`${label} -> ${classOf.get(at)}`);
+            at = from;
+         }
+         return path;
+      }
+      for (const [to, label] of out.get(id) ?? []) {
+         if (reachedFrom.has(to)) continue;
+         reachedFrom.set(to, [id, label]);
+         queue.push(to);
+      }
+   }
+   return null;
 }
 
 /** Count the `closeSync` calls an instance gets, and run them. */
@@ -2807,29 +2903,78 @@ describe("a death is DuckDB's verdict", () => {
       });
    });
 
+   it("names the strong path that holds an object, and none for an object it does not find", () => {
+      class HeldForTheProbe {}
+      const holder = { held: [new HeldForTheProbe()] };
+      (globalThis as Record<string, unknown>).__heldForTheProbe = holder;
+      try {
+         expect(strongPathTo("HeldForTheProbe")?.slice(-3)).toEqual([
+            "__heldForTheProbe -> Object",
+            "held -> Array",
+            "[0] -> HeldForTheProbe",
+         ]);
+      } finally {
+         delete (globalThis as Record<string, unknown>).__heldForTheProbe;
+      }
+      expect(strongPathTo("NoSuchClassAnywhere")).toBeUndefined();
+   });
+
    it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", async () => {
       await inTempDir(async (dir) => {
+         const pendingBefore = pendingDuckDBReleases();
          // Dropped from a task of its own, so no frame of this test's stack
-         // (which JSC scans conservatively) still points at the wrapper.
+         // points at the wrapper.
          const dropped = await new Promise<
             Awaited<ReturnType<typeof dropUnfinishedStream>>
          >((resolve, reject) =>
             setImmediate(() => dropUnfinishedStream(dir).then(resolve, reject)),
          );
          const closes = countCloses(dropped.activeDB);
-         // Collect, then wait on a timer, so the FinalizationRegistry's
-         // cleanup (a task JSC queues after a collection) runs before the
-         // next look; until a deadline, not a round count, since a process
-         // that already ran other suites collects more slowly. The wrapper
-         // is not dereferenced here: a deref keeps it alive to the end of
-         // the job, through the next collection.
-         const deadline = Date.now() + 10_000;
-         while (closes.calls === 0 && Date.now() < deadline) {
-            Bun.gc(true);
-            await new Promise((resolve) => setTimeout(resolve, 10));
+         // Collect until the FinalizationRegistry's cleanup (a task JSC
+         // queues after a collection) closes the instance; each round yields
+         // to a timer so that task runs. The wrapper is not dereferenced
+         // here: a deref keeps it alive to the end of the job, through the
+         // next collection.
+         const collect = async (ms: number) => {
+            const deadline = Date.now() + ms;
+            while (closes.calls === 0 && Date.now() < deadline) {
+               Bun.gc(true);
+               await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+         };
+         await collect(10_000);
+         if (closes.calls === 0) {
+            // Still alive (#2936, seen only late in long macOS shards): say
+            // what holds it. A strong path from a root is a leak, in the
+            // product or the test, and fails with that path. No path means
+            // something outside the heap graph holds it, suspected to be a
+            // stale word in a conservatively scanned stack or register, which
+            // this test cannot tell from a leak by timing alone.
+            const path = strongPathTo(DroppedStreamWrapper.name);
+            if (path === undefined) {
+               // The snapshot's own collection freed it: let the cleanup run.
+               await collect(2_000);
+            } else if (path === null) {
+               console.warn(
+                  "#2936: the dropped wrapper is alive with no strong path from a GC root; something outside the heap graph holds it, so its close is not checked in this run",
+               );
+               // Return what the wrapper's collection would have released,
+               // when its stream is still there to return.
+               const stream = dropped.stream.deref();
+               if (stream) {
+                  await stream.return?.();
+                  expect(pendingDuckDBReleases()).toBe(pendingBefore);
+               }
+               return;
+            } else {
+               throw new Error(
+                  `The dropped wrapper is held by a strong path:\n${path.join("\n")}`,
+               );
+            }
          }
          expect(dropped.wrapper.deref()).toBeUndefined();
          expect(closes.calls).toBe(1);
+         expect(pendingDuckDBReleases()).toBe(pendingBefore);
       });
    });
 });
