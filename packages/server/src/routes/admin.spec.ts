@@ -580,7 +580,6 @@ describe("the admin listener", () => {
          ["2026-02-30T00:00:00+02:00", true],
          ["2026-01-01 00:00:00Z", true],
          ["9999-12-31T23:59:59-08:00", true],
-         ["0000-01-01T00:00:00+08:00", true],
          ["2026-01-01T00:00:00", false],
          ["2026-01-01", false],
       ] as const) {
@@ -624,9 +623,13 @@ describe("the admin listener", () => {
 
    it("refuses a snapshot delete without a valid olderThan", async () => {
       const app = createAdminApp(catalogs({}), watch);
-      const res = await request(app).delete("/api/v0/catalogs/ds_x/snapshots");
-      expect(res.status).toBe(400);
-      expect(res.body.reason).toBe("INVALID_REQUEST");
+      for (const query of ["", "?olderThan=9999-12-31T23:59:59-08:00"]) {
+         const res = await request(app).delete(
+            `/api/v0/catalogs/ds_x/snapshots${query}`,
+         );
+         expect(res.status).toBe(400);
+         expect(res.body.reason).toBe("INVALID_REQUEST");
+      }
    });
 
    it("passes a snapshot list's limit and `before`, and refuses anything but one id", async () => {

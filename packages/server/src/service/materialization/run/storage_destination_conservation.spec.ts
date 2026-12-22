@@ -118,6 +118,10 @@ async function standIn(
    const real = session.runSQL.bind(session);
    session.runSQL = (async (sql: string, ...rest: unknown[]) => {
       statements.push(normalize(sql));
+      // No snapshots: `list()` over no rows is one row of NULL.
+      if (/^SELECT list\(.* FROM ducklake_snapshots\(/.test(sql)) {
+         return { rows: [{ l: null }] };
+      }
       // The DuckLake settings the stand-in has no extension for.
       if (/ducklake_|\.set_commit_message\(/.test(sql)) {
          return { rows: [] };

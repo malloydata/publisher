@@ -86,8 +86,8 @@ function snapshotCutoff(raw: unknown, shape?: RegExp): Date {
             raw.slice(11, 13) !== "24"))
          ? new Date(raw)
          : null;
-   // Outside years 0000-9999 in UTC, `toISOString` writes a form DuckDB cannot read.
-   if (!at || Number.isNaN(at.getTime()) || at.toISOString().length !== 24) {
+   // Past year 9999 in UTC, `toISOString` writes a form DuckDB cannot read.
+   if (!at || Number.isNaN(at.getTime()) || at.toISOString().startsWith("+")) {
       if (shape && typeof raw === "string" && ZONE_SUFFIX.test(raw)) {
          throw invalidRequest(
             "'olderThan' must be a real ISO 8601 date-time, written like " +

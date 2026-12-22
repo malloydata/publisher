@@ -221,7 +221,7 @@ sequenceDiagram
 - **New data arrived.** An ingest is a plan entry of its package's run, so that run emits one batch at its end ([inputs
   §6](inputs.md#6-drift-and-recovery)).
 - **Retention, three rules.** Pipeline snapshots leave only through an explicit expiry list: the host's, naming the ones
-  no bound version reads, through `POST …/snapshot-expirations`; or, standalone, Publisher's own, on its
+  no bound version reads, through `POST …/snapshot-expirations`, which does not yet keep a pipeline table's newest (D1); or, standalone, Publisher's own, on its
   cleanup trigger. Every cutoff (`olderThan`, by that route or its deprecated `DELETE …/snapshots` alias) spares them
   whatever the cutoff; intermediate snapshots without a `pipeline` record may still expire, which is safe because DuckLake keeps every
   file a remaining snapshot references. A table's newest pipeline snapshot never expires. The `pipeline` record alone protects nothing in DuckLake:
@@ -324,7 +324,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 
 | # | Decision | Chosen, and why |
 |---|---|---|
-| D1 | What lands | One delivery PR, built as four commits matching §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while a sync names it; and the snapshot delete takes an explicit list. The separate server-pieces PR, #2583, carried only the `role` setting, and shipped in 0.26.3 |
+| D1 | What lands | One delivery PR, built as four commits matching §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while a sync names it; and `POST …/snapshot-expirations`, which already takes an explicit list, keeps each pipeline table's newest snapshot. The separate server-pieces PR, #2583, carried only the `role` setting, and shipped in 0.26.3 |
 | D2 | Admin fixes | N0 and N1, shipped in 0.25.0 (#2459; [upgrading to 0.25](upgrading-to-0.25.md#the-admin-listener)) |
 | D4 | Where the note sits | On the source, never the `type:`: a type names no producer ([inputs §1](inputs.md#1-the-rule-and-its-terms)) |
 | D6 | The table | §3: one stable `<sync>.<stream>` per stream; a generation is the builder's counter in its commit's load record, pinned by the top-level `snapshot`; reclaim is snapshot expiry, never a dropped table |

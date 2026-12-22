@@ -285,6 +285,56 @@ describe("an expiry by id on an admin-only listener", () => {
       expect(await snapshots()).toContain(s1);
    });
 
+   it("expires nothing when what it protects by is answered in a form it cannot read", async () => {
+      const table = "a__x0123456789abcdef__g1";
+      const s1 = await commit("a", 1, create(table, 1));
+      const s2 = await commit(
+         "a",
+         2,
+         `INSERT INTO lake.main.${table} VALUES (2)`,
+      );
+      await untagged("CREATE TABLE lake.main.t AS SELECT 1 AS id");
+      const before = await snapshots();
+      const byId = (listener: AdminListener) => () =>
+         expireIds([s1, s2], listener);
+      const run = DuckDBConnection.prototype.runSQL;
+      for (const [marker, expire] of [
+         ["'i': commit_extra_info", byId("serving")],
+         ["'i': commit_extra_info", byId("admin-only")],
+         [
+            "'i': commit_extra_info",
+            () => expireOlderThan(new Date("2999-01-01")),
+         ],
+         ["map_entries(changes)", byId("admin-only")],
+      ] as const) {
+         for (const rows of [[], [{}], [{ l: "[1]", m: "[1]" }]]) {
+            let misread = 0;
+            const ran: string[] = [];
+            const spy = spyOnDuckDB("runSQL").mockImplementation(
+               async function (
+                  this: DuckDBConnection,
+                  ...args: Parameters<typeof run>
+               ) {
+                  ran.push(args[0]);
+                  if (!args[0].includes(marker)) return run.apply(this, args);
+                  misread += 1;
+                  return { rows, totalRows: rows.length };
+               },
+            );
+            try {
+               await expect(expire()).rejects.toThrow("could not be read");
+            } finally {
+               spy.mockRestore();
+            }
+            expect(misread).toBe(1);
+            expect(
+               ran.filter((sql) => sql.includes("ducklake_expire_snapshots")),
+            ).toEqual([]);
+         }
+      }
+      expect(await snapshots()).toEqual(before);
+   });
+
    it("takes no tables only from SQL NULL, and refuses a live-table answer it cannot read", async () => {
       expect(await liveTables(lake.query, "lake", undefined, "duckdb")).toEqual(
          [],

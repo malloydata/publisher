@@ -82,4 +82,43 @@ describe("the snapshots that changed each extract table", () => {
          expect(changing.has("missing__g1")).toBe(false);
       });
    }
+
+   it("are none only from SQL NULL, and an answer it cannot read throws", async () => {
+      await lake.runSQL("CREATE SCHEMA lake.misread");
+      await lake.runSQL("CREATE TABLE lake.misread.e__g1 AS SELECT 1 AS id");
+      const read = async (answer?: (e: string) => Record<string, unknown>[]) =>
+         (
+            await snapshotsChangingTables(
+               async (sql) => {
+                  const rows = await run(sql);
+                  if (!answer || !sql.includes("map_entries")) return rows;
+                  return answer((rows[0].m as { e: string }[])[0].e);
+               },
+               "lake",
+               undefined,
+               "misread",
+               ["e__g1"],
+            )
+         ).get("e__g1");
+      const made = await latest();
+      expect(await read()).toEqual([made]);
+      expect(await read(() => [{ m: null }])).toEqual([]);
+      expect(await read((e) => [{ m: [{ e, l: ["7", "3"] }] }])).toEqual([
+         3, 7,
+      ]);
+      for (const answer of [
+         () => [],
+         () => [{}],
+         () => [{ m: "[]" }],
+         () => [{ m: [null] }],
+         () => [{ m: [{ e: "no table of these", l: ["7"] }] }],
+         (e: string) => [{ m: [{ e }] }],
+         (e: string) => [{ m: [{ e, l: null }] }],
+         (e: string) => [{ m: [{ e, l: "7" }] }],
+         (e: string) => [{ m: [{ e, l: ["7", null] }] }],
+         (e: string) => [{ m: [{ e, l: ["seven"] }] }],
+      ]) {
+         await expect(read(answer)).rejects.toThrow("could not be read");
+      }
+   });
 });

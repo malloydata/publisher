@@ -29,8 +29,9 @@ import {
    type StoredTableFacts,
 } from "../domain/extract_generation";
 import {
+   entryChanges,
+   listedItems,
    readSnapshotTag,
-   snapshotIdsOf,
    snapshotsChangingEachSql,
    tagCommitSql,
    taggedSnapshots,
@@ -179,7 +180,8 @@ export async function snapshotsChangingTables(
 
 /**
  * The snapshots that changed each of `tables`, oldest first, in their order:
- * one scan of the catalog's snapshots.
+ * one scan of the catalog's snapshots. Throws when the answer is not one of
+ * snapshots.
  */
 async function snapshotsChangingLive(
    run: CatalogRows,
@@ -199,13 +201,10 @@ async function snapshotsChangingLive(
    const [row] = await run(
       snapshotsChangingEachSql(catalog, [...tableOf.keys()]),
    );
-   const changes = Array.isArray(row?.m)
-      ? (row.m as Record<string, unknown>[])
-      : [];
    const out = tables.map((): number[] => []);
-   for (const change of changes) {
-      const i = tableOf.get(String(change?.e));
-      if (i !== undefined) out[i].push(...snapshotIdsOf(change));
+   for (const change of listedItems(row?.m)) {
+      const { table, snapshots } = entryChanges(change, tableOf);
+      out[table].push(...snapshots);
    }
    return out.map((ids) => [...new Set(ids)].sort((a, b) => a - b));
 }
