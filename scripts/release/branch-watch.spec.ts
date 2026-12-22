@@ -18,6 +18,7 @@ import {
   defaultGit,
   FIX_WINDOW_MINUTES,
   HELD_POST_MINUTES,
+  LANDING_DRY_RUN,
   newMemo,
   nextBisect,
   openRevert,
@@ -178,15 +179,29 @@ describe("branchState", () => {
     ).toMatchObject({ culprit: { sha: "c1" }, fixPending: false });
     const calls: string[] = [];
     branchApi((args: string[]) => {
-      calls.push(args[1]);
-      return "0";
+      calls.push(args[2]);
+      return "";
     }).activeRuns("abc");
     expect(calls).toEqual(
       ["queued", "in_progress", "waiting", "requested", "pending"].map(
         (st) =>
-          `repos/{owner}/{repo}/actions/runs?head_sha=abc&status=${st}&per_page=1`,
+          `repos/{owner}/{repo}/actions/runs?head_sha=abc&status=${st}&per_page=100`,
       ),
     );
+  });
+  it("does not count a landing dry run still going as a pending fix", () => {
+    const runs = (args: string[]) =>
+      args[2].includes("status=queued")
+        ? `${LANDING_DRY_RUN}\n`
+        : args[2].includes("status=in_progress")
+          ? `${LANDING_DRY_RUN}\nCI\n`
+          : "";
+    expect(branchApi(runs).activeRuns("abc")).toBe(1);
+    expect(
+      branchApi((args: string[]) =>
+        args[2].includes("status=queued") ? LANDING_DRY_RUN : "",
+      ).activeRuns("abc"),
+    ).toBe(0);
   });
   it("treats a failed check being re-run as failed, not green", () => {
     const a = api([
@@ -406,7 +421,9 @@ describe("branchState", () => {
         },
         { "7/1": prev },
       ).failed;
-    expect(rerun("failure")).toEqual([{ workflow: "a.yml", sha: "c1", run: "7" }]);
+    expect(rerun("failure")).toEqual([
+      { workflow: "a.yml", sha: "c1", run: "7" },
+    ]);
     for (const prev of ["success", "cancelled"]) {
       expect(rerun(prev)).toEqual([
         { workflow: "a.yml", sha: "c1", run: "7", rerunning: true },
@@ -422,7 +439,9 @@ describe("branchState", () => {
         {},
         { "8": newest, "7": ["failure"] },
       ).failed;
-    expect(platform(["skipped"])).toEqual([{ workflow: X, sha: "c1", run: "7" }]);
+    expect(platform(["skipped"])).toEqual([
+      { workflow: X, sha: "c1", run: "7" },
+    ]);
     expect(platform(["success", "success"])).toEqual([]);
     // A fresh run in progress says nothing: the verdict before it stands.
     expect(
@@ -469,7 +488,9 @@ describe("branchState", () => {
       ],
     });
     expect(report("release/0.29", s)).toContain("merges held");
-    expect(report("release/0.29", s)).toContain("gh workflow run c.yml --ref release/0.29");
+    expect(report("release/0.29", s)).toContain(
+      "gh workflow run c.yml --ref release/0.29",
+    );
     // Within reach, though past the default depth of 20: red (no older pass of
     // the suite in reach, so nothing is reverted).
     const near = rows.slice(60);
@@ -893,11 +914,16 @@ describe("merges held on an out-of-reach verdict", () => {
     const gh = (args: string[]) => {
       calls.push(args);
       if (args[0] === "issue" && args[1] === "list") return "[]";
-      if (args[0] === "issue" && args[1] === "create") return "https://x/issues/5";
+      if (args[0] === "issue" && args[1] === "create")
+        return "https://x/issues/5";
       return "";
     };
     const memo = newMemo() as ReturnType<typeof newMemo> & { held?: unknown };
-    const held = (line: string) => ({ state: "pending", tip: "c9", held: [line] });
+    const held = (line: string) => ({
+      state: "pending",
+      tip: "c9",
+      held: [line],
+    });
     const step = (line: string, minutes: number) =>
       actStep({
         s: held(line),
@@ -907,22 +933,37 @@ describe("merges held on an out-of-reach verdict", () => {
         memo,
         now: NOW + minutes * 6e4,
       });
-    const a = "a.yml: no verdict within reach; clear it with: gh workflow run a.yml --ref release/0.29";
+    const a =
+      "a.yml: no verdict within reach; clear it with: gh workflow run a.yml --ref release/0.29";
     expect(step(a, 0)).toBe("held");
     expect(step(a, HELD_POST_MINUTES - 1)).toBe("held");
     expect(calls).toEqual([]);
     expect(step(a, HELD_POST_MINUTES)).toBe("held");
     const created = calls.filter((c) => c[1] === "create");
     expect(created).toHaveLength(1);
-    expect(created[0].join(" ")).toContain("gh workflow run a.yml --ref release/0.29");
+    expect(created[0].join(" ")).toContain(
+      "gh workflow run a.yml --ref release/0.29",
+    );
     step(a, HELD_POST_MINUTES + 5);
-    expect(calls.filter((c) => c[1] === "create" || c[1] === "comment")).toHaveLength(1);
-    step("b.yml: waiting for the re-run of run 5 at c9 to finish", HELD_POST_MINUTES + 10);
+    expect(
+      calls.filter((c) => c[1] === "create" || c[1] === "comment"),
+    ).toHaveLength(1);
+    step(
+      "b.yml: waiting for the re-run of run 5 at c9 to finish",
+      HELD_POST_MINUTES + 10,
+    );
     const comments = calls.filter((c) => c[1] === "comment");
     expect(comments).toHaveLength(1);
     expect(comments[0][2]).toBe("https://x/issues/5");
     // Cleared once the branch is no longer held.
-    actStep({ s: { state: "green", tip: "c9" }, branch: "release/0.29", gh, git: null as never, memo, now: NOW });
+    actStep({
+      s: { state: "green", tip: "c9" },
+      branch: "release/0.29",
+      gh,
+      git: null as never,
+      memo,
+      now: NOW,
+    });
     expect(memo.held).toBeUndefined();
   });
 });
@@ -1094,33 +1135,72 @@ describe("a rate limit or a git transport failure is an outage", () => {
   ];
   it("reads a rate-limited annotations call as an outage, never as no notes", () => {
     for (const stderr of limited) {
-      const w = world({ annotations: "src/service/x/load_race.spec.ts:12 expected 1\n", flakes: [{ number: 77, title: "flake", body: "src/service/x/load_race.spec.ts" }] });
+      const w = world({
+        annotations: "src/service/x/load_race.spec.ts:12 expected 1\n",
+        flakes: [
+          {
+            number: 77,
+            title: "flake",
+            body: "src/service/x/load_race.spec.ts",
+          },
+        ],
+      });
       const memo = newMemo();
       const gh = (args: string[]) =>
-        args[1]?.includes("/annotations") ? defaultGh(args, () => ({ status: 1, stdout: "", stderr })) : w.gh(args);
-      expect(() => actStep({ s: redState(FIX_WINDOW_MINUTES + 5), branch: "release/0.29", gh, git: w.git, api: w.api, memo, now: RED_AT }))
-        .toThrow(TransientError);
+        args[1]?.includes("/annotations")
+          ? defaultGh(args, () => ({ status: 1, stdout: "", stderr }))
+          : w.gh(args);
+      expect(() =>
+        actStep({
+          s: redState(FIX_WINDOW_MINUTES + 5),
+          branch: "release/0.29",
+          gh,
+          git: w.git,
+          api: w.api,
+          memo,
+          now: RED_AT,
+        }),
+      ).toThrow(TransientError);
       expect(memo.flakes.t?.checked).toBeUndefined();
       expect(w.gits).toEqual([]);
     }
   });
   it("still fails a plain 403", () => {
-    const run = () => ({ status: 1, stdout: "", stderr: "HTTP 403: Resource not accessible by integration" });
+    const run = () => ({
+      status: 1,
+      stdout: "",
+      stderr: "HTTP 403: Resource not accessible by integration",
+    });
     expect(() => defaultGh(["api", "x"], run)).toThrow(Error);
     expect(() => defaultGh(["api", "x"], run)).not.toThrow(TransientError);
   });
-  const culprit = { sha: "c0ffee1234567890", title: "x (#41)", pr: 41, failed: [] };
+  const culprit = {
+    sha: "c0ffee1234567890",
+    title: "x (#41)",
+    pr: 41,
+    failed: [],
+  };
   const gitFailing = (verb: string, stderr: string) =>
     defaultGit("/nowhere", ((_: string, args: string[]) =>
-      args[2] === verb ? { status: 128, stdout: "", stderr } : { status: 0, stdout: "", stderr: "" }) as never);
+      args[2] === verb
+        ? { status: 128, stdout: "", stderr }
+        : { status: 0, stdout: "", stderr: "" }) as never);
   it("waits when the revert's ls-remote, fetch or push cannot reach the remote", () => {
     for (const verb of ["ls-remote", "fetch", "push"]) {
-      const git = gitFailing(verb, "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com");
-      expect(() => openRevert({ gh: () => "", git, branch: "release/0.29", culprit })).toThrow(TransientError);
+      const git = gitFailing(
+        verb,
+        "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com",
+      );
+      expect(() =>
+        openRevert({ gh: () => "", git, branch: "release/0.29", culprit }),
+      ).toThrow(TransientError);
     }
   });
   it("fails a push the remote refused on its merits", () => {
-    const git = gitFailing("push", "! [rejected] revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)");
+    const git = gitFailing(
+      "push",
+      "! [rejected] revert/c0ffee1234 -> revert/c0ffee1234 (non-fast-forward)",
+    );
     let err: unknown;
     try {
       openRevert({ gh: () => "", git, branch: "release/0.29", culprit });
@@ -1134,36 +1214,71 @@ describe("a rate limit or a git transport failure is an outage", () => {
 
 describe("a GitHub outage waits, never acts", () => {
   /** w's gh, failing as an outage on the calls `down` matches until `up()`. */
-  const outage = (w: ReturnType<typeof world>, down: (args: string[]) => boolean) => {
+  const outage = (
+    w: ReturnType<typeof world>,
+    down: (args: string[]) => boolean,
+  ) => {
     let out = true;
     const gh = (args: string[]) => {
-      if (out && down(args)) throw new TransientError("gh api: ENOTFOUND api.github.com");
+      if (out && down(args))
+        throw new TransientError("gh api: ENOTFOUND api.github.com");
       return w.gh(args);
     };
     return { gh, up: () => (out = false) };
   };
-  const act = (w: ReturnType<typeof world>, gh: (a: string[]) => string, memo: ReturnType<typeof newMemo>, s: unknown, now = RED_AT) =>
-    actStep({ s, branch: "release/0.29", gh, git: w.git, api: w.api, memo, now });
-  const issues = (w: ReturnType<typeof world>) => w.calls.filter((c) => c[0] === "issue" && c[1] === "create");
-  const flake = { number: 77, title: "flake", body: "src/service/x/load_race.spec.ts" };
+  const act = (
+    w: ReturnType<typeof world>,
+    gh: (a: string[]) => string,
+    memo: ReturnType<typeof newMemo>,
+    s: unknown,
+    now = RED_AT,
+  ) =>
+    actStep({
+      s,
+      branch: "release/0.29",
+      gh,
+      git: w.git,
+      api: w.api,
+      memo,
+      now,
+    });
+  const issues = (w: ReturnType<typeof world>) =>
+    w.calls.filter((c) => c[0] === "issue" && c[1] === "create");
+  const flake = {
+    number: 77,
+    title: "flake",
+    body: "src/service/x/load_race.spec.ts",
+  };
 
   it("looks for a known flake again after an outage, and never reverts it meanwhile", () => {
-    const w = world({ annotations: "src/service/x/load_race.spec.ts:12 expected 1\n", flakes: [flake] });
+    const w = world({
+      annotations: "src/service/x/load_race.spec.ts:12 expected 1\n",
+      flakes: [flake],
+    });
     const memo = newMemo();
-    for (const down of [(a: string[]) => a[1]?.includes("/annotations"), (a: string[]) => a[0] === "issue" && a[1] === "list"]) {
+    for (const down of [
+      (a: string[]) => a[1]?.includes("/annotations"),
+      (a: string[]) => a[0] === "issue" && a[1] === "list",
+    ]) {
       const o = outage(w, down);
-      expect(() => act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 5))).toThrow(TransientError);
+      expect(() =>
+        act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 5)),
+      ).toThrow(TransientError);
       expect(memo.flakes.t?.checked).toBeUndefined();
     }
     expect(w.gits).toEqual([]);
     expect(issues(w)).toEqual([]);
-    expect(act(w, w.gh, memo, redState(FIX_WINDOW_MINUTES + 5))).toBe("flake-rerun");
+    expect(act(w, w.gh, memo, redState(FIX_WINDOW_MINUTES + 5))).toBe(
+      "flake-rerun",
+    );
   });
   it("does not post for a person when the revert PR cannot be opened during an outage", () => {
     const w = world();
     const memo = newMemo();
     const o = outage(w, (a) => a[0] === "pr" && a[1] === "create");
-    expect(() => act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 1))).toThrow(TransientError);
+    expect(() => act(w, o.gh, memo, redState(FIX_WINDOW_MINUTES + 1))).toThrow(
+      TransientError,
+    );
     expect(issues(w)).toEqual([]);
     expect(memo.posted).toEqual({});
     o.up();
@@ -1172,7 +1287,10 @@ describe("a GitHub outage waits, never acts", () => {
   it("does not post for a person when a bisect cannot be dispatched during an outage", () => {
     const w = world();
     const memo = newMemo();
-    const s = redState(5, { culprit: null, suspects: [{ sha: "bbbbbbbbbb22", title: "b (#2)" }] });
+    const s = redState(5, {
+      culprit: null,
+      suspects: [{ sha: "bbbbbbbbbb22", title: "b (#2)" }],
+    });
     const o = outage(w, (a) => a[0] === "workflow");
     expect(() => act(w, o.gh, memo, s)).toThrow(TransientError);
     expect(issues(w)).toEqual([]);
@@ -1185,9 +1303,13 @@ describe("a GitHub outage waits, never acts", () => {
     const memo = newMemo();
     memo.reverts[CULPRIT.sha] = { culprit: CULPRIT };
     const o = outage(w, (a) => a[0] === "api" && a[1]?.includes("/branches/"));
-    expect(() => act(w, o.gh, memo, { state: "green" })).toThrow(TransientError);
+    expect(() => act(w, o.gh, memo, { state: "green" })).toThrow(
+      TransientError,
+    );
     expect(memo.reverts[CULPRIT.sha].done).toBeUndefined();
-    expect(w.calls.some((c) => c.includes("ref=refs/heads/feat/x"))).toBe(false);
+    expect(w.calls.some((c) => c.includes("ref=refs/heads/feat/x"))).toBe(
+      false,
+    );
     o.up();
     expect(act(w, o.gh, memo, { state: "green" })).toBe("reopen");
   });
@@ -1197,7 +1319,9 @@ describe("a GitHub outage waits, never acts", () => {
     const s = await watchBranch({
       branch: "release/0.29",
       api: {
-        firstParents: () => [{ sha: "c1", title: "x (#9)", date: "d", parents: [] }],
+        firstParents: () => [
+          { sha: "c1", title: "x (#9)", date: "d", parents: [] },
+        ],
         checks: () => {
           if (n < 5) throw new TransientError("gh api: HTTP 502");
           return [bad("2026-12-20T19:00:00Z")];
@@ -1210,6 +1334,8 @@ describe("a GitHub outage waits, never acts", () => {
       },
     });
     expect(s.state).toBe("red");
-    expect(lines.filter((l) => l.includes("GitHub unreachable"))).toHaveLength(5);
+    expect(lines.filter((l) => l.includes("GitHub unreachable"))).toHaveLength(
+      5,
+    );
   });
 });
