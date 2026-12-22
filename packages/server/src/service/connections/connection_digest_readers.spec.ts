@@ -350,6 +350,44 @@ describe("a connection's digest read without opening it", () => {
       }
    });
 
+   it("fails with the configured credentials masked when its driver does", async () => {
+      const password = "hunter2-not-a-shape";
+      const spy = spyOn(snowflakeSdk, "createPool").mockImplementation((() => {
+         throw new Error(`cannot create a pool for u:${password}`);
+      }) as never);
+      restore = () => spy.mockRestore();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "as-configured-"));
+      const live = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "sf",
+               type: "snowflake",
+               snowflakeConnection: {
+                  account: "a",
+                  username: "u",
+                  password,
+                  warehouse: "w",
+               },
+            },
+         ],
+         dir,
+      );
+      try {
+         const error = await connectionAsConfigured(
+            live.malloyConfig,
+            "sf",
+         ).then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         expect(error?.message).toContain("cannot create a pool for u:***");
+         expect(error?.message).not.toContain(password);
+      } finally {
+         await cleanup(() => live.releaseConnections());
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
    it("opens no Snowflake session: its reader's pool keeps none", async () => {
       const { calls, spy } = stubSnowflakePool();
       restore = () => spy.mockRestore();

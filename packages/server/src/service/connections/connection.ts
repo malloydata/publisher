@@ -3674,7 +3674,8 @@ function withoutStandingSessions(
  * ({@link connectionAsConfigured}), built as its digest is read
  * ({@link connectionDigestReaders}): never opened, attached or tunneled, and
  * closed at once where its driver made a pool. Built once per name, so what
- * is cached against one stays valid while the configuration does.
+ * is cached against one stays valid while the configuration does. A failure
+ * is redacted as a lookup's is ({@link redactLookupFailure}).
  */
 export function connectionsAsConfigured(
    assembled: ReturnType<typeof assembleEnvironmentConnections>,
@@ -3717,7 +3718,9 @@ export function connectionsAsConfigured(
       }
       let connection = built.get(name);
       if (!connection) {
-         connection = build(name, metadata);
+         connection = build(name, metadata).catch((error: unknown) => {
+            throw redactLookupFailure(error, metadata.apiConnection);
+         });
          built.set(name, connection);
          connection.catch(() => built.delete(name));
       }
