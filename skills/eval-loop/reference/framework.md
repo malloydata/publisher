@@ -5,8 +5,8 @@ which group the failure is in, and what kind of edit fixes it. Each role reads t
 `reference/roles.md` names for it.
 
 The tables are generated from the lists in the boxes' rules files (`scripts/framework_page.py`). Change a
-list in its rules file, then run `python3 scripts/framework_page.py --write`. `framework_page_test.py` fails
-while a table and its list differ. The text between the tables is written by hand. The history app reads
+list in its rules file, then run `python3 scripts/framework_page.py --write`; `framework_page_test.py` fails
+while the two differ. The text between the tables is written by hand. The history app reads
 the same words through its `rules.json` (`boxes/decide_rules.app_rules`).
 
 The examples use one simple store model: `orders`, `order_items` and `customers` sources, a `total_sales`
@@ -351,8 +351,8 @@ A question that needed a listing is the signal of a search failure worth fixing.
 how the searches were ranked (lexical or embeddings), and two numbers ranked differently are never compared.
 
 The search check sends each stored try's calls again, each under its own scope, on the edited model, and
-reads the same measure. So it says, with no answer run paid for, what an answer run on that model would read if the agent
-searched the same way. It waits until the server ranks a search, and a check with a call that errored is
+reads the same measure: what an answer run on that model would read if the agent searched the same way,
+with none paid for. It waits until the server ranks a search, and a check with a call that errored is
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
@@ -393,9 +393,8 @@ then right are not the same as three that came out right by another route twice 
 ### Whether a fix holds beyond its question
 
 A sibling question shares a pattern with the fixed one and sits in another family ("gross spend" and "net
-spend"). It is asked at the run's final check for the terms a define or structure edit touched. A failed
-sibling is reported as "overfit" with the change. A set with no sibling says "not checked for overfit". This is
-a note in the run's report, never a rule.
+spend"). It is asked at the run's final check for the terms a define or structure edit touched. The report
+notes a failed one as "overfit", and a set with none as "not checked for overfit". It is never a rule.
 
 ## Which box owns what
 
