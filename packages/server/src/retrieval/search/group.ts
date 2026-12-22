@@ -102,7 +102,7 @@ export function namesPeriod(text: string): boolean {
 }
 
 /** One hit as a kept source offers it: the hit and its rank in its target's list. */
-export interface Offer {
+interface Offer {
    /** The field as this source offers it: its own, or its joined copy here. */
    hit: Hit;
    /** 1-based rank in the target's whole hit list (the reached field's, for a joined one). */
@@ -181,7 +181,7 @@ function compareSeen(
 }
 
 /** Most join paths through which one source offers one field of another. */
-export const JOIN_PATHS_PER_FIELD = 3;
+const JOIN_PATHS_PER_FIELD = 3;
 
 /**
  * The keys under which source `from` offers `node`, a field of another

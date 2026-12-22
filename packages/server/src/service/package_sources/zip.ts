@@ -22,7 +22,7 @@ import { assertSafeEnvironmentPath } from "../../path_safety";
  * far more than it weighs (a zip bomb), so the compressed-size cap on a
  * download does not bound the disk the extract fills.
  */
-export interface ExtractLimits {
+interface ExtractLimits {
    maxBytes: number;
    maxEntries: number;
 }
@@ -30,7 +30,7 @@ export interface ExtractLimits {
 /** The most an archive download may write, whatever the scheme: past it the download stops and the install is refused. */
 export const MAX_ARCHIVE_BYTES = 2 * 1024 ** 3;
 
-export const EXTRACT_LIMITS: ExtractLimits = {
+const EXTRACT_LIMITS: ExtractLimits = {
    // Four times the 2 GiB archive cap: room for a well-compressed package, not for a bomb.
    maxBytes: 8 * 1024 ** 3,
    maxEntries: 100_000,

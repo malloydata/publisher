@@ -18,7 +18,7 @@ export type Release = `${number}.${number}.${number}`;
 export type RemovalPoint = Release | "v0-retirement";
 
 /** A dated move of `removeIn`, the only way it moves. */
-export interface Slip {
+interface Slip {
    readonly from: RemovalPoint;
    readonly to: RemovalPoint;
    /** `yyyy-mm-dd`, never in the future. */
@@ -31,7 +31,7 @@ export interface Slip {
  * Who must change first before the old form can go: a host, or Publisher
  * itself when the removal needs work of its own that has not landed.
  */
-export interface WaitsOn {
+interface WaitsOn {
    readonly party: "service" | "db-publisher" | "publisher";
    /** What has to change over there, naming a file or a PR. */
    readonly note: string;
@@ -39,7 +39,7 @@ export interface WaitsOn {
 }
 
 /** Where an old form lives. */
-export type Surface =
+type Surface =
    | "setting"
    | "api-route"
    | "api-field"
@@ -54,7 +54,7 @@ export type Surface =
  * (`accepted`), reads it with a warning (`warns`), accepts and ignores it
  * (`ignored`), or refuses it (`refused`).
  */
-export type Stage = "accepted" | "warns" | "ignored" | "refused";
+type Stage = "accepted" | "warns" | "ignored" | "refused";
 
 /**
  * `deprecation`: an old form on its way out. `tombstone`: an old form already
@@ -65,7 +65,7 @@ export type Stage = "accepted" | "warns" | "ignored" | "refused";
  * message turns the row into a `guard`, whose generic refusal is read from
  * the register, so the old form keeps failing rather than reading as unknown.
  */
-export type Kind = "deprecation" | "tombstone" | "guard";
+type Kind = "deprecation" | "tombstone" | "guard";
 
 /**
  * The warning a use logs. `text` is the log line, kept as it was before the
@@ -74,7 +74,7 @@ export type Kind = "deprecation" | "tombstone" | "guard";
  * `code`, when set, is the log line's `code` field and the start of the
  * lineage it is logged once for.
  */
-export interface Warning {
+interface Warning {
    readonly code?: string;
    readonly text: string;
 }

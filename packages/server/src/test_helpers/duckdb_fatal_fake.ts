@@ -17,7 +17,7 @@ export const INVALIDATED_ERROR =
    "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
 
 /** The node-api handle, as far as these helpers drive it. */
-export type FatalFakeHandle = {
+type FatalFakeHandle = {
    run(sql: string): Promise<unknown>;
    stream?(sql: string): Promise<unknown>;
 };

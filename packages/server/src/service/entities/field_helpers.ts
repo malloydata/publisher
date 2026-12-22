@@ -411,7 +411,7 @@ const noteLineRange = (
  * points elsewhere) are dropped. See `getDirectTaglines` for the rationale.
  * The retrieval catalog reads a source's own notes with this too.
  */
-export const directlyDeclaredNotes = <N extends MalloyNote>(
+const directlyDeclaredNotes = <N extends MalloyNote>(
    notes: N[],
    exploreLoc: MalloyDocLocation | undefined,
    codeOf: (url: string) => ModelCode | undefined = modelCode,
@@ -524,7 +524,7 @@ function isFieldAggregate(field: Field) {
    return field.isAtomicField() && field.isCalculation();
 }
 
-export function fieldType(field: Field) {
+function fieldType(field: Field) {
    return field.isAtomicField() ? field.type.toString() : "query";
 }
 

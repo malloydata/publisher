@@ -375,7 +375,7 @@ there, and one bad entry must not take an environment offline.
 
 ### A managed connection writes with its destination's credentials
 
-A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
+A stored source (`#(materialize)`, a rollup) on a `managed` DuckLake
 connection is built inside that connection's catalog, where the connection reads it:
 a bare `name=` in the catalog's `main`, a qualified one in `main` or a
 `readableSchemas` schema. Publisher builds into `main` when asked, but a host may

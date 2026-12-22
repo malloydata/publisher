@@ -42,7 +42,7 @@ const RUNNER = path.join(
  * The package's identity for hand-accepted rows: its `publisher.json` name,
  * else its directory's name.
  */
-export function packageNameOf(packageDir: string): string {
+function packageNameOf(packageDir: string): string {
    try {
       const manifest = JSON.parse(
          fs.readFileSync(path.join(packageDir, "publisher.json"), "utf8"),
@@ -60,7 +60,7 @@ export function packageNameOf(packageDir: string): string {
 export class PlanDiffCannotRun extends Error {}
 
 /** The outcome of a plan-diff. */
-export interface PlanDiffResult {
+interface PlanDiffResult {
    rows: (DiffRow & { accepted?: true })[];
    exitCode: 0 | 1;
    /** Each side's release, and how many sources it planned. */

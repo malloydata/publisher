@@ -28,7 +28,7 @@ import { pathToFileURL } from "url";
 import { ExtractDeclarationsRefusedError } from "./errors";
 
 /** The parts of a path module this reads; `path.win32` in a test. */
-export type PathModule = Pick<
+type PathModule = Pick<
    typeof path,
    "resolve" | "basename" | "sep" | "isAbsolute"
 >;

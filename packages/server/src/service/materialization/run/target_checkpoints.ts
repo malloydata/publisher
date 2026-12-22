@@ -55,7 +55,7 @@ export function extractTargetOf(order: ExtractBuildOrder): PlannedTarget {
 }
 
 /** What a phase learned, written with it. */
-export type PhaseFields = Partial<
+type PhaseFields = Partial<
    Pick<
       MaterializationTargetWrite,
       "generation" | "stagingTableName" | "statementHandles" | "deltaRange"
@@ -99,7 +99,7 @@ export interface TargetCheckpoint {
 }
 
 /** The store a run's checkpoints are written to. */
-export type TargetStore = Pick<
+type TargetStore = Pick<
    RunStore,
    "writeMaterializationTarget" | "writeMaterializationTargets"
 > &

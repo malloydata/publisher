@@ -20,6 +20,8 @@ keyed by dialect. The user-facing contract is
 
 ## Interface
 
+**Public files:** `index.ts`.
+
 - [`index.ts`](./index.ts): `CONNECTION_DIALECTS` (one entry per
   `ConnectionType`), `connectionDialectOf(type)`,
   `registeredConnectionType(type)`, and `federateSourceForPassthrough`, the one

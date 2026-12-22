@@ -60,7 +60,7 @@ export class BooleanType extends SettingType<boolean> {
    }
 }
 
-export interface Range {
+interface Range {
    /** Inclusive lower bound. */
    min?: number;
    /** Inclusive upper bound. */
@@ -259,7 +259,7 @@ export class ListType extends SettingType<string[]> {
  * Any text, trimmed unless the spaces are part of it, and matching `pattern`
  * where one is given.
  */
-export class StringType extends SettingType<string> {
+class StringType extends SettingType<string> {
    readonly expected: string;
 
    /**
@@ -298,7 +298,7 @@ export class StringType extends SettingType<string> {
  * `theme`, `retrieval`), validated by the code that reads it. It has no
  * variable or flag, so it is only ever read from JSON.
  */
-export class StructuredType extends SettingType<unknown> {
+class StructuredType extends SettingType<unknown> {
    readonly expected = "a JSON value";
 
    fromString(): unknown {

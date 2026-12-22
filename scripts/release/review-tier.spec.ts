@@ -18,6 +18,7 @@ import {
   parseRange,
   resultBlock,
   runChecks,
+  sizeWarning,
 } from "./review-tier.mjs";
 
 const mod = (file: string, patch = "") => ({ file, status: "modified", patch });
@@ -381,5 +382,14 @@ describe("--run needs a built SDK", () => {
     expect(msg).toContain("scripts/dev/worktree-bootstrap.sh --build");
     expect(msg).toContain("@malloy-publisher/sdk");
     expect(missingBuild(() => true)).toBeNull();
+  });
+});
+
+describe("the size warning", () => {
+  it("warns over CodeRabbit's file limit and is silent at or under it", () => {
+    expect(sizeWarning(100)).toBeNull();
+    expect(sizeWarning(101)).toContain("101 changed files");
+    expect(sizeWarning(101)).toContain("Changing the structure");
+    expect(sizeWarning(3, 2)).toContain("limit of 2");
   });
 });

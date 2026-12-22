@@ -65,7 +65,7 @@ export async function failInterruptedMaterializations(
 }
 
 /** Told of each run a sweep settled: the run lifecycle (see StorageManager.onRunsSwept). */
-export type SweptRunsListener = (runs: readonly Materialization[]) => void;
+type SweptRunsListener = (runs: readonly Materialization[]) => void;
 
 /**
  * The most settled runs held for a listener not yet registered: a store
@@ -139,10 +139,10 @@ const storeOpensCounter = lazyCounter(
    "Opens of publisher.db by how the previous process left it (previous_close = none, no_wal or unclean). An unclean open replays the write-ahead log the previous process left. no_wal means no log was found: a closed store, or a copy that left its log behind, which look the same.",
 );
 
-export type PreviousClose = "none" | "no_wal" | "unclean";
+type PreviousClose = "none" | "no_wal" | "unclean";
 
 /** How the previous process left the store at `dbPath`, read before it is opened. */
-export function previousClose(dbPath: string): PreviousClose {
+function previousClose(dbPath: string): PreviousClose {
    if (!existsSync(dbPath)) return "none";
    return existsSync(`${dbPath}.wal`) ? "unclean" : "no_wal";
 }

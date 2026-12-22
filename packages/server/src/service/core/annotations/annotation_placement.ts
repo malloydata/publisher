@@ -197,7 +197,7 @@ function ownedRoute(text: string) {
  * The deprecated route (`replacedBy`) a note is on: `#(agent-hidden)` in
  * every spelling {@link marksAgentHidden} names, any other on its route.
  */
-export function deprecatedRouteOf(text: string): string | undefined {
+function deprecatedRouteOf(text: string): string | undefined {
    const route = publisherRouteOf(text.trimStart());
    if (route !== undefined && PUBLISHER_ROUTES[route]?.replacedBy !== undefined)
       return route;

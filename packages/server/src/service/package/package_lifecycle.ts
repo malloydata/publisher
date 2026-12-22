@@ -66,7 +66,7 @@ export type PackagePhase =
    | { kind: "unloading"; registeredAt: number }
    | { kind: "failed" };
 
-export type PackagePhaseKind = PackagePhase["kind"];
+type PackagePhaseKind = PackagePhase["kind"];
 type RegisteredPhaseKind = Exclude<PackagePhaseKind, "failed">;
 
 /** Problems a package carries, each stamped with when it was first recorded. */
@@ -204,7 +204,7 @@ export class IllegalPackageTransitionError extends Error {
 }
 
 /** Cap on runtime add failures kept per environment for /status. */
-export const MAX_RECORDED_ADD_FAILURES = 100;
+const MAX_RECORDED_ADD_FAILURES = 100;
 
 /**
  * Every package an environment knows of, by name, each in one

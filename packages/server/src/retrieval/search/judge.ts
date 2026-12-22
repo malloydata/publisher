@@ -41,7 +41,7 @@ import type { SourceGroup } from "./group";
 import { fieldOf } from "./fields";
 
 /** One numbered field a pick call may pick. */
-export interface JudgeOption {
+interface JudgeOption {
    number: number;
    key: string;
    /** Targets it is listed under. */
@@ -66,24 +66,24 @@ export interface JudgePick {
  * One pick call's checked reply: its picks, and nothing else. The call is
  * asked for no reason and no caveat; the order of the picks is the ranking.
  */
-export interface JudgeVerdict {
+interface JudgeVerdict {
    picks: JudgePick[];
    /** Value targets whose reply named a value label that was not listed (dropped). */
    unlisted?: number[];
 }
 
 /** How many of a field's matched values the judge is shown. */
-export const JUDGE_VALUES_SHOWN = 5;
+const JUDGE_VALUES_SHOWN = 5;
 /** Doc text the judge reads for one field; a long doc is cut here, not dropped. */
 const JUDGE_DOC_MAX_CHARS = 1_500;
 /** Doc text of the source a pick call is shown. */
 const JUDGE_SOURCE_DOC_MAX_CHARS = 4_000;
 /** The most characters of the question a prompt quotes. */
-export const QUESTION_MAX_CHARS = 600;
+const QUESTION_MAX_CHARS = 600;
 /** The most characters of source docs one ordering prompt carries, shared equally among its sources. */
-export const ORDER_DOCS_MAX_CHARS = 12_000;
+const ORDER_DOCS_MAX_CHARS = 12_000;
 /** Field names shown per target under a source in the ordering prompt. */
-export const ORDER_FIELDS_SHOWN = 3;
+const ORDER_FIELDS_SHOWN = 3;
 
 /** The judge's word for each way a value matched. */
 const HOW_SHOWN: Record<ValueMatch["how"], string> = {
@@ -218,7 +218,7 @@ function optionLine(
 }
 
 /** The question as a prompt quotes it, or undefined when there is none. */
-export function questionText(question: string | undefined): string | undefined {
+function questionText(question: string | undefined): string | undefined {
    const q = question?.trim();
    return q ? JSON.stringify(q.slice(0, QUESTION_MAX_CHARS)) : undefined;
 }

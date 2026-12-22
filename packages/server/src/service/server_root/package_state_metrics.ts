@@ -5,7 +5,7 @@ import type { LoadedEnvironmentsReader } from "./environment_ports";
 import { lazyCounter, lazyInstrument, publisherMeter } from "../../telemetry";
 
 export type ReloadTrigger = "rest" | "mcp" | "watch";
-export type ReloadOutcome = "success" | "failed" | "cancelled";
+type ReloadOutcome = "success" | "failed" | "cancelled";
 
 const reloads = lazyCounter(
    "publisher_package_reloads_total",

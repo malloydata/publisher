@@ -77,10 +77,7 @@ import { sameNotePosition } from "../core/annotations/annotations";
 import { hiddenAccess } from "../model/ir/compiled_model";
 import type { InheritedFilterReason } from "../../inherited_filter_reasons";
 import { errMessage } from "../../utils";
-export {
-   INHERITED_FILTER_REASONS,
-   type InheritedFilterReason,
-} from "../../inherited_filter_reasons";
+export { INHERITED_FILTER_REASONS } from "../../inherited_filter_reasons";
 
 /**
  * The next struct back in a derivation chain, trying the same links the gate
@@ -1778,7 +1775,7 @@ function conditionReadsNoField(condition: FilterCondition): boolean {
  * file that re-translates the author's own model text for this one request, so
  * no sibling compile exists for what it holds.
  */
-export interface FreshnessContext {
+interface FreshnessContext {
    callerText?: { url: string; fromLine: number };
    queryLocation?: DocumentLocationLike;
    // The span of the query that built a query source's base; set only on that base's descent.
@@ -2477,7 +2474,7 @@ export { fieldPathIdentical, assertProvenInOwnCompile };
  *   the source applies a `where:`, which the governor would prove against its
  *   declaring file's live compile, whose text the re-root changed.
  */
-export type RerootLoss =
+type RerootLoss =
    | "fields"
    | "access"
    | "given_terms"

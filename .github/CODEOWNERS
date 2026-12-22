@@ -1,7 +1,9 @@
 # CODEOWNERS: the maintainer reviews every change to the annotation surface and the API surface.
 #
 # Rule (maintainer, 2026-12-20): nobody adds or changes the annotation surface or the API surface
-# without the maintainer's review. These two lists, this file, the process-decision record and the
+# without the maintainer's review. Into a release branch (2026-12-22), a PR that matches a plan the
+# maintainer approved is reviewed with the release, and anything outside the plan first
+# (docs/release-process.md, "Annotation and API changes"). These two lists, this file, the process-decision record and the
 # release plans are the whole file; nothing else is owned, so other PRs are unaffected when "require code owner
 # review" is on in the ruleset.
 #
@@ -15,8 +17,9 @@
 /.github/CODEOWNERS                                                    @kylenesbit
 
 # The process-decision record: its exceptions log lets a release branch land on the maintainer's
-# own approval (scripts/release/merge-when-green.mjs), so no row goes in unreviewed.
+# own approval (scripts/release/merge-when-green.mjs), so no entry goes in unreviewed.
 /docs/process-decisions.md                                             @kylenesbit
+/docs/process-decisions/                                               @kylenesbit
 
 # Release plans: a plan merges once, at kickoff, and every later edit to it, on the maintainer's
 # review (planning decision 4, 2026-12-21). The template is in this directory.

@@ -88,6 +88,12 @@ describe("a manifest bind a transient error stopped", () => {
    let workDuringReload: number[] = [];
    /** What the recompile throws while it fails. */
    let failWith: () => Error;
+   /**
+    * The retry window's clock, which only a test moves: on the wall clock a
+    * slow runner can pass the window between two steps of a test, and the
+    * retries the test waits on are given up.
+    */
+   let clock = 0;
 
    const bind = () =>
       (
@@ -103,7 +109,9 @@ describe("a manifest bind a transient error stopped", () => {
          firstDelayMs: 50,
          maxDelayMs: 100,
          windowMs: 300,
+         now: () => clock,
       });
+      clock = 0;
       rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-bind-"));
       const envPath = path.join(rootDir, "env");
       manifest = path.join(rootDir, "manifest.json");
@@ -206,6 +214,9 @@ describe("a manifest bind a transient error stopped", () => {
    it("is reported transient, still serving, once its retry window passes", async () => {
       failures = 100;
       await bind();
+      expect(status()).toBe("bind_failed");
+      // The window passes: the next retry's failure is the last.
+      clock = 300;
       await eventually(
          "the attempts run out",
          async () => problems().length > 0,

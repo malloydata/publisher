@@ -43,6 +43,10 @@
 //             run stops before editing or creating anything for it), or bad
 //             arguments.
 //
+// From 0.31.0 a plan must also carry a "People do" section: a table of the
+// steps only the maintainer can take (Step, When, Agents wait on), with at
+// least one row. Plans for earlier releases are grandfathered.
+//
 // It fails closed: a plan without Part 4, without a table there, missing one
 // of the template's columns, with a row of the wrong width, or with an order
 // listed twice is unparsable (exit 2), never "nothing to check".
@@ -62,12 +66,18 @@
 // without one the open issue that account opened with the row's
 // `<!-- plan-row: <release> <order> -->` marker, or a new one, writing the
 // ledger again after each. A row it unblocks becomes pending only once its
-// issue carries the new brief. It prints the commit command, and never
-// commits, pushes or labels. An existing ledger keeps every step it holds:
-// new steps are added, unstarted ones get their dependencies refreshed, a
-// blocked one the plan made ready becomes pending, and an unstarted one whose
-// row the plan has since deferred becomes `deferred`, and returns to blocked
-// or pending by readiness when the plan takes it out of deferral.
+// issue carries the new brief. Apply owns only the section between the row's
+// `<!-- plan-brief: <release> <order> begin/end -->` markers, in every issue:
+// a new issue starts as that section alone, an existing one gets it appended
+// once and replaced in place after that, and every byte outside it is kept.
+// A body whose markers are not one begin before one end is refused, not
+// edited (the run stops with exit 1). It prints the
+// commit command, and never commits, pushes or labels. An existing ledger
+// keeps every step it holds: new steps are added, unstarted ones get their
+// dependencies refreshed, a blocked one the plan made ready becomes pending,
+// and an unstarted one whose row the plan has since deferred becomes
+// `deferred`, and returns to blocked or pending by readiness when the plan
+// takes it out of deferral.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -233,6 +243,50 @@ export function sizeOf(cell) {
   return n ? Number(n[0]) : null;
 }
 
+/** The first release whose plan must carry a "People do" section. */
+export const PEOPLE_DO_FROM = "0.31.0";
+
+/** Whether version `a` is at or after version `b` (both x.y.z). */
+function atOrAfter(a, b) {
+  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return true;
+}
+
+/**
+ * The "People do" section, required from PEOPLE_DO_FROM on: a table with
+ * Step, When and "Agents wait on" columns and at least one row. Earlier plans
+ * are grandfathered. Throws PlanError.
+ */
+function checkPeopleDo(lines, minor) {
+  if (!atOrAfter(minor, PEOPLE_DO_FROM)) return;
+  const start = lines.findIndex((l) => /^##\s+People do\s*$/i.test(l));
+  if (start < 0) {
+    throw new PlanError(
+      `no "## People do" section, required from ${PEOPLE_DO_FROM}: copy it from docs/plans/TEMPLATE-plan.md`,
+    );
+  }
+  let end = lines.findIndex((l, i) => i > start && /^##\s/.test(l));
+  if (end < 0) end = lines.length;
+  const table = firstTable({ start, lines: lines.slice(start + 1, end) });
+  const cols = table?.header.cells.map((c) => c.toLowerCase()) ?? [];
+  const missing = [
+    ["step", "Step"],
+    ["when", "When"],
+    ["agents wait", "Agents wait on"],
+  ].filter(([prefix]) => !cols.some((c) => c.startsWith(prefix)));
+  if (missing.length) {
+    throw new PlanError(
+      `"People do" has no ${missing.map(([, l]) => `"${l}"`).join(", ")} column: copy it from docs/plans/TEMPLATE-plan.md`,
+    );
+  }
+  if (!table.data.some((r) => r.cells.some(filled))) {
+    throw new PlanError(
+      '"People do" lists no step: every minor has at least the landing approval',
+    );
+  }
+}
+
 /** Parse a plan: its release and Part 4's rows. Throws PlanError. */
 export function parsePlan(text, file = "") {
   const lines = text.split(/\r?\n/);
@@ -273,6 +327,7 @@ export function parsePlan(text, file = "") {
     rows.push(row);
   }
   if (!rows.length) throw new PlanError("Part 4's table has no PR rows");
+  checkPeopleDo(lines, minor);
   return { minor, rows, lines };
 }
 
@@ -539,6 +594,10 @@ export function brief(release, planFile, row, verdict, deps) {
     `- Claim and record the step with \`ledger.mjs claim ${id}\` and \`ledger.mjs done ${id} --pr <n> --merge <sha>\`, through the release-run skill's ledger chain.`,
     "- Code runs on Opus 5.5; tag every run with the PR (`#<PR>:`, or `#<this issue>:` before the PR exists) and record it with `ledger.mjs run`.",
     "- The review is `pr-review` at the tier `review-tier.mjs` derives; the reviewer runs the local checks; `merge-when-green.mjs` merges.",
+    "- Parallel rows: when two rows touch the same state (the same table, cache or store record), the second row's author and its reviewer read the first row's diff. Two green rows can break each other without a merge conflict.",
+    "- The heaviest read: name the heaviest read this change could reach for (every live version's stored record for a count, say) and do not use it. Use a narrow, tested query.",
+    "- Concurrency: a fix that adds or changes concurrency proves itself by repeated runs. Run the affected spec class at least 10 times and report the count in the PR.",
+    "- A running suite: never edit or compile in a worktree whose full suite is running.",
     "- Never: merge to `main`, approve your own PR, post a marker for a review you did not receive, or name a deployment cell, customer or metric value here.",
     "",
   ].join("\n");
@@ -717,7 +776,7 @@ export function generate(text, file, existing = undefined) {
   return { release, ledger, items, added, unblocked, deferred, restored };
 }
 
-/** The marker that names a row's tracking issue, first line of its body. */
+/** The marker that names a row's tracking issue, first line of its brief. */
 export const rowMarker = (release, order) =>
   `<!-- plan-row: ${release} ${order} -->`;
 
@@ -822,7 +881,66 @@ function viewIssue(repo, n, order, runGh) {
   }
 }
 
-function ghCreate(repo, item, runGh) {
+/** The markers around the brief apply keeps in an issue it did not create. */
+export const briefMarkers = (release, order) => [
+  `<!-- plan-brief: ${release} ${order} begin -->`,
+  `<!-- plan-brief: ${release} ${order} end -->`,
+];
+
+/** A brief section whose markers are not one begin before one end. */
+export class BriefMarkersRefused extends PlanError {}
+
+const occurrences = (body, s) => body.split(s).length - 1;
+
+/**
+ * The body an issue gets for a row's brief (decision 2026-12-21: apply never
+ * overwrites what people wrote). Apply owns only the section between the
+ * row's begin and end markers, in every issue, the ones it created included:
+ * a body with neither marker gets the section appended, and a body with one
+ * begin before one end gets the text between them replaced. Every byte
+ * outside the markers is kept as it is. Any other arrangement (a doubled
+ * begin, a second pair, an end alone, a begin alone, an end before its begin)
+ * is refused, and the issue is left as it is, never guessed at.
+ */
+export function briefBody(current, release, order, brief) {
+  const body = current ?? "";
+  const [begin, end] = briefMarkers(release, order);
+  const section = `${begin}\n${brief}\n${end}`;
+  const nb = occurrences(body, begin);
+  const ne = occurrences(body, end);
+  if (nb === 0 && ne === 0) {
+    return body === "" ? section : `${body}\n\n${section}`;
+  }
+  const b = body.indexOf(begin);
+  const e = body.indexOf(end);
+  if (nb === 1 && ne === 1 && b < e) {
+    return body.slice(0, b) + section + body.slice(e + end.length);
+  }
+  throw new BriefMarkersRefused(
+    `row ${order}'s issue has ${nb} brief begin and ${ne} end marker(s)` +
+      (nb === 1 && ne === 1 ? ", the end before the begin" : "") +
+      `: not edited; leave exactly one \`${begin}\` before one \`${end}\` (or neither) by hand, then re-run`,
+  );
+}
+
+/** An issue's current body, read just before apply edits it. */
+function issueBody(repo, n, order, runGh) {
+  const out = gh(
+    runGh,
+    ["issue", "view", String(n), "--repo", repo, "--json", "body"],
+    `issue view #${n} for ${order}`,
+  );
+  let body;
+  try {
+    body = JSON.parse(out)?.body;
+  } catch {
+    body = undefined;
+  }
+  if (typeof body === "string") return body;
+  throw new PlanError(`gh issue view #${n} for ${order} gave no body`);
+}
+
+function ghCreate(repo, release, item, runGh) {
   const out = gh(
     runGh,
     [
@@ -833,7 +951,7 @@ function ghCreate(repo, item, runGh) {
       "--title",
       item.title,
       "--body",
-      item.body,
+      briefBody("", release, item.order, item.body),
     ],
     `issue create for ${item.order}`,
   );
@@ -867,7 +985,8 @@ function writeLedger(dir, ledger) {
  * before anything and again after each issue, so a failure part way leaves
  * every issue made so far recorded. A row this run unblocked stays blocked
  * until its issue carries the new brief: a new issue does at once, an
- * existing one once its edit succeeds.
+ * existing one once its edit succeeds. Apply edits only the brief's marked
+ * section of an issue body (briefBody), never the text outside it.
  */
 export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
   const created = [];
@@ -906,7 +1025,7 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
           it.issue = have;
           reused.push({ step: it.step, issue: have });
         } else {
-          it.issue = ghCreate(repo, it, runGh);
+          it.issue = ghCreate(repo, gen.release, it, runGh);
           created.push({ step: it.step, issue: it.issue });
           fresh = true;
         }
@@ -915,19 +1034,15 @@ export function applyRun(gen, dir, { repo, runGh = defaultGh } = {}) {
       }
       if (!unblocked.includes(it)) continue;
       if (!fresh) {
-        gh(
-          runGh,
-          [
-            "issue",
-            "edit",
-            String(it.issue),
-            "--repo",
-            repo,
-            "--body",
-            it.body,
-          ],
-          `issue edit #${it.issue} for ${it.order}`,
-        );
+        const current = issueBody(repo, it.issue, it.order, runGh);
+        const body = briefBody(current, gen.release, it.order, it.body);
+        if (body !== current) {
+          gh(
+            runGh,
+            ["issue", "edit", String(it.issue), "--repo", repo, "--body", body],
+            `issue edit #${it.issue} for ${it.order}`,
+          );
+        }
         updated.push({ step: it.step, issue: it.issue });
       }
       stepOf(it.step).status = "pending";
@@ -975,12 +1090,12 @@ function formatDryRun(gen, repo) {
     else {
       out.push(
         "```bash",
-        `gh issue create --repo ${repo} --title ${shellQuote(it.title)} --body-file <brief below>`,
+        `gh issue create --repo ${repo} --title ${shellQuote(it.title)} --body-file <brief below, between its plan-brief markers>`,
         "```",
         "",
       );
     }
-    out.push(it.body);
+    out.push(briefBody("", gen.release, it.order, it.body));
   }
   return out.join("\n");
 }

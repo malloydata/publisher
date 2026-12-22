@@ -27,7 +27,7 @@ import {
 } from "../service/core/identity";
 
 /** The data-app listing route, relative to the API prefix (api-doc.yaml pins it). */
-export const DATA_APPS_ROUTE =
+const DATA_APPS_ROUTE =
    "/environments/:environmentName/packages/:packageName/data-apps";
 
 // `/environments/<env>/packages/<pkg>/<file>` serves `<pkgRoot>/public/<file>`
