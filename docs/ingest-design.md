@@ -150,7 +150,8 @@ commit, as main marks a build's tables ([whose table it is](materialization.md#w
 main's write guard, and admin writes into an owned schema, a compaction aside, are refused as a destination's are
 (`SCHEMA_IS_DESTINATION`).
 
-**Ownership gates pulls, never reads.** The first pull into a schema records its owner,
+**Ownership gates pulls, never reads.** Standalone, the first pull into a schema records its owner; behind a host, the
+host decides the owner, and may record it as early as its first plan. The record is
 `(environment, catalog, schema) → package` (D17); it keys the catalog because two connections can attach one. The
 record holds while the package's live version declares a pipeline into the schema, so publishing without the tag, a
 delete or a rollback past the tag frees the schema with no code of its own. Standalone, the live version is the latest;
@@ -165,8 +166,9 @@ behind a host, the host decides which version is live. One function takes owners
 | has another package as its owner, which declares it | refused, `pipeline-owned-elsewhere`, naming the owner |
 | has no owner and holds any other table, or backs a storage destination | refused, `pipeline-landing-invalid` |
 
-- **A publish checks and records nothing.** It fails on the last two rows, and with `pipeline-owned-elsewhere` when
-  another live package on this server declares the schema.
+- **A publish checks and records nothing.** It fails on the last two rows, and, standalone only, with
+  `pipeline-owned-elsewhere` when another live package on this server declares the schema. Behind a host the host's
+  decision wins, so a server still holding the old owner cannot refuse a valid takeover.
 - **A config or boot load asks nothing about ownership,** so a restart never refuses a read.
 - **Publisher's own planner takes ownership,** in its scheduler or a run without `buildInstructions`: it creates the
   schema, reopens the landing connections and derives the plan again. A refusal fails that entry with the row's code,
@@ -197,7 +199,7 @@ Standalone, main restores every version of a package from its newest committed r
 the newest committed entry that carries the version's own digest (§4), whichever run wrote it, and a run never marks a
 pipeline's table superseded. A rebind after a run does the same.
 
-**Costs.** Two packages that first publish at once can both succeed, and the first pull wins. Until a schema has a
+**Costs.** Standalone, two packages that first publish at once can both succeed, and the first pull wins. Until a schema has a
 recorded owner, so always behind a host, the admin write guard does not cover it.
 
 **A generation is its commit's snapshot.** The commit's load record gains a `pipeline` member, `{run, digest}`, a
@@ -243,11 +245,13 @@ names (§8). It is a replace from a full pull. At the same digest it keeps the r
 the way past it. Across a digest change it skips the allowance: the old rows came from other settings, so comparing the
 counts means nothing, and `reseed` alone finishes the change.
 
-**A settings change waits for a reload** (D24, proposed). Mixing or serving another repository's rows would be
-silent. So the plan entry, the commit's load record and the
-manifest entry each carry `digest`, the sha256 of the canonical JSON of `{source, stream, settings}`: the settings as the
-tag writes them, no default filled in, so an upgrade never changes one. The credential, freshness, the type and the
-source's code are not in it. Both sides compare it:
+**A settings change waits for a reload** (D24, proposed). Mixing or serving another repository's or account's rows would be silent. So the plan entry, the commit's load record and the
+manifest entry each carry `digest`, the sha256 of the canonical JSON of
+`{source, stream, settings, credential}`: the settings as the tag writes them, no default filled in, so an upgrade never
+changes one, and the credential's name. The name is in it because a token alone can decide the account, so moving from
+`acme-test` to `acme-live` would merge two accounts' rows. Two accepted costs: a secret replaced under the same name is
+not detected, and renaming a credential needs a reload. Freshness, the type and the source's code are not in it. Both
+sides compare it:
 
 - **A pull** into a table whose newest pipeline record has another digest fails the entry, `ingest-settings-changed`,
   `retryable: false`, until a reload.
@@ -411,7 +415,7 @@ The table, the commit, the row guard and pinning are §3 and §4, decided as wri
 | D1 | What lands | One release, in §9's stages. The server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while its schema has an owner; the snapshot delete takes an explicit list; and `dlt-child-protocol.yaml` changes for `sources.dir` and the other proposed parts of Appendix F. The `role` setting shipped in 0.26.3 (#2583) |
 | D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed); an outage is retryable and never stops one. Standalone the scheduler remembers the failure, keyed (environment, package, source), never the handle, and forgets it on a change to `credentials`, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. A host derives it the same way, from the manifests it receives. |
 | D13 | Execution (proposed) | Publisher starts the child by `dlt.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
-| D17 | One owning package per schema | Recorded at its first pull (§3), with no author input or release event. Rejected: at the publish, since a host decides its own; per table, by its mark, since a second package would find out only at run time; and a hand-edited owner field |
+| D17 | One owning package per schema | Standalone, recorded at its first pull (§3); behind a host the host decides, and may record it at its first plan. No author input or release event either way. Rejected: at the publish, since a host decides its own; per table, by its mark, since a second package would find out only at run time; and a hand-edited owner field |
 | D19 | What inputs needs (proposed) | The handle goes through the package-provider step, new code since main binds runtime-only (`binding_record.ts`), as §2 says; its binding reason is `provider`, and it is pinned through the existing extract-bound rename. Main's inputs check, which resolves a `virtual()` handle at head and reports a missing table as `load-table-missing`, changes to take that step |
 | D20 | Flat settings beside reserved keys | A closed reserved list the registry enforces (§2); a prefix (`with.owner=`) would cost every author, forever, to avoid a collision the registry can refuse once |
 | D23 | Custom sources | `rest_api` config (Appendix L). Python sources, as installed distributions, are a later release: they need a second manifest, and an answer for HTTP stacks §7's check does not see |
@@ -598,7 +602,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the credential missing at run start; a request to a host outside its `hosts` | `ingest-credential-missing`; `ingest-credential-host-refused` | false |
 | the source's address is not public, refused by the child's guard or by the egress proxy's 403 (proposed, Appendix F) | `ingest-source-address-refused` | false |
-| the table's rows came from another source, stream or settings (§4) | `ingest-settings-changed` | false |
+| the table's rows came from another source, stream, settings or credential name (§4) | `ingest-settings-changed` | false |
 | another package owns the schema, at the plan or by the commit (§3) | `pipeline-owned-elsewhere` | false |
 | the run's version is not the package's latest | `ingest-version-not-latest` | false |
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
@@ -678,10 +682,10 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 | Tier | Owns |
 |---|---|
 | Skill | `check`'s output publishes as pasted; every Appendix G code has a fix |
-| Unit | range and boundary rules; the tag-to-settings mapping; the settings digest; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
+| Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another digest, which binds nothing; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; a publish that records no owner; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed` |
+| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another digest, which binds nothing; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; a publish that records no owner; behind a host, a publish of the new owner on a server still holding the old one, which succeeds; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed` |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
