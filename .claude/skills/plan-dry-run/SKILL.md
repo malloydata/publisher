@@ -15,6 +15,10 @@ The process is [docs/release-process.md](../../../docs/release-process.md); the 
 of [Review before kickoff](../../../docs/release-process.md#review-before-kickoff). The plan's
 shape is [docs/plans/TEMPLATE-plan.md](../../../docs/plans/TEMPLATE-plan.md).
 
+**Start from the approved brief.** From 0.31.0 a plan is written to its merged
+`docs/plans/<minor>-brief.md` ([the brief](../../../docs/release-process.md#the-brief-and-the-simplification-review)).
+Read it first; a row the brief does not list is a question for the maintainer, not one you answer.
+
 **One job:** find every question the plan leaves open, before the run starts, so the run asks
 people at most twice.
 
