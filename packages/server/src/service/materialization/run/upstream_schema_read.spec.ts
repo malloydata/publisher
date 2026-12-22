@@ -582,6 +582,25 @@ describe("a plan's reading remembered from a capture", () => {
       }
    });
 
+   it("gives way to a table's last columns outside a refresh, which then stand in for what it holds", async () => {
+      await duckdb.runSQL("CREATE TABLE t_older AS SELECT 1 AS n");
+      const last = (await read(["t_older"], duckdb, true))[key("t_older")];
+      const planned = async (nativeType: string) =>
+         (
+            await readUpstreamSchemas({
+               tables: [{ connectionName: "duckdb", table: "t_older" }],
+               connection: async () => duckdb,
+               refresh: false,
+               remember: {
+                  [key("t_older")]: { columns: [{ name: "n", nativeType }] },
+               },
+               timeoutMs: 5_000,
+            })
+         )[key("t_older")];
+      expect(await planned("VARCHAR")).toEqual({ ...last, standIn: true });
+      expect(await planned("INTEGER")).toEqual(last);
+   });
+
    it("is not kept when it was read on a connection since replaced", async () => {
       await duckdb.runSQL("CREATE TABLE t_moved AS SELECT 1 AS n");
       const digestsRead = new Map<string, string>();
