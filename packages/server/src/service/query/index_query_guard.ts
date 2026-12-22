@@ -40,7 +40,7 @@ import type { Pinned } from "../materialization/domain/binding";
 import { routeHasKey } from "../core/annotations/motly";
 
 /** What the guard reads of the package's build plan, by `sourceID`. */
-export interface IndexGuardPlan {
+interface IndexGuardPlan {
    /** The content address the plan gives a planned source, if it plans it. */
    plannedEntityId(sourceID: string): string | undefined;
    /** Whether the plan refused to build this declaration. */
@@ -48,7 +48,7 @@ export interface IndexGuardPlan {
 }
 
 /** An index query to refuse: the source as the caller queried it, and why. */
-export interface UnbuiltIndexSource {
+interface UnbuiltIndexSource {
    sourceName: string;
    unbuiltReason: IndexSourceUnbuiltReason;
 }

@@ -66,7 +66,7 @@ export function isAzureIdentityURL(location: string): boolean {
 }
 
 /** Where an Azure location's blobs are: the account endpoint, container and path. */
-export interface AzureBlobLocation {
+interface AzureBlobLocation {
    /** `https://<account>.blob.core.windows.net` */
    accountUrl: string;
    account: string;
@@ -82,7 +82,7 @@ const HTTPS_FORM = new RegExp(
 );
 
 /** The form an Azure location takes, for an error that names it. */
-export const AZURE_LOCATION_FORMS =
+const AZURE_LOCATION_FORMS =
    "https://<account>.blob.core.windows.net/<container>/<path>";
 
 /**

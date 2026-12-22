@@ -7,7 +7,7 @@ import { type EventAttributes, jsonAttribute } from "./events";
  * The access record's fields the event reads. Declared here, not imported,
  * because access_record.ts emits the event and calls this module.
  */
-export interface QueryRecord {
+interface QueryRecord {
    environment: string;
    package: string;
    version?: string;
@@ -41,7 +41,7 @@ export interface QueryRecord {
  * given's value in a row filter) in any quoting, so no message is kept; the
  * `Access record` log line keeps it, for audit.
  */
-export function storedRecordOf<R extends QueryRecord>(
+function storedRecordOf<R extends QueryRecord>(
    record: R,
 ): Omit<R, "secureGivens" | "error"> {
    const { secureGivens: _secure, error: _error, ...kept } = record;

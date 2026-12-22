@@ -44,8 +44,6 @@ import {
 } from "./extract_query_checks";
 import { GENERATED_PREFIX, isGeneratedExtractName } from "./extract_scan";
 
-export type { NameAt } from "../core/view_call";
-
 /** A view target, as the served scan declares it. */
 export interface ViewTarget {
    sourceName: string;

@@ -148,7 +148,7 @@ function givensOf(exprs: readonly string[]): Set<string> {
 }
 
 /** One `#(authorize)` term: what a caller must hold. */
-export type LockTerm = Pick<
+type LockTerm = Pick<
    Extract<AuthorizeGrammarParsedTerm, { scope: "source_level" }>,
    "given" | "operator" | "literal"
 >;

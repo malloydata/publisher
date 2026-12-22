@@ -18,7 +18,7 @@ import {
  * Where a metered statement ran: a model query (`serve`), raw SQL on a managed
  * connection (`sql`), a materialization build, or the admin API's load.
  */
-export type UsageSurface = "serve" | "sql" | "build" | "load";
+type UsageSurface = "serve" | "sql" | "build" | "load";
 
 /**
  * One statement on a metered connection: a storage destination, or a connection
@@ -26,7 +26,7 @@ export type UsageSurface = "serve" | "sql" | "build" | "load";
  * orchestrator's log collector maps `event: statement_usage` to its own meter.
  * Publisher never learns what is billed.
  */
-export interface StatementUsage {
+interface StatementUsage {
    environment: string;
    connection: string;
    surface: UsageSurface;

@@ -146,7 +146,7 @@ export type JoinDescentRule = (
 ) => JoinDescent;
 
 /** An explore a walk reached, its composed source-name path, and the guard on reaching it. */
-export interface WalkedExplore {
+interface WalkedExplore {
    explore: MalloyExplore;
    sourceName: string;
    guard?: QueryabilityGuard;

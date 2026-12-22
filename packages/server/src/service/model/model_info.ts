@@ -111,7 +111,7 @@ export const PARAMETER_DEFAULT_NOT_LITERAL_CODE =
    "parameter-default-not-literal";
 
 /** A parameter default a model's description cannot express. */
-export interface UndescribableParameterDefault {
+interface UndescribableParameterDefault {
    source: string;
    parameter: string;
    /** Why, and what to write instead: the compile error's message. */

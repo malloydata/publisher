@@ -12,7 +12,7 @@
 import { QUOTE_DOUBLED, stringLiteral } from "./sql_literal";
 
 /** `name` as a DuckDB identifier. */
-export function duckdbIdent(name: string): string {
+function duckdbIdent(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;
 }
 

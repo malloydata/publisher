@@ -7,7 +7,7 @@ import * as replyBudget from "../mcp/reply_budget";
 import type { PackageLookup } from "../service/server_root/environment_ports";
 import { fakeOf } from "./store_fakes";
 
-export type Result = {
+type Result = {
    isError?: boolean;
    content: Array<{
       type: string;

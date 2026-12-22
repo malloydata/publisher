@@ -254,7 +254,7 @@ export interface Catalog {
 }
 
 /** The part of a compiled model the catalog reads. */
-export interface CatalogModel {
+interface CatalogModel {
    modelPath: string;
    modelDef?: ModelDef;
    /** The model's SourceInfo list, for `#(index)` tags and view outputs. */
@@ -1487,7 +1487,7 @@ export function partitionKeyOf(
 const GIVEN_IN_TEXT = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 
 /** See {@link CatalogSource.readGivens}. */
-export function readGivensOf(
+function readGivensOf(
    modelDef: ModelDef | undefined,
    name: string,
 ): string[] | undefined {

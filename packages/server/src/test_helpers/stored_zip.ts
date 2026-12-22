@@ -3,7 +3,7 @@
 
 import { crc32, deflateRawSync } from "zlib";
 
-export interface StoredZipEntry {
+interface StoredZipEntry {
    name: string;
    content?: string;
    /** The entry's unix mode, as an archiver writes a symbolic link (`0o120777`). */

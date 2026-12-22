@@ -13,7 +13,7 @@
 import type { Leg } from "../domain/vocabulary";
 
 /** Where a compile ran: a package-load worker, or this thread. */
-export type CompilePlace = "worker" | "inline";
+type CompilePlace = "worker" | "inline";
 
 /** How a compile the observer is timing ended. */
 type CompileEnd = (where: CompilePlace, outcome: "compiled" | "failed") => void;

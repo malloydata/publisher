@@ -706,7 +706,7 @@ export interface TierGateInputs {
  * A persisted view or named query as a refusal names it: as its author
  * wrote it, in the spelling it was declared with.
  */
-export interface PersistedResultSubject {
+interface PersistedResultSubject {
    /** `#(materialize) view 'v' of source 's'`, `#@ persist query 'q'`. */
    label: string;
    spelling?: "materialize";
@@ -721,7 +721,7 @@ export interface PersistedResultSubject {
  * or named query's generated build source; undefined for any other source.
  * A view the plan holds no names for is named by its build source.
  */
-export function persistedResultSubject(
+function persistedResultSubject(
    source: Pick<PersistSource, "sourceID" | "name">,
    plan: TierGateInputs | undefined,
 ): PersistedResultSubject | undefined {

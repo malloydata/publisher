@@ -66,7 +66,7 @@ export interface UpstreamFacts {
 }
 
 /** Why a build does not read an upstream's table (internal). */
-export type UpstreamRefusedCode =
+type UpstreamRefusedCode =
    /** Sources on two connections share its address. */
    | "upstream-withheld"
    /** Its entry was built on a connection none of its sources is on. */
@@ -92,7 +92,7 @@ type AdmissionRefusal = {
  * address folds in more (a destination, a `name=`, the upstream column
  * types), by `sourceID`; and the keys sources on two connections share.
  */
-export interface CompilerFiling {
+interface CompilerFiling {
    addressBySourceId: Readonly<Record<string, string | undefined>>;
    compilerKeyBySourceId: Readonly<Record<string, string | undefined>>;
    withheldKeys?: ReadonlySet<string>;
@@ -503,7 +503,7 @@ function isExtract(entry: object): boolean {
 }
 
 /** The run's upstream entries split as the resolver reads them. */
-export interface BuildFacts {
+interface BuildFacts {
    /** The handle of each entry, by address, in the run's order. */
    readonly handles: ReadonlyMap<string, Handle>;
    /** The entries the run was seeded with. */

@@ -51,7 +51,7 @@ interface MysqlRead {
  * (`@malloydata/db-mysql`). The extension's session keeps MySQL's default
  * of 1024 bytes, past which `string_agg` is cut short with only a warning.
  */
-export const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
+const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
 
 /** The check that the read's session parses string literals as Malloy writes them. */
 const ESCAPES_CHECK = "__publisher_escapes";
@@ -60,7 +60,7 @@ const ESCAPES_CHECK = "__publisher_escapes";
  * How the read writes described column `c`, written `column` (quoted), so
  * the extension stores the type the describe chose (see the module comment).
  */
-export function mysqlReadExpression(
+function mysqlReadExpression(
    c: ExtractDescribedColumn,
    column: string,
 ): string {
