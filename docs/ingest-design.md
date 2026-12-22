@@ -175,7 +175,8 @@ behind a host, the host decides which version is live. One function takes owners
   schema, reopens the landing connections and derives the plan again. A refusal fails that entry with the row's code,
   and the run's other entries build. An owned schema needs no `readableSchemas` entry ([what the storage credential
   reaches](ducklake.md#what-the-storage-credential-reaches)).
-- **One version pulls,** the owning package's latest (`ingest-version-not-latest`).
+- **One version pulls.** Standalone it is the owning package's latest, else `ingest-version-not-latest`. Behind a host
+  the host decides which: an instructed run never meets that check, so a waiting version's own first build runs.
 - **A takeover stops the old owner's pulls and nothing else.** A run Publisher had planned for it commits nothing: the
   builder reads the owner under the table's lock and drops the staged rows, `pipeline-owned-elsewhere`. Its versions
   keep their manifest entries, which a refused plan entry never unbinds, so they serve what they served, after a restart
@@ -196,9 +197,9 @@ behind a host, the host decides which version is live. One function takes owners
 
 **A version keeps the entry it was bound with.** Behind a host a restart reads the version's stored manifest again.
 Standalone, main restores every version of a package from its newest committed run, whichever version ran it
-(`newestServingEntries`), less the tables a later run rebuilt, which would lose an older version's entry. So a pipeline source is restored from
-the newest committed entry that carries the version's own digest (§4), whichever run wrote it, and a run never marks a
-pipeline's table superseded. A rebind after a run does the same.
+(`newestServingEntries`), less the tables a later run rebuilt, which would lose an older version's entry. So a pipeline
+source is restored from the newest committed entry at the version's own address (§4), whichever run wrote it, and a run
+never marks a pipeline's table superseded. A rebind after a run does the same.
 
 **Costs.** Two packages can both publish into one schema, warned; standalone, the first pull wins. Until a schema has a
 recorded owner, so always behind a host, the admin write guard does not cover it.
@@ -246,21 +247,33 @@ names (§8). It is a replace from a full pull. At the same digest it keeps the r
 the way past it. Across a digest change it skips the allowance: the old rows came from other settings, so comparing the
 counts means nothing, and `reseed` alone finishes the change.
 
-**A settings change waits for a reload** (D24, proposed). Mixing or serving another repository's or account's rows would be silent. So the plan entry, the commit's load record and the
-manifest entry each carry `digest`, the sha256 of the canonical JSON of
-`{source, stream, settings, credential}`: the settings as the tag writes them, no default filled in, so an upgrade never
-changes one, and the credential's name. The name is in it because a token alone can decide the account, so moving from
-`acme-test` to `acme-live` would merge two accounts' rows. Two accepted costs: a secret replaced under the same name is
-not detected, and renaming a credential needs a reload. Freshness, the type and the source's code are not in it. Both
-sides compare it:
+**A settings change waits for a reload** (D24, proposed). Mixing or serving another repository's or account's rows
+would be silent. So the plan entry, the commit's load record and the manifest entry each carry `digest`, the sha256 of
+the canonical JSON of `{source, stream, settings, credential}`: the settings as the tag writes them, no default filled
+in, so an upgrade never changes one, and the credential's name. The name is in it because a token alone can decide the
+account, so moving from `acme-test` to `acme-live` would merge two accounts' rows. Two accepted costs: a secret
+replaced under the same name is not detected, and renaming a credential needs a reload. Freshness, the type and the
+source's code are not in it. Both sides compare it:
 
 - **A pull** into a table whose newest pipeline record has another digest fails the entry, `ingest-settings-changed`,
   `retryable: false`, until a reload.
-- **A version** binds an entry only when the digests match, the binder's own check. Otherwise it
-  answers `load-table-unbuilt`, and its status row's `problem` says the settings changed and to reload the source.
+- **A version** binds an entry only at its own address, below, which holds the digest. Otherwise it answers
+  `load-table-unbuilt`, and where the digests differ its status row's `problem` says the settings changed and to reload
+  the source.
 
 The old version keeps serving its own snapshot meanwhile. A host can hold the new version back until its reload lands; a
 package's first version has nothing to wait behind. A new table name needs no reload.
+
+**The address is what landed, not who declared it.** An ingest's `sourceEntityId`, and its entry's `builtAddress`, is a
+sha256 of its `<schema>.<table>`, its digest, and each declared column's name and type, sorted by name, the type in a
+frozen spelling. The model's other text, the package, its version, the environment and the connection are not in it. So
+a new version with an unrelated edit has the address of the rows already landed, and a host binds it to them with no
+pull. A column added, removed or retyped, a changed setting or a renamed credential moves it, and that version waits
+for its own first build. A takeover with the same settings and columns keeps it. The analog is an extract's address
+([the table's name](extracts.md#the-tables-name)), `extractPhysicalName`; this sits beside it in `service/address/`,
+under its own scheme tag. An extract hashes its package and environment because it is shared within one package only; a
+landing table is stable, and its rows are the same whoever owns it. Main's bind check, `addressMoved`, then declines an
+entry filed under another address.
 
 **Never a partial range.** The first failed range ends its stream; a merge commits the checked ranges before it, and a
 replace commits whole or not at all. A cancel commits nothing further. Every load refusal maps to a code (Appendix G).
@@ -446,7 +459,7 @@ child refuses is its `source-address-refused`, reported as `ingest-source-addres
 |---|---|
 | Tool key | exactly one: no `dlt=`, or `dbt=` too, is `pipeline-invalid` ([external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)); a source Publisher does not ship is `pipeline-source-invalid` |
 | Root | `virtual('<schema>.<table>')::<T>`, exactly two segments: the schema `^[a-z][a-z0-9_]{0,62}$`, less the names the catalog reserves, and the table `^[a-z_][a-z0-9_]{0,62}$`. A `table()` root, another root, or one with no `::<T>` is `pipeline-invalid` |
-| One declaration per handle | a second source of one package declaring the same handle fails the load, `pipeline-invalid` |
+| One declaration per handle | a second source of one package declaring the same `<schema>.<table>`, on any connection, fails the load, `pipeline-invalid`: the two would share an address (§4) |
 | Landing | a `managed` DuckLake connection with a storage destination over the same catalog, and, at a publish, a schema §3's last row does not refuse; otherwise `pipeline-landing-invalid`, naming what is missing |
 | Quoting | Malloy's tag parser reads `credential=github-acme` as `"github"` and a deleted property, and `repo=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
 | Settings | coerced by the manifest's type: `array` (one string is a list of one), `object`, whose children are dotted keys, open ones typed by `additionalProperties` (`params.status="open"`), and `valueKey`, for a property with a value and children (`paginator="cursor" paginator.cursor_path="meta.next"`). An unknown key is `pipeline-unknown-key`; a missing required key, a wrong type or a broken pattern is `pipeline-invalid` |
@@ -457,7 +470,7 @@ child refuses is its `source-address-refused`, reported as `ingest-source-addres
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
 | Type check | each staged range, against the declared type, before the load: a column never sent, a value that doesn't fit, a NULL key. A failure fails its range, `ingest-type-mismatch` or `ingest-merge-key-null`, and §4's commit rule applies. At load, inputs' check on the bound snapshot, with `detail.contractOrigin: declared` |
-| Type changes | an added field is a new column at the next commit; a removed one stays as a column its readers stop seeing; a retype is refused by the load (`ingest-type-mismatch`) until a reseed |
+| Type changes | an added field is a new column at the next commit; a removed one stays as a column its readers stop seeing; a retype is refused by the load (`ingest-type-mismatch`) until a reseed. Each moves the address (§4) |
 | Flag | a file that writes `type:`, `::` or `.virtual(` needs `##! experimental.virtual_source` |
 
 **The settings check** is main's check on a sync's settings (`sync_service.ts`), moved whole to the package load. It
@@ -473,17 +486,18 @@ Every name below is in [Names](#names).
 
 | Contract | Fields |
 |---|---|
-| v0 `PersistSourcePlan` | `origin: "pipeline"`, `runner: "dlt"`, `neverLive: true`, `dlt {handle, destination, source, stream, settings, credential, digest}`, the whole definition, plus `landing` (§3); no `extract` block, no `sql` |
+| v0 `PersistSourcePlan` | `sourceEntityId`, the address (§4), `origin: "pipeline"`, `runner: "dlt"`, `neverLive: true`, `dlt {handle, destination, source, stream, settings, credential, digest}`, the whole definition, plus `landing` (§3); no `extract` block, no `sql` |
 | v1 `BuildPlanEntry` | the same, with `kind: "pipeline"` (`StoredKind` gains it), `mechanism: "extract"`, and `dlt.destinationName` |
 | Instruction | the existing `reseed`, and `dlt {maxDroppedRows?}`; no host-chosen generation (E2) |
-| Manifest entry | top-level `snapshot`, the pin, and `generation`, equal to it; `dataAsOf` (§4); `physicalTableName` = `<schema>.<table>`; `dlt {digest}`, with `failureCode` and `retryable` on a partially committed entry |
-| v0 `/api/v0/status` `extracts[]` | `target`, `modelPath`, `address` (the handle) and `state`, required; `physicalTableName` and `generation` while bound; `manifestGeneration`; `runner`; no `dlt` block until a reader needs one |
+| Manifest entry | keyed by `sourceEntityId`, with `builtAddress` equal to it, required here; top-level `snapshot`, the pin, and `generation`, equal to it; `dataAsOf` (§4); `physicalTableName` = `<schema>.<table>`; `dlt {digest}`, with `failureCode` and `retryable` on a partially committed entry |
+| v0 `/api/v0/status` `extracts[]` | `target`, `modelPath`, `address` (the `sourceEntityId`) and `state`, required; `physicalTableName` and `generation` while bound; `manifestGeneration`; `runner`; no `dlt` block until a reader needs one |
 | v1 `serveVerdicts` row | the row every table has, with `extract`, the generational binding state (`state`, `generation`, `manifestGeneration`); no `dlt` block until a v1 reader needs one |
 
 `extract` means the `#(extract)` build spec on a plan entry, an instruction and a manifest entry, which a pipeline
 entry lacks; on a status row it is the generational binding state, which it carries. v0 requires `sql` today, so `sql`
-leaves `required`, which changes v0 clients' generated code. A dlt row is never a reuse candidate, and a host's
-collector of replaced tables skips `runner: "dlt"` rows: no reclaim drops a dlt table (§5).
+leaves `required`, which changes v0 clients' generated code. A version may bind rows landed at an equal address, but an
+equal address never skips a pull. A host's collector of replaced tables skips `runner: "dlt"` rows: no reclaim drops a
+dlt table (§5).
 
 **The table and its mark.** A lost concurrent `CREATE SCHEMA IF NOT EXISTS` counts as success, and Publisher never
 alters an existing schema; a host creates the schema with its own owner. A crash between a commit and its mark leaves
@@ -495,11 +509,11 @@ two environments can attach one catalog. The package drop route (`DELETE
 declares it; after that, the table is the operator's to drop.
 
 **The generation and the snapshot.** An entry whose `generation` is absent or differs from its `snapshot`, whose
-snapshot has no pipeline record, or whose `digest` is not the version's, is an entry problem, as an extract entry with
-no snapshot is ([extracts](extracts.md#manifest-entries)): it binds nothing, the source reports `awaiting_build` with
-`problem`, and the rest of the manifest binds. `ManifestEntry.generation`'s description widens past "as the build
-instruction chose it". The top-level `snapshot` is lifted as `generation` was, with v0's `extract.snapshot` kept as an
-extract's alias for one release.
+snapshot has no pipeline record, or whose `builtAddress` is absent or not the version's address, is an entry problem,
+as an extract entry with no snapshot is ([extracts](extracts.md#manifest-entries)): it binds nothing, the source
+reports `awaiting_build` with `problem`, and the rest of the manifest binds. `ManifestEntry.generation`'s description
+widens past "as the build instruction chose it". The top-level `snapshot` is lifted as `generation` was, with v0's
+`extract.snapshot` kept as an extract's alias for one release.
 
 **The credential write** (every push and config load) answers 400, naming the credential and the field and quoting no
 value, for a bad `name`, `hosts` or `headers`, and for:
@@ -606,7 +620,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | the source's address is not public, refused by the child's guard or by the egress proxy's 403 (proposed, Appendix F) | `ingest-source-address-refused` | false |
 | the table's rows came from another source, stream, settings or credential name (§4) | `ingest-settings-changed` | false |
 | another package owns the schema, at the plan or by the commit (§3) | `pipeline-owned-elsewhere` | false |
-| the run's version is not the package's latest | `ingest-version-not-latest` | false |
+| standalone, the run's version is not the package's latest (§3) | `ingest-version-not-latest` | false |
 | another environment's mark on a table the builder would write | `ingest-table-owned-elsewhere` | false |
 | the host has not created the schema an instructed run builds into | `ingest-landing-missing` | false |
 | staging past `dlt.stagingMaxBytes` | `ingest-staging-full` | true |
@@ -684,10 +698,10 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 | Tier | Owns |
 |---|---|
 | Skill | `check`'s output publishes as pasted; every Appendix G code has a fix |
-| Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
+| Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change and a credential rename each change it; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; binding and pinning; a stored reader's refusal |
-| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another digest, which binds nothing; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; a publish that records no owner; a publish into a schema another live package declares, which succeeds with a `pipeline-owned-elsewhere` warning naming it, and whose first pull then fails that entry alone; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed` |
+| Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another address, which binds nothing; a version published with an unrelated edit, which binds the landed rows with no pull, and one with a retype, which waits; a takeover by a package with the same settings, whose version binds the rows already landed; an instructed first build of a version that is not the latest, which runs; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; a publish that records no owner; a publish into a schema another live package declares, which succeeds with a `pipeline-owned-elsewhere` warning naming it, and whose first pull then fails that entry alone; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; reclaiming an archived version keeps the pipeline table; a files-lost table is restored by `reseed` |
 | Image | the relay and the supervisor across a real socket |
 
 ## Appendix J. Pins and sources
@@ -770,7 +784,7 @@ Pending the maintainer's sign-off, in one list:
   `DLT_EGRESS_PROXY`.
 - **The wire:** the `dlt` block's fields, `source`, `stream`, `settings`, `credential`, `digest`, `landing` and
   `previousOwner` included; `maxDroppedRows` and the run route's `sources` field; the load record's `pipeline` member;
-  the manifest entry's top-level `snapshot`; the snapshot delete's list and its `kept`.
+  the address's scheme tag; the manifest entry's top-level `snapshot`; the snapshot delete's list and its `kept`.
 - **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
 - **The child:** its event types (`planned`, `range_complete`, `stream_failed`), its request fields (`sources.dir`,
   `staging`, `streams[]`, `network`) and its kebab-case codes, `source-address-refused` included.
