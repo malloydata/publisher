@@ -43,6 +43,10 @@
 //             run stops before editing or creating anything for it), or bad
 //             arguments.
 //
+// From 0.31.0 a plan must also carry a "People do" section: a table of the
+// steps only the maintainer can take (Step, When, Agents wait on), with at
+// least one row. Plans for earlier releases are grandfathered.
+//
 // It fails closed: a plan without Part 4, without a table there, missing one
 // of the template's columns, with a row of the wrong width, or with an order
 // listed twice is unparsable (exit 2), never "nothing to check".
@@ -233,6 +237,50 @@ export function sizeOf(cell) {
   return n ? Number(n[0]) : null;
 }
 
+/** The first release whose plan must carry a "People do" section. */
+export const PEOPLE_DO_FROM = "0.31.0";
+
+/** Whether version `a` is at or after version `b` (both x.y.z). */
+function atOrAfter(a, b) {
+  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return true;
+}
+
+/**
+ * The "People do" section, required from PEOPLE_DO_FROM on: a table with
+ * Step, When and "Agents wait on" columns and at least one row. Earlier plans
+ * are grandfathered. Throws PlanError.
+ */
+function checkPeopleDo(lines, minor) {
+  if (!atOrAfter(minor, PEOPLE_DO_FROM)) return;
+  const start = lines.findIndex((l) => /^##\s+People do\s*$/i.test(l));
+  if (start < 0) {
+    throw new PlanError(
+      `no "## People do" section, required from ${PEOPLE_DO_FROM}: copy it from docs/plans/TEMPLATE-plan.md`,
+    );
+  }
+  let end = lines.findIndex((l, i) => i > start && /^##\s/.test(l));
+  if (end < 0) end = lines.length;
+  const table = firstTable({ start, lines: lines.slice(start + 1, end) });
+  const cols = table?.header.cells.map((c) => c.toLowerCase()) ?? [];
+  const missing = [
+    ["step", "Step"],
+    ["when", "When"],
+    ["agents wait", "Agents wait on"],
+  ].filter(([prefix]) => !cols.some((c) => c.startsWith(prefix)));
+  if (missing.length) {
+    throw new PlanError(
+      `"People do" has no ${missing.map(([, l]) => `"${l}"`).join(", ")} column: copy it from docs/plans/TEMPLATE-plan.md`,
+    );
+  }
+  if (!table.data.some((r) => r.cells.some(filled))) {
+    throw new PlanError(
+      '"People do" lists no step: every minor has at least the landing approval',
+    );
+  }
+}
+
 /** Parse a plan: its release and Part 4's rows. Throws PlanError. */
 export function parsePlan(text, file = "") {
   const lines = text.split(/\r?\n/);
@@ -273,6 +321,7 @@ export function parsePlan(text, file = "") {
     rows.push(row);
   }
   if (!rows.length) throw new PlanError("Part 4's table has no PR rows");
+  checkPeopleDo(lines, minor);
   return { minor, rows, lines };
 }
 

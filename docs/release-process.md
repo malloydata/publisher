@@ -21,7 +21,8 @@ merge train's branches, such as `train/0280`, did too.)
 
 At a glance:
 
-1. **Plan.** An engineer writes the release plan. It is reviewed against a rubric, with an API, an
+1. **Plan.** An engineer writes a one-page brief, an agent proposes cuts, and the maintainer says go.
+   Then the engineer writes the release plan. It is reviewed against a rubric, with an API, an
    architecture and a domain-model review, and an agent dry-runs it for questions.
 2. **Build.** PRs target the minor's release branch and squash-merge into it as they become ready,
    each after an independent agent review whose reviewer also ran the local checks clean, with no CI
@@ -116,6 +117,9 @@ required human action.
 The plan decides how often the release stops to ask a person. The goal is a plan good enough that a
 minor completes with at most two rounds of questions.
 
+From 0.31.0 a plan is written only to an approved brief
+([below](#the-brief-and-the-simplification-review)); 0.30.0 and earlier are grandfathered.
+
 The plan is a file, `docs/plans/<minor>-plan.md`, opened as a PR so its review is on record.
 Plans live in `docs/plans/` in both this repository and the downstream service's. Copy
 [the template](plans/TEMPLATE-plan.md). It has sixteen parts, from scope to the last production
@@ -132,6 +136,14 @@ needs. A row is split when it crosses more than one domain directory of
 files, CodeRabbit's limit. Each row becomes one ledger step, one tracking issue and one agent brief
 when the plan merges.
 
+**People do.** From 0.31.0 a plan starts with a "People do" table: every step only the maintainer
+can take, with when and what the agents wait on. Typical rows are the approval of annotation, API
+and security-path rows, the protected conformance deployment's approval, a DCO override on a sync
+from `main`, a ruleset or repository-setting change, the landing approval and a `skip_gates`
+decision. `plan-check.mjs` refuses a plan for 0.31.0 or later without one (exit 2). When an agent
+finds a step only a person can take that the table does not list, it adds the step to the table in
+the plan PR, or in a reviewed plan edit after kickoff.
+
 **No dates.** A plan carries no target date and no effort or calendar estimate. Part 12 states the
 release trigger instead: the conditions that must hold to cut the release, with a default cap on
 scope (a row not landed when the rest of the trigger holds moves to the next minor). Caps on CI,
@@ -141,6 +153,25 @@ tokens and agents default to the [Costs](#costs) rules unless the plan sets them
 patch, like a fix. A feature that adds or changes the API (an endpoint, a wire field, an MCP tool, a
 setting or its default, an error code, a reason value or a message text) waits for the next minor's
 plan, as a PR row. Triage routes it there.
+
+### The brief and the simplification review
+
+A minor starts with a one-page brief, never with its plan. In order:
+
+1. **Brief.** The engineer copies [the brief template](plans/BRIEF-TEMPLATE.md) to
+   `docs/plans/<minor>-brief.md` and opens it as a PR: the problem and who it is for, what ships
+   (one line per future PR row), what is out, the breaking changes, the "People do" steps, at most
+   five open questions with a recommendation each, and what would reopen it.
+2. **Simplification review.** A fresh agent reads the brief, and nothing else first, and proposes
+   cuts and merges, one comment on the brief PR: each row that can drop, fold into another, or move
+   to a patch ([How features ship](#1-plan-the-release)), with the reason. It proposes; it does not
+   edit the brief.
+3. **The maintainer's go.** The maintainer decides each proposal, one at a time, in their own words,
+   and the author writes each answer, dated, under the brief's Decisions. The brief PR merges on
+   the maintainer's review ([CODEOWNERS](../.github/CODEOWNERS)); that merge is the go.
+4. **The plan PR.** Only then is the plan written, its part 1 and part 4 rows from the approved
+   brief, with `design-drafter` and `plan-dry-run` as below. A row the brief does not list comes
+   back to the maintainer as a brief edit, not a plan row.
 
 ### The design docs and the three design reviews
 
@@ -786,7 +817,9 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 ### The patch flow
 
 1. **Patch plan.** The agent records the issues in scope, each fix, its regression test and the
-   rollout check that will confirm it, as steps in a `release-state/<version>` ledger. Patches need
+   rollout check that will confirm it, as steps in a `release-state/<version>` ledger. It starts
+   with the same "People do" list as a minor's plan: each step only the maintainer can take, when,
+   and what the agents wait on, or `none`. Patches need
    no plan review unless a fix touches an ask category.
 2. **Fix.** One PR per issue. The test that reproduces the report is written first and fails before
    the fix, shown in the PR's "Red first" section and re-run by the reviewer at the base and the

@@ -237,6 +237,23 @@ describe("failing closed", () => {
     );
   });
 
+  it('requires a "People do" table from 0.31.0, and grandfathers earlier plans', () => {
+    const none = text.replace(/## People do[\s\S]*?(?=## 1\. Scope)/, "");
+    expect(() => parsePlan(none, PLAN)).toThrow(/no "## People do" section/);
+    const early = none.replace(
+      "# Release plan: 0.99.0",
+      "# Release plan: 0.30.0",
+    );
+    expect(parsePlan(early, "x.md").minor).toBe("0.30.0");
+    const noWhen = text.replace("| When ", "| Time ");
+    expect(() => parsePlan(noWhen, PLAN)).toThrow(/no "When" column/);
+    const empty = text.replace(
+      /\| Give the landing approval[^\n]*/,
+      "|  |  |  |",
+    );
+    expect(() => parsePlan(empty, PLAN)).toThrow(/lists no step/);
+  });
+
   it("refuses the empty template, which has no rows", () => {
     expect(() =>
       parsePlan(TEMPLATE.replace("<minor>", "0.1.0"), "TEMPLATE-plan.md"),
@@ -252,6 +269,11 @@ describe("failing closed", () => {
     );
     expect(checkPlan(plan, "x").rows[0].land.ready).toBe(true);
     expect(checkPlan(plan, "x").warnings).toEqual([]);
+    const current = plan.replace(
+      "# Release plan: 0.1.0",
+      "# Release plan: 0.31.0",
+    );
+    expect(checkPlan(current, "x").rows[0].land.ready).toBe(true);
   });
 
   it("warns on a target date", () => {

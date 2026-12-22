@@ -27,6 +27,21 @@ This repository is public. The plan names consumer steps and PR numbers, but no 
 names, customer names or metric values. Those live in the consumer's private records, linked by
 reference.
 
+## People do
+
+Every step only the maintainer can take, so agents know what they wait on and the maintainer knows
+what to expect. An agent that finds a step only a person can take, and that is not listed here, adds
+it in the plan PR. `plan-check.mjs` requires this section in a plan for 0.31.0 or later.
+
+| Step                                               | When                             | Agents wait on it to              |
+| -------------------------------------------------- | -------------------------------- | --------------------------------- |
+| Approve the annotation, API and security-path rows | On the plan PR, before kickoff   | Start those rows                  |
+| Approve the protected conformance deployment       | When its run asks                | Finish the conformance run        |
+| Override DCO on a sync from `main`                 | When a sync PR's DCO check fails | Merge the sync                    |
+| Change a ruleset or repository setting             | When a row or step needs it      | Merge what needs it               |
+| Give the landing approval                          | When the release branch is green | Land the release branch on `main` |
+| Decide `skip_gates`, if asked                      | Before the release is dispatched | Dispatch the release              |
+
 ## 1. Scope
 
 Each item's outcome for a user or operator, and its issue. Then what was deferred.
