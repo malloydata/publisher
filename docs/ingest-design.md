@@ -411,7 +411,8 @@ reach it. `accessTokenRequestData` holds what a provider asks for beside the gra
 a secret: an environment read returns all of `auth`.
 
 **A secret is sent only to its credential's `hosts` and its `accessTokenUrl`, over verified TLS,** though a model may
-choose the address, and `dlt preview` applies the checks below, as a pull does:
+choose the address, and `dlt preview` applies the checks below, as a pull does, but leaves out a field that holds a
+secret (§6):
 
 - **At load,** an address in the tag must be on one of the credential's `hosts`, and its `method` in
   its `methods`, else `pipeline-credential-invalid`.
@@ -1005,9 +1006,9 @@ Pending the maintainer's sign-off, in one list:
   `snapshot-expirations`' list and its `kept`; a
   listed snapshot's `table`.
 - **The source manifest's** new members: `array`, `additionalProperties` as a type, `valueKey`.
-- **The child:** its event types (`planned`, `range_complete`, `stream_failed`), its request fields (`credential`,
-  `staging`, `streams[]`, `network`, `preview`) and its kebab-case codes, `source-address-refused`,
-  `source-inaccessible` and `secret-in-rows` included.
+- **The child:** its event types (`planned`, `range_complete` with a preview's `omitted`, `stream_failed`), its request
+  fields (`credential`, `staging`, `streams[]`, `network`, `preview`) and its kebab-case codes,
+  `source-address-refused`, `source-inaccessible` and `secret-in-rows` included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
   `pipeline-credential-invalid`, `pipeline-landing-unreadable`, `pipeline-column-added` and `pipeline-owned-elsewhere`)
   and every `ingest-*`, `ingest-source-unavailable`, `ingest-credential-unusable`, `ingest-credential-host-refused`,
