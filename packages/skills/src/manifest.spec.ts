@@ -74,10 +74,18 @@ const PACKAGED_DESCRIPTION_BUDGET = 200;
 const PACKAGED_SKILLS = [
    "malloy-analysis",
    "malloy-charts",
-   "malloy-materialization",
    "malloy-phrase-detection",
    "malloy-queries",
 ] as const;
+
+/**
+ * Antigravity preloads at most 24,000 bytes of a skill's SKILL.md and drops the
+ * rest with no sign that anything is missing. The downstream plugin build
+ * refuses a packaged skill over that, which stops the whole release, Claude
+ * included. The pack also stamps a `version:` line into the frontmatter, so the
+ * source keeps 100 bytes of room for it.
+ */
+const PACKAGED_SKILL_MAX_BYTES = 24_000 - 100;
 
 function skillDir(name: string): string {
    return path.join(sourceSkillsDir, name);
@@ -291,6 +299,17 @@ describe("shipped skills", () => {
          expect({ name, length }).toEqual({
             name,
             length: Math.min(length, PACKAGED_DESCRIPTION_BUDGET),
+         });
+      },
+   );
+
+   it.each([...PACKAGED_SKILLS])(
+      "%s: SKILL.md fits Antigravity's preload budget",
+      (name) => {
+         const bytes = fs.statSync(path.join(skillDir(name), "SKILL.md")).size;
+         expect({ name, bytes }).toEqual({
+            name,
+            bytes: Math.min(bytes, PACKAGED_SKILL_MAX_BYTES),
          });
       },
    );

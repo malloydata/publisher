@@ -6,7 +6,7 @@
  * (`POST /v1/statement`, then each `nextUri`), for the describe and the
  * build's read. It reaches the coordinator exactly as the connection's
  * driver does: its settings are the connection's core entry
- * (`dialects/trino.ts`, the one `@malloydata/db-trino` is built from), sent
+ * (`trino.ts`, the one `@malloydata/db-trino` is built from), sent
  * as `@trinodb/trino-js-client` sends them:
  *
  *  - the server URL with the port merged in when it names none;
@@ -47,7 +47,9 @@
  * the origin (trino_origin_read.ts).
  */
 
+import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { connectionConfigOf } from "../connection_type";
 import { TRINO } from "./trino";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -150,6 +152,15 @@ export function trinoSessionOf(config: ApiConnection): TrinoSession {
    return { base, headers };
 }
 
+/** The session a Trino connection's extract reads through, from the configuration it was resolved from. */
+export function trinoSessionOfConnection(connection: Connection): TrinoSession {
+   const config = connectionConfigOf(connection) as ApiConnection | undefined;
+   if (config?.type !== "trino") {
+      throw new Error(`${connection.name} has no Trino configuration`);
+   }
+   return trinoSessionOf(config);
+}
+
 /** One page of a statement's results: its columns, once known, and rows. */
 /**
  * A type as the protocol describes a column's (`typeSignature`): a row's
@@ -165,13 +176,13 @@ export interface TrinoTypeSignature {
 }
 
 /** A result column as the protocol describes it. */
-export interface TrinoColumn {
+interface TrinoColumn {
    readonly name: string;
    readonly type: string;
    readonly typeSignature?: TrinoTypeSignature;
 }
 
-export interface TrinoPage {
+interface TrinoPage {
    readonly columns?: readonly TrinoColumn[];
    readonly rows: readonly (readonly unknown[])[];
    /** `X-Trino-Added-Prepare`, when the statement was a `PREPARE`. */
@@ -271,7 +282,7 @@ const SOCKET_CODES: Readonly<Record<string, string>> = {
  * reads as unreachable (`transient_database_errors.ts`), never as the
  * coordinator's answer to the query.
  */
-export class TrinoUnreachableError extends Error {
+class TrinoUnreachableError extends Error {
    /** The HTTP status a gateway answered with, when one answered. */
    readonly status?: number;
    /** The wait its Retry-After asked for, in ms. */

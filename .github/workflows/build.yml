@@ -4,16 +4,23 @@
 name: build
 
 on:
-  # A release train's tip (docs/release-process.md, "What runs where") gets the
-  # same Linux run as a ready PR: the train tier. A boarding's commit carries
-  # `[skip ci]`, so GitHub starts no run for it; the coordinator pushes a tip
-  # without it, or dispatches this workflow on the train, once boardings settle.
+  # A push to a release branch (release/<minor>: each PR's squash and each
+  # sync merge of main) runs everything, as a push to main does. Runs are
+  # coalesced, never cancelled (concurrency, below): every merge is covered by
+  # a run, and the branch watcher bisects the merges a red run covers to find
+  # the one that caused it (docs/release-process.md, "The branch watcher"). A PR into a release branch runs nothing here: its independent
+  # reviewer's clean local run stands in, and the branch's push run tests it
+  # once merged. A PR stacked on another PR's branch still runs. train/** is the retired
+  # merge train's tier, kept until 0.28's train is gone: a boarding's commit
+  # carries `[skip ci]`, so GitHub starts no run for it; the coordinator pushes
+  # a tip without it, or dispatches this workflow on the train.
   push:
-    branches: [main, "train/**"]
+    branches: [main, "release/**", "train/**"]
   # `ready_for_review`: a draft runs the quick tier only (below), so marking it
   # ready must start the full run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    branches-ignore: ["release/**"]
   # The merge queue: its required checks run here on the queue's own commit
   # (main, the PRs queued ahead, and this one), not on the PR branch.
   merge_group:
@@ -40,24 +47,36 @@ env:
 permissions:
   contents: read
 
-# One run per pull request: a new push to a PR cancels that PR's run still in
-# flight, since only its newest commit can merge. Every other event (a push to
-# main, workflow_run, schedule, workflow_dispatch) gets a group of its own
-# keyed on the run id, so it is never cancelled and never replaced while it
-# waits: every merged commit is tested. (Keying those on github.ref with
-# cancel-in-progress off would still drop runs, because a group holds only one
-# pending run and a newer one cancels it.) A train/ branch is the exception:
-# its runs share one group per branch and are never cancelled, so while one
-# runs only the newest push waits (the debounce the train tier wants; every
-# boarding is in the tip it tests). A checkpoint dispatch keeps a group of its
-# own, so a later push never replaces it.
+# One run per pull request, and one per push to main: a new push to a PR
+# cancels that PR's run still in flight, since only its newest commit can
+# merge, and a new push to main cancels main's run still in flight or waiting,
+# since the newer commit holds everything the older one did. A push to a
+# release/** branch is coalesced, never cancelled: its runs share one group per
+# branch with cancel-in-progress off, so a running run finishes, and of the
+# pushes that land meanwhile only the newest waits (GitHub keeps one pending
+# run per group and drops the older). Every merge is covered by a run: the
+# next run tests a tip that holds it, and the branch watcher bisects the
+# merges one red run covers (docs/release-process.md, "The branch watcher").
+# No release mark
+# comes from this workflow (the marks are release-gates.yml's alone), so a
+# cancelled main run leaves no patch or release without its evidence. Every
+# other event (merge queue, workflow_dispatch) gets a group of its own keyed
+# on the run id, so it is never cancelled or replaced. A train/
+# branch is the exception: its runs share one group per branch and are never
+# cancelled, so while one runs only the newest push waits (the debounce the
+# train tier wants; every boarding is in the tip it tests, and `train.mjs
+# checkpoint` needs a finished run on the tip). A checkpoint dispatch keeps a
+# group of its own, so a later push never replaces it.
+# .github/workflows/CONTEXT.md, "Runner load", has the rule.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{
       github.event.pull_request.number
       || (startsWith(github.ref, 'refs/heads/train/') && !inputs.checkpoint && github.ref)
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref)
+      || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref)
       || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # The draft tier: on a draft pull request only `Typecheck`, `Lint and check
@@ -84,6 +103,8 @@ jobs:
       skip: ${{ steps.gate.outputs.skip }}
       reason: ${{ steps.gate.outputs.reason }}
       dlt_live: ${{ steps.dlt_live.outputs.run }}
+      skills_python: ${{ steps.slow_steps.outputs.skills_python }}
+      history: ${{ steps.slow_steps.outputs.history }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,8 +146,10 @@ jobs:
             Cross Platform Tests / Linux: server component (1/3)
             Cross Platform Tests / Linux: server component (2/3)
             Cross Platform Tests / Linux: server component (3/3)
-            Cross Platform Tests / Linux: server unit (1/2)
-            Cross Platform Tests / Linux: server unit (2/2)
+            Cross Platform Tests / Linux: server unit (1/4)
+            Cross Platform Tests / Linux: server unit (2/4)
+            Cross Platform Tests / Linux: server unit (3/4)
+            Cross Platform Tests / Linux: server unit (4/4)
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
       # Whether the change reaches what the dlt-sync lifecycle runs against: the skill, and the
@@ -145,9 +168,35 @@ jobs:
             fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+      # Two slow steps, scoped the same way (scripts/ci/slow-steps.spec.ts pins both patterns):
+      # - `skills_python`, "Run skills Python tests" in `Lint and check formatting`: every skill,
+      #   and each file outside skills/ the Python tests read (the examples, the manifests, the
+      #   dlt child protocol, the server files they cross-check), and the script's own definition.
+      # - `history`, "History model through Publisher" in `npx test`: every skill, the server it
+      #   serves the history package with (all of packages/server but its specs and tests/),
+      #   the lockfile and manifests that pick its Malloy, and the DuckDB CLI pin.
+      # Both also run when this workflow or the setup action changes. A push, or a diff this
+      # cannot read, runs both.
+      - id: slow_steps
+        shell: bash
+        run: |
+          skills_python=true
+          history=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! grep -Eq '^(skills/|examples/|manifests/|docs/dlt-child-protocol\.yaml|package\.json|packages/server/src/(constants\.ts|settings/registry/|service/package_sources/|service/ingest/|retrieval/|logs-package/)|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' <<<"$files"; then
+                skills_python=false
+              fi
+              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
+                history=false
+              fi
+            fi
+          fi
+          echo "skills_python=$skills_python" >> "$GITHUB_OUTPUT"
+          echo "history=$history" >> "$GITHUB_OUTPUT"
 
   # The checks over the docs themselves (scripts/ci): the upgrading guides'
-  # repeated rows and the docs-only gate's own rules. Not gated, so a
+  # repeated rows, the docs-only gate's own rules and the process-decision logs. Not gated, so a
   # documentation-only change, which skips every suite, still runs them; they
   # read files and git only, so there is no install.
   docs_checks:
@@ -167,6 +216,10 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Run the docs checks
         run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+      # Every process-decision entry is readable, so a PR that only adds one
+      # cannot break the exceptions log merge-when-green.mjs reads on main.
+      - name: The process-decision logs
+        run: node scripts/release/process-decisions.mjs --check
       # A pull request that changes a golden recording what a build writes
       # says whether stored addresses follow: a scheme or epoch bump, or an
       # `address: shape-only <dialects>` changeset line
@@ -268,15 +321,26 @@ jobs:
       # wrong release, so their specs run on every PR here.
       - name: Run script tests
         run: bun run test:scripts
+      # The drift tier: the specs that cross-check the whole codebase (code
+      # maps, ratchets, generated references, goldens, the API and MCP
+      # surfaces, doc links), which fail when an unrelated file changes without
+      # updating them. A targeted local run misses them, so they run here, in
+      # the quick tier a draft gets, and authors run the same command before
+      # every push (docs/release-process.md, "For PR authors").
+      - name: Run drift specs
+        run: bun run test:drift
       # The skills ship Python that no other suite touches: the ledger contract
       # (event types and the grandfathering of legacy shapes), the retrieval
       # scorer, the contamination check, the REST parse. It is
-      # stdlib-only and sub-second, so it rides here rather than earning a job.
+      # stdlib-only, so it rides here rather than earning a job. It has grown to
+      # about 12 minutes, so it runs only when the test gate's `skills_python`
+      # says the change reaches it (on every push).
       # The runner's own python3 is enough; there is nothing to install.
       # The same command runs locally (`bun run test:skills-python`), and it
       # discovers `*_test.py` rather than listing them, so a new one is picked
       # up without editing this file.
       - name: Run skills Python tests
+        if: needs.test_gate.outputs.skills_python != 'false'
         run: bun run test:skills-python
   # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
   # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
@@ -501,8 +565,10 @@ jobs:
       # has no built server, so these run here, and a missing server fails.
       # history_model_test and record_test read the model
       # through Publisher too (history_server.model_rows), beside the writers.
+      # About 15 minutes, so it runs only when the test gate's `history` says the
+      # change reaches it (on every push).
       - name: History model through Publisher (npx only)
-        if: matrix.runtime == 'npx'
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
         working-directory: skills/eval-loop/scripts
         env:
           HISTORY_SERVER_REQUIRED: "1"
@@ -963,7 +1029,8 @@ jobs:
   # The test suites, on Linux only, split into parallel groups behind one
   # required check, `Cross Platform Tests / Platform: (ubuntu-latest)`. macOS
   # and Windows run on main as it moves, as a release gate (release-gates.yml),
-  # and on a PR labelled `cross-platform` (cross-platform-nightly.yml).
+  # and once on a platform-sensitive PR, on its reviewed head
+  # (merge-when-green.mjs, cross-platform-nightly.yml).
   cross_platform_test:
     name: Cross Platform Tests
     needs: test_gate

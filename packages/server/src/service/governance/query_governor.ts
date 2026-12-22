@@ -146,6 +146,7 @@ import {
 } from "./authorize_metrics";
 import { decideLock, type LockOutcome } from "./authorize_lock";
 import { type HydrationRuntime } from "../model/model_runtime";
+import { errMessage } from "../../utils";
 
 /** One caller join the live query reaches, and what it resolves to. */
 type ResolvedCallerJoin = {
@@ -2767,7 +2768,7 @@ export class QueryGovernor {
             (await this.resolveAuthorizeSourceFromRunnable(runnable)) ??
                "query",
             "walk_incomplete",
-            err instanceof Error ? err.message : String(err),
+            errMessage(err),
          );
       }
       if (!resolved) return [];
@@ -3306,7 +3307,7 @@ export class QueryGovernor {
          // must see it at the default level.
          logger.warn("Row-level authorize attach failed; denying", {
             modelPath: this.modelPath,
-            error: err instanceof Error ? err.message : String(err),
+            error: errMessage(err),
          });
          throw AccessDeniedError.forSource(rowLevel[0].label);
       }
@@ -3852,7 +3853,7 @@ export class QueryGovernor {
          // `name` is the physical table identifier (`duckdb:orgtable`).
          const named = struct ?? target;
          const label = (named as { as?: string }).as || named.name;
-         const message = err instanceof Error ? err.message : String(err);
+         const message = errMessage(err);
          const unverified =
             err instanceof InheritedFilterUnverifiedError ? err : undefined;
          throw this.inheritedFilterDenial(
@@ -4284,7 +4285,7 @@ export class QueryGovernor {
       } catch (err) {
          logger.debug("#(filter) annotation binding check failed; denying", {
             modelPath: this.modelPath,
-            error: err instanceof Error ? err.message : String(err),
+            error: errMessage(err),
          });
          throw AccessDeniedError.forSource(declaringSourceName);
       }

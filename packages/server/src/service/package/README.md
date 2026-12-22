@@ -28,11 +28,10 @@ The compile itself runs off the main thread, in [`load/`](./load/README.md).
 
 ## Interface
 
-The module's public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`,
-lint rule R21) are [`package.ts`](./package.ts), [`model.ts`](./model.ts) and
-[`load/package_load_pool.ts`](./load/package_load_pool.ts). Other imports of
-this directory's files are allowlisted outside imports that stood when the
-rule was installed.
+**Public files:** `load/package_load_pool.ts`, `model.ts` and `package.ts`.
+
+Other imports of this directory's files are allowlisted outside imports that
+stood when the rule (R21) was installed.
 
 - [`package.ts`](./package.ts): `Package`, built by `Package.create(environment,
 package, path, connections, cleanupOnFailure, options)`. Its options say
@@ -111,7 +110,7 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
 ## Architecture
 
 - **Loading.** `Package.create` runs under the load deadline
-  (`core/package_load_deadline.ts`) and builds the package's `MalloyConfig`
+  (`sessions/package_load_deadline.ts`) and builds the package's `MalloyConfig`
   (its connections) on the main thread, since native handles cannot cross a
   thread. It then hands the compile to the worker pool in [`load/`](./load/README.md)
   (`getPackageLoadPool().loadPackage`), hydrates each returned model, and

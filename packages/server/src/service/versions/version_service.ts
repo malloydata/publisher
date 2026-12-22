@@ -7,7 +7,7 @@ import {
    outsideLoadSignal,
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
@@ -54,6 +54,7 @@ import {
    type PackageScope,
 } from "../core/package_manifest";
 import { refuseUnderSimulation, simulationActive } from "../core/simulation";
+import { requestedVersionId } from "../core/version_id";
 import type { BindingRecord } from "../inputs/binding_record";
 
 /** The registry calls the version rules use. */
@@ -463,7 +464,7 @@ export interface VersionHost<P> {
 }
 
 /** What {@link VersionHost.recordContractLocation} recorded. */
-export interface RecordedContractLocation<P> {
+interface RecordedContractLocation<P> {
    /** Put the version's previous location back. */
    restore(): Promise<void>;
    /**
@@ -474,7 +475,7 @@ export interface RecordedContractLocation<P> {
    sameContract(loaded: P): boolean;
 }
 
-export interface PublishOptions<P> {
+interface PublishOptions<P> {
    /**
     * The location the version is fetched from, recorded as `redactLocation` leaves it: a URL's
     * userinfo, query and fragment are dropped (a GitHub location keeps its ref).
@@ -519,11 +520,13 @@ export interface PublishOptions<P> {
    accepted?: boolean;
 }
 
-export interface PublishResult<P> {
+interface PublishResult<P> {
    loaded: P;
    version: Version;
    /** False for a re-load of a version this server already had. */
    created: boolean;
+   /** Whether this publish moved the package's `latest` to the version. */
+   promoted?: boolean;
 }
 
 /** One package's registry rows, as request paths read them. */
@@ -533,33 +536,6 @@ interface PackageRecords {
    description: string | null;
    /** Every version, archived ones included, by version. */
    versions: Map<string, Version>;
-}
-
-/** The `versionId` that names a package's `latest`, as omitting it does. */
-export const LATEST_VERSION_ALIAS = "latest";
-
-/**
- * A `versionId` as a request carries it, normalized: absent, `""`, null and
- * `latest` all mean "no version", which serves the package's `latest`. A value
- * that is not a semantic version is refused with 400, so a malformed value is
- * told apart from a version that does not exist.
- */
-export function requestedVersionId(raw: unknown): string | undefined {
-   if (
-      raw === undefined ||
-      raw === null ||
-      raw === "" ||
-      raw === LATEST_VERSION_ALIAS
-   ) {
-      return undefined;
-   }
-   if (typeof raw !== "string" || !isSemver(raw)) {
-      throw new PackageVersionError(
-         "VERSION_ID_INVALID",
-         `versionId ${echo(raw)} is not a semantic version such as "1.2.0" or "1.2.0-rc1".`,
-      );
-   }
-   return raw;
 }
 
 /**
@@ -1047,7 +1023,17 @@ export class VersionService<P = unknown> {
       // One deadline from the fetch to the commit (package_load_deadline.ts),
       // admitted as a package write (withPackageWrite).
       const timed = () => withPackageLoadDeadline(packageName, tracked);
-      return host.withPackageWrite ? host.withPackageWrite(timed) : timed();
+      const result = await (host.withPackageWrite
+         ? host.withPackageWrite(timed)
+         : timed());
+      // A placement of a version already held (every boot's) at debug.
+      logger[result.created ? "info" : "debug"]("Package version published", {
+         packageName,
+         versionId: result.version.versionId,
+         created: result.created,
+         latest: result.promoted === true,
+      });
+      return result;
    }
 
    /**
@@ -1440,7 +1426,12 @@ export class VersionService<P = unknown> {
          // publisher.json: its first version clears it, so the package reads
          // as its latest version's until a request sets one.
          host.onVersionLoaded?.(packageName, loaded, committed.promoted);
-         return { loaded, version: committed.version, created: true };
+         return {
+            loaded,
+            version: committed.version,
+            created: true,
+            promoted: committed.promoted,
+         };
       });
    }
 
@@ -1730,6 +1721,7 @@ export class VersionService<P = unknown> {
                options.description,
             );
          }
+         let promoted = false;
          if (options.promotion === "on-publish") {
             const moved = await this.registry.setLatestVersion(
                this.environmentId,
@@ -1738,6 +1730,7 @@ export class VersionService<P = unknown> {
                (current) => current === null,
             );
             if (moved) {
+               promoted = true;
                this.latestSeen.set(packageName, versionId);
                this.noteLatestWritten(packageName, versionId);
                await host.latestMoved?.(packageName, versionId);
@@ -1753,6 +1746,7 @@ export class VersionService<P = unknown> {
                   versionId,
                )) ?? version,
             created: false,
+            promoted,
          };
       } catch (error) {
          // The placement failed, and its contract location is put back: a
@@ -2243,6 +2237,13 @@ export class VersionService<P = unknown> {
                });
             }
          }
+         // Only a real change: one already in that state returned above.
+         logger.info(
+            archived
+               ? "Package version archived"
+               : "Package version unarchived",
+            { packageName, versionId },
+         );
          return updated;
       });
    }
@@ -2406,6 +2407,11 @@ export class VersionService<P = unknown> {
          : deleted.wasLast && !keepsPackage
            ? await this.removePackageIfEmpty(packageName)
            : false;
+      logger.info("Package version deleted", {
+         packageName,
+         versionId,
+         packageRemoved,
+      });
       return { version: deleted.version, packageRemoved };
    }
 
@@ -3271,6 +3277,7 @@ export class VersionService<P = unknown> {
             await this.recordsWritten(packageName);
          }
          if (moved) {
+            logger.info("Package latest moved", { packageName, versionId });
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
             await this.notePackageScope(target);
@@ -3752,12 +3759,6 @@ export function promoteOnPublish(
 
 /** How long a failed restore of a version's folder is not tried again. */
 const RESTORE_RETRY_AFTER_MS = 60_000;
-
-/** A short rendering of a refused value: never more than 64 characters. */
-function echo(raw: unknown): string {
-   const text = JSON.stringify(raw) ?? String(raw);
-   return text.length > 64 ? `${text.slice(0, 61)}...` : text;
-}
 
 /**
  * A version a route names in its path or body: required, and semver. The

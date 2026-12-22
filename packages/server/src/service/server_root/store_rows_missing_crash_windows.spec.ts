@@ -604,15 +604,31 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
    it("an environment delete cut before its row went is put back at boot", async () => {
       const s = await environmentWithPackage();
       // The crash: the row's delete never returns.
+      let cut!: () => void;
+      const reached = new Promise<void>((resolve) => (cut = resolve));
       spy(
-         spyOn(s, "deleteEnvironmentFromDatabase").mockImplementation(
-            () => new Promise(() => {}),
-         ),
+         spyOn(s, "deleteEnvironmentFromDatabase").mockImplementation(() => {
+            cut();
+            return new Promise(() => {});
+         }),
+      );
+      // The folder is gone before the rename's promise settles, as on
+      // Windows, where the completion can come a timer later (#2926). The
+      // cut is the row's delete being reached, not the folder going: a
+      // stop between the two let the delete reach the real row delete,
+      // its spy restored, on a closed store.
+      const rename = fs.promises.rename;
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) => {
+            await rename(from, to);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+         }) as typeof fs.promises.rename),
       );
       void s.deleteEnvironment(ENV);
-      for (let i = 0; i < 200 && fs.existsSync(environmentDir()); i++) {
-         await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await reached;
       expect(fs.existsSync(environmentDir())).toBe(false);
 
       await expectNextBootServes();

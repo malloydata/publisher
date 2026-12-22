@@ -2,29 +2,31 @@
 name: publisher-release
 description: Work with Malloy Publisher's release process - write a changeset or a PR title that releases correctly, see what the next release holds, ship a release now or hold one, land a breaking change, or recover a failed publish. Use when asked to release, cut a release, ship a version, publish Publisher to npm/Docker, write release notes, or decide whether a change is breaking.
 ---
+
 <!--
 Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-> For how a minor is planned and built on a merge train, and how agents ship patch fixes, see
+> For how a minor is planned and built on a release branch, and how agents ship patch fixes, see
 > [docs/release-process.md](../../../docs/release-process.md). This skill covers the release machinery.
 
 # Releasing Publisher
 
 Releases are automatic; [RELEASING.md](../../../RELEASING.md) is the authority, and
-`.github/workflows/CONTEXT.md` (*Publishing*) says what the workflows do. Read RELEASING.md before
+`.github/workflows/CONTEXT.md` (_Publishing_) says what the workflows do. Read RELEASING.md before
 acting. This skill is the short list of what an agent is asked to do and how.
 
 ## The model in five lines
 
-- Every merge that changes shipped code is in the next hourly `canary` (npm and Docker, one version)
-  and in the next release. Nothing has to be remembered for a change to ship.
+- Every merge that changes shipped code is in the next release, and in a `canary` (npm and Docker, one version) when a maintainer builds one. Nothing has to be remembered for a change to ship.
 - A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check,
-  the upgrade test) run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
-  each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the
-  newest commit since the last release whose marks pass and publishes `latest`, the Docker image and
-  the GitHub Release from it.
+  the upgrade test, `release-gates.yml`) run only on release candidates, dispatched, never on a
+  push (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), and mark each commit they
+  test with commit statuses; a release, dispatched by a repository admin (`release.yml`,
+  `task=release`, usually `-f commit=<sha>`), tags that commit, or the newest one since the last
+  release whose marks pass, and publishes `latest`, the Docker image and the GitHub Release from
+  it. Nothing releases on a schedule.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
   A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
@@ -38,7 +40,7 @@ The squash commit is the PR title, and the release reads it. Conventional, alway
 - `feat(scope): …` for something new, `fix(scope): …` for a fix, `perf:`, `refactor:`, `chore:`,
   `docs:`, `test:`, `ci:`, `build:`, `style:`, `revert:` for the rest.
 - `!` before the colon only for a breaking change, always with a changeset.
-- Judge "breaking" by RELEASING.md's *What counts as breaking*: something that worked fails or
+- Judge "breaking" by RELEASING.md's _What counts as breaking_: something that worked fails or
   behaves differently without the user changing anything. Read what the change does, not how big the
   diff is.
 
@@ -83,17 +85,18 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
   `gates-on-main` step names, so `main` may move on): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f commit=<sha>`.
   The plan refuses a commit that is not on `main`'s first-parent line since the last release, or
   that lacks the three marks; the notes and version count only up to it.
-- **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
-  `main` (about an hour for the macOS and Windows legs), then task `release`.
-- **Now, at a version chosen by hand** (repository admins only; the Publisher line only, never the
-  scheduled run): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
+- **Now, including a commit that has not been gated yet:** gate it,
+  `gh workflow run release-gates.yml --repo malloydata/publisher --ref main -f commit=<sha>` (about an
+  hour for the macOS and Windows legs), then task `release` with `-f commit=<sha>`.
+- **Now, at a version chosen by hand** (repository admins only; the Publisher line only): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
   The plan refuses a version that is not plain `X.Y.Z`, is not above npm `latest` and every
   Publisher tag, or is already a tag, GitHub Release or npm version. The breaking notes stay as they
   are; the plan, job summary and tag record name the computed and the chosen version. A release
   tagged but unfinished keeps its recorded version, and a dispatch naming another fails, as does one
   while `hold-release` is set. Preview it
   with `node scripts/release/next-release.mjs --version 0.19.1`.
-- **Hold:** add the `hold-release` label to the "Next release" issue. Remove it to resume.
+- **Hold:** add the `hold-release` label to the "Next release" issue; a dispatch then releases
+  nothing, and one naming a `commit` or `version` fails. Remove it, then dispatch, to release.
 - A commit's statuses are its record: which gates it passed, its canary, and which release published
   it.
 
@@ -108,7 +111,8 @@ A release stages everything in a draft GitHub Release (built, packed, checked, s
 then publishes only what it staged. Never cut a new version, edit versions, or re-tag to work around
 a failure.
 
-- Failed before its tag: nothing was claimed. The next run deletes the draft and stages again.
+- Failed before its tag: nothing was claimed. The next dispatched run deletes the draft and stages
+  again.
 - Failed after its tag: the commit's `publisher/release` mark is a failure linking the run. Re-run
   the failed jobs, or leave it: the next release run finishes it from its draft before anything new.
   Every publish step skips what already exists.
@@ -122,8 +126,8 @@ a failure.
   takes the next version and lists the abandoned one's changes. `abandon` refuses a release that
   shipped anything; finish that one instead.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
-  `main`; the gate run the fix's push starts marks it. To gate a commit now, run `release-gates.yml`
-  by hand.
+  `main`, then dispatch the gates on the fixed commit
+  (`gh workflow run release-gates.yml --ref main -f commit=<sha>`); no push starts them.
 - A bad release: run the `Release` workflow with task `set-latest` and the last good release's tag
   (`v0.19.3`, or `@malloy-publisher/skills@<version>`). It moves npm `latest`, the scaffolder pinning
   that server, the image's `latest` and `0.N`, and GitHub's latest release, and holds releases when
@@ -134,12 +138,20 @@ a failure.
 
 ## Merge a PR
 
-Merge with `node scripts/release/merge-when-green.mjs [--dry-run] <pr>...`, not `gh pr merge` by hand.
-It pins the head, waits for the required checks, and refuses a PR that touches a
+Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand.
+It pins the head, waits for any queued or running run of a workflow that reports a required check,
+then for every check the base branch's rules require (passed or skipped), retries through GitHub
+outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR that touches a
 `.github/CODEOWNERS` path until the code owner approved the pinned head (an approving review on that
-commit, or an owner comment starting `Maintainer review` containing `approved at head <first 10 of
-the sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
-refused. It exits 1 if any PR was held. It does nothing about labels or releases.
+commit, or an owner comment whose first line is exactly `Maintainer review (YYYY-MM-DD): approved at
+head <the full 40-character sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
+refused. Into a release branch it waits on `DCO` only, needs the reviewer's
+result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
+review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
+landing needs the branch's tip green, nightly platform suites included
+([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
+if any PR was held, a failed required check included: it never reruns one, so record a flake on its
+`ci:flake` issue first. It does nothing about labels or releases.
 
 ## Check your work
 

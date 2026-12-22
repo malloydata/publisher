@@ -161,7 +161,7 @@ export function stubEmbeddingProvider(): EmbeddingProvider {
    );
 }
 
-export type Handler = (
+type Handler = (
    params: Record<string, unknown>,
    extra?: unknown,
 ) => Promise<{

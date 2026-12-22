@@ -16,8 +16,7 @@ here; this directory holds the readers.
 
 ## Interface
 
-The module is declared `"open"` in `packages/server/module_public.mjs`: every
-file is public.
+**Public files:** every file (an open library).
 
 - [`malloynb.ts`](./malloynb.ts): `isMalloynbPath`, `parseMalloynb`,
   `listMalloynbCellFindings`, and the codes `malloynb-cell-refused`,
@@ -64,9 +63,8 @@ counted.
   (`deprecated-malloynb-notebook`) and a source that _declares_ `#(filter)`
   (inherited or imported filters are not reported, since the fix is in the
   declaring file). `deprecatedFormatWarnings` is computed per request.
-  `recordDeprecatedFormatUsage` counts the same lints once per load, whether
-  or not a warning is shown (`shown`), because the counter is the evidence
-  for when to start warning.
+  `recordDeprecatedFormatUsage` counts the same lints once per load, because
+  the counter is the evidence for how much each format is still used.
 
 [`explores.ts`](./explores.ts) is what `explores` contributes to the report
 checks: the files it puts on the curated surface beside `index.malloy`, and

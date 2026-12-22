@@ -15,14 +15,16 @@
 # too, below), so a run that keeps failing is not retried forever.
 #
 # A pull request's run is rerun only while its commit is still the pull request's head. A newer push has
-# its own run in the same concurrency group, and rerunning the older one would cancel it.
+# its own run in the same concurrency group, and rerunning the older one would cancel it. A push run (not
+# a gate's) is rerun only while it is its workflow's newest push run on its branch, for the same reason:
+# a push to main cancels main's older run.
 #
 # The release gates (release-gates.yml) run on GitHub's macOS runners, whose capacity is scarce: a macOS
 # job that waits too long is cancelled, "The job was not acquired by Runner of type hosted", with no test
 # run, and its roll-up then fails the run. That cancelled job counts as a lost runner too; any other
 # cancelled job (a person, `concurrency`) stops the rerun, as a failure does. A gate run is
-# rerun only while no other gate run on its branch is queued or running: that one tests a newer commit,
-# and a rerun would wait in the same concurrency group and could push it out. Capacity can stay short for
+# rerun only while no other gate run of the same commit on its branch is queued or running: that one
+# gates the commit already, in the same concurrency group. Capacity can stay short for
 # half an hour, so a gate run gets a second rerun; every other workflow gets one.
 #
 # It calls the GitHub API and nothing else: no checkout, so the write token never meets a pull
@@ -77,6 +79,7 @@ jobs:
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
           # The release gates, by path and in this repository, not by a name any workflow could take.
           IS_GATE: >-
             ${{ github.event.workflow_run.path == '.github/workflows/release-gates.yml'
@@ -137,11 +140,28 @@ jobs:
             fi
           fi
 
+          # A push run on main shares main's concurrency group with the next push, which cancels it
+          # (CONTEXT.md, "Runner load"): rerunning a superseded commit's run would cancel the newest
+          # commit's. So a push run is rerun only while it is its workflow's newest push run on the
+          # branch. A push landing between this check and the rerun still loses its attempt to the
+          # rerun: a window of seconds, which costs a Linux run and never a mark. The gates keep their
+          # own rule below.
+          if [ "$EVENT" = "push" ] && [ "$IS_GATE" != "true" ]; then
+            newest=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&event=push&per_page=1" \
+              --jq '.workflow_runs[0].id // ""') || newest=""
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "Leaving $RUN_URL as it is: a newer push to $HEAD_BRANCH has its own run (${newest:-unknown})."
+              exit 0
+            fi
+          fi
+
+          # A gate run's name names the commit it tests ("Release gates on <sha>"), and its
+          # concurrency group is that commit's: another run of it queued or running gates it already.
           if [ "$IS_GATE" = "true" ]; then
-            newer=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&per_page=20" \
-              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
-            if [ "$newer" != "0" ]; then
-              echo "Leaving $RUN_URL as it is: another gate run on $HEAD_BRANCH is queued or running, and tests a newer commit."
+            same=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\" and .display_title == env.TITLE)] | length")
+            if [ "$same" != "0" ]; then
+              echo "Leaving $RUN_URL as it is: another gate run of the same commit on $HEAD_BRANCH is queued or running."
               exit 0
             fi
           fi

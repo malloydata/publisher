@@ -60,6 +60,7 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import { changedColumns, widenedColumns } from "../domain/lossless_widening";
+import { nullSafeKeyMatch } from "../domain/key_match";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
@@ -179,7 +180,7 @@ function renderNumber(value: string): string {
  * text dropped digits). A value the driver did not make a JS number (a
  * string, bigint or bignum) is already exact.
  */
-export function numberFrontier(raw: unknown, text: unknown): WatermarkBound {
+function numberFrontier(raw: unknown, text: unknown): WatermarkBound {
    if (typeof raw === "number" && text !== null && text !== undefined) {
       const spelled = String(text).trim();
       if (DECIMAL_TEXT.test(spelled) && Number(spelled) === raw) {
@@ -463,7 +464,7 @@ export type SqlRunner = (
 ) => Promise<{ rows: unknown[] }>;
 
 /** `runner` with every statement under `signal`: cancelled on the database, not only abandoned. */
-export function cancellableRunner(
+function cancellableRunner(
    runner: SqlRunner,
    signal: AbortSignal | undefined,
 ): SqlRunner {
@@ -1089,25 +1090,6 @@ export function replaceStatements(params: {
       `INSERT INTO ${quotedTablePath} (${columnList}) ` +
          `SELECT ${columnList} FROM (${deltaSQL}) AS __s`,
    ];
-}
-
-/**
- * The predicate matching `left` to `right` on every key (already quoted),
- * where a key NULL on both sides is a match: with plain `=` a NULL key never
- * matches its own copy, so a merge would write its row again and a delete by
- * key would miss it.
- */
-export function nullSafeKeyMatch(
-   keys: readonly string[],
-   left: string,
-   right: string,
-): string {
-   return keys
-      .map(
-         (key) =>
-            `(${left}.${key} = ${right}.${key} OR (${left}.${key} IS NULL AND ${right}.${key} IS NULL))`,
-      )
-      .join(" AND ");
 }
 
 /**

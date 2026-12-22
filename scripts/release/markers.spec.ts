@@ -1,0 +1,268 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Specs for scripts/release/markers.mjs, and the drift check that keeps it
+// the one definition: no other file under scripts/ may define its own
+// security-path list, gate-comment regex or sync-branch prefix.
+
+import { describe, expect, it } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  approvesQuarantine,
+  exceptionLogged,
+  formatMarker,
+  maintainerLine,
+  maintainerSaid,
+  maintainerStatement,
+  markerAtHead,
+  newestMarker,
+  quarantineReviewerTrusted,
+  releaseMinor,
+  SHORT_SHA,
+  syncBranch,
+  syncBranchName,
+  PLATFORM_CHECK,
+  PLATFORM_LABEL,
+  hasLabel,
+  platformAtHead,
+} from "./markers.mjs";
+import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
+
+const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const SHORT = HEAD.slice(0, 10);
+const OFF = {};
+const APPS = { PUBLISHER_AGENT_IDENTITY: "apps" };
+
+describe("branches", () => {
+  it("reads release branches of a minor and of a patch line", () => {
+    expect(releaseMinor("release/0.29")).toBe("0.29");
+    expect(releaseMinor("release/0.28.6")).toBe("0.28.6");
+    for (const b of ["release/foo", "release/0.29/x", "main", "sync/0.29-a1b2c3d4e5"]) expect(releaseMinor(b)).toBeNull();
+  });
+  it("reads a sync branch's minor and main sha, and writes one", () => {
+    expect(syncBranch(`sync/0.29-${SHORT}`)).toEqual({ minor: "0.29", sha: SHORT });
+    expect(syncBranch(`sync/0.28.6-${SHORT}`)).toEqual({ minor: "0.28.6", sha: SHORT });
+    for (const b of ["sync/0.29-main", `forward/0.29-${SHORT}`, `sync/0.29-${HEAD}`, "sync/0.29"]) expect(syncBranch(b)).toBeNull();
+    expect(syncBranchName("0.29", HEAD)).toBe(`sync/0.29-${SHORT}`);
+  });
+});
+
+describe("gate markers", () => {
+  const member = (body: string, extra: Record<string, unknown> = {}) => ({
+    author: { login: "ada" }, authorAssociation: "MEMBER", body, ...extra,
+  });
+  it("writes what it reads", () => {
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low", checks: ["drift", "lint=fail"] });
+    expect(text).toBe(`<!-- review: pass @${HEAD} tier: low checks: drift=pass,lint=fail -->`);
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toEqual({
+      verdict: "pass", tier: "low", checks: ["drift", "lint"], results: { drift: "pass", lint: "fail" },
+    });
+  });
+  it("with the Apps off, takes a member with write access; on, only the reviewer App or a maintainer by id", () => {
+    const text = formatMarker({ kind: "security-review", sha: HEAD });
+    expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [member(text)], env: OFF })).toBe(true);
+    expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [member(text)], env: OFF, canWrite: () => false })).toBe(false);
+    expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [member(text)], env: APPS })).toBe(false);
+    const bot = member(text, { author: { __typename: "Bot", login: "publisher-agent-reviewer" }, authorAssociation: "NONE" });
+    expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [bot], env: APPS })).toBe(true);
+    const owner = member(text, { author: { login: "kylenesbit", databaseId: 148360916 } });
+    expect(markerAtHead({ kind: "security-review", head: HEAD, comments: [owner], env: APPS })).toBe(true);
+  });
+  it("refuses an unknown kind", () => {
+    expect(() => newestMarker({ kind: "approve", head: HEAD, comments: [] })).toThrow("unknown marker kind");
+  });
+  it("passes a marker naming the full head sha", () => {
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low" });
+    expect(text).toBe(`<!-- review: pass @${HEAD} tier: low -->`);
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toBe(true);
+  });
+  it("fails a marker naming a 10-character prefix of the head, and says to post the full sha", () => {
+    for (const kind of ["review", "security-review"]) {
+      const got = newestMarker({ kind, head: HEAD, comments: [member(`<!-- ${kind}: pass @${SHORT} -->`)], env: OFF });
+      expect(got).toEqual({ verdict: "fail", checks: [], results: {}, why: SHORT_SHA });
+      expect(SHORT_SHA).toBe("marker names a short sha; post the full sha");
+    }
+  });
+  it("fails a marker for another commit that shares the head's first 10 characters", () => {
+    const twin = `${SHORT}${"0".repeat(30)}`;
+    expect(twin).not.toBe(HEAD);
+    const text = formatMarker({ kind: "review", sha: twin, tier: "low" });
+    expect(newestMarker({ kind: "review", head: HEAD, comments: [member(text)], env: OFF })).toBeNull();
+    expect(markerAtHead({ kind: "review", head: twin, comments: [member(text)], env: OFF })).toBe(true);
+  });
+  it("reads a near miss naming the head as a fail that supersedes an earlier pass", () => {
+    const pass = member(formatMarker({ kind: "review", sha: HEAD, tier: "low" }));
+    for (const near of [
+      `<!-- review : fail @${HEAD} -->`,
+      `<!-- review: fail ${HEAD} -->`,
+      `<!-- review: pass ${HEAD} tier: low -->`,
+      `<!-- review: fail @${HEAD.slice(0, 9)} -->`,
+      `<!-- review: pass @${HEAD.slice(0, 9)} tier: low -->`,
+      `<!-- review: pass @${SHORT} tier: low -->`,
+      `<!-- review: pass @${HEAD.slice(0, 39)} tier: low -->`,
+      `<!-- review: fail @${HEAD}`,
+      `<!-- review: pass @${HEAD} tier: low`,
+      `<!-- review: fail-ish @${HEAD} -->`,
+      `<!-- review: pass-ish @${HEAD} -->`,
+      `<!-- review: PASS @${HEAD} -->`,
+    ]) {
+      const got = newestMarker({ kind: "review", head: HEAD, comments: [pass, member(near)], env: OFF });
+      expect([near, got?.verdict]).toEqual([near, "fail"]);
+    }
+    // A near miss naming another commit leaves the pass standing.
+    const other = member(`<!-- review : fail @0000000000 -->`);
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [pass, other], env: OFF })).toBe(true);
+    // A security-review near miss is not a review marker.
+    const sec = member(`<!-- security-review : fail @${HEAD} -->`);
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [pass, sec], env: OFF })).toBe(true);
+  });
+  it("with the Apps on, counts no edited comment, whoever edited it", () => {
+    const text = formatMarker({ kind: "review", sha: HEAD, tier: "low" });
+    const bot = { __typename: "Bot", login: "publisher-agent-reviewer" };
+    const fresh = member(text, { author: bot, authorAssociation: "NONE" });
+    expect(markerAtHead({ kind: "review", head: HEAD, comments: [fresh], env: APPS })).toBe(true);
+    for (const edited of [{ lastEditedAt: "2026-12-20T10:00:00Z" }, { editor: { login: "mallory" } }]) {
+      const c = member(text, { author: bot, authorAssociation: "NONE", ...edited });
+      expect(markerAtHead({ kind: "review", head: HEAD, comments: [c], env: APPS })).toBe(false);
+    }
+  });
+});
+
+describe("maintainer statements", () => {
+  it("is one grammar with two verbs", () => {
+    expect(maintainerLine("review", "2026-12-21", HEAD)).toBe(`Maintainer review (2026-12-21): approved at head ${HEAD}`);
+    expect(maintainerLine("read", "2026-12-21", HEAD)).toBe(`Maintainer read (2026-12-21): read at head ${HEAD}`);
+    expect(maintainerStatement(`Maintainer read (2026-12-21): read at head ${HEAD}\nnotes`)).toEqual({
+      kind: "read", date: "2026-12-21", sha: HEAD,
+    });
+    for (const bad of [
+      `Maintainer review (2026-12-21): read at head ${HEAD}`,
+      `Maintainer read (2026-12-21): approved at head ${HEAD}`,
+      `Maintainer review: approved at head ${HEAD}`,
+      `Maintainer review (2026-12-21): approved at head ${HEAD}.`,
+      `Maintainer review (2026-12-21): approved at head ${SHORT}`,
+    ]) {
+      expect(maintainerStatement(bad)).toBeNull();
+    }
+  });
+  it("needs a named person, and with the Apps on a maintainer by id", () => {
+    const body = maintainerLine("review", "2026-12-21", HEAD);
+    const people = new Set(["kylenesbit"]);
+    const c = { author: { login: "kylenesbit" }, body };
+    expect(maintainerSaid({ comment: c, kind: "review", head: HEAD, people, env: OFF })).toBe(true);
+    expect(maintainerSaid({ comment: c, kind: "read", head: HEAD, people, env: OFF })).toBe(false);
+    expect(maintainerSaid({ comment: c, kind: "review", head: HEAD, people, env: APPS })).toBe(false);
+    const byId = { ...c, author: { login: "kylenesbit", databaseId: 148360916 } };
+    expect(maintainerSaid({ comment: byId, kind: "review", head: HEAD, people, env: APPS })).toBe(true);
+  });
+});
+
+describe("named exceptions and the quarantine line", () => {
+  it("finds a PR's exception in its own entry only", () => {
+    const entry = "---\ndate: 2026-12-21\npr: 12\nexception: e\nwhy: w\nevidence: v\n---\n";
+    expect(exceptionLogged(entry, 12)).toBe(true);
+    expect(exceptionLogged(entry, 1)).toBe(false);
+    expect(exceptionLogged("## Exceptions log\n| 2026-12-21 | #12 | reason |\n", 12)).toBe(false);
+  });
+  it("reads the quarantine approval line exactly, from a trusted reviewer", () => {
+    expect(approvesQuarantine("Read it.\nSecurity-review: approved\n")).toBe(true);
+    expect(approvesQuarantine("Security-review: approved-ish")).toBe(false);
+    expect(quarantineReviewerTrusted({ login: "kylenesbit" }, ["kylenesbit"], OFF)).toBe(true);
+    expect(quarantineReviewerTrusted({ login: "kylenesbit" }, ["kylenesbit"], APPS)).toBe(false);
+    expect(quarantineReviewerTrusted({ login: "publisher-agent-reviewer[bot]", type: "Bot" }, [], APPS)).toBe(true);
+  });
+});
+
+describe("the macOS and Windows suite at one head", () => {
+  const run = (status: string, conclusion: string, startedAt = "2026-12-21T10:00:00Z") => ({ status, conclusion, startedAt });
+  it("passes, fails and waits through the shared status logic", () => {
+    expect(platformAtHead([run("completed", "success")])).toBe("pass");
+    expect(platformAtHead([run("completed", "failure")])).toBe("fail");
+    expect(platformAtHead([run("in_progress", "")])).toBe("pending");
+  });
+  it("the newest run decides: a rerun's pass replaces a failure, a cancelled rerun fails", () => {
+    expect(platformAtHead([run("completed", "failure", "2026-12-21T09:00:00Z"), run("completed", "success")])).toBe("pass");
+    expect(platformAtHead([run("completed", "success", "2026-12-21T09:00:00Z"), run("completed", "cancelled")])).toBe("fail");
+  });
+  it("has no verdict from nothing, or from a skipped or neutral run", () => {
+    expect(platformAtHead([])).toBe("none");
+    expect(platformAtHead([run("completed", "skipped"), run("completed", "neutral")])).toBe("none");
+  });
+  it("names the label and the check once", () => {
+    expect(PLATFORM_LABEL).toBe("cross-platform");
+    expect(PLATFORM_CHECK).toBe("Cross Platform Tests / Platform: (macOS, Windows)");
+    expect(hasLabel([{ name: "bug" }, { name: PLATFORM_LABEL }], PLATFORM_LABEL)).toBe(true);
+    expect(hasLabel(undefined, PLATFORM_LABEL)).toBe(false);
+  });
+});
+
+// ---- Drift ------------------------------------------------------------------
+
+const SCRIPTS = path.resolve(import.meta.dir, "..");
+/** The files allowed to define these: markers.mjs, the list itself and the decision logs' reader. */
+const OWNERS = new Set(["release/markers.mjs", "release/security-paths.mjs", "release/process-decisions.mjs"]);
+
+function sources(dir: string, out: string[] = []): string[] {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (e.name !== "node_modules") sources(p, out);
+    } else if (/\.(mjs|js|ts)$/.test(e.name) && !/\.spec\.ts$/.test(e.name)) {
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/** What a file defines that only markers.mjs or security-paths.mjs may. */
+export function ownDefinitions(text: string): string[] {
+  const found: string[] = [];
+  // Every path-like token, quoted or not (a list may sit in a template, one per line).
+  const tokens = new Set([...text.matchAll(/[\w./-]+/g)].map((m) => m[0].replace(/^\//, "")));
+  const paths = ALL_SECURITY_PATHS.map((p) => p.replace(/^\//, "")).filter((p) => tokens.has(p));
+  // A few modules named for another reason (flake-security.mjs's hub modules)
+  // are fine; a list of them is not.
+  if (paths.length >= 8) found.push(`a security-path list (${paths.slice(0, 3).join(", ")}, ...)`);
+  if (/<!--\\s\*/.test(text) || /<!--\\\\s\*/.test(text)) found.push("a gate-marker regex");
+  if (/Maintainer (review|read) \\\\?\(/.test(text)) found.push("a maintainer-statement regex");
+  if (/["']Security-review: approved["']/.test(text)) found.push("the quarantine approval line");
+  // A string holding the exceptions' directory; a path in a comment is prose.
+  if (/Exceptions log\\b|["'`][^"'`\n]*process-decisions\/exceptions\//.test(text)) found.push("an exceptions-log reader");
+  // Quoted only: a backticked name in a comment is prose.
+  if (/["']Cross Platform Tests \/ Platform: \(macOS, Windows\)["']/.test(text)) found.push("the platform check name");
+  if (/["']cross-platform["']/.test(text)) found.push("the platform label");
+  // A string or regex holding the prefix; a backticked name in a comment is prose.
+  if (/["']sync\/|`sync\/\$\{|sync\\\/|["']forward\/|`forward\/\$\{|forward\\\//.test(text)) found.push("a sync-branch prefix");
+  return found;
+}
+
+describe("one definition (drift)", () => {
+  it("catches each kind of copy", () => {
+    const list = ALL_SECURITY_PATHS.slice(0, 8).map((p) => `"${p}"`).join(", ");
+    expect(ownDefinitions(`const L = [${list}];`)[0]).toContain("a security-path list");
+    const text = ALL_SECURITY_PATHS.slice(0, 8).map((p) => `${p.slice(1)}  # why`).join("\n");
+    expect(ownDefinitions(`const T = \`\n${text}\n\`;`)[0]).toContain("a security-path list");
+    expect(ownDefinitions("const re = /<!--\\s*review:/;")).toEqual(["a gate-marker regex"]);
+    expect(ownDefinitions("new RegExp(`^Maintainer review \\\\(`)")).toEqual(["a maintainer-statement regex"]);
+    expect(ownDefinitions('const L = "Security-review: approved";')).toEqual(["the quarantine approval line"]);
+    expect(ownDefinitions('const b = "sync/0.29";')).toEqual(["a sync-branch prefix"]);
+    expect(ownDefinitions('const C = "Cross Platform Tests / Platform: (macOS, Windows)";')).toEqual(["the platform check name"]);
+    expect(ownDefinitions('const L = "cross-platform";')).toEqual(["the platform label"]);
+    expect(ownDefinitions("const re = /^forward\\//;")).toEqual(["a sync-branch prefix"]);
+    expect(ownDefinitions("const b = `sync/${minor}-${sha}`;")).toEqual(["a sync-branch prefix"]);
+    expect(ownDefinitions('log(`needs "Maintainer review (YYYY-MM-DD): approved at head x"`)')).toEqual([]);
+    expect(ownDefinitions("// a `sync/<minor>` branch, a `Security-review: approved` line")).toEqual([]);
+    expect(ownDefinitions('const p = `docs/process-decisions/exceptions/${pr}.md`;')).toEqual(["an exceptions-log reader"]);
+    expect(ownDefinitions("// logged in docs/process-decisions/exceptions/<pr>.md on main")).toEqual([]);
+  });
+  it("finds none outside markers.mjs, security-paths.mjs and process-decisions.mjs", () => {
+    const offenders: string[] = [];
+    for (const file of sources(SCRIPTS)) {
+      const rel = path.relative(SCRIPTS, file).split(path.sep).join("/");
+      if (OWNERS.has(rel)) continue;
+      for (const what of ownDefinitions(readFileSync(file, "utf8"))) offenders.push(`${rel}: ${what}`);
+    }
+    expect(offenders).toEqual([]);
+  });
+});

@@ -24,7 +24,7 @@ import { CronEvaluator } from "./run/cron_evaluator";
 import type { ServeVerdict } from "./serve/serve_verdict";
 
 /** One stored table's freshness, as status reports it. */
-export type TableFreshnessStatus = Pick<
+type TableFreshnessStatus = Pick<
    ServeVerdict,
    | "freshnessWindow"
    | "freshnessOrigin"
@@ -34,7 +34,7 @@ export type TableFreshnessStatus = Pick<
 >;
 
 /** What {@link tableFreshnessStatus} reads. */
-export interface TableFreshnessInput {
+interface TableFreshnessInput {
    /** The plan entry's resolved window. */
    window?: string | null;
    /**

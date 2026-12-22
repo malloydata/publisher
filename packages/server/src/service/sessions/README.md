@@ -23,10 +23,10 @@ than Postgres and SQL Server keep their own pools.
 
 ## Interface
 
-Declared public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`broker.ts`](./broker.ts) and [`scope.ts`](./scope.ts). The other files are
-reached today through allowlisted imports from `service/connections/`,
-`service/package/` and `service/server_root/`.
+**Public files:** `broker.ts`, `package_load_deadline.ts` and `scope.ts`.
+
+The other files are reached today through allowlisted imports from
+`service/connections/`, `service/package/` and `service/server_root/`.
 
 - [`instance.ts`](./instance.ts): `sessionBroker()`, the process's broker.
   `service/connections/connection.ts` registers members on it;
@@ -41,10 +41,17 @@ reached today through allowlisted imports from `service/connections/`,
   `inMetadataLane`, `withCancelSignal`, `withSessionWaitDeadline`,
   `withStatementDeadline`, `currentSessionScope`. Used by every caller that
   sets a lane, signal or deadline: `service/connections/`,
-  `service/core/package_load_deadline.ts`, `service/extracts/`,
+  `service/sessions/package_load_deadline.ts`, `service/extracts/`,
   `service/package/load/`, `service/query/query_timeout.ts`, and
   `service/materialization/run/` and `serve/collation/` for build and catalog
   reads.
+- [`package_load_deadline.ts`](./package_load_deadline.ts):
+  `withPackageLoadDeadline`, `packageLoadSignal`, `enterLoadPhase`,
+  `commitLoad`, `waitUnlessAborted`, `withRequestLoadDeadline`: one deadline
+  per package load. Used by `service/package/`, `service/versions/`,
+  `service/environment/`, `service/server_root/`, `service/extracts/`,
+  `service/materialization/run/`, `routes/`, `controller/` and the MCP
+  `reload_package` tool.
 - [`postgres_sessions.ts`](./postgres_sessions.ts): `postgresSessionDriver`,
   `postgresGroupKey`, `brokeredPgPool` / `BrokeredPgPool`,
   `declarePostgresConnection`. Used by `service/connections/connection.ts` and

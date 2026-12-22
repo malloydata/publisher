@@ -101,6 +101,7 @@ import {
 } from "./served_copy";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
+import { errorCodeOf } from "../../../error_code";
 import { offsetOf } from "../text/malloy_lexer";
 import {
    confirmedAncestors,
@@ -303,6 +304,10 @@ interface ServedCopyHost {
     * since nothing is served.
     */
    quiet?: boolean;
+   /** The package this model belongs to, for a log line. */
+   packageName?: string;
+   /** The package version this model belongs to, for a log line. */
+   versionId?(): string | undefined;
    /**
     * Read a stored big-integer column as stored, with no exact-digit cast: a
     * chained build compiles the copy to SQL and never reads a value into
@@ -1925,6 +1930,7 @@ export class ServedCopyServe {
          // than reading it pending forever. It may be transient, so the next
          // request compiles again, and a verdict read does once the backoff
          // has passed.
+         this.logCopyFailed(error);
          const failed: Compiled = {
             key,
             generation,
@@ -2269,6 +2275,7 @@ export class ServedCopyServe {
                reason: "compile_failed",
                detail: err instanceof Error ? err.message : String(err),
             });
+            this.logCopyFailed(err);
             return "failed";
          }
          if (withoutLeftOutColumn(state, copy, err)) return "retry";
@@ -2298,9 +2305,30 @@ export class ServedCopyServe {
             return "retry";
          }
          problems.push({ reason: "compile_failed", detail });
+         this.logCopyFailed(err);
          return "failed";
       }
       return { materializer, servedDef, servedRuntime };
+   }
+
+   /**
+    * The whole copy failed to compile, so every stored source of the model
+    * answers live: the caller's warning (`compile_failed`) says so, and this
+    * line gives the operator the package, version and the error's code.
+    */
+   private logCopyFailed(error: unknown): void {
+      const versionId = this.host.versionId?.();
+      logger[this.host.quiet ? "debug" : "warn"](
+         "A served copy does not compile; its stored sources answer live",
+         {
+            modelPath: this.host.modelPath(),
+            ...(this.host.packageName
+               ? { packageName: this.host.packageName }
+               : {}),
+            ...(versionId ? { versionId } : {}),
+            code: errorCodeOf(error),
+         },
+      );
    }
 
    /**
@@ -2789,7 +2817,7 @@ function declaresBlocks(def: unknown): boolean {
 // (a dimension) is not this flag's to catch: the plan refuses a table built
 // over a given (`reads_given`, `inherited_where_with_given`), and the served
 // copy's field check drops a re-root that loses a field (`fields_not_carried`).
-export function refinesNamedQuery(
+function refinesNamedQuery(
    node:
       | { base?: { hop: string; sourceID?: string; def?: unknown } }
       | undefined,

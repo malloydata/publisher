@@ -300,7 +300,7 @@ export interface ExtractBuildOrder {
  * generation that is no longer its table's head (`head_mismatch`), or one
  * whose table the destination no longer lists (`base_snapshot_missing`).
  */
-export type ExtractFullReason =
+type ExtractFullReason =
    | "no_boundary"
    | "forced"
    | "upstream_generation_skipped"

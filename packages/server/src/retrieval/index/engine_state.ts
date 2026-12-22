@@ -50,7 +50,7 @@ import type {
 } from "../../service/server_root/environment_ports";
 import type { Package } from "../../service/package/package";
 import { fcjSettingsOf } from "../../service/package/package_retrieval_settings";
-import { getDimensionValueSettings } from "../config";
+import { getDimensionValueSettings } from "../../settings/retrieval_config";
 import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
 import type { RetrievalRegistry } from "../registry";
@@ -750,7 +750,7 @@ function noticingNoKey(chat: ChatModel, onNoKey: () => void): ChatModel {
 }
 
 /** Which configured credential files hold no key a call could use, now. */
-export function credentialLack(registry: RetrievalRegistry): CredentialLack {
+function credentialLack(registry: RetrievalRegistry): CredentialLack {
    const embedding = embeddingCredential();
    return {
       embedding: embedding !== undefined && embedding.state !== "live",

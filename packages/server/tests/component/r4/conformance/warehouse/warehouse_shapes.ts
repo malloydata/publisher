@@ -10,12 +10,14 @@
  * SQL (`duckdb.sql(…)`) cannot, and their warehouse counterparts are
  * {@link WAREHOUSE_SHAPES}, over tables of the types only a warehouse has.
  *
- * Rendering differs from the DuckDB fixture's in one way: a table built in
- * the warehouse (the `database` and `materialize_database` variants) is
- * named into the run's scratch schema or dataset, since BigQuery refuses a
- * table outside a dataset and the connection's default schema is shared. A
- * `@PERSIST()` with no name gets one too (`<case>_p<n>`), so these variants
- * do not exercise the readable default name.
+ * Rendering differs from the DuckDB fixture's in one way: every table is
+ * named into the run's scratch schema or dataset (`#(materialize) name=…`),
+ * since BigQuery refuses a table outside a dataset and the connection's
+ * default schema is shared. A `@PERSIST()` with no name gets one too
+ * (`<case>_p<n>`), so the readable default name is not exercised here. On
+ * DuckDB the `database` and `materialize_database` variants differ only in
+ * that name, so here they render the same text, and each shape runs once,
+ * under the first variant it serves ({@link warehouseVariants}).
  *
  * A finding on a warehouse is a gap like any other, keyed by dialect:
  * `bigquery:<variant>`, `snowflake:*` and so on, on the shape or the query,
@@ -108,7 +110,7 @@ source: typed is typed_raw extend {
    },
    {
       name: "warehouse types, query-shaped",
-      about: "A query-shaped persisted source over the warehouse-typed table, as v1 #@ persist and v2 both build it: big-integer and NUMERIC aggregates, a zoned timestamp's minimum and a quoted mixed-case column in its grain",
+      about: "A query-shaped `#(materialize)` source over the warehouse-typed table: big-integer and NUMERIC aggregates, a zoned timestamp's minimum and a quoted mixed-case column in its grain",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -282,7 +284,12 @@ export function warehouseShapes(): Shape[] {
    return only ? all.filter((s) => new RegExp(only, "i").test(s.name)) : all;
 }
 
-/** The variants a shape runs, narrowed by `WAREHOUSE_CONFORMANCE_VARIANTS`. */
+/**
+ * The variant a shape runs, as a list of at most one: the first the corpus
+ * serves for it, narrowed by `WAREHOUSE_CONFORMANCE_VARIANTS`. Both corpus
+ * variants render the same text on a warehouse, so a second run would build
+ * and compare the same tables again.
+ */
 export function warehouseVariants(shape: Shape): Variant[] {
    // An empty setting (the workflow passes "" when no input names one)
    // narrows nothing.
@@ -291,9 +298,11 @@ export function warehouseVariants(shape: Shape): Variant[] {
       .filter(Boolean);
    // Only the variants the corpus serves: a shape's own list may name the
    // extract variant, which extract_conformance.component.spec.ts runs.
-   return (shape.variants ?? VARIANTS).filter(
-      (v) => VARIANTS.includes(v) && (!only?.length || only.includes(v)),
-   );
+   return (shape.variants ?? VARIANTS)
+      .filter(
+         (v) => VARIANTS.includes(v) && (!only?.length || only.includes(v)),
+      )
+      .slice(0, 1);
 }
 
 /** A grain or name as a table-name leaf: letters, digits, single underscores. */
@@ -307,13 +316,13 @@ function leaf(text: string): string {
 }
 
 /**
- * Render a shape's files for one variant on one warehouse. `tag` names the
- * case, so two cases' tables in the one scratch area never meet. As
- * shapes.ts renders them, but every table is named into the scratch area.
+ * Render a shape's files on one warehouse. `tag` names the case, so two
+ * cases' tables in the one scratch area never meet. As shapes.ts renders
+ * `database`, but every table is named into the scratch area, so the
+ * corpus's variants render alike here.
  */
 export function renderWarehouseFiles(
    shape: Shape,
-   variant: Variant,
    scratch: Scratch,
    tag: string,
 ): Record<string, string> {
@@ -347,14 +356,16 @@ export function renderWarehouseFiles(
          )
          .replace(
             /@PERSIST_SPLIT\(([^)]*)\)/g,
-            (_m, name: string) => `#@ persist\n#@ name="${named(name)}"`,
+            (_m, name: string) => `#(materialize)\n#@ name="${named(name)}"`,
          )
-         .replace(/@PERSIST\(([^)]*)\)/g, (_m, name: string) => {
-            const qualified = named(name || `p${++unnamed}`);
-            return variant === "database"
-               ? `#@ persist name="${qualified}"`
-               : `#(materialize) name="${qualified}"`;
-         });
+         // Both variants write `#(materialize) name=`, as shapes.ts renders
+         // `database`: a warehouse table is always placed in the scratch
+         // area, so `materialize_database`'s unnamed form is named here too.
+         .replace(
+            /@PERSIST\(([^)]*)\)/g,
+            (_m, name: string) =>
+               `#(materialize) name="${named(name || `p${++unnamed}`)}"`,
+         );
    }
    return out;
 }
@@ -362,7 +373,7 @@ export function renderWarehouseFiles(
 /**
  * A shape's own materialization annotations, written as text rather than a
  * marker, placed in the scratch area too: an unqualified `name="x"` becomes
- * the case's `named(x)`, and a bare `#(materialize)` or `#@ persist` line
+ * the case's `named(x)`, and a bare `#(materialize)` line
  * (with no `#@ name=` on the next line) gets a name. BigQuery has no default
  * dataset, so an unplaced table there would refuse its build. Runs before the
  * markers are rendered, so it sees only the shape's literal annotations.
@@ -375,7 +386,7 @@ function qualifyLiteralNames(
    const lines = text.split("\n");
    return lines
       .map((line, i) => {
-         if (!/^\s*#(\(materialize\)|@ persist\b|\(rollup\))/.test(line)) {
+         if (!/^\s*#(\(materialize\)|\(rollup\))/.test(line)) {
             return line;
          }
          if (/\bname="[^".]*"/.test(line)) {

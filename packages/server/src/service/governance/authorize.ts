@@ -185,7 +185,7 @@ export function authorizeAnnotationRoute(text: string): string | undefined {
  * The canonical route of ONE gate note whose body is empty
  * (`#(authorize)` with no condition after it), or `undefined`. Never throws.
  */
-export function emptyGateRoute(text: string): string | undefined {
+function emptyGateRoute(text: string): string | undefined {
    const parsed = authorizeNoteContent(text);
    return parsed !== undefined && parsed.content.trim().length === 0
       ? parsed.route
@@ -306,7 +306,7 @@ let lastLexed: { text: string; prose: [number, number][] | undefined } = {
 };
 
 /** `no_lexer` is the Malloy parser failing to load, which is ours to fix; `whole_text` is text that would not lex, or a name. */
-export type CallerGuardRefusalKind = "lexed" | "whole_text" | "no_lexer";
+type CallerGuardRefusalKind = "lexed" | "whole_text" | "no_lexer";
 
 let lastRefusalKind: CallerGuardRefusalKind = "lexed";
 let lexerMissing = false;
@@ -1068,7 +1068,7 @@ export type RowLevelGateClassification =
  * not export the expression node types from its root, and a deep-path import is
  * a liability in the package-load worker bundle.
  */
-export interface CompiledGateCondition {
+interface CompiledGateCondition {
    /** The gate as the author wrote it, carried through by the compiler. */
    code?: string;
    e?: unknown;
@@ -1254,6 +1254,9 @@ export async function validateAuthorizeProbes(
                exprs,
             );
          } catch (err) {
+            // Spelled out rather than utils' errMessage: the SDK's specs
+            // typecheck this file, and utils.ts does not compile under the
+            // SDK's settings.
             const detail = err instanceof Error ? err.message : String(err);
             // Own-vs-inherited is decided PER ROUTE.
             const ownNotes = ownNotesOf.get(sourceName)?.get(route) ?? [];
@@ -1385,7 +1388,7 @@ export function quotesAreBalanced(expr: string): boolean {
  * count. Classification is Malloy's ({@link noteRoute}); the body comes from
  * the note's CONTENT, already dedented for the block form.
  */
-export interface ParsedAuthorizeAnnotation {
+interface ParsedAuthorizeAnnotation {
    route: string;
    expr: string;
 }
@@ -1443,7 +1446,7 @@ export function collectAuthorizeExprsForRoute(
 /** A source carrying the legacy quoted-STRING form of a gate. `gates` holds
  *  each such OWN (not inherited) annotation's body as authored, quotes and
  *  all, in declaration order, with the route to write the rewrite under. */
-export interface LegacyStringGateFinding {
+interface LegacyStringGateFinding {
    sourceName: string;
    gates: { route: string; expr: string }[];
 }

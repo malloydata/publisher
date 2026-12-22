@@ -243,7 +243,7 @@ function quotedTable(table: string): string {
 }
 
 /** `text` as a DuckDB string, safe from the connector's statement split. */
-export const stringLiteral = duckdbStringExpression;
+const stringLiteral = duckdbStringExpression;
 
 function literal(column: Column, value: unknown): string {
    if (value === undefined || value === null) return "NULL";

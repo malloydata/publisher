@@ -43,10 +43,7 @@ import {
 import { managedScopeOf } from "../connections/types/ducklake_catalog";
 import { isUnderStorageLocation } from "../../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
-import {
-   recordAnnotationFindings,
-   recordSimulationReads,
-} from "../../materialization_metrics";
+import { recordAnnotationFindings } from "../../materialization_metrics";
 import { isUnderPublicDir, reportWritePathProblem } from "../reports/report";
 import {
    lazyCounter,
@@ -97,7 +94,6 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
-import { emitEvent, jsonAttribute } from "../logs/events";
 import { errorCodeOf } from "../../error_code";
 import { syncDirectory, writeFileDurably } from "../core/durable_file";
 import {
@@ -182,7 +178,6 @@ import type { RunManifestLoad } from "../materialization/domain/types";
 import { BindingCoordinator } from "./binding/binding_coordinator";
 import { BindingSources } from "./binding/binding_sources";
 import type { KeptTable } from "../materialization/domain/types";
-import { UPSTREAM_CHECK_INCOMPLETE } from "../materialization/domain/omitted_sources";
 import type { RegisteredManifest } from "../materialization";
 import { ApiConnection } from "../package/model";
 import {
@@ -269,6 +264,24 @@ import { versionSpellingKey } from "../../semver";
 import { isVersionFault } from "../versions/load_fault";
 import { decodeVersionFiles } from "../versions/version_file_hashes";
 import { StatusSnapshot } from "./status_snapshot";
+import {
+   reportSimulationFinished,
+   type SimulationReport,
+} from "./simulation_report";
+import {
+   extractStatusesOf,
+   materializationDigestOf,
+   servingVerdicts,
+} from "./status_projection";
+import {
+   holdsIncompleteUpstreamCheck,
+   QUERY_RECHECK_INTERVAL_MS,
+   REFUSED_RECHECK_BASE_MS,
+   REFUSED_RECHECK_CONCURRENCY,
+   REFUSED_RECHECK_MAX_MS,
+   refusedRecheckDelay,
+   StaleRecheckError,
+} from "./refusal_recheck";
 import { recordedInliningLimit } from "../connections/types/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package/load/package_load_pool";
 import {
@@ -288,7 +301,7 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-} from "../core/package_load_deadline";
+} from "../sessions/package_load_deadline";
 import { Lock, locks } from "../locks";
 import {
    ownedVersionOf,
@@ -451,7 +464,7 @@ type TransientWork = "load" | "rebind" | "bind";
 
 /** An error's text, its credentials masked: it reaches `/status`. */
 function errorText(error: unknown): string {
-   return redactSecrets(error instanceof Error ? error.message : String(error));
+   return redactSecrets(errMessage(error));
 }
 
 /** The earlier of two times, either of which may be absent. */
@@ -2432,6 +2445,16 @@ export class Environment {
       return [...this.packages.values()];
    }
 
+   /**
+    * How many compiled copies serve here now: each unversioned copy and each
+    * loaded version, as `/status` lists them. Never loads anything.
+    */
+   public countServingCopies(): number {
+      return (
+         this.packages.size + (this.versionService?.cache.entries().length ?? 0)
+      );
+   }
+
    /** The loaded package whose directory is `path`, with its version id when it is a loaded version rather than the single slot; never loads anything. */
    public loadedPackageAt(
       path: string,
@@ -2639,9 +2662,7 @@ export class Environment {
          // connection string (keyword `password=` or URI userinfo).
          this.transition(packageName, {
             type: "recordLoadError",
-            message: redactSecrets(
-               error instanceof Error ? error.message : String(error),
-            ),
+            message: redactSecrets(errMessage(error)),
             ...extractFindingsOf(error),
          });
          return undefined;
@@ -3919,7 +3940,7 @@ export class Environment {
          logger.warn("Package-loaded hook failed", {
             environmentName: this.environmentName,
             packageName: pkg.getPackageName(),
-            error: error instanceof Error ? error.message : String(error),
+            error: errMessage(error),
          });
       }
    }
@@ -4292,7 +4313,7 @@ export class Environment {
             "Failed to rebind serve bindings from local store on load",
             {
                packageName,
-               error: err instanceof Error ? err.message : String(err),
+               error: errMessage(err),
             },
          );
       }
@@ -4725,7 +4746,7 @@ export class Environment {
       } catch (error) {
          logger.error("Could not read package versions for /status", {
             environmentName: this.environmentName,
-            error: error instanceof Error ? error.message : String(error),
+            error: errMessage(error),
          });
          this.scheduleStatusVersionsRetry();
       }
@@ -7632,7 +7653,7 @@ export class Environment {
             {
                packageName,
                versionId,
-               error: error instanceof Error ? error.message : String(error),
+               error: errMessage(error),
             },
          );
          return true;
@@ -8063,9 +8084,9 @@ export class Environment {
          } catch (error) {
             // A package with no folder (an unload under way) binds nothing.
             if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
-               unreadable = `its publisher.json could not be read (${
-                  error instanceof Error ? error.message : String(error)
-               })`;
+               unreadable = `its publisher.json could not be read (${errMessage(
+                  error,
+               )})`;
             }
          }
          const slot = {
@@ -8578,9 +8599,7 @@ export class Environment {
                   this.transition(packageName, { type: "restored" });
                   throw error;
                }
-               const message = redactSecrets(
-                  error instanceof Error ? error.message : String(error),
-               );
+               const message = redactSecrets(errMessage(error));
                // A reload that only ran out of time found nothing wrong with
                // the files: reported, but it refuses no build, unless an
                // earlier reload's refusal still stands.
@@ -9786,7 +9805,9 @@ export class Environment {
                pkg,
                site,
                BindingSources.run(params.database, params.extracts),
-               { at },
+               // As a host's manifest bind: entries a compile reads the
+               // same (only freshness moved) bind without recompiling.
+               { at, ifChanged: true },
             );
          } catch (err) {
             return {
@@ -10299,7 +10320,7 @@ export class Environment {
                manifestLocation,
                timedOut,
                transient,
-               error: err instanceof Error ? err.message : String(err),
+               error: errMessage(err),
             },
          );
          if (onFailure === "refuse") {
@@ -11690,9 +11711,7 @@ export class Environment {
             if (!this.noteConfiguredPublishFailure(packageName, error)) {
                this.transition(packageName, {
                   type: "recordLoadError",
-                  message: redactSecrets(
-                     error instanceof Error ? error.message : String(error),
-                  ),
+                  message: redactSecrets(errMessage(error)),
                   ...extractFindingsOf(error),
                });
             }
@@ -12719,7 +12738,7 @@ export class Environment {
          // `{ error }` alone serializes an Error to `{}`.
          logger.error(
             `Error closing storage destinations for environment ${this.environmentName}`,
-            { error: error instanceof Error ? error.message : String(error) },
+            { error: errMessage(error) },
          );
       }
 
@@ -12858,166 +12877,6 @@ export class Environment {
 }
 
 /**
- * Extracts the preamble from a Malloy model file — the leading block of
- * `##!` pragmas, `import` statements, blank lines, and comments that appear
- * before any `source:`, `query:`, or `run:` definition. This allows a
- * submitted query to inherit the model's import context.
- */
-export async function extractPreamble(modelPath: string): Promise<string> {
-   try {
-      const content = await fs.promises.readFile(modelPath, "utf8");
-      return extractPreambleFromSource(content);
-   } catch {
-      // Unreadable: the compile surfaces any import errors.
-      return "";
-   }
-}
-
-/**
- * Extracts the preamble from Malloy source text. Exported for testing.
- */
-export function extractPreambleFromSource(content: string): string {
-   const lines = content.split("\n");
-   const preambleLines: string[] = [];
-
-   for (const line of lines) {
-      const trimmed = line.trim();
-      if (
-         trimmed.startsWith("source:") ||
-         trimmed.startsWith("query:") ||
-         trimmed.startsWith("run:")
-      ) {
-         break;
-      }
-      preambleLines.push(line);
-   }
-
-   return preambleLines.join("\n").trimEnd();
-}
-
-/**
- * A simulated build's reads, counted
- * (`publisher_materialization_simulation_reads_total`), and the build
- * logged as `materialization.simulation.finished`: how many tables it
- * predicted, how many reads answered, timed out or never answered (a read
- * that failed, or never started once the budget was spent), and how long
- * it took.
- */
-interface SimulationReport {
-   environmentName: string;
-   packageName: string;
-   tables: number;
-   reads: {
-      read: number;
-      failed: number;
-      timedOut: number;
-      budgetSpent: number;
-   };
-   durationMs: number;
-}
-
-function reportSimulationFinished(args: SimulationReport): void {
-   const { read, failed, timedOut, budgetSpent } = args.reads;
-   recordSimulationReads("read", read);
-   recordSimulationReads("failed", failed);
-   recordSimulationReads("timed_out", timedOut);
-   recordSimulationReads("budget_spent", budgetSpent);
-   logger.info("materialization.simulation.finished", {
-      environmentName: args.environmentName,
-      packageName: args.packageName,
-      tables: args.tables,
-      read,
-      unread: failed + budgetSpent,
-      timedOut,
-      durationMs: args.durationMs,
-   });
-   emitEvent("publisher.build_run", {
-      "publisher.build_run.environment": args.environmentName,
-      "publisher.build_run.package": args.packageName,
-      "publisher.build_run.event": "simulated",
-      "publisher.build_run.mode": "simulated",
-      "publisher.build_run.source_count": args.tables,
-      "publisher.build_run.duration_ms": args.durationMs,
-      "publisher.build_run.counts": jsonAttribute({
-         tables: args.tables,
-         read,
-         unread: failed + budgetSpent,
-         timedOut,
-      }),
-   });
-}
-
-/**
- * A loaded copy's extract targets as this replica serves them, for its
- * `/status` entry (`extracts`); nothing when it is not loaded or declares
- * none. Reporting only: one that cannot be read is logged, never fails the
- * poll.
- */
-function extractStatusesOf(pkg: Package | undefined): {
-   extracts?: ApiPackageStatusEntry["extracts"];
-} {
-   if (!pkg) return {};
-   try {
-      const extracts = pkg.extractStatusesNow();
-      return extracts ? { extracts } : {};
-   } catch (error) {
-      logger.warn("Could not read the package's extract states", {
-         packageName: pkg.getPackageName(),
-         code: errorCodeOf(error),
-      });
-      return {};
-   }
-}
-
-/**
- * A loaded copy's materialization digest, for its `/status` entry; nothing
- * when it is not loaded or materializes nothing. Reporting only: one that
- * cannot be computed is logged, never fails the poll.
- */
-function materializationDigestOf(pkg: Package | undefined): {
-   materializationDigest?: ApiPackageStatusEntry["materializationDigest"];
-} {
-   if (!pkg) return {};
-   try {
-      const digest = pkg.materialization().materializationDigest();
-      return digest ? { materializationDigest: digest } : {};
-   } catch (error) {
-      logger.warn("Could not compute the materialization digest", {
-         packageName: pkg.getPackageName(),
-         code: errorCodeOf(error),
-      });
-      return {};
-   }
-}
-
-/**
- * A loaded package's serve verdicts and materialization summary, for its
- * serving state; nothing when it is not loaded or materializes nothing.
- */
-function servingVerdicts(pkg: Package | undefined): {
-   serveVerdicts?: ReturnType<PackageMaterialization["serveVerdicts"]>;
-   materializationSummary?: ApiPackageServingState["materializationSummary"];
-} {
-   if (!pkg) return {};
-   try {
-      const mz = pkg.materialization();
-      // One verdict pass, read by both.
-      const verdicts = mz.serveVerdicts();
-      const summary = mz.servingSummary(verdicts);
-      return {
-         ...(verdicts.length > 0 && { serveVerdicts: verdicts }),
-         ...(summary && { materializationSummary: summary }),
-      };
-   } catch (error) {
-      logger.warn("Could not compute serve verdicts", {
-         packageName: pkg.getPackageName(),
-         code: errorCodeOf(error),
-      });
-      return {};
-   }
-}
-
-/**
  * `event` with the message it records (a load, mount or stale-reload error,
  * read back by /status `loadErrors`, MCP `get_status` and `list_packages`)
  * naming no server path. A load error is already package-relative; this is
@@ -13078,24 +12937,6 @@ function callerVisibleMessage(text: string): string {
    return withoutAbsolutePaths(withheldFatalText(text) ?? text);
 }
 
-/** The least time between two re-checks of one version a query's rejection starts. */
-const QUERY_RECHECK_INTERVAL_MS = 60_000;
-
-/**
- * When a version holding a refusal a missing table made is
- * first re-checked on Publisher's own timer; each re-check that finds it
- * still refused doubles the wait, up to {@link REFUSED_RECHECK_MAX_MS}.
- * Internal constants, not settings.
- */
-const REFUSED_RECHECK_BASE_MS = 2 * 60_000;
-const REFUSED_RECHECK_MAX_MS = 30 * 60_000;
-/** Each timed re-check's delay is spread by up to this fraction either way. */
-const REFUSED_RECHECK_JITTER = 0.2;
-/**
- * The most timed re-checks that reload versions at once, per environment;
- * the opt-in sweep's take at most one less, leaving one to a refusal's.
- */
-const REFUSED_RECHECK_CONCURRENCY = 2;
 /** The finding codes of a stored table a host's bound manifest does not bind. */
 const BIND_ENTRY_CODES: ReadonlySet<string> = new Set([
    "load-table-entry-missing",
@@ -13123,25 +12964,6 @@ function heldUnbound(
 }
 
 /**
- * The delay before the `attempt`th timed re-check of a version (0 the
- * first): `baseMs` doubled per attempt, at most `maxMs`, spread by
- * {@link REFUSED_RECHECK_JITTER} either way, so versions refused together
- * (a connection-wide incident) do not re-check together.
- */
-export function refusedRecheckDelay(
-   attempt: number,
-   baseMs: number,
-   maxMs: number,
-   random: () => number = Math.random,
-): number {
-   const plain = Math.min(baseMs * 2 ** Math.min(attempt, 30), maxMs);
-   return Math.round(
-      plain *
-         (1 - REFUSED_RECHECK_JITTER + 2 * REFUSED_RECHECK_JITTER * random()),
-   );
-}
-
-/**
  * The finding codes of a refusal the timed re-check retries: a table the
  * database said was missing, or a contract column it no longer has or has
  * retyped, which a later read can find back. Not `load-table-unreadable` or
@@ -13152,15 +12974,6 @@ const TABLE_REFUSAL_CODES = new Set([
    "load-type-field-missing",
    "load-type-field-mismatch",
 ]);
-
-/** A timed re-check whose copy left service before it ran: it loads nothing. */
-class StaleRecheckError extends Error {
-   constructor(packageName: string, versionId: string) {
-      super(
-         `Version ${versionId} of package ${packageName} left service before its timed re-check ran.`,
-      );
-   }
-}
 
 /**
  * Whether `loaded` holds a refusal a missing table made that this server's
@@ -13179,26 +12992,6 @@ export function holdsTableRefusal(
       }
    }
    return false;
-}
-
-/**
- * Whether `loaded`'s plan left a source out because this server's session
- * broker turned away the catalog read of a table it reads, with no earlier
- * reading of it (`upstream_check_incomplete`): a check that did not finish,
- * which the timed re-check reads again. A plan that cannot be read now says
- * nothing.
- */
-export function holdsIncompleteUpstreamCheck(
-   loaded: Pick<Package, "getBuildPlan">,
-): boolean {
-   try {
-      // The stored plan alone: only a stored source reads an upstream table.
-      return (
-         loaded.getBuildPlan({ mechanism: "stored" })?.omittedSources ?? []
-      ).some((o) => o.reason === UPSTREAM_CHECK_INCOMPLETE);
-   } catch {
-      return false;
-   }
 }
 
 /**

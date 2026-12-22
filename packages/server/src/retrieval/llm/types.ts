@@ -13,7 +13,6 @@ import type { ProviderName } from "../../settings/registry/provider_names";
 
 export {
    EMBEDDING_PROVIDER_NAMES,
-   PROVIDER_NAMES,
    type ProviderName,
 } from "../../settings/registry/provider_names";
 
@@ -89,48 +88,6 @@ export interface EmbeddingModel {
       timeoutMs: number,
       retry?: RetryPolicy,
    ): Promise<number[][]>;
-}
-
-/** What `retrieval.llm` resolves to, with the API key from `LLM_API_KEY`. */
-export interface LlmSettings {
-   provider: ProviderName;
-   model: string;
-   baseUrl?: string;
-   projectId?: string;
-   location?: string;
-   apiKey?: string;
-   timeoutMs: number;
-   concurrency: number;
-   maxCallsPerSync: number;
-   maxCallsPerRequest: number;
-   /**
-    * A credential file whose key, base URL and headers are read at each call
-    * and win over `apiKey` and `baseUrl` (./credential_file.ts).
-    */
-   credentialFile?: string;
-   /** Extra request headers; they never replace one the client sets. */
-   headers?: Record<string, string>;
-}
-
-/** What `retrieval.embedding` resolves to, with the key from `EMBEDDING_API_KEY`. */
-export interface EmbeddingSettings {
-   provider: ProviderName;
-   model: string;
-   dimensions?: number;
-   baseUrl?: string;
-   projectId?: string;
-   location?: string;
-   apiKey?: string;
-   minSimilarity: number;
-   queryPrefix: string;
-   documentPrefix: string;
-   /**
-    * A credential file whose key, base URL and headers are read at each call
-    * and win over `apiKey` and `baseUrl` (./credential_file.ts).
-    */
-   credentialFile?: string;
-   /** Extra request headers; they never replace one the client sets. */
-   headers?: Record<string, string>;
 }
 
 export type FetchFn = typeof fetch;

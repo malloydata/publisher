@@ -9,7 +9,7 @@ import {
    PackageVersionError,
    type PackageVersionErrorReason,
 } from "../../errors";
-import { withPackageLoadDeadline } from "../core/package_load_deadline";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
 import { PENDING_PLACEMENTS_DIR, uuidV7, VersionStore } from "./version_store";
 

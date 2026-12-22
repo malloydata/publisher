@@ -15,7 +15,6 @@
 
 import { SimulationActiveError } from "../../errors";
 import { settings } from "../../settings";
-import { PUBLISHER } from "../connections/types/publisher";
 
 /** Whether simulated materialization is on (`materialize.simulate`). */
 export function simulationActive(): boolean {
@@ -53,6 +52,13 @@ export function refuseUnderSimulation(action: string): void {
 }
 
 /**
+ * The `publisher` connection type (connections/types/publisher.ts), spelled
+ * here so core/ does not import a connection type; simulation.spec.ts holds
+ * the two equal.
+ */
+const PUBLISHER_TYPE = "publisher";
+
+/**
  * Whether a storage destination entry is a proxy to another Publisher's
  * connection (the host's lake, under simulation). Such an entry is read for
  * its type and existing tables only: no lookup of a destination by name finds
@@ -61,7 +67,7 @@ export function refuseUnderSimulation(action: string): void {
 export function isProxyDestination(
    destination: { type?: unknown } | null | undefined,
 ): boolean {
-   return destination?.type === PUBLISHER.type;
+   return destination?.type === PUBLISHER_TYPE;
 }
 
 /** What {@link simulationStartupRefusal} reads. */

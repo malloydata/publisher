@@ -37,6 +37,7 @@
 import { publisherRouteOf } from "../../core/annotations/annotation_reader";
 import { holdsRawSqlExpression } from "./source_reads";
 import { annotationTexts } from "./source_root";
+import { isRealJoin, JOIN_TYPES } from "./fields";
 
 /** How an input is read: a table path, a `virtual()` handle, or an `.sql()` source. */
 export type InputKind = "table" | "virtual" | "sql";
@@ -93,14 +94,6 @@ type Obj = Record<string, unknown>;
 /** Deep enough for any real model; a backstop against a cycle the guards miss. */
 const MAX_DEPTH = 64;
 
-const JOIN_TYPES = new Set([
-   "table",
-   "sql_select",
-   "query_source",
-   "virtual",
-   "composite",
-]);
-
 function isObj(value: unknown): value is Obj {
    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -114,14 +107,6 @@ function fieldsOf(struct: Obj): Obj[] {
 function nameOf(field: Obj): string | undefined {
    const n = field.as ?? field.name;
    return typeof n === "string" ? n : undefined;
-}
-
-function isJoin(field: Obj): boolean {
-   return (
-      field.join !== undefined &&
-      typeof field.type === "string" &&
-      JOIN_TYPES.has(field.type)
-   );
 }
 
 function usagePaths(summary: unknown): string[][] {
@@ -276,7 +261,7 @@ export class ColumnReads {
             ...(kind === "virtual"
                ? {
                     declaredFields: fieldsOf(struct).filter(
-                       (f) => f.e === undefined && !isJoin(f),
+                       (f) => f.e === undefined && !isRealJoin(f),
                     ),
                  }
                : {}),
@@ -289,7 +274,7 @@ export class ColumnReads {
             read.declaredFields.map((f) => [nameOf(f as Obj), f as Obj]),
          );
          for (const f of fieldsOf(struct)) {
-            if (f.e !== undefined || isJoin(f)) continue;
+            if (f.e !== undefined || isRealJoin(f)) continue;
             const earlier = known.get(nameOf(f));
             if (!earlier) {
                read.declaredFields.push(f);
@@ -367,7 +352,7 @@ export class ColumnReads {
          ? (query.pipeline as unknown[]).filter(isObj)
          : []) {
          for (const join of Array.isArray(stage.extendSource)
-            ? (stage.extendSource as unknown[]).filter(isObj).filter(isJoin)
+            ? (stage.extendSource as unknown[]).filter(isObj).filter(isRealJoin)
             : []) {
             this.widenWithJoins(join, sourceName, depth + 1);
          }
@@ -383,7 +368,8 @@ export class ColumnReads {
       if (depth > MAX_DEPTH) return;
       this.widen(struct, sourceName, depth + 1);
       for (const field of fieldsOf(struct)) {
-         if (isJoin(field)) this.widenWithJoins(field, sourceName, depth + 1);
+         if (isRealJoin(field))
+            this.widenWithJoins(field, sourceName, depth + 1);
       }
    }
 
@@ -447,7 +433,7 @@ export class ColumnReads {
                this.widen(at, sourceName, depth + 1);
             return;
          }
-         if (isJoin(field)) {
+         if (isRealJoin(field)) {
             at = field;
             continue;
          }
@@ -603,7 +589,7 @@ export class ColumnReads {
                sourceName,
                depth + 1,
             );
-         } else if (isJoin(field)) {
+         } else if (isRealJoin(field)) {
             for (const p of usagePaths(field.refSummary)) {
                this.resolve(struct, p, contents, sourceName, depth + 1);
             }
@@ -631,7 +617,7 @@ export class ColumnReads {
          // a private one. Over-approximating reports more drift, never less.
          const name = nameOf(field);
          if (name === undefined || field.type === "turtle") continue;
-         if (isJoin(field)) {
+         if (isRealJoin(field)) {
             this.surface(field, contents, sourceName, depth + 1);
             continue;
          }
@@ -693,7 +679,7 @@ export class ColumnReads {
          ? { ...input, fields: [...fieldsOf(input), ...extendSource] }
          : input;
       // A join the stage adds reads its own relation, filters, key and `on`.
-      for (const join of extendSource.filter(isObj).filter(isJoin)) {
+      for (const join of extendSource.filter(isObj).filter(isRealJoin)) {
          for (const p of usagePaths(join.refSummary)) {
             this.resolve(extended, p, contents, sourceName, depth + 1);
          }
@@ -704,7 +690,7 @@ export class ColumnReads {
       }
       if (holdsRawSqlExpression(stage)) {
          this.widen(input, sourceName, depth + 1);
-         for (const join of extendSource.filter(isObj).filter(isJoin)) {
+         for (const join of extendSource.filter(isObj).filter(isRealJoin)) {
             this.widen(join, sourceName, depth + 1);
          }
       }

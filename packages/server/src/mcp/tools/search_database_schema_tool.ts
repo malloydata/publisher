@@ -133,7 +133,7 @@ export function malloySourceSnippet(
 }
 
 /** How a connection's listing writes a table's path ({@link ConnectionController.listedTablePathShape}). */
-export interface TablePathShape {
+interface TablePathShape {
    dialectName: string;
    /** Identifiers in a listed path; undefined when the listing is not known. */
    depth: number | undefined;

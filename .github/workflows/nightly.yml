@@ -4,8 +4,8 @@
 # Nightly checks too slow for every pull request (issue #1897). None is a PR
 # check and nothing depends on them. The hammer runs nightly from
 # hammer-nightly.yml. The upgrade test, which ran here, is a release gate now:
-# release-gates.yml runs it (upgrade-test.yml) on main as it moves and marks
-# each commit it tests (publisher/upgrade).
+# release-gates.yml runs it (upgrade-test.yml) on each release candidate and
+# marks each commit it tests (publisher/upgrade).
 #
 # mixed-version: the upgrade test's reverse, as in a rolling deploy. main's
 # build writes the manifest, and the last released server, bound to it
@@ -16,6 +16,31 @@
 #
 # The job writes a job summary on every run, and uploads its report and logs
 # when it fails; a later reporting step (issue #1896) can post from either.
+#
+# This file is the one nightly suite (#1897). Besides mixed-version, it holds a
+# hook for each other nightly check, every one off on the schedule until its
+# repository variable is set to 'true' (and each can be dispatched by hand):
+#
+#   load-test       NIGHTLY_LOAD_TEST       the fleet load test's regression
+#                                           profile (load-test.yml, docs/load-test.md;
+#                                           #2903 step 3)
+#   soak            NIGHTLY_SOAK            an hour of churn under query load, after
+#                                           an hour's baseline window (load-test.yml
+#                                           churn, #1897 item 5)
+#   hammer          NIGHTLY_HAMMER          hammer-nightly.yml; set this only
+#                                           with that file's own cron removed
+#   upgrade         NIGHTLY_UPGRADE         upgrade-test.yml, which release-gates.yml
+#                                           runs on release candidates
+#   goldens         NIGHTLY_GOLDENS         the characterization goldens (lifecycle
+#                                           status, registries); once #2919 lands
+#                                           they skip unless PUBLISHER_TEST_NIGHTLY
+#                                           is true
+#   released-smoke  NIGHTLY_RELEASED_SMOKE  npx @latest and the :latest image,
+#                                           one REST query and one MCP call
+#                                           (#1897 item 3): not written yet
+#
+# Turning one on is setting its variable; no change to this file. The runner
+# the load test and the soak need is the maintainer's decision (#2903).
 
 name: nightly
 
@@ -30,6 +55,38 @@ on:
         description: "Released server version to serve main's manifest; empty is npm's latest"
         required: false
         default: ""
+      mixed_version:
+        description: "Run mixed-version"
+        type: boolean
+        default: true
+      load_test:
+        description: "Run the load test's regression profile"
+        type: boolean
+        default: false
+      load_test_size:
+        description: "Load test size: smoke, default or large"
+        required: false
+        default: "default"
+      soak:
+        description: "Run the soak (an hour of baseline, then an hour of churn)"
+        type: boolean
+        default: false
+      hammer:
+        description: "Run the hammer (hammer-nightly.yml)"
+        type: boolean
+        default: false
+      upgrade:
+        description: "Run the upgrade test (upgrade-test.yml)"
+        type: boolean
+        default: false
+      goldens:
+        description: "Run the nightly-gated characterization goldens"
+        type: boolean
+        default: false
+      released_smoke:
+        description: "Run the released-package smoke (not written yet)"
+        type: boolean
+        default: false
 
 env:
   BUN_VERSION: 1.4.4
@@ -38,15 +95,18 @@ env:
 permissions:
   contents: read
 
-# One run at a time per ref, never cancelled, so a dispatch during the nightly
-# waits for it rather than cutting its logs short.
+# One run at a time per ref and event, never cancelled, so a second dispatch
+# waits for the first rather than cutting its logs short. The event is in the
+# group so an hours-long dispatched load test or soak never holds back (or,
+# queued twice, drops) the scheduled run.
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
   mixed-version:
     name: mixed version (main builds, latest release serves)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mixed_version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -95,3 +155,75 @@ jobs:
           path: ${{ runner.temp }}/mixed-version-logs
           if-no-files-found: warn
           retention-days: 14
+
+  # The hooks below are off on the schedule until their variable is 'true'
+  # (see the header).
+  load-test:
+    name: load test (regression profile)
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.load_test) || (github.event_name == 'schedule' && vars.NIGHTLY_LOAD_TEST == 'true') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/load-test.yml
+    with:
+      scenarios: all
+      size: ${{ inputs.load_test_size || 'default' }}
+      store_postgres: true
+
+  soak:
+    name: soak (an hour of baseline, then an hour of churn)
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.soak) || (github.event_name == 'schedule' && vars.NIGHTLY_SOAK == 'true') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/load-test.yml
+    with:
+      scenarios: churn
+      size: default
+      store_postgres: true
+      extra: "--duration 3600"
+
+  hammer:
+    name: hammer
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.hammer) || (github.event_name == 'schedule' && vars.NIGHTLY_HAMMER == 'true') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/hammer-nightly.yml
+
+  upgrade:
+    name: upgrade test
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.upgrade) || (github.event_name == 'schedule' && vars.NIGHTLY_UPGRADE == 'true') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-test.yml
+    with:
+      from: ${{ inputs.from }}
+
+  goldens:
+    name: characterization goldens (nightly-gated)
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.goldens) || (github.event_name == 'schedule' && vars.NIGHTLY_GOLDENS == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+        with:
+          restore-cache: "true"
+      # Once #2919 lands, each spec skips itself unless PUBLISHER_TEST_NIGHTLY
+      # is true, so no other suite runs them; until then they also run in the
+      # server suite.
+      - name: Run the goldens
+        working-directory: packages/server
+        env:
+          PUBLISHER_TEST_NIGHTLY: "true"
+        run: bun test ./src/service/core/domain_lifecycle_status_characterize.spec.ts ./src/service/server_root/domain_registries_characterize.spec.ts
+
+  released-smoke:
+    name: released-package smoke (placeholder)
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.released_smoke) || (github.event_name == 'schedule' && vars.NIGHTLY_RELEASED_SMOKE == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Not written yet
+        run: |
+          echo "::warning::The released-package smoke (#1897 item 3) is not written yet: start npx @malloy-publisher/server@latest and ms2data/malloy-publisher:latest, load the bundled examples, run one REST query and one MCP call."

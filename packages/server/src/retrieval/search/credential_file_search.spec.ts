@@ -27,7 +27,7 @@ import http from "http";
 import type { AddressInfo } from "net";
 import os from "os";
 import path from "path";
-import { setRetrievalConfig } from "../config";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
 import { _clearCredentialFileCacheForTests } from "../llm/credential_file";
 import { _clearEmbeddingProviderForTests } from "../llm/embedding_provider";

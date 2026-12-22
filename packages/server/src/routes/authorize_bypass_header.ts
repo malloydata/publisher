@@ -37,7 +37,7 @@ export const BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV =
  * Minimal structural type the reader needs from an HTTP request. Narrower than
  * `express.Request` so tests can pass a bare object.
  */
-export interface HeaderCarrier {
+interface HeaderCarrier {
    headers: Record<string, string | string[] | undefined>;
 }
 

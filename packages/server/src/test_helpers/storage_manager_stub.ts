@@ -9,7 +9,7 @@
 
 import type { StorageManager } from "../storage/StorageManager";
 
-export interface StorageManagerStub {
+interface StorageManagerStub {
    initialize?: (reInit?: boolean) => Promise<void>;
    getRepository?: () => Record<string, unknown>;
    getDuckDbConnection?: () => unknown;

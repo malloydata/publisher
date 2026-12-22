@@ -277,7 +277,7 @@ describe("H1 and H2: the documentation lint rules", () => {
 /** The `.ts` files a README's tables name in their first column. */
 function readmeModules(readme: string): Set<string> {
    const names = new Set<string>();
-   for (const line of fs.readFileSync(readme, "utf8").split("\n")) {
+   for (const line of fs.readFileSync(readme, "utf8").split(/\r?\n/)) {
       const cell = /^\|\s*`([\w.]+\.ts)`\s*\|/.exec(line);
       if (cell) names.add(cell[1]);
    }
@@ -808,6 +808,7 @@ const LEFT_MATERIALIZATION = [
    "service/query/live_big_integers.ts",
    "service/query/live_float4.ts",
    "service/admin/storage_table_load.ts",
+   "service/admin/storage_table_sql.ts",
 ].map((f) => path.join(SRC_DIR, f));
 
 /** A dialect's own SQL text: its port row, outside the literal counts. */

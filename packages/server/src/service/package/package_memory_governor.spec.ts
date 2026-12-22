@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, spyOn } from "bun:test";
+import * as v8 from "v8";
 
 import type { MemoryGovernorConfig } from "../../config";
 import { resetInstrumentsForTesting } from "../../telemetry";
@@ -1074,5 +1075,33 @@ describe("a held database call that never settles", () => {
          warn.mockRestore();
          restore();
       }
+   });
+});
+
+describe("PackageMemoryGovernor default heap sampler", () => {
+   it("reads the live heap without walking it, and not from heapUsed under Bun", () => {
+      const gov = new PackageMemoryGovernor(makeConfig(), () => 0);
+      const sample = (gov as unknown as { heapUsedSampler: () => number })
+         .heapUsedSampler;
+      const stats = spyOn(v8, "getHeapStatistics");
+      const spaces = spyOn(v8, "getHeapSpaceStatistics");
+      const usage = spyOn(process, "memoryUsage");
+      let heap: number;
+      try {
+         heap = sample();
+         // A full-heap walk on the main thread, seconds at a large heap.
+         expect(stats).not.toHaveBeenCalled();
+         expect(spaces).not.toHaveBeenCalled();
+         // Under Bun `heapUsed` lags to the last collection, which skews the
+         // native-versus-heap classification.
+         if (process.versions.bun) expect(usage).not.toHaveBeenCalled();
+      } finally {
+         stats.mockRestore();
+         spaces.mockRestore();
+         usage.mockRestore();
+      }
+      const live = v8.getHeapStatistics().used_heap_size;
+      expect(heap).toBeGreaterThan(live * 0.5);
+      expect(heap).toBeLessThan(live * 2);
    });
 });

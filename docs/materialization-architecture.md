@@ -18,7 +18,7 @@
 
 Every built table uses the same plan entry, instruction, run, manifest, status, scheduler, and
 ownership and reclaim. That holds for a `#(materialize)` source, view or named query, a `#(rollup)`,
-an `#(extract)` generation, the v1 `#@ persist`, and the
+an `#(extract)` generation, and the
 [external pipelines](external-pipelines.md) once they land: ingest (dlt) and dbt run by Publisher
 (both proposed), one origin kind with a `runner` of `dlt` or `dbt`.
 Anything kind-specific in one of those runtime contracts is a finding, to be removed or justified;
@@ -208,7 +208,7 @@ and package-scoped, run the caller's SQL on a connection through `Connection.run
 | persisted view | `tests/component/r4/persisted_view.component.spec.ts` |
 | persisted query | `tests/component/r4/persisted_query.component.spec.ts` |
 | rollup | `tests/component/r4/gated_rollup.component.spec.ts` |
-| live | `tests/component/authorize/row_level_enforcement.spec.ts`, `tests/component/authorize/gate_semantics.spec.ts` |
+| live | `tests/component/authorize/row_level_enforcement.component.spec.ts`, `tests/component/authorize/gate_semantics.component.spec.ts` |
 | extract read | `tests/integration/extracts/extracts_binding.integration.spec.ts` ("filters a copy's rows per caller by an #(access_filter) on its target's own source"; opt-in, needs Postgres) |
 | extract over a stored source (build) | `tests/component/r4/build_route_governed.component.spec.ts` |
 

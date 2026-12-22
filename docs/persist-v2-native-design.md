@@ -225,7 +225,7 @@ attributed or throws on read. Such a source falls through to the later rows.
 | no own `#(materialize)`; the chain declares `persist`; an own `#@` note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
 | the same                                                                                                                                                            | table-shaped | malformed `persist-not-materializable`, which fails the load (unchanged)                                                                                                      |
 | no own table-changing note, and the chain reaches a stored source                                                                                                   | any          | no table. The source is a chain over that table, served by the served copy re-rooting the stored source in its chain                                                          |
-| anything else: own notes write only `queryMetadata` or nothing, and no stored source is reached                                                                     | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/model.ts`) |
+| anything else: own notes write only `queryMetadata` or nothing, and no stored source is reached                                                                     | any          | not a table: no leg claims it, and it loads unchanged. `queryMetadata` is read off the author's source on live queries (`composeDeclaredQueryMetadata` in `service/package/model.ts`) |
 
 The "cannot be told apart" row is the only "genuinely ambiguous" case. It happens when an annotation can be read but
 its notes cannot be attributed to the source's own statement. That is the identity rule in
@@ -247,7 +247,7 @@ and so the persist leg's, when both hold:
   `plan/declaration.ts`. That is `routeHasKey`, the reader `inheritedPersist` and
   `notesDeclarePersist` already use. It is Malloy's own parse of the whole route (`parseAsTag`),
   so a `#@ -persist` is honoured as core honours it, and a line that reads the environment still
-  counts. It is **not** `readRouteIfAny`: `parseRouteTag` (`service/motly.ts`) drops the whole
+  counts. It is **not** `readRouteIfAny`: `parseRouteTag` (`service/core/annotations/motly.ts`) drops the whole
   `#@` route when any line has an `@env.` reference. A source with `#@ persist name=@env.X` would
   then read as not own, never be validated, and load, where v1 fails it
   (`persistDeclarationProblems` → `ENV_REFERENCE_REASON` → `persist-invalid`). `readRouteIfAny` is
@@ -1020,7 +1020,7 @@ fails today therefore fails the same way, and a valid one plans the same rollup.
 - the classifier (`preaggregation_classifier.ts`);
 - v1's validation (`preaggregation_validation.ts`, `preaggregateGateLines` and `PREAGG_WARN_ONLY` in
   `plan/load_gate_text.ts:372-420`, `v1RollupRefusals` in `plan/build_plan.ts`, and the
-  model-level import of `preaggregation_validation` in `service/model.ts`);
+  model-level import of `preaggregation_validation` in `service/package/model.ts`);
 - v1's reader (`preaggregation_annotation.ts`), whose two rules above move into the normalizer.
 
 The helpers `rollup_plan.ts` took from those modules move out first, in phase 0 (#2078, a pure

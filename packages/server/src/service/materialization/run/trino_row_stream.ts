@@ -15,10 +15,10 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { QueryMetadata } from "../../connections/query_metadata";
-import { trinoSessionOfConnection } from "../../extracts/trino_describe";
 import {
    type TrinoTypeSignature,
    trinoPages,
+   trinoSessionOfConnection,
 } from "../../connections/types/trino_session";
 
 /**

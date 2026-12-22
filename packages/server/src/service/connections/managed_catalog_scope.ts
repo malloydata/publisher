@@ -7,7 +7,7 @@
  * ({@link managedSchemas}), and nothing else.
  *
  * A managed connection's storage secret and file allowlist reach only those
- * schemas' files (dialects/ducklake_catalog.ts, `storageSecretScope`), but DuckLake
+ * schemas' files (connections/types/ducklake_catalog.ts, `storageSecretScope`), but DuckLake
  * answers a good deal without opening a file: a table's columns and types, its
  * row count, unfiltered min and max from file statistics, the catalog listing,
  * and every row of a table small enough that the catalog keeps it inline. When
@@ -51,7 +51,7 @@ export const SYSTEM_RELATION_PREFIXES: readonly string[] = [
 ];
 
 /** Table functions that read no catalog or file: they make rows from values. */
-export const ALLOWED_TABLE_FUNCTIONS: ReadonlySet<string> = new Set([
+const ALLOWED_TABLE_FUNCTIONS: ReadonlySet<string> = new Set([
    "range",
    "generate_series",
    "unnest",
@@ -74,7 +74,7 @@ export function isPlainTableName(name: string): boolean {
 }
 
 /** Whether scalar function `name` (lowercased) reads the catalog. */
-export function isCatalogFunction(name: string): boolean {
+function isCatalogFunction(name: string): boolean {
    return (
       hasSystemPrefix(name) ||
       name === "current_schemas" ||
@@ -188,7 +188,7 @@ export interface BoundReads {
 }
 
 /** The refusal code of a model-text read past what its package binds. */
-export const EXTRACT_READ_OUT_OF_SCOPE = "extract-read-out-of-scope";
+const EXTRACT_READ_OUT_OF_SCOPE = "extract-read-out-of-scope";
 
 /**
  * The author-facing refusal of a read by model text (a `.table()` path, a
@@ -274,7 +274,7 @@ function walkScoped(
  * as, the build. On an extract-bound connection the session is a storage
  * destination's, so these would describe the whole catalog's.
  */
-export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
+const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
    "current_setting",
    "getvariable",
    "current_database",

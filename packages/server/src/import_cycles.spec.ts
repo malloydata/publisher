@@ -39,18 +39,13 @@ const TYPE_BACK_EDGES: Array<{ from: string; to: string; why: string }> = [];
 /**
  * The largest strongly connected group of the DIRECTORY graph, in directories:
  * a directory imports another when any module in it does, by a value or a
- * type-only edge. Unlike the module graph, today's directories form one large
- * cycle; the server-domain phases (docs/design/server-domain.md, section 4.3)
- * break it up. Lower it in the change that shrinks it; never raise it. The
- * one exception is the server reorganisation's moves
- * (docs/design/server-structure.md): files moved into new directories
- * without the edge cuts the plan pairs with them, which raised it from 42.
- * Those cuts (section 6) lower it toward the plan's 28. The dialect port
- * (now service/materialization/run/sql/) reads core/quoting.ts,
- * connections/types/ and materialization/domain/, and run/warehouse_sql.ts
- * imports it, an edge that points the right way and is not cut.
+ * type-only edge. Today's directories still form one large cycle, which the
+ * server-domain phases (docs/design/server-domain.md, section 4.3) break up.
+ * Lower it in the change that shrinks it; never raise it. A change that would
+ * raise it adds an upward directory edge: move the shared piece down to a
+ * leaf, or declare the narrow interface the callee reads, instead.
  */
-const LARGEST_DIRECTORY_CYCLE = 56;
+const LARGEST_DIRECTORY_CYCLE = 29;
 
 const SRC_DIR = __dirname;
 

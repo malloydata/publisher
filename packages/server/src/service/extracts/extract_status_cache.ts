@@ -62,7 +62,7 @@ export function agedStatuses(
 }
 
 /** What the cache reads: the binding's states, and the bound extract entries. */
-export interface ExtractStatusSource {
+interface ExtractStatusSource {
    statuses(): Promise<ExtractStatus[]>;
    boundEntries(): readonly ManifestEntry[];
    /** Told of a read that failed or was abandoned at its bound. */
@@ -70,7 +70,7 @@ export interface ExtractStatusSource {
 }
 
 /** How old states may be, how long one read may take, and how long an abandoned one holds the next off. */
-export interface ExtractStatusTiming {
+interface ExtractStatusTiming {
    staleMs: number;
    timeoutMs: number;
    abandonMs: number;

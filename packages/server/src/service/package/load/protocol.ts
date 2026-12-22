@@ -146,7 +146,7 @@ export const PACKAGE_LOAD_PROTOCOL_VERSION = 22;
  * What a load does about a published version's input contracts
  * (docs/inputs.md, §2).
  */
-export interface LoadInputsRequest {
+interface LoadInputsRequest {
    /**
     * Capture the version's inferred contract from what this compile reads
     * (a publish, its dry run, or a version's first load with no contract),
@@ -719,7 +719,7 @@ export interface SerializedError {
    errno?: SerializedErrno;
 }
 
-export interface SerializedErrno {
+interface SerializedErrno {
    code: string;
    syscall?: string;
    path?: string;
@@ -938,7 +938,7 @@ export interface ReadUrlResponse {
 // Lifecycle
 // ──────────────────────────────────────────────────────────────────────
 
-export interface ShutdownRequest {
+interface ShutdownRequest {
    type: "shutdown";
 }
 
@@ -951,7 +951,7 @@ export interface ForgetSchemasMessage {
    keys: string[];
 }
 
-export interface ReadyMessage {
+interface ReadyMessage {
    type: "ready";
 }
 

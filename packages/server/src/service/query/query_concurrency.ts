@@ -250,10 +250,10 @@ export function holdQuerySlotUntil(
 }
 
 /** Marks the middleware a QuerySlots hands out, so a route table can tell a gated route. */
-const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
+export const QUERY_SLOT_MIDDLEWARE = Symbol("querySlotMiddleware");
 
 /** Marks a handler {@link QuerySlots.guard} wrapped. */
-const QUERY_SLOT_GUARD = Symbol("querySlotGuard");
+export const QUERY_SLOT_GUARD = Symbol("querySlotGuard");
 
 /**
  * In-flight query slots. The composition root builds one pool per process and
@@ -267,10 +267,10 @@ const QUERY_SLOT_GUARD = Symbol("querySlotGuard");
  * milliseconds; work that proceeds (a compile, a `sqlSource` read) outlasts
  * this, and a shorter one finishes inside a graceful shutdown's server close.
  */
-export const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
+const RUNNING_UNDER_PRESSURE_AFTER_MS = 1_000;
 
 /** What QuerySlots reads the clock with; injectable for tests. */
-export interface QuerySlotsClock {
+interface QuerySlotsClock {
    /** Monotonic ms. */
    now: () => number;
 }
@@ -542,21 +542,4 @@ export class LoadSlots {
          },
       };
    }
-}
-
-/** Whether `handle` is a QuerySlots middleware, i.e. the route is admission-controlled. */
-export function isQuerySlotMiddleware(handle: unknown): boolean {
-   return (
-      typeof handle === "function" &&
-      (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_MIDDLEWARE] ===
-         true
-   );
-}
-
-/** Whether `handle` is a handler {@link QuerySlots.guard} wrapped. */
-export function isQuerySlotGuard(handle: unknown): boolean {
-   return (
-      typeof handle === "function" &&
-      (handle as unknown as Record<symbol, unknown>)[QUERY_SLOT_GUARD] === true
-   );
 }

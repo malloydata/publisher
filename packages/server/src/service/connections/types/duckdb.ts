@@ -62,7 +62,7 @@ export const DUCKDB: ConnectionDialect<"duckdb"> = Object.freeze({
    }),
 });
 
-export function buildDuckdbEntry(
+function buildDuckdbEntry(
    name: string,
    environmentPath: string,
    databaseFilename = `${name}.duckdb`,

@@ -84,7 +84,7 @@ describe("the keying rule: a source's name is never a map key", () => {
    const found = new Map<string, Set<string>>();
    for (const file of sources(ROOT)) {
       const rel = path.relative(ROOT, file).split(path.sep).join("/");
-      for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
          if (!NAME_KEY.test(line)) continue;
          const trimmed = line.trim();
          if (trimmed.startsWith("*") || trimmed.startsWith("//")) continue;

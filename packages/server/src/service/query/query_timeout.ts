@@ -43,7 +43,7 @@ const queryCancelledCounter = lazyCounter(
 );
 
 /** Where a cancelled query came in, for publisher_query_cancelled_total. */
-export type CancelSurface = "model" | "connection_sql" | "mcp";
+type CancelSurface = "model" | "connection_sql" | "mcp";
 
 /**
  * Dialects whose Malloy driver cancels its running statement when the
@@ -63,7 +63,7 @@ const DRIVER_CANCELS_ON_ABORT: ReadonlySet<string> = new Set([
 ]);
 
 /** What publisher_query_cancelled_total labels a query with, should it be cancelled. */
-export interface CancelLabels {
+interface CancelLabels {
    surface: CancelSurface;
    /** The query's dialect; a model query's is learned while it runs. */
    dialect?: string;

@@ -15,9 +15,7 @@ export function normalizeQueryArray(value: unknown): string[] | undefined {
 }
 
 /** Outcome of {@link parseIntegerParam} and {@link parseLimitParam}: a number (or none asked), or a refusal. */
-export type IntegerParam =
-   | { ok: true; value: number | undefined }
-   | { ok: false };
+type IntegerParam = { ok: true; value: number | undefined } | { ok: false };
 
 /**
  * Parse a whole-number query param: base-10 digits only, so `0` or more.
@@ -51,7 +49,7 @@ export function parseLimitParam(value: unknown): IntegerParam {
 }
 
 /** Outcome of {@link parseBooleanParam}: a usable boolean, or a refusal. */
-export type BooleanParam = { ok: true; value: boolean } | { ok: false };
+type BooleanParam = { ok: true; value: boolean } | { ok: false };
 
 /**
  * Parse a boolean query param. Only lowercase `true`/`false` (how OpenAPI

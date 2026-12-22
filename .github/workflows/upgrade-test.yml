@@ -3,16 +3,25 @@
 
 # The upgrade test: the last released server (`@malloy-publisher/server@latest`)
 # builds materializations, then this commit's build starts on the same server
-# root and data and must keep serving them (hammer/upgrade/run.ts). It holds no
-# secret and reads no warehouse: a throwaway Postgres in the runner's Docker is
-# the source warehouse.
+# root and data and must keep serving them (hammer/upgrade/run.ts). Then the
+# downgrade: the released server starts again on what this build wrote and
+# must still read it. On a release branch only, a plan up to its minor may
+# declare a rollback floor above it (`Rollback floor: vX.Y.Z`,
+# hammer/lib/rollback_floor.ts), which skips the downgrade. It holds no secret
+# and reads no warehouse: a throwaway Postgres in the runner's Docker is the
+# source warehouse.
 #
-# - workflow_call: release-gates.yml runs it on main as it moves, as a release
-#   gate, from npm's `latest`, and marks the commit it tested
+# - workflow_call: release-gates.yml runs it on a release candidate (`ref`),
+#   as a release gate, from npm's `latest`, and marks the commit it tested
 #   (publisher/upgrade). The gate passes no `from`, so a gate run always tests
 #   the upgrade users will make.
 # - workflow_dispatch: run it by hand on any ref, from npm's `latest` or from a
 #   given release. Nothing is marked.
+# - push to a minor's release branch (release/<x.y>): the gate on the branch,
+#   from npm's `latest`, with `--target x.y.0`, so the downgrade reads every
+#   plan up to that minor. Nothing is marked (only main is), and nothing is
+#   reused; its paths-ignore is the one release-gates.yml's push trigger had. When branch CI moves into
+#   one workflow (#2912), this trigger becomes a job there calling this file.
 #
 # store-migrations.yml runs the same test on a pull request that changes the
 # store.
@@ -27,16 +36,38 @@ on:
         type: string
         required: false
         default: ""
+      ref:
+        description: "The commit to check out and upgrade to; empty is the caller's github.sha. release-gates.yml passes the commit it gates."
+        type: string
+        required: false
+        default: ""
     outputs:
       from_version:
         description: "The release it upgraded from (the baseline), from its report; empty when it never resolved one"
         value: ${{ jobs.upgrade.outputs.from_version }}
+      downgrade:
+        description: "The downgrade step's outcome, from its report (passed, FAILED, skipped: <why>, not run: <why>); empty without a report"
+        value: ${{ jobs.upgrade.outputs.downgrade }}
   workflow_dispatch:
     inputs:
       from:
         description: "Released server version to upgrade from; empty is npm's latest"
         required: false
         default: ""
+  push:
+    branches: ["release/[0-9]*"]
+    paths-ignore:
+      - "e2e/**"
+      - "hammer/*"
+      - "hammer/mixed-version/**"
+      - "hammer/scenarios/**"
+      - "hammer/store/**"
+      - ".github/**"
+      - ".claude/**"
+      - ".changeset/**"
+      - "docs/**"
+      - "changelog/**"
+      - "*.md"
 
 env:
   BUN_VERSION: 1.4.4
@@ -53,9 +84,11 @@ jobs:
     timeout-minutes: 30
     outputs:
       from_version: ${{ steps.baseline.outputs.from_version }}
+      downgrade: ${{ steps.baseline.outputs.downgrade }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -74,6 +107,7 @@ jobs:
         env:
           HAMMER_LOG_DIR: ${{ runner.temp }}/upgrade-logs
           FROM: ${{ inputs.from }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -o pipefail
           mkdir -p "$HAMMER_LOG_DIR"
@@ -86,9 +120,16 @@ jobs:
             fi
             args+=(--from "$FROM")
           fi
+          # A release branch is headed for its minor: the downgrade step reads
+          # the rollback floors of every plan up to it. Elsewhere (main) no
+          # floor applies and the downgrade always runs.
+          if [[ "$REF_NAME" =~ ^release/([0-9]+)\.([0-9]+)$ ]]; then
+            args+=(--target "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.0")
+          fi
           bun hammer/upgrade/run.ts "${args[@]}" 2>&1 | tee "$HAMMER_LOG_DIR/upgrade.log"
       # The baseline the result holds for: a pass from 0.27.3 says nothing
-      # about an upgrade from 0.28.0, so the gate's mark names it.
+      # about an upgrade from 0.28.0, so the gate's mark names it. The
+      # downgrade's outcome goes into the mark too, so a skip says why.
       - name: Baseline
         id: baseline
         if: always()
@@ -100,6 +141,11 @@ jobs:
             from="$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).fromVersion ?? ""; if (/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(v)) process.stdout.write(v)' "$REPORT")" || from=""
           fi
           echo "from_version=$from" >> "$GITHUB_OUTPUT"
+          downgrade=""
+          if [ -f "$REPORT" ]; then
+            downgrade="$(bun -e 'import { downgradeLine } from "./hammer/lib/upgrade_report"; const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(downgradeLine(r.downgrade).replace(/[^\w .:\/-]/g, "").slice(0, 90))' "$REPORT")" || downgrade=""
+          fi
+          echo "downgrade=$downgrade" >> "$GITHUB_OUTPUT"
       - name: Job summary
         if: always()
         env:

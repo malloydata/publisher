@@ -76,7 +76,7 @@ function lambdaVars(): () => string {
  * varchar)` may be one field named `a integer, b`; a read that casts to
  * this text fails on such a row rather than renaming its fields.
  */
-export function typeText(t: TrinoType): string {
+function typeText(t: TrinoType): string {
    switch (t.kind) {
       case "array":
          return `array(${typeText(t.element)})`;

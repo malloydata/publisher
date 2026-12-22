@@ -40,7 +40,7 @@ import { freshLoadPool } from "./package_runner";
  * release retired the setting (a stored table builds only in its own
  * connection), so its own snapshot plans without it.
  */
-export interface SnapshotProfile {
+interface SnapshotProfile {
    addressIncludesDestination?: boolean;
 }
 
@@ -130,7 +130,7 @@ export interface SnapshotSource {
 }
 
 /** A refused source, as the diff compares it. */
-export interface SnapshotRefusal {
+interface SnapshotRefusal {
    name: string;
    reason: string;
    tier?: string;

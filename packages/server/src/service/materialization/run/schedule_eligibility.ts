@@ -23,9 +23,7 @@ function createdMs(version: Version): number {
  * Each package's newest active version, by SemVer precedence, ties broken
  * by when the version was created.
  */
-export function newestVersions(
-   active: readonly Version[],
-): Map<string, Version> {
+function newestVersions(active: readonly Version[]): Map<string, Version> {
    const newest = new Map<string, Version>();
    for (const version of active) {
       const held = newest.get(version.packageName);

@@ -1693,7 +1693,7 @@ describe("scaffold: .gitignore", () => {
       run();
       const rules = fs
          .readFileSync(path.join(tmp, ".gitignore"), "utf8")
-         .split("\n");
+         .split(/\r?\n/);
       expect(rules).toContain(".env");
       expect(rules).toContain("*.env");
    });
@@ -2507,7 +2507,7 @@ describe("scaffold: what the generated files tell the reader to run", () => {
             continue;
          }
          const text = fs.readFileSync(path.join(tmp, relative), "utf8");
-         for (const line of text.split("\n")) {
+         for (const line of text.split(/\r?\n/)) {
             if (/\bnpm (start|run)\b/.test(line)) {
                offenders.push(`${relative}: ${line.trim()}`);
             }
@@ -2825,7 +2825,7 @@ describe("scaffold: a start script that runs more than Publisher", () => {
       return fs.existsSync(log)
          ? fs
               .readFileSync(log, "utf8")
-              .split("\n")
+              .split(/\r?\n/)
               .filter((line) => line !== "")
          : [];
    }

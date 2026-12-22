@@ -50,7 +50,7 @@ export interface RunRecord {
  */
 
 /** What these rules read off a loaded package. */
-export interface ScopedPackage {
+interface ScopedPackage {
    getVersionId(): string | undefined;
    getPackageMetadata(): { scope?: string | null };
    /**
@@ -462,7 +462,9 @@ export function readsRun(m: RunRecord, reader: ServingReader): boolean {
 }
 
 /** When a committed run committed; runs are ordered by it, not by creation. */
-function committedAt(m: RunRecord): number {
+export function committedAt(
+   m: Pick<RunRecord, "completedAt" | "createdAt">,
+): number {
    return (m.completedAt ?? m.createdAt).getTime();
 }
 

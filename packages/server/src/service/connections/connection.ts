@@ -237,7 +237,6 @@ installDuckDBSpillMarking();
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 type ApiConnection = components["schemas"]["Connection"];
-type ApiConnectionAttributes = components["schemas"]["ConnectionAttributes"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
 type PublisherDuckDBOptions = {
    name: string;
@@ -394,14 +393,16 @@ async function setManagedSearchPath(
 
 /**
  * Read-only DuckLake attach on a caller-owned session, for an operator path that
- * only looks (listing a storage destination's tables).
+ * only looks (listing a storage destination's tables). Read-only whatever the
+ * config's `readOnly` says: that flag is for serving the connection.
  */
 export async function attachDuckLakeReadOnly(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
 ): Promise<void> {
-   await attachDuckLake(connection, dbName, ducklakeConfig, {
+   await attachDuckLakeWithMode(connection, dbName, ducklakeConfig, {
+      readOnly: true,
       origin: "storage-destination",
    });
 }
@@ -1309,22 +1310,6 @@ class DuckLakeConnection extends DuckDBConnection {
       }
       return `${this.connectionName}.${tablePath}`;
    }
-}
-
-/**
- * A DuckLake lookup refusing only because its catalog does not exist yet: an
- * attach never creates one, so before the first build the catalog is absent.
- */
-const CATALOG_NOT_CREATED_YET =
-   /creating a new DuckLake is explicitly disabled|DuckLake .*does not exist/i;
-
-/**
- * Whether `error`, from a destination's lookup, says its catalog does not
- * exist yet: no build has created it, and serving never creates one.
- */
-export function isCatalogNotCreatedYet(error: unknown): boolean {
-   const message = error instanceof Error ? error.message : String(error);
-   return CATALOG_NOT_CREATED_YET.test(message);
 }
 
 export type EnvironmentMalloyConfig = {
@@ -3324,59 +3309,6 @@ export function buildEnvironmentMalloyConfig(
             );
          }
       },
-   };
-}
-
-export async function createEnvironmentConnections(
-   connections: ApiConnection[] = [],
-   environmentPath: string = "",
-   isUpdateConnectionRequest: boolean = false,
-): Promise<{
-   malloyConnections: Map<string, Connection>;
-   apiConnections: InternalConnection[];
-   releaseConnections: () => Promise<void>;
-}> {
-   const connectionMap = new Map<string, Connection>();
-   const environmentConfig = buildEnvironmentMalloyConfig(
-      connections,
-      environmentPath,
-      isUpdateConnectionRequest,
-   );
-
-   for (const connection of environmentConfig.apiConnections) {
-      if (!connection.name) continue;
-      logger.info(`Adding connection ${connection.name}`, {
-         type: connection.type,
-      });
-      const malloyConnection =
-         await environmentConfig.malloyConfig.connections.lookupConnection(
-            connection.name,
-         );
-      connection.attributes = getConnectionAttributes(malloyConnection);
-      connectionMap.set(connection.name, malloyConnection);
-   }
-
-   return {
-      malloyConnections: connectionMap,
-      apiConnections: environmentConfig.apiConnections,
-      releaseConnections: environmentConfig.releaseConnections,
-   };
-}
-
-function getConnectionAttributes(
-   connection: Connection,
-): ApiConnectionAttributes {
-   let canStream = false;
-   try {
-      canStream = connection.canStream();
-   } catch {
-      // pass
-   }
-   return {
-      dialectName: connection.dialectName,
-      isPool: connection.isPool(),
-      canPersist: connection.canPersist(),
-      canStream: canStream,
    };
 }
 

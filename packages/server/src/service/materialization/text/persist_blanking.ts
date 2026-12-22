@@ -62,7 +62,7 @@ function sourceNotes(annotations: unknown, depth = 0): NoteLike[] {
 }
 
 /** One note's identity: the file it was parsed in and where it starts. */
-export function noteSpanKey(url: string, range: NoteRange): string {
+function noteSpanKey(url: string, range: NoteRange): string {
    return `${url}#${range.start.line}:${range.start.character}`;
 }
 
@@ -199,7 +199,8 @@ export function exportListedNames(
       for (; close < tokens.length && tokens[close].text !== "}"; close++) {
          const name = tokens[close];
          if (name.kind === "word") listed.add(name.text);
-         else if (name.text.startsWith("`")) listed.add(quotedName(name.text));
+         else if (name.text.startsWith("`"))
+            listed.add(unquotedName(name.text));
       }
       if (close >= tokens.length) return undefined;
       k = close;
@@ -211,7 +212,7 @@ export function exportListedNames(
  * A backtick-quoted identifier's name, its escapes read as Malloy reads
  * them (`` `\u006frders` `` is `orders`).
  */
-function quotedName(quoted: string): string {
+function unquotedName(quoted: string): string {
    try {
       return ParseUtil.parseString(quoted, "`");
    } catch {

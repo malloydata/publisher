@@ -107,7 +107,7 @@ function toolErrorDetails(
 }
 
 /** The three names a query's model is resolved from. */
-export interface QueryModelIds {
+interface QueryModelIds {
    environmentName: string;
    packageName: string;
    modelPath: string;

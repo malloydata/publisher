@@ -146,13 +146,14 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 // ---------------------------------------------------------------------------
 // Import direction (docs: the architecture refactor's dependency rule).
 //
-//   R1  service/** (domain) and retrieval/** never import mcp/**,
-//       controller/** or routes/** -- not even for a type.
+//   R1  the domain (service/**, usecases/**, and the root leaves
+//       duckdb_fatal.ts and http_retry.ts) and retrieval/** never import
+//       mcp/**, controller/** or routes/** -- not even for a type.
 //   R2  mcp/** never imports a VALUE from controller/**: a tool receives the
 //       use-case instance it calls, it does not construct one. `import type`
 //       (or an import whose every specifier is `type`) is allowed.
 //   R3  service/governance/** never imports service/package/model.ts.
-//   R4  service/** never imports retrieval/** -- not even for a type. The
+//   R4  the domain (R1's) never imports retrieval/** -- not even for a type. The
 //       domain loads packages; retrieval indexes them. What package loading
 //       reads from a package's `retrieval` manifest block lives in
 //       service/package/package_retrieval_settings.ts, which retrieval imports.
@@ -303,7 +304,7 @@ const SD_ENVIRONMENT_DIR = /^service\/environment\//;
 const SD_VERSION_SLOT = "service/environment/version_slot.ts";
 const SD_ENVIRONMENT_DIR_INDEX = "service/environment";
 // What a file outside service/environment/ may import from it.
-const SD_ENVIRONMENT_PUBLIC = new Set([
+export const SD_ENVIRONMENT_PUBLIC = new Set([
    SD_ENVIRONMENT_DIR_INDEX,
    "service/environment/environment",
    "service/environment/package_node",
@@ -327,16 +328,22 @@ const SD_ROOT_ENTRY_POINTS = new Set([
    "boot/instrumentation",
 ]);
 const isRootLeaf = (m) => !m.includes("/") && !SD_ROOT_ENTRY_POINTS.has(m);
-const IMPORT_DIRECTION_RULES = [
+// The domain R1 and R4 hold: service/**, and the files that left it in the
+// server's reorganisation for usecases/ and the root (duckdb_fatal.ts and
+// http_retry.ts, root leaves every layer reads).
+const DOMAIN_ROOT_FILES = new Set(["duckdb_fatal.ts", "http_retry.ts"]);
+export const isDomainFile = (f) =>
+   /^(service|usecases)\//.test(f) || DOMAIN_ROOT_FILES.has(f);
+export const IMPORT_DIRECTION_RULES = [
    // R21: a module's internals are its own (module_public.mjs).
    MODULE_PUBLIC_RULE,
    {
       id: "R1",
-      from: (f) => /^(service|retrieval)\//.test(f),
+      from: (f) => isDomainFile(f) || /^retrieval\//.test(f),
       to: (m) => /^(mcp|controller|routes)(\/|$)/.test(m),
       allowTypeImports: false,
       message:
-         "the domain (service/**, retrieval/**) must not depend on an adapter (mcp/**, controller/**, routes/**)",
+         "the domain (service/**, usecases/**, duckdb_fatal.ts, http_retry.ts) and retrieval/** must not depend on an adapter (mcp/**, controller/**, routes/**)",
    },
    {
       id: "R2",
@@ -356,11 +363,11 @@ const IMPORT_DIRECTION_RULES = [
    },
    {
       id: "R4",
-      from: (f) => /^service\//.test(f),
+      from: isDomainFile,
       to: (m) => /^retrieval(\/|$)/.test(m),
       allowTypeImports: false,
       message:
-         "the domain (service/**) must not depend on the retrieval module (retrieval/**); retrieval depends on the domain",
+         "the domain (service/**, usecases/**, duckdb_fatal.ts, http_retry.ts) must not depend on the retrieval module (retrieval/**); retrieval depends on the domain",
    },
    // Materialization's layers (service/materialization/README.md). `domain/`
    // and `text/` are pure leaves; `plan/`, `run/` and `serve/` are siblings
@@ -580,11 +587,6 @@ const SERVER_DOMAIN_IMPORT_ALLOWLIST = {
    "mcp/handler_utils.ts -> service/environment/environment": "SD-P7",
    "usecases/query.ts -> service/environment/environment": "SD-P7",
    "usecases/run_model_query.ts -> service/environment/environment": "SD-P7",
-   // R15 (SD-R13): the edges the server structure plan cuts from the files
-   // it moved into service/core/ (docs/design/server-structure.md, M3).
-   "service/core/identity.ts -> service/versions/version_service": "SS",
-   "service/core/package_load_deadline.ts -> service/sessions/scope": "SS",
-   "service/core/simulation.ts -> service/connections/types/publisher": "SS",
 };
 export const IMPORT_DIRECTION_ALLOWLIST = {
    ...MATERIALIZATION_IMPORT_ALLOWLIST,
