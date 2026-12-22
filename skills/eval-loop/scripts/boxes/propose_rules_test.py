@@ -216,18 +216,43 @@ class ProposedDefinitions(unittest.TestCase):
 
     def test_an_unattended_define_edit_rests_on_conventions_alone(self):
         conventions = [{"id": "summer", "source": {"document": "questions.md; page 2"}},
-                       {"id": "sales", "source": {"by": "the owner"}}, {"id": "bare"}]
+                       {"id": "sales", "term": "Best", "source": {"by": "the owner"}}, {"id": "bare", "term": "best"},
+                       {"id": "fiscal", "term": "fiscal year", "source": {"by": "the owner"}}]
+        # One the question's golden cites, and one of the term nobody defines.
+        goldens = [None, {"definitions": [{"term": "summer months", "source": "attested", "convention": "summer"},
+                                          {"term": "best", "source": "nobody"}]}]
         kept = pr.attested_sources("define", ["summer", "sales"], conventions)[0]
-        self.assertIsNone(pr.unattended_define("define", kept, conventions))
-        for source in ("", "the finance handbook", kept + "; the finance handbook", "bare", None):
-            got = pr.unattended_define("define", source, conventions)
+        self.assertIsNone(pr.unattended_define("define", kept, conventions, goldens=goldens))
+        other = pr.attested_sources("define", ["fiscal"], conventions)[0]
+        for source in ("", "the finance handbook", kept + "; the finance handbook", "bare", None, other,
+                       f"{kept}; {other}"):
+            got = pr.unattended_define("define", source, conventions, goldens=goldens)
             self.assertEqual((got["check"], got["passable"]), ("source_missing", False), source)
             self.assertIn("R definitions", got["fix"])
-        self.assertIsNone(pr.unattended_define("describe", "", conventions))
+        self.assertIsNone(pr.unattended_define("describe", "", conventions, goldens=goldens))
+        # A new field for a question that rests on such a term defines it, whatever its author calls the edit.
+        for kind in ("structure", "describe", "curate", "index", None):
+            got = pr.unattended_define(kind, "fiscal", conventions, goldens=goldens, new_field=True)
+            self.assertIn("says what the term means", got["said"])
+            self.assertIsNone(pr.unattended_define(kind, "sales; summer", conventions, goldens=goldens, new_field=True))
+            self.assertIsNone(pr.unattended_define(kind, "", conventions, goldens=[{"value": 1}], new_field=True))
+        self.assertEqual([r["passable"] for r in pr.stated_edit(
+            "structure", "", conventions, unattended=True, goldens=goldens,
+            diff="diff --git a/m.malloy b/m.malloy\n+  measure: best is max(x)\n")[2]], [False])
         # improve.py --unattended goes through stated_edit; with a person there it is as it was.
         self.assertEqual([r["passable"] for r in pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL,
                                                                  unattended=True)[2]], [False])
         self.assertEqual(pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL)[2], [])
+
+    def test_an_edit_adds_a_field_when_it_names_one_it_does_not_take_away(self):
+        for lines, adds in (("+  dimension: best is a > 3", True), ("+  dimension:\n+    ok is a\n+    b\n+      is 2", True),
+                            ("-  measure: n is count()\n+  measure: n is count(id)", False),
+                            ("+  #(doc) best is the top one\n+  // so x is y", False), ("+  where: a is not null", False),
+                            ("-  measure: n is count()\n+  measure: m is count()", True), ("", False)):
+            self.assertEqual(pr.adds_field("diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n" + lines),
+                             adds, lines)
+        self.assertFalse(pr.adds_field("diff --git a/guide.md b/guide.md\n+best is the top one\n"))
+        self.assertTrue(pr.adds_field(None))   # nobody could read the edit
 
     def test_the_terms_nobody_defined(self):
         nobody = lambda t: {"definitions": [{"term": t, "source": "nobody"}]}  # noqa: E731

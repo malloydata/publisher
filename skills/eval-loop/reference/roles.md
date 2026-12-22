@@ -65,7 +65,7 @@ of edit. Each role reads only the sections named here. The page names three role
   queries that answer it on this model). It is the golden deriver above; `golden_routes.py` asks it for
   routes and checks its reply. Before run a of a baseline check, `R measure` has it write the first routes
   of scored goldens with a value that have none on the served model, and look again at a term nobody
-  defined when a new model is merged (`record.first_routes`). After an edit that changed the model's fields, `R measure` has it write
+  defined when a new model is merged (`record.first_routes`), in the same call. After an edit that changed the model's fields, `R measure` has it write
   again the routes of the questions the edit aims at, before the edit is scored, and keeps a route only
   when it gives the golden's value (`workflows/improve-quality.md`, step 2.4). For a question the model
   cannot answer as its authority asks it writes no route: it names the definition the model lacks, and

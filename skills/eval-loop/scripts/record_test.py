@@ -2416,6 +2416,7 @@ class EditKindTest(ModelRepoBase):
 
     def test_an_unattended_define_edit_rests_on_a_convention_or_is_refused(self):
         """Any eight characters of --attested-by, or a --why, let it through before."""
+        self.golden_of("q1", definitions=[{"term": "summer", "source": "attested", "convention": "summer"}])
         self.baseline()
         define = ("candidate", "--targets", "q1", "--title", "t", "--edit-kind", "define")
         self.state_set(lambda st: st.update(optimize=True))
@@ -2437,6 +2438,32 @@ class EditKindTest(ModelRepoBase):
         self.git("checkout", "-q", "--", ".")
         self.R(*define, "--attested-by", "summer")
         self.assertIn("the set's convention summer", self.rows("opt_candidate__")[-1]["attested_source"])
+
+    def golden_of(self, qid, **more):
+        rows = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        for r in rows:
+            if r["qid"] == qid:
+                r["golden"] = {**r["golden"], **more}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_an_unattended_edit_that_defines_a_term_is_held_whatever_it_is_called(self):
+        self.golden_of("q1", definitions=[{"term": "best", "source": "nobody"}])
+        self.baseline()
+        self.state_set(lambda st: st.update(optimize=True))
+        for kind, attested, text, held in (("structure", (), "dimension: best is a > 3", True),
+                                           ("structure", ("--attested-by", "summer"), "dimension: best is a > 3", True),
+                                           ("describe", (), "#(doc) best is one of a", False)):
+            self.R("candidate", "--targets", "q1", "--title", "t", "--edit-kind", kind, *attested)
+            self.edit(text)
+            runs = len(self.fake.calls)
+            if held:
+                self.assertIn("rests on a term nobody defines, so it says what the term means", self.refused("measure"))
+                self.assertEqual(len(self.fake.calls), runs)
+            else:
+                self.assertEqual(self.R("measure")[0], 0)
+                self.R("check", "--abandon")
+            self.R("reject", "--reason", "other")
+            self.git("checkout", "-q", "--", ".")
 
     def test_the_kind_is_kept_on_the_row_and_in_the_state(self):
         self.baseline()
@@ -3493,6 +3520,7 @@ class SearchFirstTest(Base):
         with mock.patch.object(golden_routes, "Server", lambda set_dir, publisher=None: object()), \
                 mock.patch.object(golden_routes, "rerun", rerun):
             self.R("measure", "--search")
+        self.assertEqual(golden_routes.versions(self.set)["hash-good"]["madeBy"], f"{self.state()['workflow']}_c1")
         # The sealed routes file did change in the working tree, and git knows it did.
         rel = sealed_routes.relative_to(self.tmp).as_posix()
         self.assertIn(f" M {rel}", git("status", "--porcelain").stdout)
@@ -6397,7 +6425,8 @@ class RoutesForKeysTest(Base):
         self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_MODEL})
         self.assertIn("2 verified (2 on the model alone, with no raw data check)", self.err)
 
-    def test_words_the_agent_did_not_settle_leave_the_golden_unverified(self):
+    def test_words_the_agent_did_not_settle_leave_a_golden_on_the_model_alone_unverified(self):
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
         self.reply = {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in ("q-dev", "q-held")]}
         self.assertEqual(self.keys(), 0)
         self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
@@ -6411,6 +6440,31 @@ class RoutesForKeysTest(Base):
         self.assertIn("0 verified, 2 disagreed", self.err)
         for secret in ("41907", "52018", "secret_measure"):
             self.assertNotIn(secret, self.err)
+
+    def test_the_served_model_is_asked_about_a_term_the_deriver_found_undefined(self):
+        # The deriver saw the raw data alone. The model served defines the term for one question, not the other.
+        golden = golden_rules.undefined_golden([{"term": "best", "source": "nobody"}], [{"reading": "a"}, {"reading": "b"}])
+        self.cases = [{**self.case(q, "dev"), "golden": golden} for q in ("q-in", "q-out")] + [self.case("q-dev", "dev")]
+        term = {"term": "best", "field": "measure:t:secret_measure", "alsoFits": []}
+        self.reply = {"questions": [
+            {"qid": "q-in", "routes": [{"query": self.QUERY}], "settled": [term]},
+            {"qid": "q-out", "routes": [], "missing": [{"term": "best", "why": "no such field"}]},
+            {"qid": "q-dev", "routes": [{"query": self.QUERY}], "settled": [{**term, "term": "how many"}]}]}
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(self.asked, [["q-in", "q-out", "q-dev"]])   # one paid call for them all
+        goldens = {q: c["golden"] for q, c in golden_routes.cases_by_qid(self.set).items()}
+        self.assertEqual({q: (goldens[q]["authority"], goldens[q].get("value"), goldens[q]["status"])
+                          for q in ("q-in", "q-out")},
+                         {"q-in": ("model_definition", {"n": 41907}, "verified"), "q-out": ("nobody", None, "verified")})
+        self.assertIn("1 with a term nobody defines", self.err)
+
+    def test_nobody_is_asked_what_a_term_means_on_a_model_that_is_not_merged(self):
+        golden = golden_rules.undefined_golden([{"term": "best", "source": "nobody"}], [{"reading": "a"}, {"reading": "b"}])
+        self.cases = [{**self.case("q-in", "dev"), "golden": golden}]
+        golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((self.asked, golden_routes.read_routes(self.set)), ([], []))
+        self.assertIn("stays so on the model served: the eval loop made the model served (w_c1)", self.err)
 
     def test_a_definition_the_model_lacks_is_said_and_needs_review(self):
         self.reply = {"questions": [{"qid": q, "routes": [], "missing": [{"term": "x", "why": "no such field"}]}
@@ -6487,7 +6541,8 @@ class FirstRoutesTest(Base):
         self.fake.returned = search_response(["measure:s:total"], {"search_targets": [{"search_text": "total"}]})
         self.served = "c0ffee"
         for x in (mock.patch.object(golden_routes, "SPAWN", agent), mock.patch.object(golden_routes, "SEND", send),
-                  mock.patch.object(golden_routes, "ENTITIES", lambda *a: {"s": {"measure:total"}}),
+                  mock.patch.object(golden_routes, "ENTITIES", lambda *a: {"s": {
+                      "measure:count"} if self.served == "older" else {"measure:count", "measure:total"}}),
                   mock.patch.object(golden_routes, "MODEL_PATHS", lambda *a: ["m.malloy"]),
                   mock.patch.object(golden_routes.publisher_rest, "package_identity",
                                     lambda *a: {"sourceContentSha": self.served} if self.served else {}),
@@ -6564,7 +6619,8 @@ class FirstRoutesTest(Base):
                          dict.fromkeys(("q0", "q2"), ("needs_review", "disagreed", "4")))
 
     def undefined(self):
-        """q9's golden says nobody defines its term, and the set was measured on the model `older`."""
+        """q9's golden says nobody defines its term, and the set was measured on the model `older`, which the
+        golden agent looked at and found no field for it in."""
         cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
         for c in cases:
             if c["qid"] == "q9":
@@ -6575,7 +6631,7 @@ class FirstRoutesTest(Base):
         self.begin()
         self.R("measure")
         self.R("check", "--abandon")
-        self.assertEqual(self.asked, [self.want])   # nobody is paid to look at it on the model it was derived on
+        self.assertEqual(self.asked, [[*self.want, "q9"]])   # one call, for them all
         self.served = "c0ffee"
 
     def q9(self):
@@ -6595,52 +6651,57 @@ class FirstRoutesTest(Base):
         self.R("measure")
         self.assertEqual(len(self.asked), 2)
 
-    def test_the_loops_own_unmerged_edit_never_defines_a_term(self):
+    def on_a_pulled_set(self, stored):
+        """The set came from storage or another machine, so it has no model-versions.jsonl: the status of q9's
+        golden after a baseline on the model that defines its term, with the older model's fields `stored` or not."""
+        from boxes import store, values
+        self.undefined()
+        (self.set / golden_routes.VERSIONS_FILE).unlink()
+        s = store.Store(self.out, TARGET, quiet=True, workflow_run_id=self.wf)
+        sid = s.write_subject(values.Subject(content_hash="older", environment="e", package="p", model_path="m.malloy",
+                                             mcp_url="", publisher="http://model", search_mode="lexical", gate=""))
+        s.write_subject_fields(sid, [{"model_path": "m.malloy", "source": "s", "name": n, "kind": "measure",
+                                      "described": False, "indexed": False} for n in stored])
+        self.begin("--new")
+        self.R("measure")
+        return self.q9()["authority"], self.q9()["status"]
+
+    def test_the_fields_of_the_version_that_lacked_the_term_are_read_from_the_record(self):
+        self.assertEqual(self.on_a_pulled_set(["count"]), ("model_definition", "verified"))
+
+    def test_a_term_is_for_a_person_when_nobody_kept_what_the_older_version_had(self):
+        self.assertEqual(self.on_a_pulled_set([]), ("model_definition", "needs_review"))
+
+    def test_a_model_nothing_shows_to_be_merged_never_defines_a_term(self):
+        """No line of the routes says who made the model served: a definition `R definitions` proposed, checked out
+        by hand, has none."""
         self.undefined()
         before = self.q9()
-        # An earlier run kept an edit and served it: R ran the routes on it, and nobody has merged it since.
-        server = golden_routes.Server(self.set)
-        golden_routes.rerun(self.set, server, changed_by="loop")
-        models = {"http://model": {"m.malloy": "edited"}, "http://live": {"m.malloy": "as published"}}
+        live = {"sha": "older"}
         with open(self.set / "eval.toml", "a") as f:
             f.write('[published]\npublisher = "http://live"\n')
-        with mock.patch.object(record.publisher_rest, "package_models", lambda base, *a, **k: models[base]):
+        with mock.patch.object(golden_routes.publisher_rest, "package_identity", lambda base, *a: {
+                "sourceContentSha": live["sha"] if base == "http://live" else self.served}):
             self.begin("--new")
             self.R("measure")
             self.assertEqual((len(self.asked), self.q9()), (1, before))
-            self.assertIn("nothing shows it is merged", self.err)
-            # Asked by hand on that model, the script still refuses.
-            golden_routes.check(self.set, {"questions": [{"qid": "q9", "routes": [{"query": "run: s -> total // q9"}],
-                                                          "settled": [{"term": "best", "field": "measure:s:total"}]}]}, server)
-            self.assertEqual(self.q9(), before)
-            # A person merges it: the same content is the published model now, and the golden follows it.
+            self.assertIn("stays so on the model served: the model served is not the one http://live serves", self.err)
+            # A person publishes it: the golden follows it, asked for once.
             self.R("check", "--abandon")
-            models["http://live"] = models["http://model"]
+            live["sha"] = self.served
             self.begin("--new")
             self.R("measure")
         self.assertEqual((self.asked[1:], self.q9()["authority"]), ([["q9"]], "model_definition"))
 
-    def test_with_no_published_server_a_merged_model_is_the_text_of_the_remotes_default_branch(self):
-        repo = self.tmp / "model"
-        git = lambda at, *w: subprocess.run(["git", "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *w],  # noqa: E731
-                                            check=True, capture_output=True)
-        git(repo, "init", "-q", "-b", "main")
-        git(repo, "add", "-A")
-        git(repo, "commit", "-qm", "x")
-        clone = self.tmp / "clone"
-        git(self.tmp, "clone", "-q", str(repo), str(clone))
-        (self.set / "eval.toml").write_text(f'[model]\nenvironment = "e"\npackage = "p"\nrepo = "{clone}"\n'
-                                            'publisher = "http://model"\n')
-        a, server = types.SimpleNamespace(set_dir=self.set), golden_routes.Server(self.set)
-        text = (clone / "m.malloy").read_text()
-        for served, merged in ({"m.malloy": text}, True), ({"m.malloy": text + "edit"}, False), ({}, False):
-            with mock.patch.object(record.publisher_rest, "package_models", lambda *a, **k: served):
-                self.assertEqual(record.served_is_merged(a, server), merged)
-        # Committed here and not merged there: still an edit.
-        (clone / "m.malloy").write_text("edit")
-        git(clone, "commit", "-qam", "e")
-        with mock.patch.object(record.publisher_rest, "package_models", lambda *a, **k: {"m.malloy": "edit"}):
-            self.assertFalse(record.served_is_merged(a, server))
+    def test_a_line_written_while_the_edit_was_the_loops_does_not_stop_the_look_once_it_is_merged(self):
+        self.undefined()
+        server = golden_routes.Server(self.set)
+        golden_routes.rerun(self.set, server, changed_by="loop")
+        golden_routes.check(self.set, {"questions": [{"qid": "q9", "routes": [], "missing": [
+            {"term": "other", "why": "x"}]}]}, server, mark=False)
+        self.begin("--new")
+        self.R("measure")
+        self.assertEqual(self.asked[1:], [["q9"]])
 
     def test_what_goes_wrong_is_one_line_and_the_baseline_is_answered(self):
         self.served = None

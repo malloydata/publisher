@@ -41,11 +41,10 @@ values kept, and is not scored until someone says which is right and why
 
 The agent also says which field each word of the question means, and which other
 published fields fit as well (`settled`). A golden that rests on the model is
-verified only from that and a route on a MERGED model (verify_goldens.py
---promote): a line written on an edit the loop made says so (ON_EDIT) and
-verifies nothing. When another field fits and gives another value, a golden not
-yet verified becomes one nobody defines, with both readings. And when a later
-merged model defines a term a golden calls undefined, the golden takes the
+verified only from that and a route on a model a person let in (`unmerged`;
+verify_goldens.py --promote). When another field fits and gives another value, a
+golden not yet verified becomes one nobody defines, with both readings. And when
+such a model defines a term a golden calls undefined, the golden takes the
 field's value (golden_rules.defined_blocker says when). Those two, and a
 disagreement, are the only changes `check` makes to a golden.
 
@@ -86,10 +85,12 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import json
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 from typing import Any, Callable
 
@@ -156,9 +157,10 @@ Answer with ONE JSON object and nothing after it:
   `alsoFits` every other published field or source that fits the words equally well, with the query that
   would answer the question by it, its columns named as the golden's value names them. Leave `alsoFits`
   empty only after you looked. Leave a term out when you cannot say what it means.
-- A golden whose definitions hold a term with the source `nobody` said the model did not define that term.
-  The model has changed: look again. When it now publishes a field for the term, give the route and a
-  `settled` entry with the golden's own word for the term. When it does not, give the `missing` entry.
+- A golden whose definitions hold a term with the source `nobody` says nobody defines that term. Whoever
+  wrote it may not have seen this model, or the model has changed since: look. When it publishes a field for
+  the term, give the route and a `settled` entry with the golden's own word for the term. When it does not,
+  give the `missing` entry.
 - State the authority and definitions you read off the question, the set and the model. Where they
   differ from the golden's, the script reports it for a person.
 """
@@ -288,55 +290,87 @@ def write_line(set_dir: pathlib.Path, case: dict[str, Any], line: dict[str, Any]
     f.write_text("".join(json.dumps(x, ensure_ascii=False, sort_keys=True) + "\n" for x in [*kept, line]))
 
 
-# A routes line written while an edit the loop made was served carries this mark until that model is merged
-# (`settle_edit`). An edit may say how a question is answered on it; it never verifies a golden or defines a term.
-ON_EDIT = "onEdit"
+# One line for each model version the set has seen: who made it, when the loop did (`madeBy`), and the ids of
+# the fields it publishes (`fields`), kept when the golden agent's reply was checked on it.
+VERSIONS_FILE = "model-versions.jsonl"
 
 
-def on_edit(set_dir: pathlib.Path, model: str) -> bool:
-    """Whether a model version is an edit the loop made that nothing has shown to be merged."""
-    return any(x.get(ON_EDIT) for x in read_routes(set_dir) if x.get("model") == model)
+def versions(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
+    f = set_dir / VERSIONS_FILE
+    return {x["model"]: x for x in ledger.read_jsonl(f)} if f.is_file() else {}
 
 
-def settle_edit(set_dir: pathlib.Path, model: str) -> None:
-    """The edit with this content is merged now (the caller checked): its lines are the base model's. A
-    question whose golden calls a term undefined waits for the golden agent to look again, with what the
-    version before the edit was missing."""
-    cases, lines = cases_by_qid(set_dir), read_routes(set_dir)
-    for x in [x for x in lines if x.get("model") == model and x.get(ON_EDIT)]:
-        case = cases.get(x["qid"])
-        if case is None:
-            continue
-        line = {k: v for k, v in x.items() if k != ON_EDIT}
-        if golden_rules.undefined_terms(case.get("golden")):
-            before = [y for y in lines if y["qid"] == x["qid"] and y.get("model") != model and not y.get(ON_EDIT)]
-            line.update(action=golden_rules.AWAITING_REWRITE, routes=[], state="nothing_to_find",
-                        missing=(before[-1].get("missing") if before else None) or [],
-                        by=f"rerun from {before[-1]['model'] if before else ''}")
-        write_line(set_dir, case, line)
+def note_version(set_dir: pathlib.Path, model: str, **what: Any) -> None:
+    """Keep `what` is known of a model version, beside what is kept of it already."""
+    have = versions(set_dir)
+    if any(have.get(model, {}).get(k) != v for k, v in what.items()):
+        have[model] = {**have.get(model, {}), "model": model, **what}
+        (set_dir / VERSIONS_FILE).write_text("".join(json.dumps(x, sort_keys=True) + "\n" for x in have.values()))
 
 
-def base_line(set_dir: pathlib.Path, case: dict[str, Any]) -> dict[str, Any]:
-    """The last routes line of a question checked against its golden as it is, on a model that is not an
-    unmerged edit; {} when there is none. What a golden may be verified from."""
-    sha = golden_sha(case)
-    mine = [x for x in read_routes(set_dir) if x["qid"] == case["qid"] and not x.get(ON_EDIT)
-            and x.get("action") != golden_rules.AWAITING_REWRITE and not of_older_golden(x, sha)]
+def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
+    """Why the model served may not say what a golden means, and what a person does about it; None when it may.
+    The one rule for every golden that rests on the model alone: nothing but a model a person let in verifies
+    one, or defines a term one calls undefined.
+
+    With [published] in eval.toml, or a git remote of the model's repository, the model served must be the one
+    there, whoever wrote it. With neither, nothing can show a merge: any model is a person's, but one the loop
+    recorded as its own (`madeBy`)."""
+    cfg = config.load(set_dir)
+    model = server.content_hash()
+    if not model:
+        return "the model server does not say what it serves. Fix: start the server eval.toml's [model] names"
+    url = cfg.get("published", "publisher") if "published" in cfg.data else None
+    if url:
+        live = publisher_rest.package_identity(url, cfg.get("published", "environment") or server.environment,
+                                               server.package).get("sourceContentSha")
+        if not live:
+            return (f"{url} ([published] in eval.toml) does not say what it serves, so nothing shows the model served "
+                    f"is published. Fix: check [published], and the token that server needs")
+        return None if live == model else (
+            f"the model served is not the one {url} serves ([published] in eval.toml). Fix: publish it there, or "
+            f"serve the published version here")
+    git = lambda *w: _git(server.repo, *w)  # noqa: E731
+    remotes = (git("remote") or "").split() if server.repo else []
+    if not remotes:
+        made = versions(set_dir).get(model, {}).get("madeBy")
+        return made and (f"the eval loop made the model served ({made}), and nothing here can show that a person let "
+                         f"it in. Fix: name the server that serves what you published as [published] in eval.toml, or "
+                         f"give the model's repository a git remote and merge it there")
+    remote = "origin" if "origin" in remotes else remotes[0]
+    branch = (git("rev-parse", "--abbrev-ref", f"{remote}/HEAD") or "").strip()
+    if not branch:
+        return (f"the model's repository does not say which branch of {remote} is its default. Fix: "
+                f"git -C {server.repo} remote set-head {remote} -a")
+    try:
+        served = publisher_rest.package_models(server.publisher, server.environment, server.package)
+    except (OSError, ValueError) as exc:
+        return f"the text of the model served cannot be read ({exc}). Fix: check the server"
+    # A server withholds the files a package's surface hides, so the repository's own are compared as well.
+    files = ("--", "*.malloy", "*.malloynb")
+    if (served and all(not text or git("show", f"{branch}:./{path}") == text for path, text in served.items())
+            and git("diff", "--quiet", branch, *files) is not None
+            and not git("ls-files", "--others", "--exclude-standard", *files)):
+        return None
+    return (f"the model served, or a model file in {server.repo}, is not what {branch} holds. Fix: merge it there and "
+            f"git fetch, or check out and serve {branch}")
+
+
+def _git(repo: pathlib.Path, *args: str) -> str | None:
+    """What git says, or None when it fails or is not there."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    except OSError:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def said_missing(set_dir: pathlib.Path, qid: str) -> dict[str, Any]:
+    """The last line where the golden agent looked and said the model lacks a definition the question needs; {}
+    when none does. A line `rerun` carried over is nobody's look."""
+    mine = [x for x in read_routes(set_dir) if x["qid"] == qid and not x.get("action") and x.get("missing")
+            and not golden_rules.lacks_data(x["missing"])]
     return mine[-1] if mine else {}
-
-
-def note_undefined(set_dir: pathlib.Path, server: Server, qids: list[str]) -> None:
-    """A line for each of these questions that has none on any version: its golden says nobody defines a
-    term, so its route is missing on the model now served. Free. The next model version is checked against it."""
-    model, have = server.content_hash(), latest_routes(set_dir)
-    cases = cases_by_qid(set_dir)
-    for q in qids:
-        if model and q in cases and q not in have:
-            write_line(set_dir, cases[q], {
-                "qid": q, "model": model, "goldenSha": golden_sha(cases[q]), "checkedAt": now(), "by": "the golden",
-                "routes": [], "state": "nothing_to_find",
-                "missing": golden_rules.undefined_missing(golden_rules.undefined_terms(cases[q]["golden"])),
-                **({ON_EDIT: True} if on_edit(set_dir, model) else {})})
 
 
 def golden_sha(case: dict[str, Any]) -> str:
@@ -834,11 +868,12 @@ def rival_golden(g: dict[str, Any], settled: list[dict[str, Any]], main: dict[st
 
 
 def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark: bool = True,
-          by: str = "golden agent", only_reproducing: bool = False, edit: bool = False) -> dict[str, Any]:
+          by: str = "golden agent", only_reproducing: bool = False) -> dict[str, Any]:
     """Run every route of a reply on the served model and keep the result.
     Returns {"model", "questions": [{qid, state, routes, missing, notes, kept}], "flagged": [...], "moved":
-    the questions whose undefined term the model now defines, "undefined": those another field fits too}.
-    `edit`: the model served is an edit the loop made. No golden is changed on one, whatever `mark` says.
+    the questions whose undefined term the model now defines, "review": those of them a person must accept,
+    "undefined": those another field fits too}. On a model nothing shows to be merged (`unmerged`), no term
+    of a golden is defined or found undefined.
 
     With `only_reproducing` (the rewrite after a model change) a question's
     line is kept only when one of its routes gives the golden's value, or it
@@ -852,9 +887,10 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
     cases = cases_by_qid(set_dir)
     entities = compiled(server)
     defs = declared_sources(server)
-    edit = edit or on_edit(set_dir, model)
-    mark = mark and not edit
-    out: dict[str, Any] = {"model": model, "questions": [], "flagged": [], "moved": [], "undefined": []}
+    note_version(set_dir, model, fields=sorted(f"{e.split(':', 1)[0]}:{s}:{e.split(':', 1)[1]}"
+                                               for s, es in entities.items() for e in es))
+    not_merged = functools.cache(lambda: unmerged(set_dir, server))
+    out: dict[str, Any] = {"model": model, "questions": [], "flagged": [], "moved": [], "review": [], "undefined": []}
     disagreed: list[str] = []
     for q in reply.get("questions") or []:
         qid = q.get("qid") if isinstance(q, dict) else None
@@ -879,30 +915,42 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         here = routes_for(set_dir, model).get(qid) or {}
         derivation = q.get(golden_rules.DERIVATION) or []
         said_notes: list[str] = []
-        # A golden that calls a term undefined, whose line came from another version (rerun): the agent looked again.
-        came_from = str(here.get("by") or "").removeprefix("rerun from ")
-        again = bool(mark and said and golden_rules.undefined_terms(g)
-                     and here.get("action") == golden_rules.AWAITING_REWRITE and came_from not in ("", model))
-        if again:
-            first = run_route(said[0], {}, server, entities, rows_kept=VALUE_ROWS + 1)
+        # A golden that calls a term undefined: the agent looked for it in the model served.
+        looked = bool(mark and golden_rules.undefined_terms(g))
+        still = not_merged() if looked else None   # why the golden still calls it undefined
+        if still:
+            said_notes.append(f"its golden still calls a term undefined: {still}")
+            looked = False
+        if looked:
+            before = said_missing(set_dir, qid)
+            had = versions(set_dir).get(before.get("model"), {}).get("fields")
+            first = run_route(said[0], {}, server, entities, rows_kept=VALUE_ROWS + 1) if said else {}
             value = value_of(first)
             settled, said_notes = settle(q, value, server, entities)
-            was = here.get("missing") or []
-            why = (golden_rules.defined_blocker(g, settled, bool(was) and not golden_rules.lacks_data(was), edit)
-                   or (None if value is not None else f"its route gives no value: {first.get('note') or first['state']}"))
-            if why:
-                # Still undefined: the line says so for this version, and nobody is asked again until the next.
-                said, missing, holds = [], was or golden_rules.undefined_missing(golden_rules.undefined_terms(g)), ""
-                said_notes.append(f"its golden still calls a term undefined: {why}")
+            still = (golden_rules.defined_blocker(g, settled, had)
+                     or (None if value is not None else f"its route gives no value: {first.get('note') or first['state']}"))
+            if still:
+                # The line says so for this version, and nobody is asked again until the next.
+                missing = missing or before.get("missing") or golden_rules.undefined_missing(
+                    golden_rules.undefined_terms(g))
+                said_notes += [f"its golden still calls a term undefined: {still}"] if said else []
+                said, holds = [], ""
             else:
-                g = golden_rules.defined_golden(g, settled, value, first["query"])
+                sure = golden_rules.surely_new(g, bool(before), had)
+                g = golden_rules.defined_golden(g, settled, value, first["query"], sure=sure)
                 out["moved"].append(qid)
+                if not sure:
+                    out["review"].append(qid)
+                    said_notes.append("the model defines the term its golden called undefined, and nothing kept shows "
+                                      "the field is new since. It needs review: R review --accept or --reject")
         # The golden agent's routes, each tagged as its own whatever the reply says of where it came from.
         agent = [run_route({**r, "origin": golden_rules.DEFAULT_ORIGIN}, g, server, entities, holds) for r in said]
-        if not again:
-            settled, said_notes = settle(q, golden_rules.reading_value(g, 0), server, entities)
+        if not looked:
+            settled, notes_ = settle(q, golden_rules.reading_value(g, 0), server, entities)
+            said_notes += notes_
             rival = rival_golden(g, settled, agent[0]) if agent and mark else None
-            if rival and golden_rules.status_of(g) == "provisional" and not golden_rules.undefined_terms(g):
+            if rival and golden_rules.status_of(g) == "provisional" and not golden_rules.undefined_terms(g) \
+                    and not not_merged():
                 # Two published fields answer it: the golden holds both readings, and neither is picked. The
                 # queries are its derivation, as for any question that rests on something the model lacks.
                 g, said, agent = rival, [], []
@@ -939,7 +987,7 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(), "by": by,
                 "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none"),
                 **({golden_rules.SETTLED: settled} if settled and not missing else {}),
-                **({ON_EDIT: True} if edit else {}),
+                **({golden_rules.STILL_UNDEFINED: still} if looked and still else {}),
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
         # A golden that rests on the model's definition waits for this very check to be verified, so one not
@@ -947,7 +995,7 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         # must give another value: one that does not run says nothing of the golden.
         waits_for_route = (golden_rules.status_of(g) == "provisional"
                            and golden_rules.authority_of(g) == "model_definition")
-        if (mark and agent and all(r["state"] == "differs" for r in agent)
+        if (mark and agent and all(r["state"] == "differs" for r in agent) and not golden_rules.undefined_terms(g)
                 and (golden_rules.status_of(g) in golden_rules.SCORED or waits_for_route)):
             disagreed.append(qid)
             # Marked before its line is written: a run stopped between the two never scores a golden its
@@ -1042,7 +1090,6 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
     else:
         stored = latest_routes(set_dir)
     here = routes_for(set_dir, model)
-    edit = changed_by == "loop" or on_edit(set_dir, model)
     out: dict[str, Any] = {"model": model, "carried": [], "settled": [], "ask": [], "actions": {}, "flagged": []}
     for qid, old in stored.items():
         case = cases.get(qid)
@@ -1077,16 +1124,11 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
             # After a repair the golden moved, not the model: routes that miss its new value are written again.
             action = waits
         best = golden_rules.best_route_state([r["state"] for r in agent])
-        # What the words mean holds while the fields are here. Said on an edit, it says nothing of another
-        # model: the edit may have taken away the other field that fits.
-        said = old.get(golden_rules.SETTLED) or []
-        if (old.get(ON_EDIT) and not edit) or not all(published(s.get("field"), entities) for s in said):
-            said = []
+        # What the words mean (`settled`) was said of the version before, and is not carried: this one may
+        # publish another field that fits them.
         line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(),
                 "by": f"rerun from {old.get('model')}", "routes": ran, "missing": missing,
                 "state": best or ("nothing_to_find" if missing else "none"), "action": action,
-                **({golden_rules.SETTLED: said} if said else {}),
-                **({ON_EDIT: True} if edit else {}),
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
         write_line(set_dir, case, line)
@@ -1109,14 +1151,12 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
 
 
 def rewrite(set_dir: pathlib.Path, server: Server, qids: list[str], work: pathlib.Path, *,
-            by: str = "golden agent, after a model change", model: str = "opus",
-            edit: bool = True) -> dict[str, Any]:
+            by: str = "golden agent, after a model change", model: str = "opus") -> dict[str, Any]:
     """After a model change (GO7): ask the golden agent to write the routes of
     `qids` again on the model now served, and keep each question's routes
     only when a script finds one that gives the golden's value (`check`,
     only_reproducing). One agent call, paid. It never marks or changes a
-    golden: the fixed part does not move during a run. `edit`: the model served
-    is an edit the loop made, and the lines say so (ON_EDIT). Returns {"asked",
+    golden: the fixed part does not move during a run. Returns {"asked",
     "written": {qid: state}, "not_written": [qid], "flagged", "cost_usd",
     "transcript", "error"}; the request, the reply and the transcript stay in
     `work`."""
@@ -1124,7 +1164,7 @@ def rewrite(set_dir: pathlib.Path, server: Server, qids: list[str], work: pathli
     reply = {"questions": [q for q in got["reply"].get("questions") or []
                            if isinstance(q, dict) and q.get("qid") in qids]}
     (work / "reply.json").write_text(json.dumps(got["reply"], indent=1))
-    res = check(set_dir, reply, server, mark=False, by=by, only_reproducing=True, edit=edit)
+    res = check(set_dir, reply, server, mark=False, by=by, only_reproducing=True)
     written = {q["qid"]: q["state"] for q in res["questions"] if q["kept"]}
     return {"asked": list(qids), "written": written, "not_written": [q for q in qids if q not in written],
             "flagged": res["flagged"], "cost_usd": got["cost_usd"], "transcript": got["transcript"],
@@ -1335,7 +1375,7 @@ def main(argv: list[str] | None = None) -> int:
                             held)
     if a.cmd == "rewrite":
         work = a.out or (a.set_dir / ".golden-agent")
-        return print_result(rewrite(a.set_dir, server, a.qid, work, model=a.model, edit=False))
+        return print_result(rewrite(a.set_dir, server, a.qid, work, model=a.model))
     if a.cmd == "rerun":
         return print_result(rerun(a.set_dir, server, aims=a.aim, changed_by=a.by, from_model=a.from_model))
     if a.cmd == "answers":

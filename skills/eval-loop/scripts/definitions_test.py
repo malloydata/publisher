@@ -6,8 +6,10 @@ recorded holds a proposal. On a real git repository; the model server's answers 
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import unittest
@@ -131,6 +133,55 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["definitions"],
                          {"proposed": ["active user"], "open": ["churn", "season"], "failed": []})
 
+    def killed(self, when):
+        """The unattended run, killed (SIGKILL, so nothing it holds runs) while its proposal is checked."""
+        pid = os.fork()
+        if pid == 0:
+            die = lambda *_: os.kill(os.getpid(), signal.SIGKILL) if "is_active" in self.text() else None  # noqa: E731
+            if when == "served":
+                record.reload_target = die
+            else:
+                definitions.compile_errors = die
+            try:
+                self.optimize()
+            finally:
+                os._exit(1)
+        self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
+        self.assertIn("is_active", self.text())
+
+    KEPT = "source: s\nedit\n"
+
+    def back(self):
+        self.assertEqual((self.text(), self.served[-1], self.state().get("owed")), (self.KEPT, self.KEPT, None), self.err)
+
+    def test_a_kill_as_a_definition_is_served_leaves_it_out_of_the_next_ones_kept_model(self):
+        self.killed("served")
+        self.R("definitions")
+        self.back()
+        self.assertEqual(self.git("show", f"{self.state()['definitions']['kept_commit']}:m.malloy"), self.KEPT.strip())
+
+    def test_a_kill_as_a_definition_is_checked_is_put_right_by_r_end(self):
+        self.killed("checked")
+        self.R("end")
+        self.back()
+
+    def test_a_run_begun_after_a_kill_starts_from_the_kept_model(self):
+        self.killed("checked")
+        self.R("begin", "--task", "improve-quality", "--target", optimize_test.TARGET, "--new")
+        self.assertEqual((self.text(), self.served[-1]), (self.KEPT, self.KEPT))
+
+    def test_a_kill_with_no_edit_kept_puts_the_first_model_back_or_begins_nothing(self):
+        self.edit_targets = ["no-such-question"]
+        self.killed("checked")
+        (self.repo / "m.malloy").write_text("source: s\nmine\n")   # an edit made since: never written over
+        begin = ("begin", "--task", "improve-quality", "--target", optimize_test.TARGET, "--new")
+        with self.assertRaises(record.Refused) as e:
+            self.R(*begin)
+        self.assertIn("the model's files have changed since", str(e.exception))
+        self.git("checkout", "--", "m.malloy")
+        self.R(*begin)
+        self.assertEqual((self.text(), self.state().get("owed")), ("source: s\nbase\n", None))
+
     def test_what_the_agent_and_the_pull_request_are_told(self):
         self.optimize()
         [req] = self.defined()
@@ -170,11 +221,24 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
             self.agent_calls.clear()
             self.git("checkout", "-q", "--", ".")
 
+    def test_which_figures_and_words_of_a_definition_state_an_answer(self):
+        """golden_leak.redact's rules over every golden, but for what the package or a question says already."""
+        rows = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        rows[2]["golden"]["value"] = {"n": 847, "rate": 0.12, "days": 90, "kind": "Outerwear", "state": "Active"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        a = record.argparse.Namespace(out=self.out, set_dir=self.set)
+        known = definitions.known_text(record, a)   # guide.md: "Here,  active is\n90 days."
+        for text, states in (("one of the 847", True), ("about 12% of them", True), ("an Outerwear buyer", True),
+                             ("seen in 90 days, so active", False), ("the last 30 days", False),
+                             ({"edit": [{"new": "x\n847"}]}, True), ("847 days", True), ("90% of them", True)):
+            self.assertEqual(definitions.leaked(a, text, known=known), states, text)
+
     def test_a_definition_that_states_a_golden_is_not_shown(self):
         self.reply = [define("active user", "is_active", rule=f"active user is one of the {VALUE}"), {"term": "churn"}]
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertEqual(self.state()["definitions"]["proposed"], [])
         self.assertNotIn(VALUE, self.pr() + self.err + json.dumps(self.state()["definitions"]))
+        self.assertIn("definition left out: active user: its text states an answer of the set", self.err)
 
     def test_no_undefined_term_asks_no_agent(self):
         self.edit_targets = ["q1", "q2"]  # the kept edit closes the diagnosed one

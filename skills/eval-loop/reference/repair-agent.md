@@ -192,8 +192,9 @@ rule (`framework.md`, "Who signs off"; `golden_rules.repair_act`):
   there. It needs no `--needs` flag, is not counted against the limits, and
   the question stays in every comparison.
 - **A term the merged model now defines**, in a golden that called it
-  undefined: applied by `R measure` before the run's first answers, never by
-  `R repair`. By hand it is a change to a definition, which a person signs.
+  undefined: applied by `R sample-logs keys`, or by `R measure` before the
+  run's first answers, never by `R repair`. When a script cannot tell that
+  the field is new, it waits for a person (`needs_review`). By hand it is a change to a definition, which a person signs.
 - **A repair** (a rubric, a wording), and **a new value where the data or the
   model is the authority**: stored as `repaired`, scored at once, set aside
   for the rest of the run, and signed by a person with `R review --accept

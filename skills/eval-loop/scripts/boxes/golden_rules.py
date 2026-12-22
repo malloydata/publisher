@@ -672,9 +672,9 @@ def rubric_findings(golden: dict[str, Any]) -> list[str]:
 # --promote asks `verified_blocker`; deriving-a-golden.md states it in words.
 VERIFIED_BY_AUTHORITY = {
     "data": "Two derivations on the raw data, by different routes, agree.",
-    "model_definition": "A route on the merged model gives the value, and the golden agent, which did not derive "
-                        "it, finds one field for each term (`settled`). The raw data must agree where a truth "
-                        "package is served; without one, the golden says it rests on the model alone.",
+    "model_definition": "A route on the model gives the value and the raw data agrees. With no truth package: a "
+                        "route on a merged model gives it, the golden agent, which did not derive it, finds one "
+                        "field for each term (`settled`), and the golden says it rests on the model alone.",
     "business_definition": "Every definition it rests on that the model lacks is attested (a convention that "
                            "names who or which document, and when), and two raw derivations under it agree; "
                            "with no truth package, one over the model's fields.",
@@ -713,9 +713,11 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool | None, derivati
     or None when it may. `rederived`: its canonical query gave its value on
     the raw data this run; None when nothing could run one (no truth package).
     `derivations_agree`: a second raw derivation was run and agrees. `route`:
-    the best state of its stored routes on the merged model (ROUTE_STATES),
-    None when none is stored; `settled` and `derivation` (its best state) are
-    from the same routes line. `attestation`: who vouched for
+    the best state of its stored routes (ROUTE_STATES), None when none is
+    stored; `settled` and `derivation` (its best state) are from the same
+    routes line. With `rederived` None the golden rests on that line alone, so
+    the caller made sure it is of the model served, and of one a person let in
+    (golden_routes.unmerged). `attestation`: who vouched for
     the value. `definition_problems`: definition_findings and the attested
     conventions' findings. A golden with no value goes by its rubric
     (`verify_goldens.py`), not here."""
@@ -739,7 +741,7 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool | None, derivati
         if route != "reproduces":
             return ("its authority is the model's definition, and no stored route on the model reproduces "
                     "the value. Fix: golden_routes.py check with the golden agent's routes")
-        return settled_blocker(settled)
+        return None if rederived else settled_blocker(settled)
     if rederived is None:
         defs = [d.get("source") for d in golden.get("definitions") or [] if isinstance(d, dict)]
         if a == "business_definition" and derivation == "reproduces" and "attested" in defs and "nobody" not in defs:
@@ -779,38 +781,55 @@ def undefined_golden(definitions: list[dict[str, Any]], readings: list[dict[str,
             "evidence": [{"reading": r["reading"], "query": r["query"]} for r in readings if r.get("query")]}
 
 
-def defined_blocker(golden: dict[str, Any], settled: Any, was_missing: bool, on_edit: bool) -> str | None:
+# On the routes line of a golden that calls a term undefined: the golden agent looked for the term in this
+# model version, and why the golden still says so. A line without it is one nobody looked at.
+STILL_UNDEFINED = "stillUndefined"
+
+
+def defined_blocker(golden: dict[str, Any], settled: Any, had: Any = None) -> str | None:
     """Why a golden that calls a term undefined may not move to the model's definition, or None when it may
-    (the act `defined`, which nobody signs). A script gathers all of it: `settled` names only fields it found
-    in the served model, `was_missing` says the question's line on the version before this one said the model
-    lacked a definition, and `on_edit` says the model served is an edit the loop made that is not merged."""
-    if on_edit:
-        return "the model served is the loop's own edit and is not merged, so it cannot say what a term means"
+    (the act `defined`, which nobody signs). The caller made sure the model served is one a person let in
+    (golden_routes.unmerged). `settled` names only fields a script found in it. `had` holds the ids of the
+    fields of the version last said to lack the definition, None when nobody kept them: a field that was
+    there already does not define the term now."""
     if golden.get("authority") not in ("nobody", "model_definition"):
         return "its authority is a person or a document, so a person changes it"
-    if not was_missing:
-        return "no check says the model lacked its definition before this version"
-    named = {str(s.get("term")).lower() for s in settled or [] if isinstance(s, dict) and s.get("field")}
+    named = {str(s.get("term")).lower(): s["field"] for s in settled or [] if isinstance(s, dict) and s.get("field")}
     for t in undefined_terms(golden):
         if t.lower() not in named:
             return f"the golden agent names no published field for {t!r}"
+        if named[t.lower()] in (had or ()):
+            return (f"{named[t.lower()]} was published already when the model was said to lack {t!r}, so it is no new "
+                    f"definition: a person says whether it is one")
     return settled_blocker(settled)
 
 
-def defined_golden(golden: dict[str, Any], settled: list[dict[str, Any]], value: Any, query: str) -> dict[str, Any]:
-    """The golden once the merged model defines its undefined terms: the model's definition is the authority
-    and the value is what the route gave. The caller asked defined_blocker first."""
+def surely_new(golden: dict[str, Any], said_missing: bool, had: Any) -> bool:
+    """Whether nothing is left to doubt in a field defined_blocker let through. It is new since a version said
+    to lack the definition, whose fields are known; or nobody asked any version, and the golden is still
+    provisional: whoever derived it did not see the model. Anything else is for a person to accept."""
+    return had is not None if said_missing else status_of(golden) == "provisional"
+
+
+def defined_golden(golden: dict[str, Any], settled: list[dict[str, Any]], value: Any, query: str, *,
+                   sure: bool = True) -> dict[str, Any]:
+    """The golden once the model defines its undefined terms: the model's definition is the authority and the
+    value is what the route gave. The caller asked defined_blocker first. Not `sure` (surely_new), it is not
+    scored until a person accepts it."""
     fields = {str(s["term"]).lower(): s["field"] for s in settled}
     undefined = set(undefined_terms(golden))
     out = {k: v for k, v in golden.items() if k not in ("rubric", "mustState", "evidence", "canonicalQuery",
-                                                        "verification", "path", "needsReviewBecause")}
+                                                        "verification", "path", "needsReviewBecause", "verifiedBy")}
     return {**out, "authority": "model_definition", "kind": "rows" if isinstance(value, list) else "scalar",
-            "value": value, "status": "verified", "verifiedBy": VERIFIED_BY_MODEL, "modelQuery": query,
+            "value": value, "modelQuery": query,
+            **({"status": "verified", "verifiedBy": VERIFIED_BY_MODEL} if sure else
+               {"status": "needs_review", "needsReviewBecause": "unchecked"}),
             "definitions": [{"term": d["term"], "source": "model", "field": fields[d["term"].lower()]}
                             if isinstance(d, dict) and d.get("term") in undefined else d
                             for d in golden.get("definitions") or []],
-            "repair": {"act": "defined", "signs": "nobody", "changed": "defined",
-                       "reason": f"the merged model now defines {', '.join(sorted(undefined))}"}}
+            "repair": {**({"act": "defined", "signs": "nobody"} if sure else
+                          {"act": "attest_definition", "signs": "person"}), "changed": "defined",
+                       "reason": f"the model defines {', '.join(sorted(undefined))}"}}
 
 
 # ---------------------------------------------------------------- routes
@@ -1347,7 +1366,7 @@ def signoff_in_force(now: dict[str, Any] | None, pinned: dict[str, Any] | None,
 # ---------------------------------------------------------------- what a change to a golden is, and who signs it
 # A change to a golden's fixed part is one act, the one that needs the most
 # authority (GO8, FQ4). A rename the model made is applied without a person,
-# and so is a definition the merged model gained (defined_blocker).
+# and so is a definition a merged model gained (defined_blocker, surely_new).
 # A repair, and a value repair where the data or the model is the authority,
 # is signed by a person, or by the review agent when a person turned it on
 # (may_sign). The rest wait for a person, whoever asks: the loop never

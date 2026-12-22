@@ -3367,6 +3367,9 @@ def begin(a) -> int:
         audit_at_begin(a, st)
         issue_mark(st)
         return 0
+    if State.load(a.out).get("owed"):
+        # The model the last command was to put back: a new run would begin on another one, and forget it.
+        pay_owed(a, State.load(a.out), "R begin")
     if getattr(a, "take_over", False):
         return take_over(a)
     if a.task and not a.resume:
@@ -5401,21 +5404,28 @@ from check_contamination import STORED_TABLE  # noqa: E402
 import publisher_rest  # noqa: E402
 
 
-def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str) -> None:
+def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str, ahead: bool = False) -> None:
     """R could not serve a model the run goes on from (the line before says why): the model after a
     decision, or the kept edits after R answered questions on the model before them. Kept as one record,
     in the state and as a serve_owed row, with exactly what to serve: the serve command's `side` of
     candidate `who`, and the git `tree` written back without one. The tree the files hold now (what the
     failed serve left) is kept too: R writes the owed model over those files, never over an edit made
-    since. Every command that serves or measures serves it first (pay_owed), or refuses."""
+    since. Every command that serves or measures serves it first (pay_owed), or refuses.
+
+    `ahead`: nothing has failed. R is about to serve other models and to serve this one again after them; kept
+    before the first, so a kill in between leaves the debt. In the state alone, which is beside the files."""
     try:
         files = snapshot_tree(a)
     except (Refused, OSError):
         files = None
     debt = utcnow().isoformat(timespec="microseconds")
-    st["owed"] = {"side": side, "id": who, "tree": tree, "files": files, "what": what, "debt": debt}
+    st["owed"] = {"side": side, "id": who, "tree": tree, "files": files, "what": what, "debt": debt,
+                  **({"ahead": True} if ahead else {})}
     st.save()
-    event(a, st, who, "serve_owed", reason=debt, tree=tree or None, side=side, files=files or None)
+    if ahead:
+        return
+    if who:  # a run that opened no candidate has no row to put it on
+        event(a, st, who, "serve_owed", reason=debt, tree=tree or None, side=side, files=files or None)
     print(f"# {what} could not be served: R measures nothing until it is (the next command that serves or "
           f"measures serves it first, or refuses)", file=sys.stderr)
 
@@ -5460,7 +5470,8 @@ def pay_owed(a, st: State, then: str) -> None:
                       f"model server), then {then} again: R serves it first")
     st.pop("owed")
     st.save()
-    event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
+    if owed["id"] and not owed.get("ahead"):
+        event(a, st, owed["id"], "owed_served", reason=owed.get("debt") or "")
     print(f"# {what} is served now", file=sys.stderr)
 
 
@@ -9124,6 +9135,8 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
     cand = cand or {}
     on = edit_stands_on(st, base, cand)
     before = version_fields(store, on[0]["subject"], on[0].get("model"))
+    if content_hash not in {x.get("model") for x in on}:
+        golden_routes.note_version(a.set_dir, content_hash, madeBy=cand.get("id") or f"an edit of run {st.wf}")
     # Whether the edit changed the model's fields is read once, here, by Propose's rule
     # (propose_rules.search_reach): it says whether the routes are written again and whether the
     # search check runs before the answer run (search_before_answers).
@@ -9492,6 +9505,8 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         # The baseline's folder, as the replay below is written to: a bare
         # label is looked up under eval.toml's workdir, not --workdir.
         base = str(run_dir(a, base))
+    if mine and not served and snapshot_tree(a) != mine.get("base_tree"):
+        loop_made(a, st, cid)
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
              "--out", str(run_dir(a, label)),
              # No --repeats: the replay reads [performance] repeats (measure_rules.repeats).
@@ -11246,10 +11261,15 @@ def set_conventions(a) -> list[dict]:
         return []
 
 
-def unattended_guard(a, st: State, kind: str | None, source: str | None, who: str = "") -> None:
-    """In a run `eval.py optimize` conducts, refuse a define edit that rests on anything but a convention
-    of the set (propose_rules.unattended_define)."""
-    held = propose_rules.unattended_define(kind, source, set_conventions(a)) if st.get("optimize") else None
+def unattended_guard(a, st: State, kind: str | None, source: str | None, targets: list[str], who: str = "",
+                     new_field: bool = False) -> None:
+    """In a run `eval.py optimize` conducts, refuse an edit that says what a term means on anything but a
+    convention of the set about it (propose_rules.unattended_define)."""
+    if not st.get("optimize"):
+        return
+    import ledger
+    held = propose_rules.unattended_define(kind, source, set_conventions(a), new_field=new_field, goldens=[
+        c.get("golden") for c in ledger.read_cases(a.set_dir) if c.get("qid") in targets])
     if held:
         raise Refused(who + held["said"], held["fix"])
 
@@ -11266,8 +11286,9 @@ def stated_kind(a, st: State) -> tuple[str, str, list[str], str]:
     for `--why`, and is stored with no source and the gate
     propose_rules.UNATTESTED_GATE, so `R show`, `R end` and the change's page
     name it for a person. The agent states them; nothing here reads the edit
-    to guess. In an unattended run a define edit rests on a convention of the
-    set or is refused (unattended_guard)."""
+    to guess, but in an unattended run, where an edit that says what a term
+    means rests on a convention of the set or is refused (unattended_guard,
+    and edit_checks once the edit is made)."""
     names = "|".join(k["name"] for k in propose_rules.KINDS_OF_EDIT.values())
     name, why = propose_rules.edit_kind(getattr(a, "edit_kind", ""))
     if why:
@@ -11277,7 +11298,7 @@ def stated_kind(a, st: State) -> tuple[str, str, list[str], str]:
     given = [given] if isinstance(given, str) else list(given)
     said = "; ".join(v for v in (" ".join(str(x).split()) for x in given) if v)
     src, why, how = propose_rules.attested_sources(name, given, conventions)
-    unattended_guard(a, st, name, src)
+    unattended_guard(a, st, name, src, [q.strip() for q in (a.targets or "").split(",")])
     named = ('--attested-by "<a convention id of the set (set.json), or the person or the document that '
              'says so>"')
     if why and said:
@@ -11391,12 +11412,14 @@ def edit_checks(a, st: State, c: dict, when: str) -> None:
     others refuse."""
     signoff_guard(a, st)
     kind = c.get("edit_kind") or ""
-    # Again on the source kept with the candidate, so one opened before this run was unattended is held too.
-    unattended_guard(a, st, kind, c.get("attested_source"), f"{c.get('id')}, {when}: ")
-    if c.get("kind", "quality") != "quality" or kind not in propose_rules.EDIT_CHECKS:
-        return
     repo = model_repo(a)
     diff = candidate_diff(a, repo, c, repo_point(repo))[0] if repo and c.get("base_commit") else None
+    # Again on the source kept with the candidate, so one opened before this run was unattended is held too, and
+    # on the edit as it was made, whatever kind its author said it is.
+    unattended_guard(a, st, kind, c.get("attested_source"), c.get("targets") or [], f"{c.get('id')}, {when}: ",
+                     c.get("kind", "quality") == "quality" and propose_rules.adds_field(diff))
+    if c.get("kind", "quality") != "quality" or kind not in propose_rules.EDIT_CHECKS:
+        return
     got, found = kind_refusals(a, kind, diff, bool(repo))
     if found:
         c["curate_check"] = {**found, "when": when}
@@ -12476,6 +12499,15 @@ def served_load(a, st: State) -> dict | None:
                                                st.get("target")) or None
     except Exception:  # noqa: BLE001
         return None
+
+
+def loop_made(a, st: State, who: str) -> None:
+    """Keep with the set that the loop made the model served now: `who`, a candidate or a proposed definition.
+    Where nothing can show a merge, no golden is verified from it (golden_routes.unmerged)."""
+    import golden_routes
+    sha = (served_load(a, st) or {}).get("sourceContentSha")
+    if sha:
+        golden_routes.note_version(a.set_dir, sha, madeBy=who)
 
 
 def served_shas(st: State) -> dict:
@@ -13807,16 +13839,17 @@ def cmd_sample_logs(a) -> int:
 
 
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
-    """Routes for the new goldens that only a route can verify: those that hold a value and rest on the
-    model's definition (golden_rules.verified_blocker). first_routes has them written and run; what it
-    returns is this function's too."""
+    """Routes for the new goldens the model must be asked about: those that hold a value and rest on the
+    model's definition, which only a route can verify (golden_rules.verified_blocker), and those that call a
+    term undefined, whose deriver may have seen the raw data alone. One paid call for them all, and none when
+    there are none. first_routes has it made; what it returns is this function's too."""
     from boxes import golden_rules
     import set_store
     want = []
     for c in set_store.read_cases(a.set_dir):
         g = c.get("golden") or {}
-        if c.get("qid") in qids and g.get("value") is not None and golden_rules.status_of(g) == "provisional" \
-                and golden_rules.authority_of(g) == "model_definition":
+        if c.get("qid") in qids and golden_rules.status_of(g) == "provisional" and (golden_rules.undefined_terms(g) or (
+                g.get("value") is not None and golden_rules.authority_of(g) == "model_definition")):
             want.append(c["qid"])
     return first_routes(a, st, want, f"{st.wf}_keys{int(st.get('set_rows_n', 0)) + 1}", started,
                         "the sampled questions")
@@ -13827,7 +13860,8 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     """The routes of the goldens in `want` that have none on the served model version, from the one place
     that has them written for the first time (R sample-logs keys, and R measure before a baseline check).
     A question with a line on an earlier version, or one checked against a golden repaired since, has it
-    run again first, free (golden_routes.rerun).
+    run again first, free (golden_routes.rerun). A golden that calls a term undefined is asked about once
+    for each version a person let in (golden_routes.unmerged), and never on another.
     The golden agent writes the rest in one paid call, and the script runs them on the served model
     (golden_routes.ask_agent, check), which keeps them in the set's routes files, a held-out question's in
     the sealed one, and marks a golden `disagreed` when every route gives another value. The record takes
@@ -13841,12 +13875,12 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
     it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
     {qid: what golden_rules.after_change says of its earlier routes}, "moved": the goldens whose undefined
-    term the merged model now defines, "unmerged": whether the model served is an edit nothing shows to be
-    merged}. Nothing that goes wrong here stops the step."""
+    term the model now defines, "review": those of them a person must accept, "unmerged": why the model
+    served may not say what a term means, when a golden here calls one undefined}. Nothing that goes wrong here stops the step."""
     from boxes import golden_rules
     import golden_routes
     out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "moved": [],
-                 "unmerged": False}
+                 "review": [], "unmerged": None}
     if not want:
         return out
     work = a.out / "golden-agent" / name
@@ -13859,25 +13893,18 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
 
         cases = golden_routes.cases_by_qid(a.set_dir)
         undefined = [q for q in want if q in cases and golden_rules.undefined_terms(cases[q].get("golden"))]
-        if golden_routes.on_edit(a.set_dir, out["model"]):
-            if served_is_merged(a, server):
-                golden_routes.settle_edit(a.set_dir, out["model"])
-            else:
-                # An earlier run's edit, still not merged: it cannot say what an undefined term means.
-                out["unmerged"] = True
-                want = out["want"] = [q for q in want if q not in undefined]
-        if not out["unmerged"]:
-            golden_routes.note_undefined(a.set_dir, server, undefined)
+        out["unmerged"] = golden_routes.unmerged(a.set_dir, server) if undefined else None
+        if out["unmerged"]:
+            want = out["want"] = [q for q in want if q not in undefined]
 
         def without() -> list[str]:
             have = golden_routes.routes_for(a.set_dir, out["model"])
-            return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE]
+            return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE
+                    or (q in undefined and golden_rules.STILL_UNDEFINED not in have[q])]
         todo = without()
         if set(todo) & set(golden_routes.latest_routes(a.set_dir)):
-            # What moved since is a model a person merged or published: no edit of this run is served here. A
-            # golden that calls a term undefined is asked about again, once per new model version.
-            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person",
-                                                 aims=None if out["unmerged"] else undefined)["actions"]
+            # What moved since is a model a person merged or published: no edit of this run is served here.
+            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person")["actions"]
             left_ = without()
             out["carried"], todo = len(todo) - len(left_), left_
         if not todo:
@@ -13904,31 +13931,30 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
             saved.write_text(json.dumps(got["reply"], indent=1))
         out["reply"] = saved
         reply = json.loads(saved.read_text())
-        out["moved"] = golden_routes.check(
+        note_looked_fields(a, st, [q for q in undefined if q in todo])
+        got = golden_routes.check(
             a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict) and q.get("qid") in todo]},
-            server, by=f"golden agent, for {whose}")["moved"]
+            server, by=f"golden agent, for {whose}")
+        out.update(moved=got["moved"], review=got["review"])
     except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
         out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
     return out
 
 
-def served_is_merged(a, server) -> bool:
-    """Whether the model served is one a person let in: each of its files is as [published] in eval.toml serves
-    it, or as the default branch of the model repository's remote holds it. False when neither can be read."""
-    import config
-    cfg = config.load(a.set_dir)
-    try:
-        served = publisher_rest.package_models(server.publisher, server.environment, server.package)
-        url = cfg.get("published", "publisher") if "published" in cfg.data else None
-        if url:
-            env = cfg.get("published", "environment") or server.environment
-            return bool(served) and publisher_rest.package_models(url, env, server.package) == served
-    except (OSError, ValueError):
-        return False
-    repo = model_repo(a)
-    branch = (git(repo, "rev-parse", "--abbrev-ref", "origin/HEAD") or "").strip() if repo else ""
-    return bool(served and branch) and all(git(repo, "show", f"{branch}:./{path}") == text
-                                           for path, text in served.items())
+def note_looked_fields(a, st: State, qids: list[str]) -> None:
+    """The fields of the versions these questions' terms were last said to be missing on, from the record, where
+    the set does not hold them: its routes were pulled from storage, or measured on another machine."""
+    import golden_routes
+    from boxes import store as box_store
+    have = golden_routes.versions(a.set_dir)
+    store = None
+    for model in {golden_routes.said_missing(a.set_dir, q).get("model") for q in qids} - {None}:
+        if not have.get(model, {}).get("fields"):
+            store = store or box_store.Store(a.out, st["target"], quiet=True, workflow_run_id=st.wf)
+            fields = version_fields(store, "", model)
+            if fields:
+                golden_routes.note_version(a.set_dir, model, fields=sorted(
+                    f"{f['kind']}:{f['source']}:{f['name']}" for f in fields))
 
 
 def first_routes_later(a, res: dict, qids: list[str]) -> str:
@@ -13962,9 +13988,8 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
               "baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
         return False
     if res["unmerged"]:
-        print("# the served model is an earlier run's edit, and nothing shows it is merged (it is not the text of "
-              "[published] in eval.toml, nor of the model repository's origin/HEAD): it verifies no golden, and a "
-              "term a golden calls undefined stays so. Fix: merge it and fetch, then measure", file=sys.stderr)
+        print(f"# a term a golden calls undefined stays so on the model served: {res['unmerged']}, then measure",
+              file=sys.stderr)
     want = res["want"]
     if not want or not (res["why"] or res["carried"] or res["reply"]):
         return True   # every golden has its line on this version already
@@ -13993,8 +14018,10 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
           + (f". {alone} golden(s) rest on the model alone, with no raw data check" if alone else ""),
           file=sys.stderr)
     if res["moved"]:
-        print(f"#   now defined: {named(res['moved'])}. The merged model defines a term the golden called "
-              f"undefined, so the golden takes the field's value. Applied without a person", file=sys.stderr)
+        print(f"#   now defined: {named(res['moved'])}. The model defines a term the golden called undefined, so the "
+              f"golden takes the field's value"
+              + (f". Not scored until a person accepts it (R review): {named(res['review'])}, because nothing kept "
+                 f"shows the field is new" if res["review"] else ". Applied without a person"), file=sys.stderr)
     if by.get("disagreed"):
         print(f"#   disagreed: {named(by['disagreed'])}. The model's route gives another value than the golden, so "
               f"it needs review and is not scored in this check. Both values are kept. A person settles it: "
@@ -14019,8 +14046,10 @@ def clip_line(text: str) -> str:
 def routes_for_keys_words(a, res: dict) -> list[str]:
     """What the routes of the new goldens gave, as counts (a held-out question's outcome is never named),
     and how to run the ones that could not be checked. Read after the promotion."""
+    waits = [f"a term a golden calls undefined stays so on the model served: {res['unmerged']}, then R measure"] \
+        if res["unmerged"] else []
     if not res["want"]:
-        return []
+        return waits
     import golden_routes
     import set_store
     from boxes import golden_rules
@@ -14036,9 +14065,9 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
                       "held back" if state == "reproduces" else "unchecked", []).append(q)
     n = lambda k: len(by.get(k) or [])  # noqa: E731
     alone = sum(1 for q in res["want"] if golden_rules.rests_on_model_alone(goldens[q]))
-    out = [f"routes for {len(res['want'])} golden(s) that rest on the model's definition: {n('verified')} verified"
+    out = [*waits, f"routes for {len(res['want'])} golden(s) that rest on the model: {n('verified')} verified"
            + (f" ({alone} on the model alone, with no raw data check)" if alone else "") + ", "
-           + (f"{n('undefined')} whose words fit several fields, so each reading is kept, " if n("undefined") else "")
+           + (f"{n('undefined')} with a term nobody defines, so each reading is kept, " if n("undefined") else "")
            + f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
            f"model lacks a definition, {n('unchecked')} could not be checked"
            + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "

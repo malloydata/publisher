@@ -274,6 +274,17 @@ class PullTest(unittest.TestCase):
         # Storage has no column for what the data holds, so the folder's note stays.
         self.assertEqual(golden_routes.routes_for(out, "m1")["t-scalar"]["dataHolds"], "seasons from 2020")
 
+    def test_a_stored_line_that_names_a_missing_definition_was_looked_at(self):
+        """Or the golden agent would be paid to look at the same model version again."""
+        import golden_routes
+        rows = self.route_rows("r1", self.cases("src")["t-scalar"], "run: s -> a")
+        head = {"routes_id": "r1", "target": "t", "at": "x"}
+        for model, missing in (("m1", []), ("m2", [{"term": "best", "why": "no such field"}])):
+            pull_set.write_routes("t", {"routes": [{**head, "content_hash": model}], "route": [{**r, "missing_json": json.dumps(missing)}
+                                                                    for r in rows]}, self.tmp / "src")
+            line = golden_routes.routes_for(self.tmp / "src", model)["t-scalar"]
+            self.assertEqual("stillUndefined" in line, bool(missing))
+
     def route_rows(self, routes_id, case, *queries):
         import golden_routes
         from boxes import store

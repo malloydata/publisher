@@ -221,7 +221,8 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
                 golden_routes.write_line(set_dir, cases[q], line)
             done.add(q)
     # What a line says beside its routes has no stored column, so a stored route written over it keeps it.
-    beside = {(x["qid"], x.get("model")): {k: x[k] for k in (golden_rules.DATA_HOLDS, golden_rules.DERIVATION) if k in x}
+    beside = {(x["qid"], x.get("model")): {k: x[k] for k in (
+        golden_rules.DATA_HOLDS, golden_rules.DERIVATION, golden_rules.STILL_UNDEFINED) if k in x}
               for x in golden_routes.read_routes(set_dir) if x.get("goldenSha") == sha.get(x["qid"])}
     # The same row can come from storage and from --local. A CSV holds its numbers as text.
     by_id: dict[str, dict[tuple, dict]] = {}
@@ -240,7 +241,8 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
                     "qid": q, "model": h["content_hash"], "goldenSha": it["golden_sha"],
                     "checkedAt": str(h.get("at") or ""), "by": f"the stored record, run {h.get('workflow_run_id') or '?'}",
                     "routes": it["routes"], "missing": it["missing"], "state": it["state"],
-                    **beside.get((q, h["content_hash"]), {})})
+                    **beside.get((q, h["content_hash"]), {golden_rules.STILL_UNDEFINED: "the stored record says so"}
+                                 if it["missing"] else {})})
                 done.add(q)
     return len(done)
 

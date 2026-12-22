@@ -160,8 +160,10 @@ how you follow it.
   should go ahead (`--why`, or `--kind-ok <issue> --why`): it is stored
   flagged, and the run's report names it for a person to confirm. A source
   that names nobody is refused. In an unattended run the source is a
-  convention of the set, by its id, and nothing else: leave any other term
-  as it is, and the run proposes its definition at the end (below).
+  convention of the set, by its id, that the question's golden cites or that
+  is of the term, and nothing else. There an edit of any kind that adds a
+  field for a question with a term nobody defines is held to the same: leave
+  the term as it is, and the run proposes its definition at the end (below).
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script
   flags a define edit that changes no `.malloy` file.
@@ -312,7 +314,9 @@ its commit. For each term in the request:
    `readings` you see, with no `edit`. A question costs a person a minute;
    a made-up rule costs them their trust in the numbers.
 
-Never state a figure as the answer to a question. The script compiles each
+Never state a figure as the answer to a question. An entry with a number or a
+value of any golden is dropped, unless the package or a question already says
+it: "90 days" stands when a guide says 90. The script compiles each
 edit and searches for the term's words; one that fails, or whose field that
 search does not return, is left out and listed with why.
 

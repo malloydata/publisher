@@ -114,8 +114,12 @@ the fixed part they were checked against; `routes`, each with its `query`, `read
 the question lacks (`term`, `why`, and `lacks`: `definition` for one the model could have, `data` for a
 thing no table holds); `dataHolds`, a sentence, on a question the data does not cover in full, whose
 route `runs` with no value to reproduce; and `state`, the best state of the routes the golden agent wrote,
-`nothing_to_find` or `none`. A held-out question's lines are in `held-out/routes.jsonl`. They are not part
+`nothing_to_find` or `none`; and `stillUndefined`, why a golden that calls a term undefined still does on
+this version. A held-out question's lines are in `held-out/routes.jsonl`. They are not part
 of the set's version (`dataset_sha`).
+
+Beside it, `model-versions.jsonl` has one line per model version the set has seen: `model`, the content hash;
+`fields`, the ids of the fields it publishes; and `madeBy`, when the loop made it.
 
 A question has several routes. Each is a source and the fields read on it, and `origin` says where it
 came from: `golden_agent` (the golden agent wrote it), `copy` (the same query on a published source

@@ -328,7 +328,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       names who or what says the business means it (`--attested-by "<a
       convention id of the set, or the person or document>"`): with none it
       asks for `--why`, and the edit is stored flagged (an unattended run
-      takes a convention id only); `R show`, `R end` and
+      takes only the id of a convention about that term, and holds any edit
+      that adds a field for a term nobody defines to the same); `R show`, `R end` and
       the change's page name it for a person to confirm. It runs Propose's
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
@@ -442,7 +443,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    call proposes a definition for each term nobody has defined, or a
    question for a person; no measured number includes them. Each is a commit
    on the branch it names, on top of the kept edits, and the model's files
-   stay as they are.
+   stay as they are. A definition whose text states an answer is left out. After
+   a kill, `R definitions`, `R begin` and `R end` first put the kept model
+   back, or refuse and say why.
 
 5. **Pull request.** If an edit was kept (and confirmed), or a definition
    proposed, and your host's setup allows it, open one with the text of

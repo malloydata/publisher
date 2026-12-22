@@ -8,10 +8,12 @@ queries people ran, and proposes what each term means and where it says so. A pe
 Nothing measured can hold a proposal, and nothing the run leaves behind does:
 
 - It runs only with no check or candidate open, and `R candidate` refuses once it ran.
-- The model's files and the repository's HEAD are never moved to a proposal. Each one is built as a git
-  tree on a scratch index, served for its checks, and committed on a branch of its own (`eval/<run>`):
-  the kept edits first, then one commit a definition. Whatever happens, the kept model is served again
-  before this returns, or R owes it and refuses to go on (record.owe_model).
+- The repository's HEAD and index are never moved to a proposal. Each one is built as a git tree on a scratch
+  index, and committed on a branch of its own (`eval/<run>`): the kept edits first, then one commit a
+  definition.
+- A proposal is in the model's files while it is served for its checks. R owes the kept model from before
+  the first one is written (record.owe_model) until it is served again, so whatever stops this, a kill
+  included, the next command puts it back first or refuses (record.pay_owed; R begin too).
 - It pushes, opens, merges and publishes nothing. It writes the pull request's text to
   <out>/pull-request.md, and R pr takes the address once somebody opened one.
 
@@ -29,6 +31,7 @@ import tempfile
 from typing import Any
 
 from boxes import propose_rules, score_rules
+from boxes.propose_rules import golden_leak
 
 # What the one agent call is expected to cost, held against the run's budget like every other step.
 DEFINE_USD = 1.0
@@ -138,25 +141,39 @@ class Repo:
 # ---------------------------------------------------------------- what the agent is asked
 
 def terms_of(R, a, st) -> list[dict[str, Any]]:
-    """The run's undefined terms (propose_rules.undefined_terms), each with its working questions."""
+    """The run's undefined terms (propose_rules.undefined_terms), each with its working questions. One whose
+    own words state an answer is `hidden`: listed without them, and nobody is asked what it means."""
     import ledger
     cases = ledger.read_cases(a.set_dir) if (a.set_dir / "cases.jsonl").is_file() else []
     labels = list(dict.fromkeys(x for ck in (st.get("checks") or {}).values()
                                 for side in ("a", "b") for x in ck.get(side) or []))
     fixed = {q for c in st.cands().values() if c.get("last") in KEPT for q in c.get("targets") or []}
     terms = propose_rules.undefined_terms(cases, R.base_findings(a, labels) or [], R.set_conventions(a), fixed)
-    return [t for t in terms if not leaked(a, t["term"])]
+    known = known_text(R, a) if terms else ""
+    return [{"term": "a term whose words state an answer", "qids": t["qids"], "hidden": True}
+            if leaked(a, t["term"], known=known) else t for t in terms]
 
 
-def leaked(a, *texts: Any) -> bool:
-    """Whether any of these texts states a golden's answer or its query, a held-out one included."""
-    lines = [line for t in texts for line in (t if isinstance(t, str) else json.dumps(t)).splitlines()]
-    return bool(propose_rules.leaks("\n".join("+" + x for x in lines), a.set_dir))
+def known_text(R, a) -> str:
+    """What a person who reads a definition has already: the package's text, and the working questions."""
+    import ledger
+    files = Repo(R, a).files(R.snapshot_tree(a)).values() if R.model_repo(a) else ()
+    return "\n".join([*files, *(str(c.get("question") or "") for c in ledger.read_cases(a.set_dir)
+                                if not ledger.is_held_out(c))])
+
+
+def leaked(a, *texts: Any, known: str = "") -> bool:
+    """Whether any of these texts states an answer of the set (propose_rules.states_answer): a figure or a value
+    of any golden, held-out ones included, unless `known` (known_text) holds it as it is written. So "90 days"
+    stands where the package or a question says 90, and "847" is an answer where nothing else does."""
+    return propose_rules.states_answer(
+        [str(s) for t in texts for s in golden_leak._walk_strings(t)], a.set_dir, known)
 
 
 def logged_queries(a, term: str) -> list[dict[str, Any]]:
     """The queries people ran that use the term's words, most run first. One a held-out question is stored
-    under, or that is a golden's own query, is left out."""
+    under, or that states an answer as an edit's diff would (propose_rules.leaks), is left out. A short figure
+    in one is left: what a person typed is evidence, and what the agent makes of it is held to `leaked`."""
     import edit_checks
     import ledger
     import query_replay
@@ -172,7 +189,8 @@ def logged_queries(a, term: str) -> list[dict[str, Any]]:
     hits = [r for r in rows if r.get("qid") not in held and len(r["query"]) <= MAX_QUERY
             and all(w in r["query"].casefold() for w in words)]
     hits.sort(key=lambda r: -float(r.get("count") or 1))
-    shown = itertools.islice((r for r in hits if not leaked(a, r["query"])), MAX_QUERIES)
+    shown = itertools.islice((r for r in hits if not propose_rules.leaks(
+        "\n".join("+" + x for x in r["query"].splitlines()), a.set_dir)), MAX_QUERIES)
     return [{"id": str(r["qid"]), "ran": r.get("count") or 1, "query": r["query"]} for r in shown]
 
 
@@ -203,8 +221,11 @@ def try_definition(R, a, st, repo: Repo, p: dict[str, Any], base: str, before: l
     if why:
         return "", None, why
     tree = repo.tree_with(base, changed)
+    st["owed"]["files"] = tree  # what a kill from here on leaves in the files
+    st.save()
     if not R.serve_as(a, st, "candidate", who, tree):
         return "", None, "the model server did not serve it: it does not compile, or the server is down"
+    R.loop_made(a, st, f"the definition of {p['term']!r} run {st.wf} proposed")
     errors = compile_errors(a)
     if errors is None:
         return "", None, "the model server could not be asked whether the package compiles"
@@ -242,20 +263,27 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
     if before is None:
         raise R.Refused("the model server did not say what fields it serves, so no definition could be checked.",
                         "start or reload it, then R definitions again")
-    for t in terms:
+    asked = [t for t in terms if not t.get("hidden")]
+    for t in asked:
         t["queries"] = logged_queries(a, t["term"])
-    said = {propose_rules.one_line(x.get("term")).casefold(): x for x in ask(R, a, st, terms, files)}
+    said = {propose_rules.one_line(x.get("term")).casefold(): x
+            for x in (ask(R, a, st, asked, files) if asked else [])}
+    known = known_text(R, a)
     # The call's cost was added to the state on disk: go on from that one.
     st.clear()
     st.update(R.State.load(a.out))
     out: dict[str, Any] = {"proposed": [], "failed": [], "open": [], "branch": None, "kept_commit": None}
     base, parent = kept, head
+    R.owe_model(a, st, side, who, kept, "the model with the kept edits, from before a definition was checked",
+                ahead=True)
     try:
-        for n, t in enumerate(terms, 1):
+        out["failed"] += [{"term": t["term"], "questions": t["qids"], "why": "it is not shown, and nobody was asked "
+                           "what it means"} for t in terms if t.get("hidden")]
+        for n, t in enumerate(asked, 1):
             p = propose_rules.proposal(said.get(t["term"].casefold()) or {}, t, docs={
                 k: v for k, v in files.items() if not k.endswith(".malloy")}, queries=[q["id"] for q in t["queries"]],
                 fields=[f"{f['source']}.{f['name']}" for f in before or []])
-            if leaked(a, *(v for k, v in p.items() if k not in ("term", "questions"))):
+            if leaked(a, *(v for k, v in p.items() if k not in ("term", "questions")), known=known):
                 # Never said back, by term only: its text states an answer of the set.
                 out["failed"].append({"term": t["term"], "questions": t["qids"],
                                       "why": "its text states an answer of the set, so it is not shown"})
@@ -286,7 +314,10 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
         except OSError as exc:
             print(f"# {exc}", file=sys.stderr)
             back = False
-        if not back:
+        if back:
+            st.pop("owed", None)
+            st.save()
+        else:
             R.owe_model(a, st, side, who, kept, "the model with the kept edits, after the definitions were checked")
     return out
 
@@ -328,10 +359,10 @@ def fixes(R, a, st) -> list[str]:
     if not good:
         return ["This run kept no fix. The pull request holds only the definitions below."]
     rows = {r.get("candidate_id"): r for r in R.stored_rows(a, "candidate")}
-    out = []
+    out, known = [], known_text(R, a)
     for _, c in good:
         r = rows.get(c["id"]) or {}
-        if leaked(a, r.get("title") or "", r.get("summary") or ""):
+        if leaked(a, r.get("title") or "", r.get("summary") or "", known=known):
             r = {}
         out.append(f"- **{r.get('title') or c['id']}** ({c.get('edit_kind') or 'edit'}), for "
                    f"{', '.join(c.get('targets') or [])}" + (f". {r['summary']}" if r.get("summary") else ""))

@@ -91,9 +91,10 @@ neither is a verifyQuery that is the canonical query again once comments and
 whitespace are set aside. Whether two different queries are shaped differently
 enough is not checked here: that stays a person's call.
 A golden that rests on the model's own definition needs no second raw
-derivation: a route on the merged model gives its value and the golden agent
-says its words are settled. With no truth package it is promoted from the model
-alone, and `verifiedBy` says no raw data check was made.
+derivation: a route on the model gives its value, and so does the raw data.
+With no truth package it is promoted from the model alone, when the model is
+merged (golden_routes.unmerged) and the golden agent says its words are
+settled, and `verifiedBy` says no raw data check was made.
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -706,16 +707,28 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
 PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
-def model_evidence(set_dir: pathlib.Path, case: dict[str, Any]) -> dict[str, Any]:
-    """What the model says of a golden, for golden_rules.verified_blocker: the
-    best state of its routes, what the golden agent said its words mean, and
-    its derivation's state. Read from the last line checked on a merged model
-    (golden_routes.base_line): an edit the loop made never verifies a golden."""
-    import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
-    line = golden_routes.base_line(set_dir, case)
+def model_evidence(line: dict[str, Any] | None) -> dict[str, Any]:
+    """What a routes line says of a golden, for golden_rules.verified_blocker:
+    the best state of its routes, what the golden agent said its words mean,
+    and its derivation's state."""
+    line = line or {}
     best = lambda k: golden_rules.best_route_state([r.get("state") for r in line.get(k) or []])  # noqa: E731
     return {"route": best("routes"), "settled": line.get(golden_rules.SETTLED),
             "derivation": best(golden_rules.DERIVATION)}
+
+
+def served_lines(set_dir: pathlib.Path) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """(each question's routes line on the model served now, None), or ({},
+    why that model verifies nothing). The lines a golden with no raw data
+    check is verified from: the rule is golden_routes.unmerged's."""
+    import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+    try:
+        server = golden_routes.Server(set_dir)
+        why = golden_routes.unmerged(set_dir, server)
+        lines = {} if why else golden_routes.routes_for(set_dir, server.content_hash())
+    except (SystemExit, OSError, ValueError) as exc:
+        return {}, f"the model server cannot be asked what it serves ({str(exc).splitlines()[0]})"
+    return {q: x for q, x in lines.items() if x.get("action") != golden_rules.AWAITING_REWRITE}, why
 
 
 def definition_problems(golden: dict[str, Any], conventions: Any) -> list[str]:
@@ -1643,12 +1656,17 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                                f"ledger {definitions.name}")
             promoted.append(c["qid"])
 
+    on_served: list[tuple[dict[str, dict[str, Any]], str | None]] = []   # served_lines, read once
+
     def promote_on_model(c: dict[str, Any]) -> None:
         """A golden nothing can re-derive on the raw data, verified from the model where its authority allows."""
         g = c["golden"]
-        why = golden_rules.verified_blocker(
+        if not on_served:
+            on_served.append(served_lines(set_dir))
+        lines_, not_merged = on_served[0]
+        why = not_merged or golden_rules.verified_blocker(
             g, rederived=None, derivations_agree=False, attestation=attest,
-            definition_problems=definition_problems(g, meta.get("conventions")), **model_evidence(set_dir, c))
+            definition_problems=definition_problems(g, meta.get("conventions")), **model_evidence(lines_.get(c["qid"])))
         if why:
             promotion_notes.append(f"{c['qid']}: not promoted, {why}")
             return
@@ -1696,6 +1714,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 # the model's definition, attested definitions and two
                 # derivations for a business definition, a person for an
                 # attested value.
+                import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
                 second = second_derivation(c, a, rows, set_dir)
                 base = promotion_blocker(c, set_dir)
                 if base and not base.startswith(("no second derivation", "gold/")):
@@ -1704,7 +1723,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 why = golden_rules.verified_blocker(
                     g, rederived=True, derivations_agree=not second and not base,
                     attestation=attest, definition_problems=definition_problems(g, meta.get("conventions")),
-                    **model_evidence(set_dir, c))
+                    **model_evidence(golden_routes.latest_routes(set_dir).get(c["qid"])))
                 if why and why.startswith("no second derivation on the raw data") and (second or base):
                     why = second or base   # the specific reason the two did not agree
                 if why:

@@ -754,6 +754,11 @@ class FromTheModel(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.tmp = pathlib.Path(t.name)
         (self.tmp / "set.json").write_text('{"name": "s"}')
+        (self.tmp / "eval.toml").write_text('[model]\npublisher = "http://model"\nenvironment = "e"\npackage = "p"\n')
+        import publisher_rest
+        p = unittest.mock.patch.object(publisher_rest, "package_identity", lambda *a: {"sourceContentSha": "m"})
+        p.start()
+        self.addCleanup(p.stop)
 
     def promote(self, line, *more, publisher=None, **golden):
         g = {"status": "provisional", "kind": "scalar", "value": {"n": 42}, "authority": "model_definition", **golden}
@@ -774,9 +779,23 @@ class FromTheModel(unittest.TestCase):
         with unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
             self.assertEqual(verify(self.tmp, "http://truth", "samples", quiet=True)["drifted"], 0)
 
-    def test_an_unmerged_edit_or_unsettled_words_verify_nothing(self):
-        for line in ({"onEdit": True}, {"settled": []}, {"routes": [{"state": "fails"}]}, {"action": "rewrite"}):
+    def test_another_version_or_unsettled_words_verify_nothing(self):
+        for line in ({"model": "older"}, {"settled": []}, {"routes": [{"state": "fails"}]}, {"action": "rewrite"}):
             self.assertEqual(self.promote(line)["promoted"], [], line)
+
+    def test_a_model_nothing_shows_to_be_merged_verifies_only_what_the_raw_data_also_gives(self):
+        # Nothing in the line says who made the model: a line checked by hand on an edit has none either.
+        (self.tmp / "model-versions.jsonl").write_text('{"model": "m", "madeBy": "w_c1"}\n')
+        for more in ({}, {"authority": "business_definition", "definitions": [
+                {"term": "n", "source": "attested", "convention": "n"}]}):
+            r = self.promote({"derivation": [{"state": "reproduces"}]}, **more)
+            self.assertEqual(r["promoted"], [])
+            self.assertIn("the eval loop made the model served (w_c1)", r["promotionNotes"][0])
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+        with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 42}], None)), \
+                unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
+            r = self.promote({"model": "older", "settled": []}, publisher="http://truth", canonicalQuery="run: t -> n")
+        self.assertEqual((r["promoted"], r["onModelAlone"]), (["q1"], []))
 
     def test_a_golden_on_the_data_still_waits_for_a_truth_server(self):
         other = {"qid": "q2", "question": "y", "golden": {"status": "provisional", "kind": "scalar", "value": {"n": 1},

@@ -5,6 +5,7 @@ returns is the path report a real Publisher sends (`path.query`)."""
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -291,27 +292,159 @@ class Settled(Base):
         res = gr.check(self.set, self.also(self.SALES), self.server)   # the same figure by another name
         self.assertEqual((res["undefined"], res["flagged"], self.line()["settled"][0]["alsoFits"]), ([], [], []))
 
-    def test_a_line_written_on_the_loops_edit_verifies_nothing_until_it_is_merged(self):
-        gr.check(self.set, self.said(), self.server, edit=True, mark=False)
-        case = gr.cases_by_qid(self.set)["rev"]
-        self.assertEqual((gr.on_edit(self.set, "hash-1"), gr.base_line(self.set, case)), (True, {}))
-        # Asked again by hand on the same model, the line still says so.
-        gr.check(self.set, self.said(), self.server)
-        self.assertEqual(gr.base_line(self.set, case), {})
-        gr.settle_edit(self.set, "hash-1")
-        self.assertEqual(gr.base_line(self.set, case)["state"], "reproduces")
-
-    def test_what_was_settled_on_an_edit_is_not_carried_to_another_model(self):
+    def test_what_was_settled_is_not_carried_to_another_model(self):
         gr.check(self.set, self.said(), self.server)
         self.hash = "hash-2"
         gr.rerun(self.set, self.server, changed_by="person")
-        self.assertIn("settled", gr.routes_for(self.set, "hash-2")["rev"])
-        self.hash = "edit"
-        gr.rerun(self.set, self.server, changed_by="loop")
+        line = gr.routes_for(self.set, "hash-2")["rev"]
+        self.assertEqual((line["action"], "settled" in line), ("carry", False))
+
+
+class UndefinedBase(Base):
+    """A golden that calls a term undefined, and a model that may define it (the act `defined`)."""
+    BEST = "run: order_items -> { aggregate: best is total_sales }"
+
+    def setUp(self):
+        super().setUp()
+        self.answers[self.BEST] = answer([{"best": 7}], measures=["total_sales"])
+        self.publish("order_count")
+        self.write("verified")
+
+    def write(self, status):
+        g = {**gr.golden_rules.undefined_golden([{"term": "best", "source": "nobody"}], [{"reading": "a"}, {"reading": "b"}]),
+             "status": status}
+        (self.set / "cases.jsonl").write_text(json.dumps({"qid": "best", "question": "the best?", "split": "dev",
+                                                          "golden": g}) + "\n")
+
+    def publish(self, *measures):
+        p = mock.patch.object(gr, "ENTITIES", lambda *a: {"order_items": {f"measure:{m}" for m in measures}})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def look(self, field="measure:order_items:total_sales"):
+        return gr.check(self.set, {"questions": [{"qid": "best", "routes": [{"query": self.BEST}],
+                                                  "settled": [{"term": "best", "field": field}]}]}, self.server)
+
+    def lacks(self):
+        return gr.check(self.set, self.reply(best={"missing": [{"term": "best", "why": "no field"}]}), self.server)
+
+    def golden(self):
+        return ledger.read_cases(self.set)[0]["golden"]
+
+
+class Undefined(UndefinedBase):
+    def test_a_field_that_is_new_since_the_model_lacked_it_moves_the_golden(self):
+        self.lacks()
+        self.assertIn("stillUndefined", gr.routes_for(self.set, "hash-1")["best"])
+        self.hash = "hash-2"
+        self.publish("order_count", "total_sales")
+        self.assertEqual(self.look()["review"], [])
+        self.assertEqual((self.golden()["status"], self.golden()["value"]), ("verified", {"best": 7}))
+
+    def test_a_field_that_was_there_already_moves_nothing(self):
+        self.publish("order_count", "total_sales")
+        self.lacks()
+        before = self.golden()
+        self.hash = "hash-2"   # a comment changed
+        res = self.look()
+        self.assertEqual((res["moved"], self.golden()), ([], before))
+        self.assertIn("was published already when the model was said to lack 'best'", res["flagged"][0])
+        # A version nobody looked at, carried over free, does not count as one that lacked it.
         self.hash = "hash-3"
         gr.rerun(self.set, self.server, changed_by="person")
-        line = gr.routes_for(self.set, "hash-3")["rev"]
-        self.assertEqual(("settled" in line, "onEdit" in line), (False, False))
+        self.look()
+        self.assertEqual(self.golden(), before)
+
+    def test_what_cannot_be_known_new_needs_a_person(self):
+        self.lacks()
+        (self.set / gr.VERSIONS_FILE).unlink()   # pulled from a record that holds no fields
+        self.hash = "hash-2"
+        self.publish("total_sales")
+        for why in ("nobody kept the fields", "nobody was asked before"):
+            res = self.look()
+            g = self.golden()
+            self.assertEqual((res["review"], g["status"], g["needsReviewBecause"], g["repair"]["signs"]),
+                             (["best"], "needs_review", "unchecked", "person"), why)
+            self.write("verified")
+            (self.set / "routes.jsonl").unlink()
+
+    def test_a_new_golden_nobody_asked_the_model_about_moves_on_its_first_look(self):
+        self.write("provisional")
+        self.publish("total_sales")
+        self.assertEqual((self.look()["review"], self.golden()["status"]), ([], "verified"))
+
+
+class Unmerged(UndefinedBase):
+    """The one rule for a golden that rests on the model alone: which model may say what it means (unmerged)."""
+
+    def setUp(self):
+        super().setUp()
+        self.lacks()
+        self.hash = "hash-2"
+        self.publish("total_sales")
+        self.served = {"m.malloy": "as merged\n"}
+        p = mock.patch.object(gr.publisher_rest, "package_models", lambda *a, **k: self.served)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def refused(self, *words):
+        """Not merged, for a reason that names `words`; and no golden moves on it."""
+        why = gr.unmerged(self.set, self.server)
+        for w in ("Fix: ", *words):
+            self.assertIn(w, why or "")
+        before = self.golden()
+        self.assertEqual((self.look()["moved"], self.golden()), ([], before))
+
+    def git(self, at, *w):
+        subprocess.run(["git", "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *w], check=True,
+                       capture_output=True)
+
+    def test_with_a_published_server_only_its_own_content_is_merged(self):
+        live = {"sha": "hash-1"}
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('[published]\npublisher = "http://live"\n')
+        with mock.patch.object(gr.publisher_rest, "package_identity", lambda base, *a: {
+                "sourceContentSha": live["sha"] if base == "http://live" else self.hash}):
+            self.refused("not the one http://live serves", "publish it there")
+            live["sha"] = None
+            self.refused("does not say what it serves", "check [published]")
+            live["sha"] = "hash-2"
+            self.assertEqual((gr.unmerged(self.set, self.server), self.look()["moved"]), (None, ["best"]))
+
+    def test_with_a_remote_only_what_its_default_branch_holds_is_merged(self):
+        up, repo = self.root / "up", self.root / "model"
+        up.mkdir()
+        (up / "m.malloy").write_text("as merged\n")
+        (up / "hidden.malloy").write_text("off the surface\n")
+        self.git(up, "init", "-q", "-b", "main")
+        self.git(up, "add", "-A")
+        self.git(up, "commit", "-qm", "x")
+        (repo / "m.malloy").unlink()
+        repo.rmdir()
+        self.git(self.root, "clone", "-q", "-o", "up", str(up), str(repo))
+        self.assertIsNone(gr.unmerged(self.set, self.server))
+        self.git(repo, "remote", "set-head", "up", "-d")
+        self.refused("which branch of up is its default", f"git -C {repo.resolve()} remote set-head up -a")
+        self.git(repo, "remote", "set-head", "up", "-a")
+        self.served = {"m.malloy": "an edit\n"}
+        self.refused("is not what up/main holds", "merge it there")
+        # A file the package's surface hides is not in what the server lists.
+        self.served = {"m.malloy": "as merged\n"}
+        (repo / "hidden.malloy").write_text("an edit\n")
+        self.refused("is not what up/main holds")
+        self.git(repo, "commit", "-qam", "an edit")
+        self.refused("is not what up/main holds")
+        self.git(repo, "reset", "-q", "--hard", "up/main")
+        (repo / "new.malloy").write_text("an edit\n")
+        self.refused("is not what up/main holds")
+        (repo / "new.malloy").unlink()
+        self.assertEqual(self.look()["moved"], ["best"])
+
+    def test_with_neither_only_a_version_the_loop_made_is_refused(self):
+        gr.note_version(self.set, "hash-2", madeBy="w_c1")
+        self.refused("the eval loop made the model served (w_c1)", "[published] in eval.toml", "a git remote")
+        gr.note_version(self.set, "hash-2", madeBy=None)
+        self.assertEqual(self.look()["moved"], ["best"])
 
 
 class NotAnsweredInFull(Base):

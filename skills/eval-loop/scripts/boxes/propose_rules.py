@@ -51,7 +51,7 @@ import attempts  # noqa: E402
 import golden_leak  # noqa: E402
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
-from boxes import diagnose_rules, score_rules  # noqa: E402
+from boxes import diagnose_rules, golden_rules, score_rules  # noqa: E402
 
 # The owners an edit in the model's repository can act on: the model's own
 # files, and the guides the package ships in its default skill set. Every
@@ -83,7 +83,7 @@ KINDS_OF_EDIT = {
                      "its answer run is paid for"},
     "K3": {"name": "define", "words": "Define",
            "does": "Adds business meaning: a definition, or the default among similar terms",
-           "source": "Yes. With none it is flagged to a person; unattended, only a set convention.",
+           "source": "Yes. With none it is flagged to a person; unattended, only a set convention on that term.",
            "checks": "The source is recorded with the edit. The searches already sent reach a field it added, "
                      "checked before its answer run is paid for"},
     "K4": {"name": "curate", "words": "Curate",
@@ -286,21 +286,51 @@ def unattested(kind: str | None, source: str | None) -> bool:
     return kind in NEEDS_ATTESTED_SOURCE and not (source or "").strip()
 
 
-def unattended_define(kind: str | None, source: str | None, conventions: Any = ()) -> dict[str, Any] | None:
-    """The refusal of a define edit in a run no person conducts, or None.
-    `source` is the attested source kept with the edit (`attested_source`,
-    `attested_sources`). Every part of it must be a convention of the set,
-    named by its id: a person wrote that one down before the run. A person or
-    a document in words is the agent's own word for it, and a reason is too,
-    so neither lets the edit through, and no reason passes this. An attended
-    run never asks: there a person reads what the agent names."""
-    if kind not in NEEDS_ATTESTED_SOURCE:
+# A name a model text gives something: a field, a join, a source. `x is null` is a test, not a name.
+_NAMED = re.compile(r"([\w.]+)`?\s+is\s+(?!(?:not\s+)?null\b)", re.I)
+
+
+def adds_field(diff: str | None) -> bool:
+    """Whether an edit gives a name in a model file that it does not also take away: a field, or what holds
+    one. Read off the diff, so it asks no server and needs nobody's word. No diff to read counts as yes."""
+    if diff is None:
+        return True
+    names: dict[str, set[str]] = {"+": set(), "-": set()}
+    file, text = "", {"+": [], "-": []}
+    for line in [*diff.splitlines(), "diff --git"]:
+        if line.startswith("diff --git"):
+            if file.endswith((".malloy", ".malloynb")):
+                for k, ls in text.items():
+                    names[k] |= set(_NAMED.findall("\n".join(x for x in ls if not x.lstrip().startswith(("#", "//", "--")))))
+            file, text = line.rsplit(" b/", 1)[-1], {"+": [], "-": []}
+        elif line[:1] in text and not line.startswith(("+++", "---")):
+            text[line[0]].append(line[1:])
+    return bool(names["+"] - names["-"])
+
+
+def unattended_define(kind: str | None, source: str | None, conventions: Any = (), *,
+                      goldens: Iterable[dict[str, Any] | None] = (), new_field: bool = False) -> dict[str, Any] | None:
+    """The refusal of an edit that says what a term means in a run no person conducts, or None. It is one when
+    its author calls it `define`, and, whatever its author calls it, when it adds a field (`new_field`,
+    adds_field) while a question it aims at rests on a term nobody defines (`goldens`, those of its targets).
+
+    `source` is the attested source kept with the edit (`attested_source`, `attested_sources`). Every part of
+    it must be a convention of the set, named by its id, that such a golden cites or that is of a term it says
+    nobody defines: a person wrote that one down, about this, before the run. Another convention, a person or a
+    document in words is the agent's own word for it, and a reason is too, so none lets the edit through. An
+    attended run never asks: there a person reads what the agent names."""
+    goldens = [g for g in goldens if g]
+    terms = {one_line(t).casefold() for g in goldens for t in golden_rules.undefined_terms(g)}
+    named = kind in NEEDS_ATTESTED_SOURCE
+    if not named and not (new_field and terms):
         return None
     rest = " ".join((source or "").split())
-    kept = [attested_source(kind, str(c.get("id")), conventions)[0]
-            for c in conventions or () if isinstance(c, dict) and c.get("id")]
+    cited = {str(d.get("convention")) for g in goldens for d in g.get("definitions") or [] if isinstance(d, dict)}
+    ids = [str(c["id"]) for c in conventions or () if isinstance(c, dict) and c.get("id")
+           and (str(c["id"]) in cited or one_line(c.get("term")).casefold() in terms)
+           and attested_source(NEEDS_ATTESTED_SOURCE[0], str(c["id"]), conventions)[0]]
     # Matched as they were kept, longest first: a convention's own source may hold a "; ".
-    kept = sorted((k for k in kept if k), key=len, reverse=True)
+    kept = sorted((attested_source(kind, i, conventions)[0] for i in ids), key=len, reverse=True)
     while rest:
         hit = next((k for k in kept if rest == k or rest.startswith(k + "; ")), None)
         if hit is None:
@@ -308,28 +338,34 @@ def unattended_define(kind: str | None, source: str | None, conventions: Any = (
         rest = rest[len(hit):].removeprefix("; ")
         if not rest:
             return None
-    return refusal(UNATTESTED_GATE, f"a {kind} edit in an unattended run rests on a convention of the set, named by "
-                   f"its id, and on nothing else: no person is here to confirm any other source.",
+    return refusal(UNATTESTED_GATE, ("" if named else f"this {kind} edit adds a field, and a question it aims at rests "
+                   f"on a term nobody defines, so it says what the term means. ")
+                   + "In an unattended run a define edit rests on a convention of the set, named by its id, that the "
+                   "question's golden cites or that is of the term, and on nothing else: no person is here to "
+                   "confirm any other source.",
                    "leave the term as it is and go on with another edit. The run proposes the definition itself "
                    "once its last decision is made (R definitions), for a person to approve in the pull request",
                    passable=False)
 
 
 def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (), *,
-                unattended: bool = False, **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
+                unattended: bool = False, goldens: Iterable[dict[str, Any] | None] = (),
+                **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
     """(the kind, the attested source, every refusal) for an edit whose
     author states both with the finished edit (improve.py's improver, in its
     reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
     its arguments) in one call. An edit with no kind cannot be passed. A
     define edit that names no source asks for a reason and is then flagged; a
     source that names nobody is refused. `unattended`: nobody is here to give
-    a reason, so `unattended_define` holds it instead."""
+    a reason, so `unattended_define` holds it instead; `goldens` are those of
+    the questions it aims at."""
     kind, why = edit_kind(kind_said)
     if why:
         return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
                                 + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
     source, why = attested_source(kind, source_said, conventions)
-    held = unattended_define(kind, source, conventions) if unattended else None
+    held = unattended_define(kind, source, conventions, goldens=goldens,
+                             new_field=adds_field(found.get("diff"))) if unattended else None
     if held:
         return kind, source, [held, *edit_refusals(kind, **found)]
     out = [refusal(UNATTESTED_GATE, why + ".", "state `attestedBy` in the reply: a convention id of the set, "
@@ -656,6 +692,19 @@ def leaks(diff: str, set_dir: pathlib.Path) -> list[dict[str, Any]]:
     keys, queries, accepted = golden_keys(cases, set_dir)
     return sealed_leaks(golden_leak.check(diff, keys, queries, accepted),
                         {q for q, c in cases.items() if ledger.is_held_out(c)})
+
+
+def states_answer(texts: Iterable[str], set_dir: pathlib.Path, known: str = "") -> bool:
+    """Whether any of these texts states an answer of the set or holds a golden's query, a held-out one
+    included. A person reads them as true, so the rule is `golden_leak.redact`'s, which short figures and text
+    values are part of, and not the one an edit's diff is held to (`leaks`). A figure or a word that `known`
+    holds as it is written does not count."""
+    cases = {c["qid"]: c for c in ledger.read_cases(set_dir)}
+    keys, queries, accepted = golden_keys(cases, set_dir)
+    pairs = [(keys.get(q), accepted.get(q, "")) for q in cases]
+    texts = [t for t in texts if t]
+    pasted = golden_leak.check("\n".join("+" + x for t in texts for x in t.splitlines()), {}, queries)
+    return bool(pasted) or any(golden_leak.stated(t, pairs, known) for t in texts)
 
 
 # ------------------------------------------------------------------ definitions proposed at the end of a run

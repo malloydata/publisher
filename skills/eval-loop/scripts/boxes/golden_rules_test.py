@@ -179,16 +179,24 @@ class RepairActs(unittest.TestCase):
         self.assertEqual((k.shape_findings(g, []), k.policy_applies(g, "answer_and_state"), "value" in g), ([], True, False))
         self.assertIn("- by spend: id 1\n- by orders", k.rubric_text(g))
 
-    def test_only_a_script_that_found_the_field_in_the_merged_model_moves_an_undefined_term(self):
+    def test_only_a_field_a_script_found_and_that_is_new_moves_an_undefined_term(self):
         settled = [{"term": "Best", "field": "measure:o:best", "alsoFits": []}]
-        self.assertIsNone(k.defined_blocker(self.UNDEFINED, settled, True, False))
-        self.assertIn("is not merged", k.defined_blocker(self.UNDEFINED, settled, True, True))
-        self.assertIn("no check says the model lacked", k.defined_blocker(self.UNDEFINED, settled, False, False))
-        self.assertIn("names no published field for 'best'", k.defined_blocker(self.UNDEFINED, [], True, False))
+        self.assertIsNone(k.defined_blocker(self.UNDEFINED, settled, ["measure:o:other"]))
+        self.assertIsNone(k.defined_blocker(self.UNDEFINED, settled))
+        self.assertIn("measure:o:best was published already when the model was said to lack 'best'",
+                      k.defined_blocker(self.UNDEFINED, settled, ["measure:o:best"]))
+        self.assertIn("names no published field for 'best'", k.defined_blocker(self.UNDEFINED, []))
         self.assertIn("equally well", k.defined_blocker(
-            self.UNDEFINED, [{**settled[0], "alsoFits": [{"field": "measure:o:top"}]}], True, False))
+            self.UNDEFINED, [{**settled[0], "alsoFits": [{"field": "measure:o:top"}]}]))
         self.assertIn("a person changes it", k.defined_blocker({**self.UNDEFINED, "authority": "attested_value"},
-                                                               settled, True, False))
+                                                               settled))
+        # New for sure: the fields of the version said to lack it are known, or no version was ever asked.
+        scored = {**self.UNDEFINED, "status": "verified"}
+        self.assertEqual([k.surely_new(*x) for x in ((scored, True, []), (scored, True, None), (scored, False, None),
+                                                     (self.UNDEFINED, False, None))], [True, False, False, True])
+        doubted = k.defined_golden(scored, settled, {"id": 7}, "run: o -> best", sure=False)
+        self.assertEqual((doubted["status"], doubted["needsReviewBecause"], doubted["repair"]["signs"], doubted["value"]),
+                         ("needs_review", "unchecked", "person", {"id": 7}))
         new = k.defined_golden(self.UNDEFINED, settled, {"id": 7}, "run: o -> best")
         self.assertEqual((new["authority"], new["value"], new["definitions"], k.policy_applies(new, "ask"), "rubric" in new),
                          ("model_definition", {"id": 7},
@@ -261,15 +269,14 @@ class VerifiedByAuthority(unittest.TestCase):
 
     SETTLED = [{"term": "sales", "field": "measure:o:sales", "alsoFits": []}]
 
-    def test_the_models_definition_needs_a_route_that_reproduces_and_settled_words(self):
-        for raw in (True, None):   # the raw data agreed, or there is no truth package to ask
-            self.assertIsNone(self.blocker("model_definition", rederived=raw, derivations_agree=False,
-                                           route="reproduces", settled=self.SETTLED))
-            self.assertIn("has not said which field", self.blocker("model_definition", rederived=raw,
-                                                                   route="reproduces"))
+    def test_the_models_definition_needs_a_route_and_settled_words_where_no_raw_data_agrees(self):
+        alone = {"rederived": None, "derivations_agree": False, "route": "reproduces"}
+        self.assertIsNone(self.blocker("model_definition", **alone, settled=self.SETTLED))
+        self.assertIn("has not said which field", self.blocker("model_definition", **alone))
         rival = [{**self.SETTLED[0], "alsoFits": [{"field": "measure:o:net"}]}]
-        self.assertIn("fit its words equally well: sales", self.blocker("model_definition", route="reproduces",
-                                                                      settled=rival))
+        self.assertIn("fit its words equally well: sales", self.blocker("model_definition", **alone, settled=rival))
+        # A raw derivation that was run and agrees needs the route alone.
+        self.assertIsNone(self.blocker("model_definition", route="reproduces", rederived=True, derivations_agree=False))
         self.assertIn("no stored route", self.blocker("model_definition", route=None))
         self.assertIn("needs review (disagreed)", self.blocker("model_definition", route="differs"))
         self.assertIn("did not give its value", self.blocker("model_definition", rederived=False,

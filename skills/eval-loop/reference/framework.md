@@ -36,7 +36,7 @@ which. What verified takes, by authority (`verify_goldens.py --promote` asks `go
 | Authority | Verified when |
 |---|---|
 | The data (`data`) | Two derivations on the raw data, by different routes, agree. |
-| The model's definition (`model_definition`) | A route on the merged model gives the value, and the golden agent, which did not derive it, finds one field for each term (`settled`). The raw data must agree where a truth package is served; without one, the golden says it rests on the model alone. |
+| The model's definition (`model_definition`) | A route on the model gives the value and the raw data agrees. With no truth package: a route on a merged model gives it, the golden agent, which did not derive it, finds one field for each term (`settled`), and the golden says it rests on the model alone. |
 | A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two raw derivations under it agree; with no truth package, one over the model's fields. |
 | An attested value (`attested_value`) | A person attests the value: --promote --attest '<who, when, how>'. The logic behind it is not checked. |
 | Nobody (`nobody`) | Its rubric states the readings it accepts, each with its value, or leaves the answer to the policy for an unclear question. |
@@ -169,7 +169,7 @@ What a change is (`golden_rules.repair_act`) decides who signs it, and `R review
 <!-- end table -->
 
 A script checks what nobody signs: a rename's old field is gone and its new one served; a term now defined
-has a published field the model lacked before, on a merged model, never the loop's own edit. Any other
+has a new field, on a merged model. When it cannot tell, a person signs. Any other
 question whose golden changed is set aside for the run. An edit is refused once this setting differs from what the run pinned
 (`propose_rules.signoff_changed`).
 
@@ -261,7 +261,7 @@ wrong, put a rule in the source, make values searchable) is in the malloy-modeli
 |---|---|---|---|---|
 | K1 | Describe | Says what exists, in more or better words | No | The search check |
 | K2 | Structure | Builds from defined pieces: a measure over existing fields, a rule moved into a source | No, unless the rule itself is new | The package compiles. The searches already sent reach a field it added, checked before its answer run is paid for |
-| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none it is flagged to a person; unattended, only a set convention. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
+| K3 | Define | Adds business meaning: a definition, or the default among similar terms | Yes. With none it is flagged to a person; unattended, only a set convention on that term. | The source is recorded with the edit. The searches already sent reach a field it added, checked before its answer run is paid for |
 | K4 | Curate | Removes a wrong route from reach: a private field, a source the package does not publish | Lightly: "always wrong" is a business claim | The whole package still compiles, and the queries people really ran still work (the latency loop's workload). Every report of the package still loads its tiles, and every model file a data app queries is still queryable |
 | K5 | Index | Makes a field's values searchable | No | The search check |
 <!-- end table -->

@@ -60,9 +60,13 @@ last sample, each with a golden a separate agent derives.
    golden, and the set's policy for an unclear question scores it. Each new case gets its group by `collect_rules.split_for`
    (`../reference/sizing-a-set.md`), the tag `from_logs`, and its id as its
    family. It appends the cases to `<set>` and seals them. For the goldens
-   that rest on the model's definition it then asks the golden agent, in one
-   more paid call, for a query over the served model that answers each
-   question (a route), and runs each on the model server. Then it re-runs
+   that rest on the model's definition, and for those with a term nobody
+   defines, it then asks the golden agent, in one more paid call for all of
+   them, for a query over the served model that answers each question (a
+   route), and runs each on the model server. Only that call sees the served
+   model, so a term it defines moves its golden to that field. A step whose
+   only such goldens have an undefined term pays for the call for them; on a
+   model that is not merged they are not asked about. Then it re-runs
    both derivations on the truth model (`verify_goldens.py --promote`) and
    stores each golden `verified`, or `needs_review`
    (`../reference/set-states.md`). A golden with the authority `data` is
