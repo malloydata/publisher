@@ -1897,7 +1897,10 @@ describe("a define, and the first load after it", () => {
       over: { defined?: boolean; key?: string[] } = {},
    ) => ({
       destinationName: "lake",
-      destinationConnection: dest,
+      destinationConnection: {
+         name: "lake",
+         type: "ducklake",
+      } as ApiConnection,
       schemaName: "s",
       tableName: table,
       mode: "merge" as const,
@@ -2025,6 +2028,20 @@ describe("a define, and the first load after it", () => {
          "CALL",
          "SELECT",
          "COMMIT",
+         // The table's statistics (see empty_table_stats.ts).
+         "DESCRIBE",
+         "SELECT",
+         "BEGIN",
+         "CALL",
+         "ROLLBACK",
+         "BEGIN",
+         "INSERT",
+         "DELETE",
+         "CALL",
+         "COMMIT",
+         "BEGIN",
+         "CALL",
+         "ROLLBACK",
       ]);
       expect(statements[0]).toContain("parquet_schema");
       expect(statements[1]).toStartWith("DESCRIBE SELECT");
@@ -2142,7 +2159,7 @@ describe("a define, and the first load after it", () => {
       const [define, copy] = (
          await rowsOf(
             session,
-            "SELECT author, commit_message, commit_extra_info FROM lake.snapshots() ORDER BY snapshot_id",
+            "SELECT author, commit_message, commit_extra_info FROM lake.snapshots() WHERE commit_extra_info IS NOT NULL ORDER BY snapshot_id",
          )
       ).slice(-2);
       expect(define.commit_extra_info).toBe(

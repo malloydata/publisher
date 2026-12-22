@@ -23,6 +23,7 @@ import {
 } from "../../errors";
 import { attachDuckLakeReadWrite } from "../connections/connection";
 import {
+   metadataCatalogRef,
    recordedCatalogSettings,
    stripTrailingSlashes,
 } from "../connections/types/ducklake_catalog";
@@ -50,6 +51,7 @@ import {
 } from "../materialization";
 import { quoteIdentifier } from "../core/quoting";
 import { errMessage } from "../../utils";
+import { leaveTableStats } from "./empty_table_stats";
 import { STORAGE_DIALECT } from "../materialization/domain/dialect";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
 import { runSQLBounded } from "../core/bounded_sql";
@@ -377,10 +379,15 @@ export async function writeTableAs(
       const counted = rows(
          await runSQLBounded(session, `SELECT count(*) AS n FROM ${target}`),
       );
-      return {
-         rowCount: Number(counted[0]?.n ?? 0),
-         columns: await describeColumns(session, target),
-      };
+      const rowCount = Number(counted[0]?.n ?? 0);
+      const columns = await describeColumns(session, target);
+      if (rowCount === 0) {
+         await leaveTableStats(session, {
+            ...params,
+            author: LOAD_COMMIT_AUTHOR,
+         });
+      }
+      return { rowCount, columns };
    } catch (error) {
       return afterCommit(error);
    }
@@ -1129,7 +1136,8 @@ interface KeyedLoadParams {
  *   delete limit) runs inside the one transaction (one snapshot) that writes
  *   it, so DuckLake's commit-time check refuses a load whose table another
  *   replica replaced or dropped meanwhile. The caller's lock is confirmed
- *   before the commit; a load that changes nothing commits nothing.
+ *   before the commit; a load that changes nothing commits nothing, unless
+ *   its empty table has no statistics row (see {@link leaveTableStats}).
  * - The caller holds the table's exclusion and the load slot: DuckLake checks
  *   a commit's conflicts per table, not per key, so it would let two loads of
  *   one new key both commit.
@@ -1177,6 +1185,18 @@ export async function mergeIntoTable(
          outcome,
       );
    });
+   // Also for a load that changed nothing: it is what repairs a table left empty before.
+   if (outcome.result.rowCount === 0) {
+      await leaveTableStats(
+         session,
+         { ...params, author: params.author ?? LOAD_COMMIT_AUTHOR },
+         metadataCatalogRef(
+            destinationName,
+            params.destinationConnection.ducklakeConnection?.catalog
+               ?.metadataSchema,
+         ),
+      );
+   }
    return outcome;
 }
 
@@ -1259,6 +1279,7 @@ export async function createEmptyTable(
       }
       throw error;
    }
+   await leaveTableStats(session, { ...params, author: LOAD_COMMIT_AUTHOR });
 }
 
 /**

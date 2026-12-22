@@ -78,6 +78,7 @@ a sync's schema.
 | [`catalog_admin_request.ts`](./catalog_admin_request.ts) | `CatalogAdminError` and the request validation: bodies, names, limits, cursors, the `Idempotency-Key` digest                                       |
 | [`storage_table_load.ts`](./storage_table_load.ts)       | The data-path check, `loadStorageTable`, `mergeStorageTable`, `defineStorageTable`, `compactStorageTable`, the load and table records, file checks |
 | [`storage_table_sql.ts`](./storage_table_sql.ts)         | The reader SQL, the load layout and its schema contract (`LoadRefusalError`), the merge and replace statements, row-width arithmetic               |
+| [`empty_table_stats.ts`](./empty_table_stats.ts)         | `leaveTableStats`: the DuckLake statistics row a table that never held a row lacks, left after a write that leaves it empty                        |
 
 **Concurrency.** Two kinds of limit:
 
