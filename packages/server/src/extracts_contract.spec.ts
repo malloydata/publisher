@@ -2720,14 +2720,14 @@ source: orders is pg.table('public.orders') -> {
       for (const phrase of [
          "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`",
          "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
-         "a `#(materialize)`, `#(rollup)` or `#@ persist` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
+         "a `#(materialize)` or `#(rollup)` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
          "decided from the text, before any catalog read",
       ]) {
          expect(row).toContain(phrase);
       }
       for (const phrase of [
          "**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
-         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source (and a `#@ persist` source, its synonym), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a persisted view or query, `materialize-view-not-built` or `materialize-query-not-built` on route `materialize` when written `#(materialize)`, `persist-view-not-built` or `persist-query-not-built` on route `@` when written `#@ persist`.",
+         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source (a positive `#@ persist` fails the load as `persist-retired`), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a persisted view or query, `materialize-view-not-built` or `materialize-query-not-built` on route `materialize` when written `#(materialize)` (`persist-view-not-built` and `persist-query-not-built`, on route `@`, are the codes of a view or query written `#@ persist`, which now fails the load first).",
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
          "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",
