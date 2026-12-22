@@ -126,6 +126,7 @@ import {
    inFlightProbe,
    PackageMemoryGovernor,
 } from "../service/package/package_memory_governor";
+import { ResourceSampler } from "../service/server_root/resource_sampler";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
 import {
@@ -469,6 +470,17 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       : null;
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
+   // `/status` resourceUsage: its own unref'd timer, whether or not the
+   // governor runs. The high-water mark is reported only where back-pressure
+   // can start: not in the governor's monitoring-only mode.
+   const resourceSampler = new ResourceSampler(
+      memoryGovernorConfig?.backpressureEnabled
+         ? memoryGovernor?.getStatus().highWaterBytes
+         : undefined,
+   );
+   resourceSampler.start();
+   onShutdownBegin(() => resourceSampler.stop());
+   environmentStore.setResourceSampler(resourceSampler);
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),

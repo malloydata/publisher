@@ -150,6 +150,7 @@ import {
 } from "../materialization";
 import { trackBackgroundWork } from "../core/background_work";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
+import type { ResourceSampler } from "./resource_sampler";
 import { SERVER_VERSION } from "../../version";
 import { PROCESS_BOOT_ID } from "../../boot_id";
 import { destinationSessionsReady } from "../duckdb/destination_sessions";
@@ -982,6 +983,7 @@ export class EnvironmentStore
    /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
+   private resourceSampler: ResourceSampler | null = null;
    /** The standalone scheduler, once one runs. */
    private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
@@ -1070,6 +1072,11 @@ export class EnvironmentStore
          this.settleInitialization(this.initialize());
       }
       return this.initialization;
+   }
+
+   /** Attach (or detach with `null`) the sampler behind `/status` `resourceUsage`. */
+   public setResourceSampler(sampler: ResourceSampler | null): void {
+      this.resourceSampler = sampler;
    }
 
    /**
@@ -3398,6 +3405,10 @@ export class EnvironmentStore
          this.scheduleReader?.schedulerStatus() ?? {
             enabled: false,
          };
+      // The block the sampler stored on its last tick: no work on a poll.
+      // Absent before the first tick.
+      const resourceUsage = this.resourceSampler?.current();
+      if (resourceUsage) status.resourceUsage = resourceUsage;
       return status;
    }
 

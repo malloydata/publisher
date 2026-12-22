@@ -7,6 +7,19 @@ import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
 /**
+ * The CPUs a cgroup CPU quota allows, unrounded (`250000 100000` is 2.5), from
+ * a quota and period in microseconds; undefined for no quota (v2 `max`, v1
+ * `-1`) or text that is not one.
+ */
+export function cgroupCpuCores(
+   quota: string | undefined,
+   period: string | undefined,
+): number | undefined {
+   const cores = Number(quota) / Number(period);
+   return Number.isFinite(cores) && cores > 0 ? cores : undefined;
+}
+
+/**
  * The whole CPUs a cgroup CPU quota allows, from a quota and period in
  * microseconds; undefined for no quota (v2 `max`, v1 `-1`) or text that is not
  * one. A fractional quota rounds up: half a CPU still runs one thread.
@@ -15,35 +28,40 @@ export function cgroupCpuLimit(
    quota: string | undefined,
    period: string | undefined,
 ): number | undefined {
-   const limit = Math.ceil(Number(quota) / Number(period));
-   return Number.isFinite(limit) && limit >= 1 ? limit : undefined;
+   const cores = cgroupCpuCores(quota, period);
+   return cores === undefined ? undefined : Math.ceil(cores);
 }
 
-/** The CPUs the cgroup CPU quota allows (v2, else v1); undefined for none. */
-function cgroupQuota(): number | undefined {
-   const reads: (() => [string | undefined, string | undefined])[] = [
-      // cgroup v2: "<quota> <period>", or "max <period>" for none.
-      () => {
-         const [quota, period] = fs
-            .readFileSync("/sys/fs/cgroup/cpu.max", "utf8")
-            .trim()
-            .split(/\s+/);
-         return [quota, period];
-      },
-      // cgroup v1: the quota is -1 for none.
-      () => [
-         fs.readFileSync("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "utf8").trim(),
-         fs.readFileSync("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "utf8").trim(),
-      ],
-   ];
-   for (const read of reads) {
-      try {
-         return cgroupCpuLimit(...read());
-      } catch {
-         // Not this cgroup version, or not Linux.
-      }
+/** Reads a file's text; undefined when it cannot be read. */
+export type CgroupFileReader = (file: string) => string | undefined;
+
+const readCgroupFile: CgroupFileReader = (file) => {
+   try {
+      return fs.readFileSync(file, "utf8");
+   } catch {
+      // Not this cgroup version, or not Linux.
+      return undefined;
    }
-   return undefined;
+};
+
+/**
+ * The unrounded CPUs the cgroup CPU quota allows (v2, else v1), read at the
+ * namespace root; undefined for none.
+ */
+export function cgroupQuotaCores(
+   read: CgroupFileReader = readCgroupFile,
+): number | undefined {
+   // cgroup v2: "<quota> <period>", or "max <period>" for none.
+   const v2 = read("/sys/fs/cgroup/cpu.max");
+   if (v2 !== undefined) {
+      const [quota, period] = v2.trim().split(/\s+/);
+      return cgroupCpuCores(quota, period);
+   }
+   // cgroup v1: the quota is -1 for none.
+   const quota = read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us");
+   const period = read("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
+   if (quota === undefined || period === undefined) return undefined;
+   return cgroupCpuCores(quota.trim(), period.trim());
 }
 
 /**
@@ -54,8 +72,22 @@ function cgroupQuota(): number | undefined {
  */
 export function availableCpus(): number {
    const cpus = os.availableParallelism();
-   const quota = cgroupQuota();
-   return quota === undefined ? cpus : Math.min(cpus, quota);
+   const quota = cgroupQuotaCores();
+   return quota === undefined ? cpus : Math.min(cpus, Math.ceil(quota));
+}
+
+/**
+ * The CPU this process may use, in cores, unrounded: the cgroup CPU quota when
+ * it binds below the host's CPUs, else the host's (`os.availableParallelism()`).
+ */
+export function cpuLimit(
+   read: CgroupFileReader = readCgroupFile,
+   hostCpus: number = os.availableParallelism(),
+): { cores: number; source: "cgroup" | "host" } {
+   const quota = cgroupQuotaCores(read);
+   return quota !== undefined && quota < hostCpus
+      ? { cores: quota, source: "cgroup" }
+      : { cores: hostCpus, source: "host" };
 }
 
 /** The configuration design's `duckdb`, `ducklake`, `persist`, `materialization` table. */

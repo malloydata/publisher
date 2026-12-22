@@ -45,7 +45,24 @@ the load finishes:
 **Optional fields.** These are present only when non-empty, and absent means "none":
 `loadErrors`, `unrecoverable`, `connections`, `inputFindings`, `degraded`, `emptyReason`,
 `initError` and `duckdbMemoryOvercommit` at the top level, and `appliedGeneration` on a version
-entry.
+entry. `resourceUsage` (from 0.29) is absent only until the first sample, about 5 s after start.
+
+**Resource usage.** `resourceUsage` reports the process's memory and CPU, for placing work on the
+worker with the most headroom. The server samples them every 5 s on its own timer and stores the
+block, so a poll does no extra work:
+
+- `memory.currentBytes` is the process's RSS, the memory the memory governor throttles on, DuckDB's
+  included. `limitBytes` is the tightest cgroup memory limit on the process, else the host's memory
+  (`limitSource` `cgroup` or `host`). `highWaterBytes`, present only while back-pressure can start
+  (`memory.maxBytes` set and `memory.backpressureEnabled` not false), is where back-pressure starts: stop placing work above it, and without it,
+  near `limitBytes`. The cgroup's own count of memory (page cache, tmpfs) can be higher than RSS.
+- `cpu.limitCores` is the cgroup CPU quota, unrounded (`2.5`), when it binds below the host's CPUs,
+  else the host's CPUs. Use is in cores (CPU seconds per second, every thread included), so the share
+  is `avgCores / limitCores`.
+- `memory.windows` and `cpu.windows` hold one entry each for the last 60, 600 and 3600 seconds:
+  `avgBytes`/`peakBytes` or `avgCores`/`peakCores`. A peak is the largest 5 s sample.
+  `coveredSeconds` is the time actually sampled, less than `seconds` until the process has run that
+  long, and the average is over it alone. A new `bootId` means the windows started again.
 
 **Parse leniently.** New fields appear in minor releases. `loadErrors[].sources` was removed in 0.25.
 The schema marks only `name` as required, so a generated client enforces nothing else. In practice:

@@ -6681,6 +6681,8 @@ components:
               type: string
               enum: [memory.maxBytes, cgroup, host]
               description: Where the memory ceiling came from.
+        resourceUsage:
+          $ref: "#/components/schemas/ResourceUsage"
         frozenConfig:
           type: boolean
           description:
@@ -6700,6 +6702,139 @@ components:
             when nothing is watched, and from a server that predates it. The
             Console reads it to offer a watched package's edits.
 
+    ResourceUsage:
+      type: object
+      readOnly: true
+      description: >-
+        This process's memory and CPU, sampled every `sampleIntervalSeconds`,
+        with the limits to compare them to, for a host placing work on the
+        worker with the most headroom. Each window reports an average and a
+        peak over the last 60, 600 and 3600 seconds. A peak is the largest
+        sample, not an instantaneous maximum. Absent until the first sample,
+        a few seconds after the server starts. A different `bootId` on a later
+        read means the windows started again.
+      required:
+        - sampledAt
+        - sampleIntervalSeconds
+        - memory
+        - cpu
+      properties:
+        sampledAt:
+          type: integer
+          format: int64
+          description: Wall-clock time of the last sample, in Unix milliseconds.
+        sampleIntervalSeconds:
+          type: integer
+          description: How often a sample is taken, in seconds (5).
+        memory:
+          type: object
+          description: >-
+            The process's resident set size (RSS), the memory the memory
+            governor throttles on. It includes DuckDB's memory. The cgroup's
+            own count of memory (page cache, tmpfs) can be higher.
+          required:
+            - currentBytes
+            - limitBytes
+            - limitSource
+            - windows
+          properties:
+            currentBytes:
+              type: integer
+              format: int64
+              description: RSS at the last sample, in bytes.
+            limitBytes:
+              type: integer
+              format: int64
+              description: >-
+                The memory the container allows the process, in bytes: the
+                tightest cgroup memory limit on it, else the host's memory.
+                `memory.maxBytes` does not change it; see `highWaterBytes`.
+            limitSource:
+              type: string
+              enum: [cgroup, host]
+              description: Where `limitBytes` came from.
+            highWaterBytes:
+              type: integer
+              format: int64
+              description: >-
+                The RSS at which the memory governor starts back-pressure.
+                Present only while back-pressure can start: the governor runs
+                (`memory.maxBytes` set) and `memory.backpressureEnabled` is not
+                false.
+                A host should stop placing work on a worker above it, and,
+                without it, on one near `limitBytes`.
+            windows:
+              type: array
+              items:
+                $ref: "#/components/schemas/ResourceMemoryWindow"
+        cpu:
+          type: object
+          description: >-
+            CPU time the process used, in cores (CPU seconds per second), every
+            thread included, DuckDB's native threads among them.
+          required:
+            - limitCores
+            - limitSource
+            - windows
+          properties:
+            limitCores:
+              type: number
+              description: >-
+                The cores the process may use, unrounded: the cgroup CPU quota
+                (`2.5` for `250000 100000`) when it binds below the host's
+                CPUs, else the host's CPUs.
+            limitSource:
+              type: string
+              enum: [cgroup, host]
+              description: Where `limitCores` came from.
+            windows:
+              type: array
+              items:
+                $ref: "#/components/schemas/ResourceCpuWindow"
+    ResourceMemoryWindow:
+      type: object
+      required: [seconds, coveredSeconds, avgBytes, peakBytes]
+      properties:
+        seconds:
+          type: integer
+          enum: [60, 600, 3600]
+          description: The window's length, in seconds.
+        coveredSeconds:
+          type: integer
+          description: >-
+            The time the window's samples actually cover, at most `seconds`:
+            less until the process has run that long. The average is taken
+            over this time only.
+        avgBytes:
+          type: integer
+          format: int64
+          description: Average RSS over the covered time, in bytes.
+        peakBytes:
+          type: integer
+          format: int64
+          description: The largest RSS sample in the window, in bytes.
+    ResourceCpuWindow:
+      type: object
+      required: [seconds, coveredSeconds, avgCores, peakCores]
+      properties:
+        seconds:
+          type: integer
+          enum: [60, 600, 3600]
+          description: The window's length, in seconds.
+        coveredSeconds:
+          type: integer
+          description: >-
+            The time the window's samples actually cover, at most `seconds`:
+            less until the process has run that long. The average is taken
+            over this time only.
+        avgCores:
+          type: number
+          description: Average cores used over the covered time.
+        peakCores:
+          type: number
+          description: >-
+            The largest per-sample use, in cores: each sample is the mean
+            over its interval.
     Theme:
       type: object
       description:

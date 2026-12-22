@@ -304,8 +304,10 @@ export function cgroupMemoryLimit(
       : undefined;
 }
 
-let containerCeiling: { bytes: number; source: MemoryCeilingSource } | null =
-   null;
+let containerCeiling: {
+   bytes: number;
+   source: "cgroup" | "host";
+} | null = null;
 
 /**
  * The memory files that may bound this process: its own cgroup's and each
@@ -367,7 +369,7 @@ export function tightestCgroupMemoryLimit(
 /** The tightest cgroup memory limit on this process (v2, else v1), else the host's memory; read once a process. */
 function containerMemoryCeiling(): {
    bytes: number;
-   source: MemoryCeilingSource;
+   source: "cgroup" | "host";
 } {
    if (containerCeiling) return containerCeiling;
    const host = os.totalmem();
@@ -398,6 +400,18 @@ function containerMemoryCeiling(): {
  */
 export function detectedMemoryBytes(): number {
    return containerMemoryCeiling().bytes;
+}
+
+/**
+ * The memory the container allows this process, whatever `memory.maxBytes`
+ * says: the tightest cgroup limit, else the host's memory (`/status`
+ * `resourceUsage.memory.limitBytes`).
+ */
+export function containerMemoryLimit(): {
+   bytes: number;
+   source: "cgroup" | "host";
+} {
+   return containerMemoryCeiling();
 }
 
 /**

@@ -30,6 +30,7 @@ export {
    type ExternalVariable,
 } from "./external";
 export { REGISTRY, type SettingKey, type SettingValue } from "./registry";
+export { cpuLimit } from "./registry/storage";
 export { derivedEnvName, derivedFlagName } from "./setting";
 export {
    Settings,
