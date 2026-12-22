@@ -476,6 +476,19 @@ jobs:
         run: |
           echo "→ npm link"
           npm link
+      # `npm link` above runs in the workspace, whose resolutions and patches an npm install does not get.
+      # So install the package as a user does: a second @duckdb/node-api there is an older DuckDB client on
+      # the server's engine, which breaks a connection at its first cut-short query.
+      - name: The packed server installs one DuckDB (npx only)
+        if: matrix.runtime == 'npx'
+        run: |
+          node scripts/release/pack-npm.mjs --out "$RUNNER_TEMP/packed" packages/server
+          mkdir "$RUNNER_TEMP/installed" && cd "$RUNNER_TEMP/installed"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --loglevel=error "$RUNNER_TEMP"/packed/*.tgz
+          found=$(find node_modules -path '*/@duckdb/node-api/package.json')
+          echo "$found"
+          [ "$(wc -l <<<"$found")" -eq 1 ] || { echo "::error::expected one @duckdb/node-api"; exit 1; }
       - name: Start server via ${{ matrix.runtime }}
         working-directory: packages/server
         run: |
