@@ -48,6 +48,13 @@ name the blocked step in your report.
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
 
+## Shared pages
+
+- **On a release branch, add your own entry file; never edit a shared list, table or guide.** From
+  0.30, `docs/upgrading-to-<minor>.md` is generated from `docs/upgrading/<minor>/<pr>.md`; never edit
+  it, or commit it while the branch is open. A process decision is a file under `docs/process-decisions/`, a release note a
+  changeset ([one file per entry](../../../docs/release-process.md#one-file-per-entry)).
+
 ## Briefs
 
 - **Parallel rows.** When two parallel rows touch the same state (the same table, the same cache, the

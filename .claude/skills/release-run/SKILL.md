@@ -313,6 +313,8 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   the decision log, and each PR that departed from the plan or touched public API, a removal, a
   security property or a consumer contract), the scripted checks (every consumer confirmation
   recorded, or listed as a hold on Credible's bump) and the combined text for the final review.
+  From 0.30, first merge a PR into the branch that assembles the upgrade guide
+  (`node scripts/release/upgrade-guide.mjs <minor> --write`).
   Open the landing PR (`release/<minor>` into `main`) after a last sync merge, and attach
   `node scripts/release/surface-report.mjs <prevTag> origin/release/<minor>`. Dispatch the gates on
   the branch's tip after that sync merge

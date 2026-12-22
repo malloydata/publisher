@@ -34,8 +34,8 @@ workflow runs.
 
 ## What you do
 
-1. List what the change still needs: a changeset, an upgrade-guide row under the release's existing
-   sections, tests, docs. A store migration keeps the next number it saw; the merging agent
+1. List what the change still needs: a changeset, an upgrade-guide entry (from 0.30, its own
+   file under `docs/upgrading/<minor>/`), tests, docs. A store migration keeps the next number it saw; the merging agent
    renumbers it on merge ([the train](../../../docs/release-process.md#2-build-the-release-branch)). Check it against the reviewer's
    acceptance comment.
 2. Add them, on the contributor's branch when allowed, otherwise in a follow-up PR that credits the
