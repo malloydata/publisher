@@ -147,7 +147,7 @@ export function listedItems(value: unknown): unknown[] {
 }
 
 /** A snapshot id a list answers, or a throw. */
-function snapshotIdOf(value: unknown): number {
+export function snapshotIdOf(value: unknown): number {
    const id = /^\d+$/.test(String(value)) ? Number(value) : NaN;
    if (!Number.isSafeInteger(id)) throw unreadable();
    return id;

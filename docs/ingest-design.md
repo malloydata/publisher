@@ -221,10 +221,11 @@ sequenceDiagram
 - **New data arrived.** An ingest is a plan entry of its package's run, so that run emits one batch at its end ([inputs
   §6](inputs.md#6-drift-and-recovery)).
 - **Retention, three rules.** Pipeline snapshots leave only through an explicit expiry list: the host's, naming the ones
-  no bound version reads, through `POST …/snapshot-expirations`, which does not yet keep a pipeline table's newest (D1); or, standalone, Publisher's own, on its
+  no bound version reads, through `POST …/snapshot-expirations`; or, standalone, Publisher's own, on its
   cleanup trigger. Every cutoff (`olderThan`, by that route or its deprecated `DELETE …/snapshots` alias) spares them
   whatever the cutoff; intermediate snapshots without a `pipeline` record may still expire, which is safe because DuckLake keeps every
-  file a remaining snapshot references. A table's newest pipeline snapshot never expires. The `pipeline` record alone protects nothing in DuckLake:
+  file a remaining snapshot references. A table's newest pipeline snapshot never expires. The route ships today without either
+  protection of pipeline snapshots; D1 adds both. The `pipeline` record alone protects nothing in DuckLake:
   `ducklake_expire_snapshots` removes such a snapshot.
 - **No reclaim drops a pipeline table,** unlike an extract generation (`table_ledger.ts`); only its snapshots no bound version reads expire. Deleting the owning package or its last version leaves
   the table and its mark, for a package the sync then names (Appendix D).

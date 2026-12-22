@@ -285,7 +285,7 @@ describe("an expiry by id on an admin-only listener", () => {
       expect(await snapshots()).toContain(s1);
    });
 
-   it("expires nothing when what it protects by is answered in a form it cannot read", async () => {
+   it("expires nothing when the catalog answers it in a form it cannot read", async () => {
       const table = "a__x0123456789abcdef__g1";
       const s1 = await commit("a", 1, create(table, 1));
       const s2 = await commit(
@@ -306,8 +306,13 @@ describe("an expiry by id on an admin-only listener", () => {
             () => expireOlderThan(new Date("2999-01-01")),
          ],
          ["map_entries(changes)", byId("admin-only")],
+         ["max(snapshot_id) AS head", byId("serving")],
+         [
+            "max(snapshot_id) AS head",
+            () => expireOlderThan(new Date("2999-01-01")),
+         ],
       ] as const) {
-         for (const rows of [[], [{}], [{ l: "[1]", m: "[1]" }]]) {
+         for (const rows of [[], [{}], [{ head: 3, l: "[1]", m: "[1]" }]]) {
             let misread = 0;
             const ran: string[] = [];
             const spy = spyOnDuckDB("runSQL").mockImplementation(

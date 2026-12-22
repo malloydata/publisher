@@ -38,7 +38,11 @@ import {
 } from "../domain/storage_table_path";
 import { resultRows } from "./build_read_cost";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { taggedSnapshots } from "../domain/extract_snapshots";
+import {
+   listedItems,
+   snapshotIdOf,
+   taggedSnapshots,
+} from "../domain/extract_snapshots";
 import {
    assertSupportedDestination,
    destinationAllowlist,
@@ -339,8 +343,9 @@ async function withLockedDestination<T>(
 }
 
 /**
- * The catalog's head (none for an empty answer) and, as one row (a session caps the rows a statement
- * answers), its snapshots matching `where`.
+ * The catalog's head (none only from SQL NULL) and, as one row (a session caps
+ * the rows a statement answers), its snapshots matching `where`. Throws when
+ * the answer is not that.
  */
 async function headAndSnapshots(
    session: DuckDBConnection,
@@ -354,12 +359,8 @@ async function headAndSnapshots(
       ),
    );
    return {
-      // No row (an empty answer) has no head.
-      head:
-         row?.head === null || row?.head === undefined
-            ? []
-            : [Number(row.head)],
-      listed: (Array.isArray(row?.l) ? (row.l as unknown[]) : []).map(Number),
+      head: row?.head === null ? [] : [snapshotIdOf(row?.head)],
+      listed: listedItems(row?.l).map(snapshotIdOf),
    };
 }
 

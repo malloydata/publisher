@@ -595,10 +595,14 @@ describe("the admin listener", () => {
          .post(EXPIRATIONS)
          .send({ snapshotIds: many.slice(0, 1000) });
       expect(most.status).toBe(200);
-      const leap = await request(app)
-         .post(EXPIRATIONS)
-         .send({ olderThan: "2028-02-29T00:00:00Z" });
-      expect(leap.status).toBe(200);
+      // A leap day, and a year before 0000 in UTC, which DuckDB reads.
+      for (const olderThan of [
+         "2028-02-29T00:00:00Z",
+         "0000-01-01T00:00:00+08:00",
+      ]) {
+         const res = await request(app).post(EXPIRATIONS).send({ olderThan });
+         expect([olderThan, res.status]).toEqual([olderThan, 200]);
+      }
    });
 
    it("takes a cutoff by POST or by the deprecated DELETE alias, and answers both the same", async () => {
