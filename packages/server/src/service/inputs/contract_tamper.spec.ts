@@ -336,27 +336,16 @@ describe("a stored schema carrying anything but columns", () => {
                table.handle,
             ),
          ).toHaveProperty("refused");
-         // Observe compiles live: the stored schema never reaches the SQL.
-         setInputCheckModeForTests("observe");
-         let observed;
-         try {
-            observed = await load({ contract: bad() });
-         } finally {
-            setInputCheckModeForTests(undefined);
-         }
-         const sql = JSON.stringify(
-            observed.getModel("orders.malloy")!.getModelDef(),
-         );
-         expect(sql).not.toContain("1=1) OR (1=1");
-         expect(sql).not.toContain("queryTimezone");
-         // Enforce refuses it.
-         setInputCheckModeForTests("enforce");
-         try {
-            await expect(load({ contract: bad() })).rejects.toThrow(
-               /it is refused/,
-            );
-         } finally {
-            setInputCheckModeForTests(undefined);
+         // Refused whether or not drift refuses (D44).
+         for (const mode of ["observe", "enforce"] as const) {
+            setInputCheckModeForTests(mode);
+            try {
+               await expect(load({ contract: bad() })).rejects.toThrow(
+                  /it is refused/,
+               );
+            } finally {
+               setInputCheckModeForTests(undefined);
+            }
          }
       });
    }

@@ -33,7 +33,7 @@ database is put back, those sources serve again, with no republish and no reload
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
 | A column changes type | adopted silently | detected by the next check and refused (`load-type-field-mismatch`); a query the warehouse rejects with a type error starts that check. A widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
-| A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
+| A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it |
 | The column comes back | a republish | the source serves again on the next passing check, which Publisher's own timer runs (§4, "When it runs") |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
@@ -505,9 +505,8 @@ had and the version never read is not one. A declared contract (`virtual('h')::T
 that reads a table through `::T` is not told, though another source reading the same table plainly
 is. A source that marks one of the table's own columns `internal:` (the experimental
 `access_modifiers` flag) reads as `::T` too, so it is not told either: the advisory errs toward
-saying less. In the observe-mode release a load still
-compiles live, so a source that exposes every column may already answer for an added one; publishing
-a new version is what takes it into the contract. The check reads the catalog, not the data. Its cost is one
+saying less. A version compiles from its contract, whether or not drift refuses, so publishing a new
+version is what serves an added column. The check reads the catalog, not the data. Its cost is one
 schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
 and the compile itself now fetches nothing), plus one small compile per load with declared
 contracts. On Snowflake each check is a `DESCRIBE` of the bound path, plus a sampling query where
@@ -1083,9 +1082,10 @@ default:
   binding check fails on a later load refuses only the sources the failure breaks, with
   `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
   compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off is
-  observe mode (decided item 36): the version compiles live, as before contracts, and the check
-  only reports its findings; nothing is refused. It is the switch that turns drift refusal off if
-  it misbehaves. It is independent of `strictPublish`: a strict publish refuses on an error finding
+  observe mode (decided item 36): the check only reports its findings, and nothing is refused. The
+  version still compiles from its contract, so until a new version is published or the setting is
+  turned on, a source over a column whose type changed answers with the old type, and a gate that
+  compares that column uses the old type. It is independent of `strictPublish`: a strict publish refuses on an error finding
   either way.
 
 **What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It closed unmerged
@@ -1275,7 +1275,8 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
 34. **Standalone, the binding record is recomputed on each load,** which checks anyway: no table.
 35. **A capture load is admitted as any load is:** memory admission, then a package-load worker.
 36. **`strictPublish` and `refuseOnDrift`** are registry settings, both on by default;
-    `refuseOnDrift=false` is observe mode (report only), the switch that turns refusal off.
+    `refuseOnDrift=false` is observe mode (report only), the switch that turns refusal off. From
+    0.30.0 a version compiles from its contract under either.
 37. **Past its bound, a warehouse-backed source over a broken upstream is refused,** never
     answered live.
 38. **DuckDB 2.0's `"NULL"` type reads as 1.x's `INTEGER`** in the native-type comparison, so a

@@ -20,7 +20,8 @@
  *
  * **Enforce and observe.** Under `enforce` (the `refuseOnDrift` setting,
  * on by default), an error finding binds its input to the refusal provider
- * (refusal.ts). Under `observe` findings are only reported.
+ * (refusal.ts). Under `observe` findings are only reported. A version
+ * compiles from its contract under either.
  */
 
 import { settings } from "../../settings";

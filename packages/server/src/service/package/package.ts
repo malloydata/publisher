@@ -749,7 +749,6 @@ function contractLoadRequest(
    const checkFile = checkFileOf(contract);
    return {
       contract,
-      mode: inputCheckMode(),
       contractLargeColumns: settings.get("contractLargeColumns"),
       ...(checkFile ? { checkFile } : {}),
    };

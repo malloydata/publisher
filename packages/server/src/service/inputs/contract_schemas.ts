@@ -4,9 +4,8 @@
 /**
  * The contract-backed connection's answers (docs/inputs.md, §8): a served
  * version compiles a table or `.sql()` read its stored contract holds
- * against the schema captured for it, under enforce. In observe mode a load
- * compiles live, exactly as before contracts, and the stored schema is only
- * compared against (the package-load worker). Malloy fetches every
+ * against the schema captured for it, whether or not drift refuses
+ * (`refuseOnDrift`). Malloy fetches every
  * table schema through `fetchSchemaForTables` and every `.sql()` output
  * through `fetchSchemaForSQLStruct`; the package-load worker's connection
  * answers both from here, so the version compiles as it did when the

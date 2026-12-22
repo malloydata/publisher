@@ -380,13 +380,6 @@ const writeEntry = logger.write.bind(logger) as (entry: unknown) => boolean;
  * the columns each compiled model reads. A capture builds the version's
  * contract from both once every model has compiled.
  */
-/** A version's contract as a load's connections answer from it, and how. */
-interface ContractAnswers {
-   schemas: ContractSchemas;
-   /** `observe`: a held read is fetched and answered live, the contract only compared against; `enforce`: answered from the contract. */
-   mode: "observe" | "enforce";
-}
-
 class JobInputs {
    private readonly tables = new Map<string, unknown>();
    private readonly sql = new Map<string, unknown>();
@@ -405,13 +398,6 @@ class JobInputs {
          });
       }
    }
-   /**
-    * What the compile read live of each contract-held input, by
-    * {@link inputKey} of its connection and the path or SQL the compile
-    * asked for: the binding check's reading of it, in observe mode.
-    */
-   readonly live = new Map<string, LiveRelation>();
-
    /**
     * The table paths a connection answered for an extract's target, at one
     * of its extract addresses ({@link ConnectionMetadata.extractAddresses}):
@@ -519,7 +505,7 @@ class ProxyConnection {
    /** The job's input capture, when it captures a contract (see JobInputs). */
    private readonly inputs: JobInputs | undefined;
    /** The version's stored contract, which answers the reads it holds (see ContractSchemas). */
-   private readonly contract: ContractAnswers | undefined;
+   private readonly contract: ContractSchemas | undefined;
    /** Every read is the binding check's: never the load's refusal. */
    private readonly diagnostic: boolean;
    /** See {@link ConnectionMetadata.extractAddresses}. */
@@ -537,7 +523,7 @@ class ProxyConnection {
       environmentScope: string,
       refresh?: SchemaRefresh,
       inputs?: JobInputs,
-      contract?: ContractAnswers,
+      contract?: ContractSchemas,
       diagnostic = false,
    ) {
       this.inputs = inputs;
@@ -591,32 +577,14 @@ class ProxyConnection {
          );
          return answer;
       }
-      // A read the version's contract holds: under enforce answered from it
-      // and never fetched; under observe fetched and answered live, exactly
-      // as before contracts, the live read kept for the binding check. The
-      // stored schema is only compared against, never answered.
+      // A read the version's contract holds is answered from it and never
+      // fetched, whether or not drift refuses (D44): the binding check reads
+      // the table itself.
       // [key, the path asked, the contract's handle for it]
       const held = Object.entries(tables).flatMap(([key, path]) => {
-         const handle = this.heldHandle(contract.schemas, path);
+         const handle = this.heldHandle(contract, path);
          return handle === undefined ? [] : [[key, path, handle] as const];
       });
-      if (contract.mode === "observe") {
-         const answer = await this.fetchTables(tables, options);
-         this.inputs?.noteAnsweredElsewhere(
-            this.name,
-            tables,
-            answer.schemas,
-            this.extractAddresses,
-         );
-         for (const [key, , path] of held) {
-            const live = answer.schemas[key];
-            this.inputs?.live.set(inputKey(this.name, path), {
-               ...(live ? { schema: structuredClone(live) } : {}),
-               ...(answer.errors[key] ? { error: answer.errors[key] } : {}),
-            });
-         }
-         return answer;
-      }
       const heldKeys = new Set(held.map(([key]) => key));
       const toFetch = Object.fromEntries(
          Object.entries(tables).filter(([key]) => !heldKeys.has(key)),
@@ -635,7 +603,7 @@ class ProxyConnection {
       const errors: Record<string, string> = { ...answer.errors };
       for (const [key, path, handle] of held) {
          this.inputs?.noteAnsweredAt(this.name, handle, path);
-         const stored = contract.schemas.answerTable(
+         const stored = contract.answerTable(
             this.name,
             this.dialectName,
             path,
@@ -886,26 +854,15 @@ class ProxyConnection {
       | { error: string; structDef?: undefined }
    > {
       const contract = this.contract;
-      if (!contract?.schemas.holdsSql(this.name, sentence.selectStr)) {
+      if (!contract?.holdsSql(this.name, sentence.selectStr)) {
          const answer = await this.fetchSql(sentence, options);
          if (answer.structDef) {
             this.inputs?.recordSql(this.name, answer.structDef);
          }
          return answer;
       }
-      // As fetchSchemaForTables, for the SQL the compile asks for: under
-      // observe answered live, under enforce from the contract.
-      if (contract.mode === "observe") {
-         const live = await this.fetchSql(sentence, options);
-         this.inputs?.live.set(inputKey(this.name, sentence.selectStr), {
-            ...(live.structDef
-               ? { schema: structuredClone(live.structDef) }
-               : {}),
-            ...(live.error !== undefined ? { error: live.error } : {}),
-         });
-         return live;
-      }
-      const stored = contract.schemas.answerSql(
+      // As fetchSchemaForTables, for the SQL the compile asks for.
+      const stored = contract.answerSql(
          this.name,
          this.dialectName,
          sentence.selectStr,
@@ -1165,7 +1122,7 @@ function buildWorkerMalloyConfig(
    >,
    refresh?: SchemaRefresh,
    inputs?: JobInputs,
-   contract?: ContractAnswers,
+   contract?: ContractSchemas,
    /** Every read this config makes is the binding check's (diagnostic). */
    diagnostic = false,
 ): MalloyConfig {
@@ -2135,10 +2092,9 @@ async function loadPackage(
    // A load that captures a contract, or checks one, reads its inputs.
    const jobInputs =
       job.inputs?.capture || job.inputs?.contract ? new JobInputs() : undefined;
-   // A version with a contract (docs/inputs.md, §8): under observe every
-   // input compiles live, exactly as before contracts, and the contract is
-   // only compared against; under enforce each input it holds compiles from
-   // it. The binding check then reads each input fresh, its own read.
+   // A version with a contract (docs/inputs.md, §8) compiles each input the
+   // contract holds from it. The binding check then reads each input fresh,
+   // its own read.
    const contractSchemas = job.inputs?.contract
       ? new ContractSchemas(job.inputs.contract)
       : undefined;
@@ -2146,12 +2102,7 @@ async function loadPackage(
       job,
       refresh,
       jobInputs,
-      contractSchemas
-         ? {
-              schemas: contractSchemas,
-              mode: job.inputs?.mode === "enforce" ? "enforce" : "observe",
-           }
-         : undefined,
+      contractSchemas,
    );
 
    const replacementMatchedExisting = job.replacement
@@ -2359,9 +2310,8 @@ type LiveInputs = Map<string, LiveRelation>;
  * What each input of `contract` the compiled models read holds now. Every
  * path and SQL text read is the compiled model's, never the contract's: a
  * table read's path, a `virtual()` handle read as a canonical table path by
- * the runtime default, an `.sql()` source's compiled SQL. In observe mode
- * the compile's own live reads are reused; anything else is read here, as
- * the check's (diagnostic) reads. It runs after the build plan. Each
+ * the runtime default, an `.sql()` source's compiled SQL. Each is read
+ * here, as the check's (diagnostic) reads. It runs after the build plan. Each
  * table's native types are read fresh and unrecorded (`fresh`: never kept as
  * the table's last reading, which a plan reads), and not at all past the
  * load's soft deadline. An input no compiled model reads is not read. Never
@@ -2404,13 +2354,6 @@ async function readLiveInputs(
             connectionName: read.connectionName,
             selectStr: read.selectStr,
          });
-         const seen = jobInputs.live.get(
-            inputKey(read.connectionName, read.selectStr),
-         );
-         if (seen) {
-            live.set(key, seen);
-            continue;
-         }
          try {
             const proxy = await proxyOf(read.connectionName);
             const answer = await beforeDeadline(
@@ -2470,12 +2413,7 @@ async function readLiveInputs(
       tables.set(read.connectionName, byPath);
    }
    for (const [connectionName, byKey] of tables) {
-      const unread = [...byKey].filter(([key, { path }]) => {
-         const seen = jobInputs.live.get(inputKey(connectionName, path));
-         if (seen) live.set(key, { ...seen });
-         return !seen;
-      });
-      if (unread.length === 0) continue;
+      const unread = [...byKey];
       try {
          const proxy = await proxyOf(connectionName);
          // Keyed as Malloy keys a table's fetch (`<connection>:<path>`). The
@@ -2617,7 +2555,7 @@ async function readLiveInputs(
 }
 
 /**
- * The binding check (docs/inputs.md, §4), in observe mode: each input of
+ * The binding check (docs/inputs.md, §4): each input of
  * the version's contract held to what {@link readLiveInputs} read of its
  * bound relation. An inferred contract is compared column by column; a
  * declared one is checked by compiling the check file of `source: chk_<n>

@@ -496,9 +496,7 @@ source: items is duckdb.table('data/items.parquet')::ItemT
 
 describe("the binding check, enforced", () => {
    it("reports a missing table on a version that compiles from its contract", async () => {
-      // Observe mode compiles a changed input live, so a dropped table fails
-      // the compile, as it does today; under enforce the version compiles
-      // from its contract and the check names it.
+      // The version compiles from its contract and the check names the table.
       fs.rmSync(path.join(data, "gone.parquet"));
       setInputCheckModeForTests("enforce");
       try {
