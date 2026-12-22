@@ -22,6 +22,7 @@ import * as path from "path";
 import {
    usePackageLoadPool,
    writePackageFiles,
+   writeTempPackage,
 } from "../../test_helpers/temp_package";
 import {
    PackageLoadPool,
@@ -37,6 +38,10 @@ source: good is lake.table('t') -> { group_by: k }
 `;
 const NO_PRAGMA = `#(materialize)
 source: bare is lake.table('t') -> { group_by: k }
+`;
+const REFUSED = `source: hidden is lake.table('t') extend {
+   dimension: secret_rule is no_such_field
+}
 `;
 
 let dir: string;
@@ -64,12 +69,22 @@ afterAll(async () => {
    fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function load(): Promise<Package> {
+async function load(
+   packageDir = dir,
+   options?: Parameters<typeof Package.create>[5],
+): Promise<Package> {
    const config = new MalloyConfig({ connections: {} });
    config.wrapConnections(
       () => new FixedConnectionMap(new Map([["lake", lake]]), "lake"),
    );
-   const pkg = await Package.create("env", "shop", dir, config, false);
+   const pkg = await Package.create(
+      "env",
+      "shop",
+      packageDir,
+      config,
+      false,
+      options,
+   );
    loaded.push(pkg);
    return pkg;
 }
@@ -138,6 +153,65 @@ describe("a package whose build plan could not be derived", () => {
       expect(await pkg.refreshBuildPlan({ retryFailed: true })).toBe(true);
       expect(planWarnings(pkg)).toEqual([]);
    });
+
+   it("keeps the cause until the plan derived again is installed", async () => {
+      failPlans("bare.malloy: could not read its sources");
+      const pkg = await load();
+      const before = planWarnings(pkg);
+      mock.restore();
+      await pkg.refreshBuildPlan({
+         retryFailed: true,
+         install: async () => false,
+      });
+      expect(planWarnings(pkg)).toEqual(before);
+   });
+
+   it("tells a published version to publish again, and a package to reload", async () => {
+      failPlans("bare.malloy: could not read its sources");
+      const [unversioned] = planWarnings(await load());
+      expect(unversioned.message).toContain("reload the package");
+      expect(unversioned.message).not.toContain("new version");
+      const [version] = planWarnings(await load(dir, { versionId: "1.0.0" }));
+      expect(version.message).toContain("publish a new version");
+      expect(version.message).not.toContain("reload");
+   });
+
+   // Through the real load worker: no mocked plan.
+   for (const hidden of [false, true]) {
+      it(`quotes nothing of a refused model file${hidden ? " index.malloy does not publish" : ""}`, async () => {
+         const temp = writeTempPackage(
+            {
+               "good.malloy": STORED,
+               "broken.malloy": REFUSED,
+               ...(hidden
+                  ? {
+                       "index.malloy": `import "good.malloy"\nexport { good }\n`,
+                    }
+                  : {}),
+            },
+            { name: "shop", manifest: { name: "shop", version: "1.0.0" } },
+         );
+         try {
+            const pkg = await load(temp.dir, {
+               versionId: "1.0.0",
+               inputs: { capture: false, refuseFailedModels: true },
+            });
+            expect(pkg.getInputFindings().map((f) => f.code)).toEqual([
+               "load-model-refused",
+            ]);
+            const [warning, ...rest] = planWarnings(pkg);
+            expect(rest).toEqual([]);
+            expect(warning.model).toBeUndefined();
+            expect(warning.message).toContain("inputFindings");
+            expect(warning.message).toContain("new version");
+            expect(warning.message).not.toContain("broken");
+            expect(warning.message).not.toContain("no_such_field");
+            expect(warning.message).not.toContain("secret_rule");
+         } finally {
+            temp.cleanup();
+         }
+      });
+   }
 });
 
 it("a file without the persistence pragma costs no source its plan", async () => {

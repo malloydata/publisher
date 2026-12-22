@@ -4380,10 +4380,28 @@ export class Package implements LoadGatedPackage {
    /**
     * The warning of a package whose build plan could not be derived, at load
     * or after a connection edit, so it never reads as one with nothing to
-    * build. `model` is the file it failed on, when the failure names one.
+    * build. `model` is the file it failed on, when the failure names one. A
+    * version holding a refused file (`refuseFailedModels`) fails on that
+    * file's compile error, which quotes its source: fixed words then, as its
+    * `inputFindings` are.
     */
    private planUnavailableWarnings(): ApiPackageWarning[] {
       if (!this.mz.plan.failed) return [];
+      const unknown =
+         "The package's build plan could not be derived, so what it stores " +
+         "is unknown, not empty: ";
+      if (this.refusedModelCount() > 0) {
+         return [
+            {
+               message:
+                  `${unknown}a model file did not compile and was refused, as ` +
+                  `inputFindings reports on the publish answer and on ` +
+                  `GET /status. A published version never changes: publish a ` +
+                  `new version in which every file compiles.`,
+               severity: "warn",
+            },
+         ];
+      }
       const error = callerVisibleText(
          redactSecrets(
             this.mz.plan.lastDerivationError() ?? "its cause is unknown",
@@ -4397,10 +4415,12 @@ export class Package implements LoadGatedPackage {
          {
             ...(model !== undefined ? { model } : {}),
             message:
-               `The package's build plan could not be derived, so what it ` +
-               `stores is unknown, not empty: ${error.replace(/\.$/, "")}. ` +
-               `It is derived again when a connection edit fixes the cause, on a ` +
-               `reload, or, for a published version, when you publish a new one.`,
+               `${unknown}${error.replace(/\.$/, "")}. ` +
+               (this.getVersionId() !== undefined
+                  ? "A connection edit that fixes the cause derives it again; " +
+                    "for any other cause, publish a new version."
+                  : "It is derived again when a connection edit fixes the " +
+                    "cause, or when you reload the package."),
             severity: "warn",
          },
       ];
