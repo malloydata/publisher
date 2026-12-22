@@ -86,20 +86,34 @@ that package?
 
 The 0.30.0 plan's first item (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
 "Measure first") is measured in `scale` too. One package of the `--m0-preset` is published as V
-versions. The server restarts warm and loads versions one by one, a query naming each. At each step
-(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, heap and external memory (RSS
-less the heap). The least-squares slope over the steps is the memory one more loaded version
+versions. The server restarts warm and loads versions one by one, a query naming each
+(`--m0-load read` loads them with a package read, which queries nothing). At each step
+(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, every thread's heap, the
+package-load workers' part of it, and external memory (RSS less the heap). For the local build it
+also forces a full garbage collection on the server's main thread (`perf/lib/heap-probe.ts`) and
+records what is left. The least-squares slope over the steps is the memory one more loaded version
 costs. The report then gives the number of loaded versions that 512 MiB, 1, 2 and 4 GiB would
 hold at that cost. The default of the loaded versions' byte budget (the plan's D27, proposed
-`packageLoad.loadedVersionsMaxBytes`) starts from that
-table. The budget counts a version's serialized size times a factor, which this section does not measure
-yet; M0 has to add it. `m0.json` in the results directory holds the raw points.
+`packageLoad.loadedVersionsMaxBytes`) starts from that table. The budget counts a version's
+serialized size times a factor, which is the live heap per version over the size the script below
+measures. After the last step it queries every loaded version on eight more sources, for what use
+adds to a load, and then deletes every version but one, for what an unload does not give back.
+`m0.json` in the results directory holds the raw points.
 
-Two of #2454's three shapes are measured. `identical` versions differ only in `publisher.json`'s
-`version`. In `changed` versions, one model file also differs: each adds a source to `model_01`.
-The third shape, a version with a manifest bound, is not measured, because the generated packages
-declare no materialization. Under Bun the heap gauge does not count the load threads' heaps, so
-read RSS first. An honest heap gauge is part of the 0.30.0 work.
+The shapes (`--m0-shapes`):
+
+- `identical`: the versions differ only in `publisher.json`'s `version`.
+- `changed`: one model file also differs. Each version adds a source to `model_01`.
+- `unbound`: identical versions that also declare four materialized rollups, none built.
+- `bound`: the same, with a manifest bound to each version that names the four rollups' tables. The
+  difference from `unbound` is the cost of a binding.
+
+To run M0 alone, pass `--steps none --fingerprint-loads 0`. `--m0-max-rss-mib` loads no further
+version once the server passes that size and reports the steps it reached. `--m0-roots DIR` keeps the
+published versions, so a repeat, or a run that was interrupted, does not publish them again.
+
+The size of a compiled package once encoded, raw and compressed, is measured by a separate script
+that starts no server: `bun tests/perf/compiled-model-size.ts DIR…` in `packages/server`.
 
 #### Entity fingerprints per load (#1727)
 
@@ -196,8 +210,7 @@ off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGH
   each is the next addition.
 - **Builds, reclaim and GC.** The generated templates declare no materializations, so the
   scheduler sweeps find nothing due and no build or reclaim runs. The only reclaim exercised is a
-  version delete. Old failure D has no claim until a materializing template exists. M0's third
-  shape, a version with a manifest bound, waits on the same template.
+  version delete. Old failure D has no claim until a materializing template exists.
 - **Recompiles.** Every fleet package is published from a location, so it is an immutable version,
   and `?reload=true` answers it unchanged. Reloads in `tenants` and `churn` exercise the route,
   not a recompile. Old failure F waits on a watch-mode or unversioned fleet.
