@@ -137,8 +137,9 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-JSON, Credible's execute_query shape plus servedFrom and path:
+JSON, Credible's execute_query shape plus _columns, servedFrom and path:
 - rows: flat objects keyed by column name.
+- _columns: each column's type and, where set, subtype, timeframe, label, measure, format (currency, percent...), timezone (absent: UTC), nest fields. Counts toward the payload cap.
 - _meta: what flat rows drop (schema, render tags, annotations, connection_name, query_timezone).
 - _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
 - _limit_hit: the row count equals a server_default cap; a query's own limit:/top: never sets it.
