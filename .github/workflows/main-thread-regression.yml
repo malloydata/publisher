@@ -10,16 +10,33 @@
 #
 # - pull_request: the PR's head against its merge base, when it touches the
 #   server or the lockfile. Not a required check yet.
-# - workflow_call: release-gates.yml's gate, a commit on main against the
-#   anchor release (anchor.json); the gate marks the commit with the result
-#   (publisher/main-thread).
+# - push to a release branch, on the same paths: the tip against the anchor
+#   release (anchor.json), as branch CI the branch watcher reads.
+# - workflow_call: release-gates.yml's gate, a release candidate (`ref`)
+#   against the anchor release (anchor.json); the gate marks the commit with
+#   the result (publisher/main-thread).
 # - workflow_dispatch: any two refs, for calibration or a bisect.
 
 name: main-thread-regression
 
 on:
+  # A push to a release branch, with the same paths: part of the branch CI the
+  # branch watcher reads, so a red holds the branch's merges
+  # (scripts/release/branch-watch.mjs). Coalesced, never cancelled.
+  push:
+    branches: ["release/**"]
+    paths:
+      - "packages/server/**"
+      - "bun.lock"
+      - ".github/workflows/main-thread-regression.yml"
+      # Nothing the server runs: docs, unit specs and the k6 harness.
+      - "!**/*.md"
+      - "!packages/server/**/*.spec.ts"
+      - "!packages/server/k6-tests/**"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above).
+    branches-ignore: ["release/**"]
     paths:
       - "packages/server/**"
       - "bun.lock"
@@ -53,6 +70,11 @@ on:
         type: string
         required: false
         default: "2"
+      ref:
+        description: "The commit to check out as the candidate; empty is the caller's github.sha. release-gates.yml passes the commit it gates."
+        type: string
+        required: false
+        default: ""
 
 env:
   BUN_VERSION: 1.4.4
@@ -62,7 +84,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -78,7 +100,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # The PR's own head (not the merge commit), so the baseline is its merge base.
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          # Under release-gates.yml, the commit it gates (`ref`).
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.ref || '' }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false

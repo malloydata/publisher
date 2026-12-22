@@ -149,6 +149,42 @@ describe("sync-release-branch", () => {
     expect(again.message).toContain("already open");
   });
 
+  it("carries on from a sync commit made outside the script, and names the state file at a dead end", () => {
+    const r = repository({ conflict: true });
+    const statePath = path.join(r.work, ".git", "sync-release-branch.json");
+    expect(run(["0.30"], r.io).code).toBe(4);
+    // Resolved and committed by hand: --finish finds no merge in progress.
+    writeFileSync(path.join(r.work, "a.txt"), "one\nRELEASE\nPATCH\nthree\n");
+    r.git(r.work, "add", "a.txt");
+    r.git(r.work, "commit", "-q", "--no-edit");
+    const finished = run(["0.30", "--finish"], r.io);
+    expect(finished.code).toBe(0);
+    expect(finished.message).toContain(RESOLVED);
+    expect(existsSync(statePath)).toBe(false);
+
+    // A commit that is not the sync's still stops, and says how to start over.
+    const s = repository({ conflict: true });
+    expect(run(["0.30"], s.io).code).toBe(4);
+    s.git(s.work, "merge", "--abort");
+    const stuck = run(["0.30", "--finish"], s.io);
+    expect(stuck.code).toBe(2);
+    expect(stuck.message).toContain(
+      path.join(s.work, ".git", "sync-release-branch.json"),
+    );
+  });
+
+  it("refuses a fresh start while origin keeps the branch of a closed sync PR", () => {
+    const r = repository({ conflict: false });
+    expect(run(["0.30"], r.io).code).toBe(0);
+    // The PR was closed unmerged; the local branch is gone, origin's is not.
+    const branch = r.git(r.work, "branch", "--show-current");
+    r.git(r.work, "checkout", "-q", "main");
+    r.git(r.work, "branch", "-D", branch);
+    const again = run(["0.30"], r.io);
+    expect(again.code).toBe(2);
+    expect(again.message).toContain(`git push origin --delete ${branch}`);
+  });
+
   it("--dry-run reports the conflict and changes nothing", () => {
     const r = repository({ conflict: true });
     const result = run(["0.30", "--dry-run"], r.io);

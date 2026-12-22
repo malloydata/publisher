@@ -22,9 +22,7 @@ tree this is the root above the environments. What it does not do:
 
 ## Interface
 
-The module's public files (`MODULE_PUBLIC`, lint R21) are
-[`environment_store.ts`](./environment_store.ts) and
-[`environment_ports.ts`](./environment_ports.ts).
+**Public files:** `environment_ports.ts` and `environment_store.ts`.
 
 - [`environment_store.ts`](./environment_store.ts): `EnvironmentStore`
   (`start`, `getEnvironment`, `addEnvironment`, `updateEnvironment`,

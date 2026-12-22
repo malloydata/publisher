@@ -11,7 +11,7 @@ import { DRY_RUN_CANARY_SQL } from "../service/materialization/serve/collation/b
 import recordedDryRuns from "./bigquery_dry_run_fixtures.json";
 
 /** A table a dry run lists as referenced. */
-export interface StandInTable {
+interface StandInTable {
    project: string;
    dataset: string;
    table: string;

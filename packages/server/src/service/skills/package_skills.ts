@@ -209,7 +209,7 @@ export function resolveSkills(
 }
 
 /** A path without a leading `./`, which names the same file. */
-export function withoutDotSlash(raw: string): string {
+function withoutDotSlash(raw: string): string {
    let relative = raw;
    while (relative.startsWith("./")) relative = relative.slice(2);
    return relative;
@@ -231,7 +231,7 @@ export function skillSetFilePath(raw: string): string {
 }
 
 /** The answer for a listed file that is not text; the one sentence every surface uses. */
-export function binaryFileMessage(relative: string, size: number): string {
+function binaryFileMessage(relative: string, size: number): string {
    return `'${relative}' is a binary file (${size} bytes), and only text files are served.`;
 }
 
@@ -252,7 +252,7 @@ export async function readSkillFile(
 }
 
 /** One file a skill holds, named as `SkillSetAsset` names its own. */
-export type SkillFileEntry = components["schemas"]["SkillFileEntry"];
+type SkillFileEntry = components["schemas"]["SkillFileEntry"];
 
 /** Every file of a skill, SKILL.md first, then by path. */
 export function skillFileList(skill: ServedSkill): SkillFileEntry[] {

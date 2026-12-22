@@ -5,7 +5,7 @@
 // The landing report: what a release branch, or a patch, carries to `main`,
 // read from GitHub and git, with the gaps that stop it.
 //
-//   node scripts/release/landing-report.mjs <minor> [options]
+//   node scripts/release/landing-report.mjs <minor or patch> [options]
 //   node scripts/release/landing-report.mjs --patch <version> <prev-tag>..<commit> [options]
 //
 // Options:
@@ -15,8 +15,9 @@
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
 //   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
 //
-// `<minor>` (`0.30`) reports `release/<minor>` against its merge base with
-// `origin/main`; `--patch` reports the range on `main`. The Markdown is the
+// `<minor>` (`0.30`, or a patch line such as `0.28.6`) reports `release/<minor>` against its merge base with
+// `origin/main`; `--patch` reports the range on `main`, or, when its tip is
+// off main, lands `release/<version>` the same way. The Markdown is the
 // landing PR's body (or the patch's announcement), and is public: it never
 // holds the consumer rows, which go only to `--private-out`.
 //
@@ -80,8 +81,11 @@ import { GATES } from "./statuses.mjs";
 export const MIGRATIONS_PATH = "packages/server/src/storage/migrations";
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.ts$/;
 
-/** release-gates.yml's `name:`, as `gh run list` reports it. */
-const GATE_WORKFLOW_NAME = "Release gates";
+/**
+ * The gates' workflow file. A gate run is listed by this file, never by its
+ * `name:`, which another workflow in the tip's tree could also carry.
+ */
+const GATE_WORKFLOW_FILE = "release-gates.yml";
 
 /** Repository permissions whose holders may post a gate marker (Apps off). */
 const WRITERS = new Set(["admin", "maintain", "write"]);
@@ -153,10 +157,14 @@ function parseArgs(argv) {
     opts.to = m[2];
     opts.minor = opts.patch.split(".").slice(0, 2).join(".");
   } else {
-    if (rest.length !== 1 || !/^\d+\.\d+$/.test(rest[0])) {
-      throw new Error("name one minor, such as 0.30, or use --patch");
+    // The release branch's line, as markers.mjs RELEASE_BRANCH reads it: a
+    // minor `x.y`, or a patch line `x.y.z` (docs/release-process.md).
+    opts.minor = rest.length === 1 ? releaseMinor(`release/${rest[0]}`) : null;
+    if (!opts.minor) {
+      throw new Error(
+        "name one release branch, such as 0.30 or 0.28.6, or use --patch",
+      );
     }
-    opts.minor = rest[0];
   }
   return opts;
 }
@@ -265,21 +273,6 @@ export function collect(opts, io) {
           }
         }, n)
       : (viewed ?? []);
-  const branch = opts.patch ? "main" : `release/${opts.minor}`;
-  const tip = io
-    .git(["rev-parse", opts.patch ? opts.to : `origin/${branch}`])
-    .trim();
-  const base = opts.patch
-    ? io.git(["rev-parse", opts.from]).trim()
-    : io.git(["merge-base", "origin/main", tip]).trim();
-  const fmt = `--format=%H${SEP}%P${SEP}%s${SEP}%b${END}`;
-  const commits = parseLog(io.git(["log", fmt, `${base}..${tip}`]));
-  const firstParent = parseLog(
-    io.git(["log", "--first-parent", fmt, `${base}..${tip}`]),
-  );
-
-  const view = (n, fields) =>
-    json(io, ["pr", "view", String(n), "--repo", fullRepo, "--json", fields]);
   const onMain = (sha) => {
     try {
       io.git(["merge-base", "--is-ancestor", sha, "origin/main"]);
@@ -288,6 +281,26 @@ export function collect(opts, io) {
       return false;
     }
   };
+  const tip = io
+    .git(["rev-parse", opts.patch ? opts.to : `origin/release/${opts.minor}`])
+    .trim();
+  // A patch whose tip is off main is a patch line's release branch,
+  // `release/<version>`, landing like a minor's: what it carries is what is
+  // not on main, so main's commits a sync brought in are not its own.
+  const branch =
+    opts.patch && onMain(tip) ? "main" : `release/${opts.patch ?? opts.minor}`;
+  const base =
+    branch === "main"
+      ? io.git(["rev-parse", opts.from]).trim()
+      : io.git(["merge-base", "origin/main", tip]).trim();
+  const fmt = `--format=%H${SEP}%P${SEP}%s${SEP}%b${END}`;
+  const commits = parseLog(io.git(["log", fmt, `${base}..${tip}`]));
+  const firstParent = parseLog(
+    io.git(["log", "--first-parent", fmt, `${base}..${tip}`]),
+  );
+
+  const view = (n, fields) =>
+    json(io, ["pr", "view", String(n), "--repo", fullRepo, "--json", fields]);
   // Whether a login may post a gate marker with the Apps off: write access
   // to the report's repository, as merge-when-green.mjs reads it.
   const permission = new Map();
@@ -318,6 +331,9 @@ export function collect(opts, io) {
   const named = new Map();
   const gapsFound = [];
   for (const c of firstParent) {
+    // Already on main: not a landing commit (a release branch cut from a tag
+    // has main's commits after the tag below its sync).
+    if (branch !== "main" && onMain(c.sha)) continue;
     const squash = /\(#(\d+)\)\s*$/.exec(c.subject);
     if (c.parents.length === 1 && squash) {
       const n = Number(squash[1]);
@@ -431,10 +447,10 @@ export function collect(opts, io) {
       comments: commentsOf(p.number, p.comments),
     });
   }
-  // In patch mode every first-parent commit in the range must be some PR's
+  // On main every first-parent commit in the range must be some PR's
   // squash by its merge commit (else it is unattributed), which is the same
   // cross-check: a PR merged into main in the range is named, or a gap.
-  if (!opts.patch) {
+  if (branch !== "main") {
     const listed = json(io, [
       "pr",
       "list",
@@ -486,7 +502,8 @@ export function collect(opts, io) {
           .find((l) => l.trim()) ?? "";
       return { file, level, note: note.trim() };
     });
-  const upgradeDoc = `docs/upgrading-to-${opts.minor}.md`;
+  // One upgrade guide per minor: a patch line `x.y.z` adds its rows to `x.y`'s.
+  const upgradeDoc = `docs/upgrading-to-${opts.minor.split(".").slice(0, 2).join(".")}.md`;
   const upgradeRows = io
     .git(["diff", base, tip, "--", upgradeDoc])
     .split("\n")
@@ -518,12 +535,33 @@ export function collect(opts, io) {
   // them only), so a release branch reads the record of the newest completed
   // gate run on the tip (gate-reuse.mjs's `gate-marks` artifact), trusted
   // only when it names the tip's tree; anything else leaves every mark missing.
-  const statuses = opts.patch
-    ? json(io, [
-        "api",
-        `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
-      ])
-    : gateRecordMarks(io, runs, tip);
+  // The newest run settles it whatever its conclusion: a failed run's marks
+  // say what failed, a cancelled one has none, and an older passing run never
+  // stands in for it (gate-reuse.mjs's rule). Re-run the gates instead.
+  let gateRun = null;
+  let statuses;
+  if (branch === "main") {
+    statuses = json(io, [
+      "api",
+      `repos/${fullRepo}/commits/${tip}/statuses?per_page=100`,
+    ]);
+  } else {
+    const gateRuns = json(io, [
+      "run",
+      "list",
+      "--repo",
+      fullRepo,
+      "--workflow",
+      GATE_WORKFLOW_FILE,
+      "--commit",
+      tip,
+      "--limit",
+      "100",
+      "--json",
+      "databaseId,event,status,conclusion,url,createdAt",
+    ]);
+    ({ run: gateRun, marks: statuses } = gateRecordMarks(io, gateRuns, tip));
+  }
 
   let waivers = [];
   if (opts.ledger) {
@@ -554,34 +592,41 @@ export function collect(opts, io) {
     upgradeRows,
     surfacePatterns: codeownersPatterns(codeowners),
     runs,
+    gateRun,
     statuses,
     exceptions: [...opts.exceptions, ...waivers],
   };
 }
 
-/** The gate marks a release branch's tip earned, from its newest gate run's record. */
-function gateRecordMarks(io, runs, tip) {
-  const run = [...runs]
-    .filter(
-      (r) =>
-        r.workflowName === GATE_WORKFLOW_NAME &&
-        r.status === "completed" &&
-        (r.event === "push" || r.event === "workflow_dispatch"),
-    )
-    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
-  if (!run) return [];
+/**
+ * The gate marks a release branch's tip earned, from the record of the newest
+ * completed run of the gates' workflow file on it, and that run.
+ */
+function gateRecordMarks(io, gateRuns, tip) {
+  const run =
+    [...gateRuns]
+      .filter(
+        (r) =>
+          r.status === "completed" &&
+          (r.event === "push" || r.event === "workflow_dispatch"),
+      )
+      .sort((a, b) =>
+        (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+      )[0] ?? null;
+  if (!run) return { run, marks: [] };
   try {
     const record = io.gateRecord(run.databaseId);
     const tree = io.git(["rev-parse", `${tip}^{tree}`]).trim();
-    if (record?.tree !== tree) return [];
-    return (record.marks ?? []).map((m) => ({
+    if (record?.tree !== tree) return { run, marks: [] };
+    const marks = (record.marks ?? []).map((m) => ({
       context: m.context,
       state: m.state,
       description: m.description,
       target_url: m.url,
     }));
+    return { run, marks };
   } catch {
-    return [];
+    return { run, marks: [] };
   }
 }
 
@@ -710,6 +755,12 @@ export function assess(data) {
             .join(", ")})`,
     );
   }
+  const gateRun = data.gateRun;
+  if (gateRun && gateRun.conclusion !== "success") {
+    gaps.push(
+      `${short(data.tip)}: the newest gate run on the tip concluded ${gateRun.conclusion || gateRun.status}${gateRun.url ? ` (${gateRun.url})` : ""}; it settles the marks, an older passing run does not, so re-run the gates`,
+    );
+  }
   const marks = gateMarks(data.statuses);
   for (const [gate, state] of Object.entries(marks)) {
     if (state !== "success") {
@@ -756,7 +807,7 @@ export function renderMarkdown(r) {
     ? "**flagged for the maintainer**"
     : "**nothing flagged**";
   const title =
-    r.mode === "patch"
+    r.mode === "patch" && r.branch === "main"
       ? `# Landing report: patch ${r.version} (\`${short(r.base)}..${short(r.tip)}\`)`
       : `# Landing report: \`${r.branch}\` → \`main\` at \`${short(r.tip)}\``;
   const security = new Set(r.prs.filter((p) => p.securityFiles.length));
@@ -860,6 +911,12 @@ export function renderMarkdown(r) {
       "- No CI run on the tip.",
     ),
     "",
+    ...(r.gateRun
+      ? [
+          `Gate marks from the newest gate run on the tip: ${r.gateRun.conclusion || r.gateRun.status}${r.gateRun.url ? ` ([run](${r.gateRun.url}))` : ""}.`,
+          "",
+        ]
+      : []),
     list(Object.entries(r.marks).map(([g, s]) => `- \`${g}\`: ${s}`)),
     "",
   );
@@ -915,7 +972,7 @@ export function run(argv, io) {
     return {
       code: 2,
       out: "",
-      err: `${e.message}\nUsage: landing-report.mjs <minor> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
+      err: `${e.message}\nUsage: landing-report.mjs <minor or patch> | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
     };
   }
   const report = assess(collect(opts, io));

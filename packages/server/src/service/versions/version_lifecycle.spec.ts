@@ -924,12 +924,20 @@ describe("lifecycle races and failures", () => {
       await publish(service(), "1.0.0");
       const restarted = service();
       const release = holdLoad("1.0.0");
+      const started = loadStarts("1.0.0");
       // A read starts loading the version from the row (no manifest)...
       const read = restarted.getLoaded(PKG, "1.0.0");
-      await tick();
-      // ...and a rebind lands while it runs.
+      await started;
+      // ...and a rebind lands while it runs, joining that load.
+      let joined!: () => void;
+      const joining = new Promise<void>((resolve) => (joined = resolve));
+      const get = restarted.cache.get.bind(restarted.cache);
+      spyOn(restarted.cache, "get").mockImplementation((pkg, versionId) => {
+         if (restarted.cache.isLoading(pkg, versionId)) joined();
+         return get(pkg, versionId);
+      });
       const bound = restarted.setManifest(PKG, "1.0.0", "gs://m/new.json");
-      await tick();
+      await joining;
       release();
       const loaded = await bound;
       expect(loaded.manifest).toBe("gs://m/new.json");

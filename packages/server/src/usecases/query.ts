@@ -96,7 +96,7 @@ export interface QueryCommand {
  * {@link QueryTransportOptions}'. A thrown error is what the access record
  * classifies.
  */
-export type QueryModelResolver = (
+type QueryModelResolver = (
    environmentStore: PackageLookup,
    command: QueryCommand,
 ) => Promise<{ environment: Environment; pkg: Package; model?: Model }>;
@@ -229,7 +229,7 @@ export const REST_QUERY_OPTIONS: Omit<QueryTransportOptions, "shape"> = {
 };
 
 /** What a query answered, for the adapter to shape. */
-export interface QueryOutcome {
+interface QueryOutcome {
    pkg: Package;
    /** The version that answered; undefined for a package with no versions. */
    version: string | undefined;

@@ -61,7 +61,7 @@ function param(value: unknown): unknown {
    return value instanceof Date ? value.toISOString() : value;
 }
 
-export interface PostgresCatalogOptions {
+interface PostgresCatalogOptions {
    /** Most sessions the catalog opens. */
    maxConnections?: number;
    /** How long a query waits to connect before it fails. */

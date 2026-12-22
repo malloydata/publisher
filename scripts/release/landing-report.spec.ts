@@ -37,6 +37,8 @@ interface World {
   statuses?: unknown[];
   parentsOf?: Record<string, string[]>;
   onMain?: string[];
+  /** The tip is off main (a release branch's); otherwise it is on main. */
+  tipOffMain?: boolean;
   env?: Record<string, string>;
   /** The sync's recomputed merge: conflicted, and the files its tree differs in. */
   syncMerge?: { conflict?: boolean; differs?: string[] };
@@ -53,6 +55,8 @@ interface World {
   graphqlComments?: unknown[];
   /** A release branch's gate run record (gate-reuse.mjs); default: every gate passed on the tip's tree. */
   gateRecord?: { tree: string; marks: unknown[] } | null;
+  /** The runs of release-gates.yml on the tip; default: the listed runs named "Release gates". */
+  gateRuns?: { workflowName?: string; [k: string]: unknown }[];
 }
 
 const CODEOWNERS = `# owned
@@ -84,6 +88,7 @@ function io(world: World) {
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
         if (cmd === "merge-base" && args[1] === "--is-ancestor") {
           if (world.onMain?.includes(args[2])) return "";
+          if (args[2] === "tip0000000aaaa" && !world.tipOffMain) return "";
           throw new Error("not an ancestor");
         }
         if (cmd === "merge-base") return "base000000aaaa\n";
@@ -149,6 +154,17 @@ function io(world: World) {
         if (args[0] === "pr" && args[1] === "list") {
           return JSON.stringify(
             (world.listed ?? world.prs).map((number) => ({ number })),
+          );
+        }
+        if (args[0] === "run" && args.includes("--workflow")) {
+          if (args[args.indexOf("--workflow") + 1] !== "release-gates.yml") {
+            throw new Error(`gate runs not listed by file: ${args.join(" ")}`);
+          }
+          const runs: { workflowName?: string }[] =
+            world.runs ?? fixture("runs-green.json");
+          return JSON.stringify(
+            world.gateRuns ??
+              runs.filter((r) => r.workflowName === "Release gates"),
           );
         }
         if (args[0] === "run") {
@@ -466,6 +482,85 @@ describe("landing-report", () => {
     const asJson = run(["0.30", "--json"], w.io);
     expect(JSON.parse(asJson.out).anyFlagged).toBe(false);
     expect(asJson.out).not.toContain("SECRET-CONSUMER-ROW");
+  });
+
+  it("reports a patch line's release branch, release/<x.y.z>, with its syncs and its minor's upgrade guide", () => {
+    const world = release(
+      {
+        ...syncPr("**clean merge, no review needed.**"),
+        title: "chore(release): merge main into release/0.28.6",
+        headRefName: "sync/0.28.6-abcdef0123",
+      },
+      { base: "release/0.28.6" },
+    );
+    const w = io(world);
+    const r = run(["0.28.6"], w.io);
+    expect(r.err).toBe("nothing flagged");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("`release/0.28.6` → `main`");
+    expect(r.out).toContain(
+      "- Main merged in by [#106](https://github.com/owner/repo/pull/106) at `m100000000` (main `abcdef0123`): clean",
+    );
+    expect(w.calls).toContainEqual([
+      "git",
+      "rev-parse",
+      "origin/release/0.28.6",
+    ]);
+    // The upgrade rows come from the minor's guide, not one for the patch line.
+    const guide = w.calls.find(
+      (c) => c[1] === "diff" && c[2] !== "--name-only" && c.at(-2) === "--",
+    );
+    expect(guide?.at(-1)).toMatch(/\/upgrading-to-0\.28\.md$/);
+    expect(JSON.parse(run(["0.28.6", "--json"], w.io).out).version).toBe(
+      "0.28.6",
+    );
+
+    // A sync named for another line is not this branch's sync.
+    const other = io(
+      release(
+        { ...syncPr("**clean merge.**"), headRefName: "sync/0.28-abcdef0123" },
+        { base: "release/0.28.6" },
+      ),
+    );
+    const o = run(["0.28.6"], other.io);
+    expect(o.code).toBe(1);
+    expect(o.out).not.toContain("- Main merged in by [#106]");
+  });
+
+  it("a --patch whose tip is a release branch cut from a tag lands like a branch: main's commits a sync brought in are not its own", () => {
+    // release/0.28.6 cut from v0.28.5; main's squashes #2912 and #2931 (no
+    // markers on this branch's terms) reached it only through the sync.
+    const sync = {
+      ...syncPr("**clean merge.**"),
+      title: "chore(release): merge main into release/0.28.6",
+      headRefName: "sync/0.28.6-abcdef0123",
+    };
+    const world = release(sync, {
+      base: "release/0.28.6",
+      tipOffMain: true,
+      onMain: ["abcdef0123000", "a2912000000000000", "a2931000000000000"],
+    });
+    world.commits = [
+      world.commits[0],
+      { ...world.commits[1], parents: ["a2912000000000000", SYNC_HEAD] },
+      world.commits[2],
+      squash(2912, "a2912"),
+      squash(2931, "a2931"),
+    ];
+    const w = io(world);
+    const r = run(
+      ["--patch", "0.28.6", "v0.28.5..origin/release/0.28.6"],
+      w.io,
+    );
+    expect(r.err).toBe("nothing flagged");
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("`release/0.28.6` → `main`");
+    expect(r.out).toContain("- Main merged in by [#106]");
+    expect(r.out).not.toContain("#2912");
+    expect(r.out).not.toContain("#2931");
+    expect(w.calls).not.toContainEqual(expect.arrayContaining(["2912"]));
+    // Its gate marks are the gate run's record, as for any release branch.
+    expect(w.calls.some((c) => c[0] === "gateRecord")).toBe(true);
   });
 
   it("decides a sync is clean from git, never its body: a conflict or a changed tree needs a review of the resolution", () => {
@@ -877,10 +972,52 @@ describe("landing-report", () => {
     }
   });
 
+  it("lists the gate run by its workflow file, so another workflow's name never stands in", () => {
+    const world = () =>
+      release(syncPr("**clean merge, no review needed.**"), { statuses: [] });
+    // A run named "Release gates" that release-gates.yml did not start is not read.
+    const w = io({ ...world(), gateRuns: [] });
+    const r = run(["0.30"], w.io);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("gate mark publisher/upgrade is missing");
+    expect(w.calls.some((c) => c[0] === "gateRecord")).toBe(false);
+  });
+
+  it("lets the newest gate run settle the marks even when it failed, and says so", () => {
+    const gateRun = (id: number, conclusion: string, at: string) => ({
+      databaseId: id,
+      workflowName: "Release gates",
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion,
+      url: `https://example.test/run/${id}`,
+      createdAt: at,
+    });
+    const w = io(
+      release(syncPr("**clean merge, no review needed.**"), {
+        statuses: [],
+        gateRuns: [
+          gateRun(4, "success", "2026-12-20T12:00:00Z"),
+          gateRun(9, "cancelled", "2026-12-20T13:00:00Z"),
+        ],
+      }),
+    );
+    const r = run(["0.30"], w.io);
+    expect(r.code).toBe(1);
+    expect(w.calls).toContainEqual(["gateRecord", "9"]);
+    expect(w.calls).not.toContainEqual(["gateRecord", "4"]);
+    expect(r.err).toContain(
+      "the newest gate run on the tip concluded cancelled (https://example.test/run/9)",
+    );
+  });
+
   it("refuses a malformed command line (exit 2)", () => {
     const w = io({ commits: [], prs: [], changed: [] });
     expect(run([], w.io).code).toBe(2);
     expect(run(["--patch", "0.29", "a..b"], w.io).code).toBe(2);
     expect(run(["--patch", "0.29.3", "a"], w.io).code).toBe(2);
+    expect(run(["0.30.1.2"], w.io).code).toBe(2);
+    expect(run(["release/0.30"], w.io).code).toBe(2);
+    expect(run(["0.30", "0.31"], w.io).code).toBe(2);
   });
 });

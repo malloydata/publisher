@@ -64,7 +64,7 @@ import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
 export const TIERS = ["low", "medium", "high"];
 
 /** The contract surfaces the patch gate reads (patch-gate.mjs PATHS); "/" ends a directory. */
-const SURFACES = [
+export const SURFACES = [
   "api-doc.yaml",
   "api-doc.v1.yaml",
   "packages/server/src/testdata/errors_mapping.golden.json",
@@ -72,8 +72,8 @@ const SURFACES = [
   "packages/server/src/settings/registry/",
   "packages/server/src/deprecations/registry.ts",
 ];
-const MIGRATIONS = "packages/server/src/storage/migrations/";
-const WORKFLOWS = ".github/workflows/";
+export const MIGRATIONS = "packages/server/src/storage/migrations/";
+export const WORKFLOWS = ".github/workflows/";
 
 /** Documentation, never a security path: REVIEW.md and the review briefs are the gate's own rules. */
 export const isDoc = (f) =>
@@ -432,6 +432,22 @@ export function filesFromGit(range, git = defaultGit) {
   return out;
 }
 
+/**
+ * CodeRabbit skips a pull request with more changed files than this ("Review
+ * skipped: 1795 files exceed the limit of 100", #2839). The limit is
+ * CodeRabbit's, not set in .coderabbit.yaml.
+ */
+export const CODERABBIT_FILE_LIMIT = 100;
+
+/** A warning when `count` changed files are over CodeRabbit's limit, else null. Never a block. */
+export function sizeWarning(count, limit = CODERABBIT_FILE_LIMIT) {
+  if (count <= limit) return null;
+  return (
+    `warning: ${count} changed files, over CodeRabbit's limit of ${limit}: it will skip the review. ` +
+    "Split the change by domain (docs/design/server-structure.md, \"Changing the structure\")."
+  );
+}
+
 function defaultGit(args) {
   const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 << 20 });
   if (r.status !== 0)
@@ -458,11 +474,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(
       `warning: ${parsed.head} does not contain the tip of ${parsed.base}: the tier and checks read its own changes since their merge base, ` +
         `and run on a tree other than the one that lands. merge-when-green.mjs refuses it into a release branch when the commits it lacks ` +
-        "touch its files or package, a lockfile or a security path, or it is high tier; rebase it onto " +
+        "touch a file it touches, a lockfile or a security path, or cannot all be read; rebase it onto " +
         `${parsed.base} and run again if so.`,
     );
   }
   const files = filesFromGit(range);
+  const tooBig = sizeWarning(files.length);
+  if (tooBig) console.error(tooBig);
   const head = defaultGit(["rev-parse", parsed.head]).trim();
   const r = {
     ...computeTier(files),

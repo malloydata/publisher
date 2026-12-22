@@ -14,6 +14,10 @@ SPDX-License-Identifier: MIT
 The process is [The design docs and the three design reviews](../../../docs/release-process.md#the-design-docs-and-the-three-design-reviews):
 what each review asks, what passes, and who approves a change to a design doc.
 
+**Start from the approved brief.** From 0.31.0 a plan is written to its merged
+`docs/plans/<minor>-brief.md` ([the brief](../../../docs/release-process.md#the-brief-and-the-simplification-review)).
+Read it first; a row the brief does not list is a question for the maintainer, not one you answer.
+
 **One job:** turn the plan's PR rows into draft design sections (2.1 to 2.5) the reviewer can mark,
 with every assumption and every disagreement between the code and the design docs listed.
 

@@ -28,7 +28,7 @@ import { logger } from "../../logger";
 import { assertTestSeam } from "../../test_seam";
 
 /** What the file holds, once it parsed and has the right shape. */
-export interface CredentialFileContent {
+interface CredentialFileContent {
    /**
     * The key; null means "no key for now"; undefined means the file names
     * none, so the configured key (if any) is used.
@@ -46,13 +46,9 @@ export interface CredentialFileContent {
 }
 
 /** Why a file gave no content. */
-export type CredentialFileProblem =
-   | "missing"
-   | "unreadable"
-   | "not-json"
-   | "invalid";
+type CredentialFileProblem = "missing" | "unreadable" | "not-json" | "invalid";
 
-export type CredentialFileRead =
+type CredentialFileRead =
    | { ok: true; content: CredentialFileContent }
    | { ok: false; problem: CredentialFileProblem; detail: string };
 
@@ -173,10 +169,7 @@ export function parseCredentialFile(text: string): CredentialFileRead {
  * Read `file`, from the cache when its stat is unchanged. Logs once per
  * change: a file that cannot be used, and a file that gains or loses a key.
  */
-export function readCredentialFile(
-   file: string,
-   label: string,
-): CredentialFileRead {
+function readCredentialFile(file: string, label: string): CredentialFileRead {
    let signature: string;
    let stat: fs.Stats | undefined;
    const cached = cache.get(file);

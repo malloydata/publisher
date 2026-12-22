@@ -22,7 +22,7 @@ import { isSemver } from "../semver";
 import { LATEST_VERSION_ALIAS } from "../service/core/version_id";
 
 /** What separates the package name from its version in a combined name. */
-export const LEGACY_VERSION_DELIMITER = "___";
+const LEGACY_VERSION_DELIMITER = "___";
 
 /**
  * `<package>___<version>` split at the LAST delimiter (a package name may

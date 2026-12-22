@@ -60,7 +60,7 @@ export type VersionPhase =
      };
 
 /** The moves of a version's phase ({@link VersionSlot.apply}). */
-export type VersionPhaseEvent =
+type VersionPhaseEvent =
    /** A load started; `generation` is the cache's for the version. */
    | { type: "beginLoad"; generation: number }
    /** The load that started under `generation` was cached. */
@@ -162,7 +162,7 @@ export const LEGAL_FROM: Readonly<
 const strictPhaseMoves = externalEnv("NODE_ENV") === "test";
 
 /** A binding record's applied state and the verdicts a version keeps (docs/inputs.md). */
-export interface VersionSlotInputs<C extends object = object> {
+interface VersionSlotInputs<C extends object = object> {
    /** The generation of the binding record last applied. */
    appliedGeneration?: number;
    /** A digest of that record: a retry of it applies nothing again. */

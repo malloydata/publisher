@@ -51,7 +51,7 @@ type Refused = NonNullable<BuildPlan["refusedSources"]>[string];
  * sourceID of a plan entry or refusal record: each persisted view's source
  * and view, and each refused rollup's base.
  */
-export interface PlanNames {
+interface PlanNames {
    persistedViews?: Readonly<
       Record<string, { sourceName: string; viewName: string }>
    >;

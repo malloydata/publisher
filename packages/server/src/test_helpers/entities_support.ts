@@ -59,7 +59,7 @@ export const UNCURATED_QUERY_ROUTE: EntitiesQueryRoute = Object.freeze({
 });
 
 /** A single file to write inside a workspace, by workspace-relative path. */
-export interface WorkspaceFile {
+interface WorkspaceFile {
    relpath: string;
    contents: string;
 }
@@ -100,7 +100,7 @@ export type FilePointer = {
 };
 
 /** The files to compile and the package's discovery surface. */
-export type CompilePackageTask = {
+type CompilePackageTask = {
    modelFiles: FilePointer[];
    manifest?: PackageManifest;
 };

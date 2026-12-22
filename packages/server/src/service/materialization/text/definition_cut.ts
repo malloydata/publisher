@@ -45,7 +45,7 @@ interface CutDefinition {
 }
 
 /** A half-open character range of a file to blank. */
-export interface Cut {
+interface Cut {
    start: number;
    end: number;
    left: CutDefinition;

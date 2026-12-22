@@ -1,8 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import * as v8 from "v8";
-
+import { heapUsedBytes } from "../../heap_used";
 import { lazyCounter, lazyInstrument, publisherMeter } from "../../telemetry";
 
 import type { MemoryGovernorConfig } from "../../config";
@@ -11,7 +10,7 @@ import { logger } from "../../logger";
 import { locks } from "../locks";
 
 /** Snapshot returned by {@link PackageMemoryGovernor.getStatus}. */
-export interface MemoryGovernorStatus {
+interface MemoryGovernorStatus {
    rssBytes: number;
    maxMemoryBytes: number;
    highWaterBytes: number;
@@ -30,10 +29,10 @@ export interface MemoryGovernorStatus {
 }
 
 /** What holds the memory under back-pressure. */
-export type MemoryPressureSource = "native" | "heap";
+type MemoryPressureSource = "native" | "heap";
 
 /** Returns the current process RSS in bytes; injectable for tests. */
-export type RssSampler = () => number;
+type RssSampler = () => number;
 
 /**
  * Gives memory back (duckdb_memory_release.ts). A pass calls `unload()` at the
@@ -41,9 +40,7 @@ export type RssSampler = () => number;
  * samples RSS afresh and answers true only while the back-pressure the pass
  * began under still holds and has lasted {@link SUSTAINED_PRESSURE_MS}.
  */
-export type MemoryReleaser = (options: {
-   unload: () => boolean;
-}) => Promise<unknown>;
+type MemoryReleaser = (options: { unload: () => boolean }) => Promise<unknown>;
 
 /** While back-pressure holds, a release pass runs at most this often. */
 export const RELEASE_INTERVAL_MS = 30_000;
@@ -59,12 +56,11 @@ export const SUSTAINED_PRESSURE_MS = 60_000;
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
 
 /**
- * The JS heap in use. Read only under back-pressure (and at a metrics
- * scrape), never on every tick: computing heap statistics costs time that
- * grows with live objects, on the main thread.
+ * The JS heap in use, read under back-pressure and at a metrics scrape; see
+ * {@link heapUsedBytes} for why it is not `v8.getHeapStatistics()`, nor
+ * `heapUsed` under Bun.
  */
-const DEFAULT_HEAP_USED_SAMPLER: RssSampler = () =>
-   v8.getHeapStatistics().used_heap_size;
+const DEFAULT_HEAP_USED_SAMPLER: RssSampler = heapUsedBytes;
 
 /**
  * How far RSS must fall below where a stuck window began for the governor to
@@ -73,7 +69,7 @@ const DEFAULT_HEAP_USED_SAMPLER: RssSampler = () =>
 export const STUCK_RSS_FALL_FRACTION = 0.05;
 
 /** What the stuck rule reads besides RSS; each is injectable for tests. */
-export interface MemoryGovernorProbes {
+interface MemoryGovernorProbes {
    /** The JS heap in use, in bytes. */
    heapUsedSampler?: RssSampler;
    /**

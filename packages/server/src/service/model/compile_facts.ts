@@ -65,7 +65,7 @@ function probeOf(sql: string): ProbeSql {
  * `PG_COLLATION_IDENTITY`, BigQuery's `binary` or `bigquery:<name>`): read
  * from catalog metadata, never from a row of the query.
  */
-export type CollationIdentity = string;
+type CollationIdentity = string;
 
 /**
  * What a metadata read may return. The type is a guide, not the control:
@@ -82,7 +82,7 @@ export type CollationIdentity = string;
  * - Postgres columns' judged collations ({@link Collation}, a fixed union),
  *   identities, and whether each was read at all.
  */
-export type MetadataFacts =
+type MetadataFacts =
    | GeneratedDescription
    | {
         readonly identities: ReadonlyMap<string, CollationIdentity>;
@@ -122,7 +122,7 @@ export function probeKey(probe: ProbeSql): string {
 }
 
 /** The options a compile takes, as Malloy names them. */
-export type CompileOptions = NonNullable<
+type CompileOptions = NonNullable<
    Parameters<QueryMaterializer["getPreparedResult"]>[0]
 >;
 
@@ -229,7 +229,7 @@ export function sqlReadsTable(sql: string, tablePath: string): boolean {
 }
 
 /** How many times `sql` reads the table at `tablePath` ({@link sqlReadsTable}). */
-export function sqlTableReads(sql: string, tablePath: string): number {
+function sqlTableReads(sql: string, tablePath: string): number {
    const path = tablePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
    return (
       sql.match(

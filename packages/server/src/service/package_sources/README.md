@@ -21,8 +21,7 @@ is placed or when (the environment store, `service/environment/` and
 
 ## Interface
 
-The module's public files (`MODULE_PUBLIC`, lint R21) are
-[`index.ts`](./index.ts) and [`https_fetch.ts`](./https_fetch.ts).
+**Public files:** `https_fetch.ts` and `index.ts`.
 
 - [`index.ts`](./index.ts): `PackageSources` and its two selections,
   `forConfiguredLocation` and `fetchForPublish`, plus the scheme tests

@@ -27,10 +27,10 @@ import { ACCESS_FILTER_ROUTE } from "./authorize_routes";
 import { gatePlan, type GateGraph } from "./gate_plan";
 import type { AuthorizeTerm } from "../entities/internal_types";
 
-export type GateRoute = "authorize" | "access_filter";
+type GateRoute = "authorize" | "access_filter";
 
 /** Fixed order: the lock first, then the row filter. */
-export const GATE_ROUTES: readonly GateRoute[] = ["authorize", "access_filter"];
+const GATE_ROUTES: readonly GateRoute[] = ["authorize", "access_filter"];
 
 export interface GateExpr {
    route: GateRoute;
@@ -116,7 +116,7 @@ const collectGateExprsOrThrow = (
    return out;
 };
 
-export interface InheritableAnnotations {
+interface InheritableAnnotations {
    inherits?: InheritableAnnotations;
    blockNotes?: { text?: string }[];
    notes?: { text?: string }[];
@@ -162,7 +162,7 @@ const exploreGateGraph = (
          ?.compositeResolvedSourceDef as unknown as SourceDef | undefined,
 });
 
-export interface ResolvedGates {
+interface ResolvedGates {
    /** Authorize-route gates first, then access_filter, each in walk order. */
    gates: GateExpr[];
    /** The walk met a composite, so which branch gates a query is unknown. */

@@ -55,7 +55,7 @@ import {
 } from "./extract_types";
 
 /** The part of a `pg` client the describe uses. */
-export interface PgDescribeSession {
+interface PgDescribeSession {
    query(
       config:
          | string

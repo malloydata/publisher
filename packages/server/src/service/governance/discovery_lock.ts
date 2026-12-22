@@ -30,7 +30,7 @@ import { NotQueryableError } from "../../errors";
  * `Pick<Model, …>` so this module, which `model.ts` imports, does not
  * import it back.
  */
-export interface LockJudge {
+interface LockJudge {
    lockOutcome(
       sourceName: string,
       givens: Readonly<Record<string, GivenValue>>,

@@ -31,8 +31,7 @@ export type ConnectionType = NonNullable<
 >;
 
 /** A connection type's static attributes, as the API reports them. */
-export type ConnectionAttributes =
-   components["schemas"]["ConnectionAttributes"];
+type ConnectionAttributes = components["schemas"]["ConnectionAttributes"];
 
 /** A connection type that has a dialect of its own. */
 export type DialectedConnectionType = Exclude<ConnectionType, "publisher">;
@@ -102,7 +101,7 @@ export type AttachedDatabase = components["schemas"]["AttachedDatabase"];
  * How a database of this type is attached to a DuckDB connection
  * (`duckdbConnection.attachedDatabases[]`, whose `type` names it).
  */
-export interface AttachedDatabaseDialect {
+interface AttachedDatabaseDialect {
    /**
     * Attach `attachedDb` read-only under its name, creating any secret it
     * reads its credentials from before the ATTACH.
@@ -186,7 +185,7 @@ export interface FederationDeps {
  * How a build reads a source of this type through its warehouse's native
  * query-passthrough, so the warehouse computes the rows.
  */
-export interface PassthroughDialect {
+interface PassthroughDialect {
    /**
     * Establish the source's credentials on a build-scoped DuckDB session
     * (federateSourceForPassthrough).
@@ -287,7 +286,7 @@ export interface DestinationDialect {
  * by the method that runs it (connection_service.ts): the file moves aside at
  * the delete, and is removed once its generation is released.
  */
-export type FileCleanup = "retireDuckDBConnectionFile";
+type FileCleanup = "retireDuckDBConnectionFile";
 
 /** How one connection type lists its schemas and the tables in one schema. */
 export interface Introspector {

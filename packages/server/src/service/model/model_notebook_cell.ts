@@ -68,7 +68,7 @@ export interface RunnableNotebookCell {
 }
 
 /** One `.malloynb` statement, compiled on top of the cells before it. */
-export type CompiledNotebookCell =
+type CompiledNotebookCell =
    | { type: "markdown"; text: string }
    | {
         type: "code";
