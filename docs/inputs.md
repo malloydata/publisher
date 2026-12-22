@@ -344,7 +344,8 @@ today. Until it can, a package reads its own extracts as it does now, through th
 Each provider keeps its own ownership rule, defined on its own page; this page summarizes them.
 
 - **Ingest:** one package per landing schema: standalone, the first to pull into it; behind a host, the one it names
-  ([ingest](ingest-design.md#3-the-streams-table)) (proposed). Standalone, a second package's publish into it is refused.
+  ([ingest](ingest-design.md#3-the-streams-table)) (proposed). A second package's publish into it
+  warns, and its pull is refused.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
 - **dbt:** a relation shared by several packages has one owning package, the one whose
