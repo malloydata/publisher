@@ -61,13 +61,17 @@
 //        or one labelled FIX_LABEL, until it is green again. A head behind
 //        the branch merges behind unless the commits it lacks touch a file
 //        it touches, a lockfile or a security path, or cannot all be read
-//        (behindRefusal); a sync merge must sit on the tip. A sync merge is
+//        (behindRefusal); a shared file under docs/ (*.md) that neither side
+//        renames refuses only when GitHub does not report the PR MERGEABLE.
+//        A sync merge must sit on the tip. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them), and an APPROVED review at the head by a member with write access who
+//        among them), the minor's upgrade guide assembled and current in the
+//        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
+//        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
 //        approval at the head with the independent review marker;
@@ -133,6 +137,7 @@ import {
   unregister as unregisterWatch,
 } from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
@@ -451,6 +456,19 @@ function defaultMergeExtra({ first, second, head }) {
   return syncMergeExtra({ first, second, head, git });
 }
 
+/** The files of a landing's pinned commit, fetched into the clone this runs in. */
+function defaultLandingTree(sha) {
+  const git = (args) => {
+    const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0) {
+      throw new Error(`git ${args[0]} at ${sha.slice(0, 10)}: ${(r.stderr ?? "").trim() || `exited ${r.status}`}; refused`);
+    }
+    return r.stdout;
+  };
+  git(["fetch", "-q", "origin", sha]);
+  return gitTree(sha, git);
+}
+
 /** The landing: this repository's `release/<minor>` into `main`. */
 export function isLanding({ baseRefName, headRefName, isCrossRepository }) {
   return isCrossRepository === false && baseRefName === "main" && isReleaseBranch(headRefName);
@@ -609,13 +627,13 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
   snap = null, derived = new Map(),
 }) {
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
   // from it, and a PR whose checks pass is "ready": the caller decides it again
   // from GitHub, so the poller only ever decides to keep waiting.
-  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository,mergeable");
   if (now.state === "MERGED" && now.baseRefName !== base) {
     return { action: "skip", why: `was merged into ${now.baseRefName}, not ${base}` };
   }
@@ -678,7 +696,7 @@ export function decide({
   // Every changed path, and a rename's old path too, so moving a file out of an owned path is caught.
   const listed = ghCall(gh, [
     "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
-    "--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv',
+    "--jq", `.[] | ${FILE_ROW}`,
   ]);
   if (listed.status !== 0 || !listed.stdout.trim()) {
     return { action: "skip", why: `could not list changed files (gh exited ${listed.status}); refused` };
@@ -687,12 +705,13 @@ export function decide({
   if (rows.length >= PR_FILE_LIMIT) {
     return { action: "skip", why: `${rows.length} changed files, at GitHub's listing limit, so not every one can be read; refused` };
   }
-  const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
+  const changes = rows.map(fileRow);
+  const files = changes.flatMap(rowPaths);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, derived });
+    return decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env, landingTree });
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
@@ -870,7 +889,7 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -938,7 +957,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, changes, mergeable: now.mergeable });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
@@ -1014,30 +1033,67 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   };
 }
 
+const DOCS_MARKDOWN = /^docs\/.*\.md$/;
+
+/** The jq that prints a file of GitHub's listings as a line fileRow reads. */
+const FILE_ROW = '[.filename, (.previous_filename // ""), (.status // "")] | @tsv';
+
+function fileRow(line) {
+  const [file, previous = "", status = ""] = line.split("\t");
+  return { file, previous, status };
+}
+
+const rowPaths = ({ file, previous }) => [file, previous].filter(Boolean);
+
+/**
+ * The paths a side changed where they are. A path it renames is not one, nor
+ * is one it removes, since a rename GitHub did not pair lists as a removal.
+ * None are when a file has no status, or a rename no old name.
+ */
+function inPlace(rows) {
+  if (rows.some((r) => !r.status || (r.status === "renamed" && !r.previous))) return new Set();
+  const renamed = new Set(rows.filter((r) => r.previous).flatMap(rowPaths));
+  return new Set(rows.filter((r) => ["modified", "added"].includes(r.status) && !renamed.has(r.file)).map((r) => r.file));
+}
+
 const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
 
 /**
  * Why a PR whose head is behind its release branch may not merge behind, or
  * null when it may: the commits it lacks (`compare/<head>...<base>`) touch a
- * file it touches, a lockfile or a security path. A compare that cannot be
- * read, or that lists GitHub's maximum of 300 files, is a refusal. A lacked
- * commit elsewhere in its package, or a high-tier PR, merges behind: the
- * branch's push CI and the watcher catch a combination that breaks, and the
- * fix goes forward (docs/process-decisions.md, 2026-12-22).
+ * file it touches, a lockfile or a security path. A shared file under docs/
+ * (`*.md`) that is not a security path, and that neither side renames,
+ * refuses only when `mergeable`, the PR's GitHub merge state, is not
+ * MERGEABLE (CONFLICTING or UNKNOWN). A merge follows a rename, so an edit to
+ * a renamed page can land in a file outside docs/. `changes` is the PR's own
+ * files, as fileRow reads them. A compare that cannot be read, or that lists
+ * GitHub's maximum of 300 files, is a refusal. A lacked commit elsewhere in
+ * its package, or a high-tier PR, merges behind: the branch's push CI and the
+ * watcher catch a combination that breaks, and the fix goes forward
+ * (docs/process-decisions.md, 2026-12-22).
  */
-export function behindRefusal({ gh, pinned, base, files }) {
+export function behindRefusal({ gh, pinned, base, changes, mergeable }) {
   const r = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
-    "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
+    "--jq", `(.files | length | tostring), (.files[] | ${FILE_ROW})`,
   ]);
   if (r.status !== 0) return `the files it lacks could not be read (gh exited ${r.status})`;
-  const [count, ...lacked] = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  const [count, ...rows] = r.stdout.split("\n").filter(Boolean);
   if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) return "the files it lacks could not all be read";
   const reasons = [];
-  const mine = new Set(files);
+  const theirs = rows.map(fileRow);
+  const lacked = theirs.flatMap(rowPaths);
+  const mine = new Set(changes.flatMap(rowPaths));
   const same = lacked.filter((f) => mine.has(f));
   const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
-  if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
+  // A security path under docs/ is refused below, whatever GitHub's merge state.
+  const [minePlaced, theirsPlaced] = [inPlace(changes), inPlace(theirs)];
+  const docs = same.filter((f) => DOCS_MARKDOWN.test(f) && minePlaced.has(f) && theirsPlaced.has(f));
+  const rest = same.filter((f) => !docs.includes(f));
+  if (rest.length) reasons.push(`those commits touch files it touches (${name(rest)})`);
+  if (docs.length && mergeable !== "MERGEABLE") {
+    reasons.push(`those commits touch docs it touches (${name(docs)}) and GitHub reports the PR ${mergeable ?? "UNKNOWN"}, not MERGEABLE`);
+  }
   const locks = lacked.filter(isLockfile);
   if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
   const secure = securityFiles(lacked);
@@ -1066,8 +1122,15 @@ export function tipVerdict(checks) {
  * commit on the branch, or the maintainer's approval with the independent
  * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
  */
-function decideLanding({ gh, rules, pr, pinned, now, env }) {
+function decideLanding({ gh, rules, pr, pinned, now, env, landingTree }) {
   const short = pinned.slice(0, 10);
+  // Read from the commit, not from its checks: the PR's run fails without the
+  // guide, but the branch's push run at the same commit passes, and only the
+  // newer of the two counts.
+  const guide = checkUpgradeGuide(landingTree(pinned), now.headRefName).problems;
+  if (guide.length) {
+    return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
+  }
   const all = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
@@ -1251,7 +1314,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
   poller = null,
 }) {
   // A dry run decides each PR once, from GitHub: it never waits, so it never waits on the poller.
@@ -1331,7 +1394,7 @@ export async function mergeWhenGreen({
       try {
         const d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-          mergeExtra, snap: s.entry, platformMatch,
+          mergeExtra, snap: s.entry, platformMatch, landingTree,
         });
         return d.action === "wait" && !d.platform ? d.why : null;
       } catch {
@@ -1376,7 +1439,7 @@ export async function mergeWhenGreen({
         try {
           d = decide({
             gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-            mergeExtra, derived, platformMatch,
+            mergeExtra, derived, platformMatch, landingTree,
           });
         } catch (e) {
           if (e instanceof TransientError) {
