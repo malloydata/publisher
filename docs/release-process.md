@@ -136,6 +136,14 @@ needs. A row is split when it crosses more than one domain directory of
 files, CodeRabbit's limit. Each row becomes one ledger step, one tracking issue and one agent brief
 when the plan merges.
 
+**People do.** From 0.31.0 a plan starts with a "People do" table: every step only the maintainer
+can take, with when and what the agents wait on. Typical rows are the approval of annotation, API
+and security-path rows, the protected conformance deployment's approval, a DCO override on a sync
+from `main`, a ruleset or repository-setting change, the landing approval and a `skip_gates`
+decision. `plan-check.mjs` refuses a plan for 0.31.0 or later without one (exit 2). When an agent
+finds a step only a person can take that the table does not list, it adds the step to the table in
+the plan PR, or in a reviewed plan edit after kickoff.
+
 **No dates.** A plan carries no target date and no effort or calendar estimate. Part 12 states the
 release trigger instead: the conditions that must hold to cut the release, with a default cap on
 scope (a row not landed when the rest of the trigger holds moves to the next minor). Caps on CI,
@@ -152,8 +160,8 @@ A minor starts with a one-page brief, never with its plan. In order:
 
 1. **Brief.** The engineer copies [the brief template](plans/BRIEF-TEMPLATE.md) to
    `docs/plans/<minor>-brief.md` and opens it as a PR: the problem and who it is for, what ships
-   (one line per future PR row), what is out, the breaking changes, at most five open questions
-   with a recommendation each, and what would reopen it.
+   (one line per future PR row), what is out, the breaking changes, the "People do" steps, at most
+   five open questions with a recommendation each, and what would reopen it.
 2. **Simplification review.** A fresh agent reads the brief, and nothing else first, and proposes
    cuts and merges, one comment on the brief PR: each row that can drop, fold into another, or move
    to a patch ([How features ship](#1-plan-the-release)), with the reason. It proposes; it does not
@@ -809,7 +817,9 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
 ### The patch flow
 
 1. **Patch plan.** The agent records the issues in scope, each fix, its regression test and the
-   rollout check that will confirm it, as steps in a `release-state/<version>` ledger. Patches need
+   rollout check that will confirm it, as steps in a `release-state/<version>` ledger. It starts
+   with the same "People do" list as a minor's plan: each step only the maintainer can take, when,
+   and what the agents wait on, or `none`. Patches need
    no plan review unless a fix touches an ask category.
 2. **Fix.** One PR per issue. The test that reproduces the report is written first and fails before
    the fix, shown in the PR's "Red first" section and re-run by the reviewer at the base and the

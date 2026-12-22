@@ -37,6 +37,15 @@ Each change a consumer one version older would notice, or "none".
 
 -
 
+## People do
+
+Every step only the maintainer can take in this minor: the step, when, and what the agents wait on.
+The plan copies this table and keeps it current.
+
+| Step | When | Agents wait on it to |
+| ---- | ---- | -------------------- |
+|      |      |                      |
+
 ## Open questions
 
 At most five, each with a recommendation. More means the brief is not finished.
