@@ -402,7 +402,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
 - **In the model:** one annotation, `#(pipeline)`, shared with dlt (decided). It carries exactly
   one tool key per note, checked at load: `dbt="…"`, a dbt node's `unique_id`, which names the
   injection point's dbt node as a logical reference (`#(pipeline) dbt="model.shop.orders"`), or, for an
-  ingest, `dlt="<sync>.<stream>"`. Keys every tool shares are defined once: the cadence key above
+  ingest, `dlt="<source>"`. Keys every tool shares are defined once: the cadence key above
   and the `freshness.*` keys ([dbt §8](dbt.md#8-freshness-and-scheduling)), and the others the
   docs name as they are designed (names pending sign-off). It replaces the reserved, unread dbt
   and ingest routes (a code change reserves `#(pipeline)` and retires them with a rewrite
@@ -629,7 +629,7 @@ provider tag sits on the source that reads the shape, never on the shape.
 | A dbt node | `#(pipeline) dbt="…"` on the source; its handle is the table path in the `conn.table()` form, and the `unique_id` only in the literal `virtual()` form | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
 | A plain relation         | no tag: `conn.table('schema.orders')::OrdersT`, or a virtual handle the environment binds          | in place                                                              | yes         |
 | A fixture, in tests only | a file per handle, `tests/fixtures/<set>/<connection>.<handle>.csv`: `shop.analytics.orders.csv` for `shop.table('analytics.orders')`, and `shop.model.jaffle_shop.orders.csv` only for a literal `shop.virtual('model.jaffle_shop.orders')` | the package's duckdb sandbox                                          | yes         |
-| A sync stream            | `#(pipeline) dlt=` on a `virtual()` source whose handle is `<sync>.<stream>`                                    | the sync's load schema in the lake, as table `<sync>.<stream>`        | yes         |
+| An ingested stream       | `#(pipeline) dlt=` on a `virtual()` source whose handle is `<schema>.<table>`                                   | the lake, as table `<schema>.<table>`                                 | yes         |
 
 A plain relation needs no tag of its own: `conn.table()` already says which relation it is, and a
 tag named for binding would clash with [materialization](materialization.md), where "binding" and
@@ -641,15 +641,13 @@ decimal precision in a `type:` itself; then the type carries it, with one mappin
 (numeric scale, collation, unconstrained numerics) that should be shared with the rules for
 [stored column types](materialization.md#stored-column-types-follow-the-model-not-the-warehouse).
 
-A sync stream is planned, not built: `#(pipeline) dlt=` is proposed (dlt ingest is planned for 0.28.0,
-#2687), and `#(pipeline)` is a reserved route that nothing reads yet (it replaced the reserved `ingest` and
-`dbt` routes, which now fail the load as retired). Its connector (a dlt source file, its settings and a
-write-only secret) lives on the `sync` connection, like any connection's; the
-[ingest design](ingest-design.md) (#2476) has since made a sync a field of its environment, `syncs`.
+An ingested stream is planned, not built: `#(pipeline) dlt=` is proposed (planned for 0.30.0), and `#(pipeline)` is a reserved route that nothing reads yet (it replaced the reserved `ingest` and
+`dbt` routes, which now fail the load as retired). The tag names the source and its settings, and a
+credential the environment holds ([ingest design](ingest-design.md)).
 The tag sits on the `virtual()` source it provides, not on a type: several pipelines
 may ingest the same shape, and the tag is what injects this pipeline's data into this source. It
-takes no `into=`, because the handle names the table: `shop.orders` is sync `shop`, stream
-`orders`, landed in the sync's load schema of the catalog `lake` reads. It does not select fields
+takes no `into=`, because the handle names the table: `shop.orders` is table `orders` in
+schema `shop` of the catalog `lake` reads. It does not select fields
 with `except:` either. The type picks the fields: a column the stream carries and the type does not
 declare is never landed, so a personal field such as an email cannot reach the lake by being left
 off a list.
@@ -663,13 +661,14 @@ type: OrdersT is {
   created_at :: timestamp
 }
 
-#(pipeline) dlt="shop.orders" freshness.window="1h"
+#(pipeline) dlt="rest_api" base_url="https://api.example.com/v1/" path="orders" primary_key="order_id"
+#(pipeline) paginator="single_page" credential="shop-api" freshness.window="1h"
 source: orders is lake.virtual('shop.orders')::OrdersT
 ```
 
 `freshness.window` is the author's cadence as the ingest design has it today; its spelling and
 meaning are pending the annotation pass across freshness and schedules, so this sketch does not
-settle it. Ownership is one package per sync, decided by the ownership marks on the sync's tables
+settle it. Ownership is one package per landing schema, the first to publish into it
 ([inputs](inputs.md#ownership)). The ingest checks the staged rows against `OrdersT` before it
 commits, so a stream that drifts from the type fails that run and never lands in the table readers
 see.

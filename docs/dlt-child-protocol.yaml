@@ -11,7 +11,7 @@ info:
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `2`: a protocol 1 child took `secrets` as values, so it fails the handshake instead of
     reading a variable's name as a credential.
 
-    **Transport.** `sync.command` (planned) will start the child as a process. The host writes one `RunInput` as one JSON line to
+    **Transport.** `dlt.command` (planned) will start the child as a process. The host writes one `RunInput` as one JSON line to
     its stdin and closes it; the child writes `RunEvent`s to stdout as NDJSON (one JSON object per line, each at most
     1 MiB). Nothing else is a channel. Every line ends with `\n`; a final line without one is dropped. A child's stderr
     is discarded and its exit code ignored: only a `finished` line ends a run. End of input is not a cancel: the
@@ -42,7 +42,7 @@ info:
       to its debug log, and never puts it in an event it forwards. `stream_failed.code` and `finished.code` are an open set; the host maps
       `credential-rejected`, `source-error`, `staging-full`, `stream-too-large`, `stream-unknown` and `type-mismatch` to its
       `ingest-*` build-failure codes (`type-mismatch` to `ingest-type-mismatch`) and any other to `ingest-source-error`. The host's own verdicts
-      (`ingest-sources-too-large`, `ingest-path-outside-staging`) are never read from a child.
+      (`ingest-path-outside-staging`, say) are never read from a child.
     - The host never rewrites a field it keeps. An event whose bound or path holds
       a secret value it set in the child's environment (at any length: a sync's secrets are at least 8 characters) is refused, a `planned` as a plan that breaks the protocol (`ingest-plan-rejected`). A `detail` has every secret masked, longest first and
       across overlaps. The host keeps none of the child's stderr. That catches a secret printed as it is, not one the
@@ -157,7 +157,7 @@ components:
             `<file>:<source>`, resolved inside `sources.dir`; or `builtin:<name>` (`stripe`, `github` or `url`), one of the
             child's own sources, which `sources.dir` never shadows. An unknown or path-like name fails the run
             `source-error` before any stream is planned. The host enforces the grammar before a run: `builtin:<name>`
-            (`[a-z][a-z0-9_]*`) or `<name>.py:<function>`, the file resolving inside the operator's `sync.sourcesDir` (planned).
+            (`[a-z][a-z0-9_]*`) is all Publisher sends; `<file>:<source>` is for the skill's `run`.
           type: string
         settings:
           description: The source's parameters.
@@ -336,7 +336,7 @@ components:
         staging-full to ingest-staging-full and stream-too-large (the stream's data, or the memory to read it, is
         past what one run takes; deterministic, so a retry will not change it) to ingest-stream-too-large; any other to
         ingest-source-error. Codes the host decides itself
-        (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
+        (ingest-path-outside-staging, say) are never read from a child.
       type: string
       pattern: "^[a-z][a-z0-9-]{0,63}$"
     RunEvent:

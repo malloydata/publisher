@@ -50,8 +50,8 @@ events add fields, never a second channel.
 | **No free text** | Everything the child reports is structured: a code, a subject (a node, a stream, a table) and fields. A tool's own message may ride along in `detail`, which is operator-only, as the [check format](check-format.md#a-problem) defines it. No free text from a child reaches a reader, an agent or `get_context`, and none is parsed for meaning |
 | **Exit** | The exit code says only whether the child exited cleanly. The run's outcome is its last `finished` event. A run Publisher cancelled settles as cancelled, the same state every cancelled run settles in ([build a materialization](materialization.md#build-a-materialization)), whether the child reported `cancelled` or was killed after the grace period. Any other exit without a `finished` event has failed |
 
-**Why these rules.** A child runs code Publisher does not load (a dlt source an operator installed, or a built-in
-one, never the package's; the package's dbt models and macros),
+**Why these rules.** A child runs code Publisher does not load (a dlt source Publisher ships,
+never the package's; the package's dbt models and macros),
 so Publisher treats its output as untrusted data. One channel in, one framed channel out, secrets
 only by name, and nothing free-form crossing into what readers see, keeps that code from reaching
 Publisher's own process or a reader's answer. Publisher's other credentials are kept from it only
@@ -62,8 +62,8 @@ user, the child can read `publisher.config.json`, including any literal password
 
 **Decided: one annotation, `#(pipeline)`.** A source a pipeline fills carries `#(pipeline)` with
 exactly one tool key, checked at load: `dbt="…"` names a dbt node by its `unique_id`
-(`#(pipeline) dbt="model.shop.orders"`), and `dlt="…"` names a `<sync>.<stream>` handle
-(`#(pipeline) dlt="shop_sync.orders"`). A note with no tool key, or with both, fails the load.
+(`#(pipeline) dbt="model.shop.orders"`), and `dlt="…"` names a source
+Publisher ships (`#(pipeline) dlt="stripe"`), whose settings are keys beside it ([ingest](ingest-design.md#2-declaring-a-stream)). A note with no tool key, or with both, fails the load.
 Keys every tool shares (cadence, freshness, tests and the like) are defined once for the
 annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
 [freshness](freshness.md) already describe is pending. `#(pipeline)` replaces
@@ -103,7 +103,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
   *Proposed (by the [ingest](ingest-design.md) design's authors), a hosted realization:* a host that runs the child
   in its own container, rather than switching users, keeps [§2](#2-the-child-contract) by a relay.
-  - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `sync.command`. Publisher writes the
+  - **The relay:** `dlt_relay.mjs`, which Publisher runs as the child through `dlt.command`. Publisher writes the
     request to its stdin, closes it, reads its stdout, and sets each secret in its environment.
   - **The supervisor:** `publisher-dlt-supervisor`, the `-dlt` image's `CMD`. The relay reaches it over
     `/run/dlt/child.sock`, a socket the two containers share, sending the named secrets in one frame ahead of the request. The supervisor accepts only the names the
@@ -120,7 +120,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
 | Kind | Tool | Page | What it adds |
 | --- | --- | --- | --- |
-| Ingest | dlt | [ingest](ingest-design.md) | a sync's streams landed in a DuckLake catalog, checked against the type before commit |
+| Ingest | dlt | [ingest](ingest-design.md) | a source's streams landed in a DuckLake catalog, checked against the type before commit |
 | dbt | Apache dbt-core | [dbt](dbt.md) | a dbt project's nodes built in the warehouse, in place or as generations |
 
 The ingest page is owned by the ingest design.

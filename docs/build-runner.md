@@ -105,8 +105,8 @@ Decision 4:
 - **Network isolation.** A runner reaches only its origins, its destinations and the host.
 - **An image variant.** A runner image without the serving surface (no Console, no MCP).
 - **Pipeline children.** An ingest runs dlt, and a dbt run runs Apache dbt-core, each as a
-  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source the
-  operator installed, or a built-in one; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
+  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source
+  Publisher ships; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
   Relayed, to confirm: it runs only in a per-build runner ([dbt §9](dbt.md#9-hosted));
   the child's identity holds only its target connection's credential, with no lake key; its egress
   reaches the warehouse only (its query hosts, and the authentication, certificate-status, staging
@@ -141,7 +141,7 @@ nothing is kept per database.
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (planned for 0.28.0, #2687), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for 0.30.0), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
