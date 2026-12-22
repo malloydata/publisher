@@ -196,7 +196,7 @@ load fails (0.25.1 warned `destination-builds-into-main` instead).
 Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
 
 - another package's extract;
-- a stored table (`#(materialize)`, `#@ persist`, `#(rollup)`);
+- a stored table (`#(materialize)`, `#(rollup)`);
 - any table at a version (`AT (VERSION => n)`) other than the one this package's binding names,
   this package's own generations included.
 
@@ -342,7 +342,7 @@ An extract that reads both another extract and a stored table (below) is refused
 time, `extract-upstream-refused`, naming both: a build reads either the package's own extracts or
 its stored tables, never both. Read the stored table through an extract of its own.
 
-**An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
+**An extract over a stored source.** An extract whose query reads a `#(materialize)`
 source, the base of a `#(rollup)`, a persisted named query, or a persisted view it calls is
 built over that stored table, never from the origin's raw rows: the strict upstream rule
 ([docs/materialization.md](materialization.md#every-build-is-strict)). Its build routes the
@@ -394,7 +394,7 @@ origin's connection, an extract's generation on the managed one.
 ## Stored tables over an extract
 
 A stored table is never built over an extract's copy. A `#(materialize)` source or named query,
-a `#(rollup)`, or a `#@ persist` source or view that builds on, derives from or joins a
+a `#(rollup)`, or a `#(materialize)` source or view that builds on, derives from or joins a
 definition reading an extract's target, by name or through `.table()`, is refused alone when the
 package loads: its mechanism's `*-not-built` warning, reason `extract_reader_stored`
 ([Refused stored sources](#findings)). The package keeps loading. The refusal is decided from

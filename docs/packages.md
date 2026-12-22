@@ -486,11 +486,10 @@ Some older spellings of Publisher's annotation keys and values fail the publish 
 | --- | --- |
 | `merge_key="a,b"` | `merge_key=["a","b"]` |
 | `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
-| `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
 | a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a tile entry's `rowspan="2"`, `row="1"` or `col="1"`, a given's `range_min="0"` or `range_max="100"` | the number unquoted: `lookback=100`, `columns=12`, `colspan=6`, `rowspan=2`, `range_min=0` |
 | `lookback="2 days"` | `lookback="2d"` |
 
-An old form on `#@ persist` is rewritten to `#(materialize)`, where Publisher's keys go. Names the
+A positive `#@ persist` is retired and fails the load (`persist-retired`); write `#(materialize)`, where Publisher's keys go. Names the
 author chooses keep any spelling: a given's name under `givens { }`, and the `<name>` of a
 `query_metadata.<name>`. JSON is not annotation text: `publisher.json` and connection
 `queryMetadata` keep their camelCase. `compile_model` at `file` scope reports each old form as an
