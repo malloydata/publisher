@@ -25,20 +25,22 @@ name of the credential it is pulled with. The source's `type:` is the contract i
 ##! experimental.virtual_source
 type: IssueT is { id :: number, number :: number, title :: string, state :: string, updated_at :: timestamp }
 
-#(pipeline) dlt="github" owner="acme" repo="web" credential="github-acme" freshness.window="1h"
+#(pipeline) dlt="github" owner="acme" repo="web" credential="github-acme" freshness.max="3h"
 source: issues is lake.virtual('gh_web.issues')::IssueT extend {
   measure: open_issues is count() { where: state = 'open' }   // the bound snapshot, or a test's fixture
 }
 
-#(pipeline) dlt="url" url="https://example.com/rates.csv" freshness.window="1d"
+#(pipeline) dlt="url" url="https://example.com/rates.csv" freshness.max="2d"
 source: rates is lake.virtual('public_data.rates')::RateT
 
 // a source the model defines itself: dlt's declarative REST source, config only
 #(pipeline) dlt="rest_api" base_url="https://api.acme.com/v1/" path="orders" data_selector="data"
 #(pipeline) primary_key="id" cursor="updated_at" cursor_param="updated_since" paginator="cursor"
-#(pipeline) paginator.cursor_path="meta.next" credential="acme-api" freshness.window="1h"
+#(pipeline) paginator.cursor_path="meta.next" credential="acme-api" freshness.max="3h"
 source: orders is lake.virtual('acme.orders')::OrderT
 ```
+
+The package's one schedule, `"materialization": { "schedule": "0 * * * *" }` in `publisher.json`, pulls all three hourly.
 
 **A stream is one stable table, `<schema>.<table>`,** named once, in the root. Publisher builds it as a pipeline with
 `runner: dlt`: each run pulls through the dlt child and commits each stream once, through the load primitive admin
@@ -142,7 +144,7 @@ unknown key.
 **The type is the declared contract and the field list,** and is required. Its columns become dlt's column hints under
 `data_type: "freeze"`, so a value that doesn't fit fails its range rather than landing in a variant column ([inputs
 §9](inputs.md#9-decided-and-open), item 2). Only declared fields are pulled. Ids that may exceed 2^53 and exact money
-are declared `string` (item 5). `check` pulls a bounded window and prints the `type:`, the tag and the source line to
+are declared `string` (item 5). `dlt preview` pulls a bounded window and prints the `type:`, the tag and the source line to
 paste ([§6](#6-the-skill)).
 
 ## 3. The stream's table
@@ -323,8 +325,8 @@ sequenceDiagram
   §3.3](freshness.md#33-triggers-windows-or-a-schedule-never-both)). Publishing starts no pull. Behind a host, the host
   starts every run, the first included, and reads the window. Standalone, a run someone asks for starts a pull, or each
   fire of the package's schedule with the scheduler on, and a package has a schedule or windows, never both. The
-  trigger that builds a table past its window is freshness's own and is not built, so until it is, a window sets only
-  when data is stale (§10, item 12).
+  trigger that builds a table past its window is freshness's own and is not in this release (§10, item 12), so until it
+  is built, a standalone package that pulls on a clock declares a schedule, and a window sets only when data is stale.
 - **Serving.** A reader serves its bound snapshot until `dataAsOf` plus its bound (§2), then answers `409 SOURCE_REFUSED`
   with `load-table-expired`; before the first build, `load-table-unbuilt`. Stored readers are refused, as an extract's
   are ([extracts](extracts.md#stored-tables-over-an-extract)).
@@ -357,12 +359,12 @@ sequenceDiagram
 server (proposed, [§10](#10-open-questions-for-the-maintainers-review)), so a preview and a real run use one release of
 the child.
 
-- **Authoring.** `malloy-publisher dlt manifest` prints a source's settings, streams and which secrets it needs, with
-  no pull and no Python. `malloy-publisher dlt check` runs the child over a bounded window and prints each stream's
-  `type:` block, tag and source line, ready to paste. Its network defaults to `any`, which keeps the machine's proxy
-  variables; `public` drops them. A column name can itself be data, so treat the output like the data it came from;
-  whether it also prints row values is open (§10).
-- **Preview** is the same `check`; there is no preview API.
+- **Authoring.** `malloy-publisher dlt sources` prints each source's settings, streams and which secrets it needs, with
+  no pull and no Python. `malloy-publisher dlt preview` runs the child over a bounded window and prints each stream's
+  `type:` block, tag and source line, ready to paste. It prints row values only with `--rows`, since they would put
+  source data in a terminal, a log or an agent's context; a column name can itself be data, so treat the output like
+  the data it came from. Its network defaults to `any`, which keeps the machine's proxy variables; `public` drops them.
+- **There is no preview API,** only the command.
 - **Diagnosis.** A table from each code in Appendix G to its fix, over the plan, run and status reads that exist.
 - **Moving an existing table into an ingest,** and local setup from the shipped lock file (Appendix B).
 
@@ -414,7 +416,7 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 | Step | A user can | Proved by |
 |---|---|---|
-| The child and the skill | paste `check`'s output into a model, and look a failure up; the child is in `packages/server/dlt/` | the child's and the skill's suites (Appendix I) |
+| The child and the skill | paste `dlt preview`'s output into a model, and look a failure up; the child is in `packages/server/dlt/` | the child's and the skill's suites (Appendix I) |
 | The declaration | publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a 0.28 start against the migrated store |
 | The builder | have Publisher build it, test the model | Appendix H; unit, load and Postgres integration tiers; before any host runs it, a commit from a `role: build` process on a local stack, with a login of the destination's own, then an admin compaction of that table and another commit |
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
@@ -430,8 +432,8 @@ write one without Publisher running their Python; a skill helps write and test i
 
 - **The model text stays the same.** `dlt="hubspot"` names a source whether it is code or a file. A connector replaces
   a source of the same name only if it keeps its streams, settings, keys and cursors.
-- **The final `type:` stays in the model.** Accounts add custom fields, so a shared type is only a start; `check` prints
-  the type of the account it reads.
+- **The final `type:` stays in the model.** Accounts add custom fields, so a shared type is only a start; `dlt preview`
+  prints the type of the account it reads.
 - **A connector fix is not a settings change.** It moves no digest (§4), so a change to what a stream's rows mean, its
   key or its cursor is a new stream name.
 - **The engine grows by pattern, not by vendor:** parent-child resources, more auth, a report requested and collected
@@ -467,19 +469,18 @@ and a pull that outlives its token.
 8. **D24: the settings digest guards reads too.** The alternative stops only the pull, and a new version serves the old
    settings' rows until its reload.
 9. **The child's home and the skill's commands.** May Publisher's server package hold the child and all that goes with
-   it (§7), with the `dlt manifest` and `dlt check` commands (§6)? They sit on the server because its package
-   ships the child, so a preview and a run use one release; `malloy-pub`, which has subcommands already, would have to
-   install that package. Are these the right verbs, since `check` also names the checkers' format and `manifest` the
-   build's?
-10. **Does `check` show row values?** The shipped skill prints up to three sample rows a stream. They help an author
-    see what a column holds, and they put source data in a terminal, a log or an agent's context.
+   it (§7), with the `dlt sources` and `dlt preview` commands (§6)? Recommended: yes. That package ships the child, so a
+   preview and a run use one release; `malloy-pub`, which has subcommands already, would have to install it. `check` and
+   `manifest` are not the names, since the checkers' format and the build already use them.
+10. **`dlt preview` hides row values unless asked.** The shipped skill prints up to three sample rows a stream.
+    Recommended: only with `--rows` (§6), which still lets an author see what a column holds.
 11. **A new column over old rows is NULL.** The load passes `missingColumns: write_null` for a column another version
     declared, so rows pulled before a column was added, or by a version that had dropped it, hold NULL there, and a
-    `reseed` fills them. The alternative refuses the version until a full reload, which a source with short history
-    cannot give back.
-12. **Does the window trigger ship with the builder?** Without it, a standalone package that wants ingest on a clock
-    declares a schedule. Recommended: ship on schedules and requested runs, and leave the trigger to freshness, where it
-    serves every kind of table.
+    `reseed` fills them. Recommended, with a publish warning that names the columns. The alternative refuses the version
+    until a full reload, which a source with short history cannot give back.
+12. **The window trigger does not ship with the builder.** Recommended: ingest ships on schedules and requested runs,
+    and the trigger stays freshness's own work, where it serves every kind of table. Until then a standalone package that
+    wants ingest on a clock declares a schedule.
 
 The proposals on the shared pages are listed under Appendix A's table.
 
@@ -502,7 +503,7 @@ The table, the commit, the row guard and pinning are §3 and §4, decided as wri
 **Proposals on the shared pages,** each under its decision there: Divergence 8 (no reclaim drops a pipeline table) and a
 kind-neutral stop on `retryable: false`; [inputs](inputs.md#ownership)' owner named by the schema's ownership record;
 the manifest entry's top-level `snapshot`, which changes an extract's entries too, with `extract.snapshot` as the alias;
-[annotation rules §4](annotation-rules.md#4-suffix-to-outcome) listing Appendix C's two suffix-less codes once they
+[annotation rules §4](annotation-rules.md#4-suffix-to-outcome) listing Appendix C's three suffix-less codes once they
 ship; [build runner](build-runner.md#9-open-decisions) Decisions 4 to 6; and [external pipelines
 §5](external-pipelines.md#5-where-a-child-runs)'s hosted realization. dlt's answers to [external
 pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appendix F.
@@ -511,9 +512,9 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 
 The skill's scripts go once Publisher pulls by itself. Its child, lock file and protocol tests move to
 `packages/server/dlt/`, with the built-in sources, which are not in the skill today, and its `check` becomes the
-server's command, beside a new `manifest` (§6). Its `run` and `reset` are deleted, since a schema they filled is refused
-as a landing (§3). The admin load route stays, for a pipeline you run yourself. For local setup, install the child's
-Python packages from that lock file and point `dlt.command` at the child.
+server's `dlt preview`, beside a new `dlt sources` (§6). Its `run` and `reset` are deleted, since a schema they
+filled is refused as a landing (§3). The admin load route stays, for a pipeline you run yourself. For local setup,
+install the child's Python packages from that lock file and point `dlt.command` at the child.
 
 To move a table `run` filled: declare the stream in a new schema, publish, and run it once, which pulls the source in
 full; point readers at the new source; then drop the old table. Rows the source no longer has stay only in the old one.
@@ -523,8 +524,8 @@ full; point readers at the new source; then drop the old table. Rows the source 
 Each load finding is a line of the load error, `<file>:<line>: [<code>] <message>`. A code is named by where it is
 reported. A load finding takes the route's code word, `pipeline-*`, with the suffix [annotation rules
 §4](annotation-rules.md#4-suffix-to-outcome) gives its outcome: `-invalid`, `-unknown-key` and `-unparseable` fail the
-load. Two codes have no §4 suffix (§3): `pipeline-owned-elsewhere` fails one plan or run entry, and at publish is a
-warning, never a refusal, and is the one ownership code, standalone and behind a host; `pipeline-landing-unreadable`
+load. Three codes have no §4 suffix. `pipeline-column-added` is a publish warning only (Type changes, below), and two
+are §3's: `pipeline-owned-elsewhere` fails one plan or run entry, and at publish is a warning, never a refusal, and is the one ownership code, standalone and behind a host; `pipeline-landing-unreadable`
 refuses its source alone. An ingest's own build or run code is `ingest-*` and never takes a §4 load suffix;
 `pipeline-protocol-error` is the shared child contract's. So a missing credential is `pipeline-credential-invalid` at
 load and `ingest-credential-missing` at run start, and an address the child refuses is its `source-address-refused`,
@@ -545,7 +546,7 @@ reported as `ingest-source-address-refused` (both proposed).
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
 | Type check | each staged range, against the declared type, before the load: a column never sent, a value that doesn't fit, a NULL key. A failure fails its range, `ingest-type-mismatch` or `ingest-merge-key-null`, and §4's commit rule applies. At load, inputs' check on the bound snapshot, with `detail.contractOrigin: declared` |
-| Type changes | an added field is a new column at the next commit, NULL in the rows already landed until a `reseed`; a removed one stays as a column its readers stop seeing; a retype that widens without loss is applied by the commit; any other, a narrowing included, is refused before the commit (`ingest-type-mismatch`) until a `reseed` recreates the table. Each moves the address (§4) |
+| Type changes | an added field is a new column at the next commit, NULL in the rows already landed until a `reseed`, and a publish that can read the table warns `pipeline-column-added`, naming the columns it lacks; a removed one stays as a column its readers stop seeing; a retype that widens without loss is applied by the commit; any other, a narrowing included, is refused before the commit (`ingest-type-mismatch`) until a `reseed` recreates the table. Each moves the address (§4) |
 | Flag | a file that writes `type:`, `::` or `.virtual(` needs `##! experimental.virtual_source` |
 
 **The settings check** is the one in main's `sync_service.ts`, moved whole to the package load. It fails the load
@@ -756,7 +757,7 @@ type: OrdersT is { id :: string, amount_cents :: number, created_at :: timestamp
 
 #(pipeline) dlt="rest_api" base_url="https://api.example.com/v1/" path="orders" data_selector="data"
 #(pipeline) primary_key="id" cursor="updated_at" cursor_param="updated_since" paginator="single_page"
-#(pipeline) credential="shop-api" freshness.window="1h"
+#(pipeline) credential="shop-api" freshness.max="2h"
 source: orders is lake.virtual('shop.orders')::OrdersT extend {
   primary_key: id
   measure: revenue is amount_cents.sum() / 100
@@ -807,10 +808,10 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 | Tier | Owns |
 |---|---|
 | Skill | every Appendix G code has a fix, and every command it names exists |
-| Child, in `packages/server/dlt/` | `manifest` and `check`: `check`'s output publishes as pasted, and its default network keeps the proxy variables; a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, and fails on a cursor in milliseconds |
+| Child, in `packages/server/dlt/` | `dlt sources` and `dlt preview`: `dlt preview`'s output publishes as pasted, it prints a row value only with `--rows`, and its default network keeps the proxy variables; a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, a redirect and a next link included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
-| Load | each Appendix C finding; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; binding and pinning; a stored reader's refusal |
+| Load | each Appendix C finding, `pipeline-column-added` on a table that lacks a declared column included; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; binding and pinning; a stored reader's refusal |
 | Integration (Postgres 16) | Appendix H; a schema a skill filled is refused as a landing; a takeover during the old owner's run, after which its version reads the same snapshot, a restart included; a restart of an older version whose settings differ from the newest run's, which binds its own entry; an entry of another address, which binds nothing; a version published with an unrelated edit, which binds the landed rows with no pull, and one with a retype, or that moves the table to another landing connection, each of which waits for its own pull; a takeover by a package with the same settings, whose version binds the rows already landed; an instructed first build of a version that is not the latest, which runs; a first pull of no rows, which commits an empty table that reads, and a second, which commits nothing; a column declared again after a version dropped it, NULL in the rows pulled without it until a `reseed` fills them; two addresses on one snapshot: a version that drops a column pulls nothing new, binds the snapshot the older version's pull committed, and both versions read it, a restart included; the same pull by a version that retypes a column, which fails `ingest-type-mismatch` and leaves both versions' entries as they were; a commit by a `role: build` process with only the destination's login, which excludes a compaction of the table and ends its own login's leftover connection; under two roles, a build that meets an admin write's leftover connection fails `ingest-table-busy`, and a compaction that meets a build's answers `LOAD_BUSY`; a publish that records no owner; a publish into a schema another live package declares, which succeeds with a `pipeline-owned-elsewhere` warning naming it, and whose first pull then fails that entry alone; a fresh setup where the first run creates the schema, records its owner, and a pinned read succeeds with no restart; an instructed run that records no owner; `pipeline-landing-unreadable` clearing: load, read the plan (refused), push the schema with the `fingerprint` unchanged, read the plan at once, and the entry is not refused, with no reload; a second package reading the marked table by path, unpinned, with no read-scope refusal; the retention test: two versions bound to two generations stay readable after cleanup, an explicit expiry of a snapshot another replica bound turns that version `awaiting_build` there, never "No snapshot found"; a commit that lands after the host computed its expiry list survives it; a listed latest snapshot survives, and a listener that is not `role: admin` returns pipeline snapshots in `kept`; a cutoff newer than every pipeline snapshot expires none of them but expires a keyed admin table's untagged ones; standalone, after three builds and a rebind to the newest, the two unbound older snapshots expire and a still-bound one stays readable; a table's newest pipeline snapshot survives that cleanup when the only version bound to it is deleted, and the older version's next pull, which changes nothing, names it; the snapshot list names each pipeline snapshot's table; reclaiming an archived version keeps the pipeline table; a `reseed` recreates a files-lost table; a `reseed` commits a narrowed column, and one that fails at a later range leaves the table as it was; a run's `reseed` with no `sourceNames`, or beside instructions that do not say it, reloads no pipeline |
 | Image | the relay and the supervisor across a real socket |
 
@@ -890,7 +891,7 @@ Pending the maintainer's sign-off, in one list:
   `rest_api` and its keys, `credential_header` included; `url`'s optional `format` and its `params`.
 - **The environment and the store:** `credentials` (`name`, `hosts`, `headers`, `secrets`); the schema-ownership table;
   the code of a refused credential write and its `details {credential, field}`.
-- **The commands:** `malloy-publisher dlt manifest` and `malloy-publisher dlt check`, and `check`'s network option.
+- **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and network option.
 - **Launch:** `dlt.command`, `dlt.workDir`, `dlt.stagingMaxBytes`; the `-dlt` image; `DLT_SECRET_<n>`.
 - **The wire:** the `dlt` block's fields, `source`, `stream`, `settings`, `credential`, `digest` and
   `landing` included; `maxDroppedRows` and the run route's `sources` field; the load record's `pipeline` member;
@@ -902,6 +903,6 @@ Pending the maintainer's sign-off, in one list:
   (`staging`, `streams[]`, `network`) and its kebab-case codes, `source-address-refused` and `source-inaccessible`
   included.
 - **Codes:** every new `pipeline-*` (`pipeline-landing-invalid`, `pipeline-type-invalid`, `pipeline-source-invalid`,
-  `pipeline-credential-invalid`, `pipeline-landing-unreadable`, and `pipeline-owned-elsewhere`) and every `ingest-*`,
+  `pipeline-credential-invalid`, `pipeline-landing-unreadable`, `pipeline-column-added` and `pipeline-owned-elsewhere`) and every `ingest-*`,
   `ingest-credential-missing`, `ingest-credential-host-refused`, `ingest-settings-changed`,
   `ingest-source-address-refused` and `ingest-source-inaccessible` included.
