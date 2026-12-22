@@ -327,7 +327,7 @@ export async function renameDestinationCatalog(
  * ({@link withManagedBuildSession}, `build`), and the drops and ownership
  * marks that follow it ({@link onWritableConnection}).
  */
-export async function withManagedWriteSession<T>(
+async function withManagedWriteSession<T>(
    args: {
       connection: ApiConnection;
       environmentPath: string;
@@ -365,7 +365,7 @@ export async function withManagedWriteSession<T>(
 }
 
 /** What {@link onWritableConnection} reads a connection's config from. */
-export interface ConnectionConfigs {
+interface ConnectionConfigs {
    getApiConnection(connectionName: string): ApiConnection;
    getEnvironmentPath(): string;
    /** The storage destinations ({@link managedWriteConnection}). Absent: none. */

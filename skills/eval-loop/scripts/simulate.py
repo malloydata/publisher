@@ -847,11 +847,11 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
 
 def stored_upstream(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> str | None:
     """The first source up `source`'s extends chain that is read from an
-    extract: the model declares its `storage=` (rewritten into an extract at
-    load) or its `#(extract)`, or `tables` (one option's) extracts it. None
+    extract: the model declares an `#(extract)` (`storage=` is retired and
+    fails the load, so only an older snapshot carries one), or `tables` (one option's) extracts it. None
     when no ancestor is. A stored table of `source` would read that extract,
     and Publisher refuses it: upstream_table_unusable for a declared
-    `storage=` parent, extract_reader_stored otherwise."""
+    storage parent, extract_reader_stored otherwise."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     extends = obj.get("extends") or {}
     in_lake = ({s for s, dest in declared.items() if dest} | extracted_sources(obj)

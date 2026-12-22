@@ -25,7 +25,7 @@ import { parseBounded } from "../core/annotations/motly";
 // Types
 // ---------------------------------------------------------------------------
 
-export type FilterType = "equal" | "in" | "like" | "greater_than" | "less_than";
+type FilterType = "equal" | "in" | "like" | "greater_than" | "less_than";
 
 const VALID_FILTER_TYPES = new Set<FilterType>([
    "equal",
@@ -79,7 +79,7 @@ export function refusesSource(note: InvalidFilterNote): boolean {
 }
 
 /** A source's `#(filter)` notes, the well-formed ones and the rest. */
-export interface ParsedFilterNotes {
+interface ParsedFilterNotes {
    filters: FilterDefinition[];
    invalid: InvalidFilterNote[];
 }
@@ -91,7 +91,7 @@ export type FilterParams = Record<string, string | string[]>;
 // Annotation Parsing
 // ---------------------------------------------------------------------------
 
-export const FILTER_ANNOTATION_PREFIX = "#(filter)";
+const FILTER_ANNOTATION_PREFIX = "#(filter)";
 
 /**
  * Parse a single `#(filter)` annotation string into a definition.
@@ -182,14 +182,14 @@ export function isFilterNote(text: string): boolean {
 }
 
 /** A `#(filter)` note whose payload the tag parser cannot read. */
-export const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
+const FILTER_UNPARSEABLE_CODE = "filter-unparseable";
 /** A key `#(filter)` does not read. */
-export const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
+const FILTER_UNKNOWN_KEY_CODE = "filter-unknown-key";
 /** A `#(filter)` note with a missing or bad value, or where nothing reads it. */
-export const FILTER_INVALID_CODE = "filter-invalid";
+const FILTER_INVALID_CODE = "filter-invalid";
 
 /** Why a `#(filter)` note cannot be read, coded by the registry's codes. */
-export interface FilterNoteProblem {
+interface FilterNoteProblem {
    code: typeof FILTER_UNKNOWN_KEY_CODE | typeof FILTER_INVALID_CODE;
    message: string;
 }
@@ -200,9 +200,7 @@ export interface FilterNoteProblem {
  * `filter-invalid`. `undefined` for a note it reads, or one on another
  * route.
  */
-export function filterNoteProblem(
-   annotation: string,
-): FilterNoteProblem | undefined {
+function filterNoteProblem(annotation: string): FilterNoteProblem | undefined {
    try {
       parseFilterAnnotation(annotation);
       return undefined;

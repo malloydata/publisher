@@ -7,7 +7,7 @@
  */
 
 /** A table answered at another path than the one asked. */
-export interface Answered<S> {
+interface Answered<S> {
    asked: string;
    answered: string;
    schema: S;

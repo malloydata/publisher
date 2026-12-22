@@ -11,7 +11,7 @@ import { boolean, integer, oneOf, string } from "../types";
  * a quota and period in microseconds; undefined for no quota (v2 `max`, v1
  * `-1`) or text that is not one.
  */
-export function cgroupCpuCores(
+function cgroupCpuCores(
    quota: string | undefined,
    period: string | undefined,
 ): number | undefined {
@@ -19,21 +19,8 @@ export function cgroupCpuCores(
    return Number.isFinite(cores) && cores > 0 ? cores : undefined;
 }
 
-/**
- * The whole CPUs a cgroup CPU quota allows, from a quota and period in
- * microseconds; undefined for no quota (v2 `max`, v1 `-1`) or text that is not
- * one. A fractional quota rounds up: half a CPU still runs one thread.
- */
-export function cgroupCpuLimit(
-   quota: string | undefined,
-   period: string | undefined,
-): number | undefined {
-   const cores = cgroupCpuCores(quota, period);
-   return cores === undefined ? undefined : Math.ceil(cores);
-}
-
 /** Reads a file's text; undefined when it cannot be read. */
-export type CgroupFileReader = (file: string) => string | undefined;
+type CgroupFileReader = (file: string) => string | undefined;
 
 const readCgroupFile: CgroupFileReader = (file) => {
    try {
@@ -68,7 +55,8 @@ export function cgroupQuotaCores(
  * The CPUs this process may run on: the host's (its CPU affinity), bounded by
  * a cgroup CPU quota when the container sets one, as DuckDB bounds its own
  * default. `os.availableParallelism()` reports the node's cores inside a
- * CPU-limited container.
+ * CPU-limited container. A fractional quota rounds up: half a CPU still runs
+ * one thread.
  */
 export function availableCpus(): number {
    const cpus = os.availableParallelism();

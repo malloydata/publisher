@@ -5,7 +5,7 @@ import { isSecretFieldName } from "../redaction";
 import type { CatalogQueries } from "./catalog_driver";
 
 /** A table whose rows carry settings and a secret: docs/publisher-v1.md. */
-export type SettingsTable = "connections" | "storage_destinations" | "syncs";
+type SettingsTable = "connections" | "storage_destinations" | "syncs";
 
 // The entry's own columns, and what only the API answers with.
 const NOT_SETTINGS = new Set(["name", "type", "resource", "withheldFields"]);

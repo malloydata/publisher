@@ -111,7 +111,7 @@ export const MAX_CACHED_SCHEMAS = 8;
  * name holds a dot is not one, even when its prefix names another column
  * (`a.zip_code` beside an integer `a`).
  */
-export function recordMembers(columns: readonly SchemaColumn[]): Set<string> {
+function recordMembers(columns: readonly SchemaColumn[]): Set<string> {
    const records = new Set(
       columns.filter((c) => isRecordColumnType(c.type)).map((c) => c.name),
    );
@@ -278,14 +278,14 @@ function cosineSimilarity(a: number[], b: number[]): number {
    return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
-export interface VectorCacheEntry {
+interface VectorCacheEntry {
    /** Keyed by table resource. */
    vectors: Map<string, number[]>;
    fingerprint: string;
    providerKey: string;
 }
 
-export interface LexicalCacheEntry {
+interface LexicalCacheEntry {
    index: lunr.Index;
    byResource: Map<string, SchemaTableEntity>;
    fingerprint: string;

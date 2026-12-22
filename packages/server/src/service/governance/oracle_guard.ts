@@ -27,7 +27,7 @@ import {
 } from "../core/query_text";
 
 /** The checks an {@link OracleGuard} sequences; `QueryGovernor` supplies them. */
-export interface OracleChecks {
+interface OracleChecks {
    /** Name-keyed gate on one declared source (`QueryGovernor.assertAuthorized`). */
    assertAuthorized(
       sourceName: string | undefined,

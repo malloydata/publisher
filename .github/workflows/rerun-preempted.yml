@@ -23,8 +23,8 @@
 # job that waits too long is cancelled, "The job was not acquired by Runner of type hosted", with no test
 # run, and its roll-up then fails the run. That cancelled job counts as a lost runner too; any other
 # cancelled job (a person, `concurrency`) stops the rerun, as a failure does. A gate run is
-# rerun only while no other gate run on its branch is queued or running: that one tests a newer commit,
-# and a rerun would wait in the same concurrency group and could push it out. Capacity can stay short for
+# rerun only while no other gate run of the same commit on its branch is queued or running: that one
+# gates the commit already, in the same concurrency group. Capacity can stay short for
 # half an hour, so a gate run gets a second rerun; every other workflow gets one.
 #
 # It calls the GitHub API and nothing else: no checkout, so the write token never meets a pull
@@ -79,6 +79,7 @@ jobs:
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
           # The release gates, by path and in this repository, not by a name any workflow could take.
           IS_GATE: >-
             ${{ github.event.workflow_run.path == '.github/workflows/release-gates.yml'
@@ -154,11 +155,13 @@ jobs:
             fi
           fi
 
+          # A gate run's name names the commit it tests ("Release gates on <sha>"), and its
+          # concurrency group is that commit's: another run of it queued or running gates it already.
           if [ "$IS_GATE" = "true" ]; then
-            newer=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&per_page=20" \
-              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
-            if [ "$newer" != "0" ]; then
-              echo "Leaving $RUN_URL as it is: another gate run on $HEAD_BRANCH is queued or running, and tests a newer commit."
+            same=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\" and .display_title == env.TITLE)] | length")
+            if [ "$same" != "0" ]; then
+              echo "Leaving $RUN_URL as it is: another gate run of the same commit on $HEAD_BRANCH is queued or running."
               exit 0
             fi
           fi

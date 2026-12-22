@@ -21,7 +21,9 @@ Both ratchets cover `service/extracts/` too.
 
 ## Interface
 
-Every file is public: `service/model` is an open library in
+**Public files:** every file (an open library).
+
+`service/model` is an open library in
 [`module_public.mjs`](../../../../module_public.mjs), and `ir/` is part of it.
 
 | Module                                               | Answers                                                                                                                                                                      | Read by                                                                                           |

@@ -1673,13 +1673,13 @@ PUBLISHER_CHECK_FAILED environments=1 packages=1 load_errors=1 errors=2 warnings
   that does not compile. When the package's `location` is a local directory, check mode compiles every
   model there and reports each error at its position. A package fetched from git, GCS or S3, or one
   that failed for a reason other than a compile error (an unusable `publisher.json`, an invalid
-  `#@ persist`), is reported by its load error, on one line led by `<environment>/<package>:`.
+  `#(materialize)`), is reported by its load error, on one line led by `<environment>/<package>:`.
 - **Warnings** are the `warnings` of each package that loaded (render tags the renderer cannot apply, a
-  refused `#@ persist`, a report that does not resolve, and the rest the `Package` schema lists). One
+  refused `#(materialize)`, a report that does not resolve, and the rest the `Package` schema lists). One
   with severity `error` fails the check; one with severity `warn` is printed as `warning:` and fails it
   only with `--check-fail-on-warnings` (`PUBLISHER_CHECK_FAIL_ON_WARNINGS=true`). They carry a model,
   not a position.
-- **A note per materialized item.** Each `#(materialize)` or `#@ persist` source, persisted view or
+- **A note per materialized item.** Each `#(materialize)` source, persisted view or
   named query, and `#(rollup)` of a package that loaded gets one `note:` line, the
   [materialization summary](materialization.md#the-materialization-summary) row for it:
   `<model>: note: <kind> <name> (<tier> on <destination>): <state>; <serving>[, reason <code>]

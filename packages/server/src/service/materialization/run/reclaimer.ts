@@ -336,7 +336,7 @@ export function supersededGraceFrom(timeouts: {
 }
 
 /** The least a superseded generation stays (see {@link supersededGraceFrom}). */
-export const SUPERSEDED_GRACE_FLOOR_MS = 60 * 60 * 1000;
+const SUPERSEDED_GRACE_FLOOR_MS = 60 * 60 * 1000;
 
 /**
  * Every unarchived registered manifest's location, by its holder's label.
@@ -477,7 +477,7 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
  * locks held: a table name is reused by every run, so a drop released to
  * finish after the locks could take a table a run started since has built.
  */
-export const SWEPT_DROP_DEADLINE_MS = 60_000;
+const SWEPT_DROP_DEADLINE_MS = 60_000;
 
 /** The `code` logged when a reclaim of swept runs reaches {@link SWEPT_DROP_DEADLINE_MS}. */
 export const SWEPT_DROP_TIMED_OUT_CODE = "swept_drop_timed_out";

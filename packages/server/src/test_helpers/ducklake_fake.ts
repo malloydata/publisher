@@ -38,7 +38,7 @@ export const DESTINATION = {
 } as ApiConnection;
 
 /** What a stubbed instance holds. */
-export interface FakeInstance {
+interface FakeInstance {
    attached: Set<string>;
    attaches: number;
    /** Every alias detached, the preflight's own included. */

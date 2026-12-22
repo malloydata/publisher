@@ -373,7 +373,7 @@ function memoryLimitToRaise(readsStoredData: boolean | undefined): string {
  * may use, or undefined when `err` is some other failure. The query is well
  * formed, so this is never the caller's 400.
  */
-export function resourcesExhaustedOf(
+function resourcesExhaustedOf(
    err: unknown,
    prefix: string,
    readsStoredData?: boolean,

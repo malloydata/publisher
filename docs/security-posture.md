@@ -642,7 +642,7 @@ a source that should not answer schema questions to outsiders wants a lock as we
   gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock
   on its own `extend`/`->` chain (declared on it, or inherited from a source it extends or derives
   from), and, for a `#(rollup)`, its base's own gates over grain dimensions and locks that read no
-  row field. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or named
+  row field. No materialization mechanism (`#(materialize)`, a persisted view or named
   query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
   `#(authorize)` gate it can reach, and a gate reached only through a join is always one of those
   others: the source is refused and answered live. This is deliberate, although a live query on the joining

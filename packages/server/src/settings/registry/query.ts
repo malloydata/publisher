@@ -16,7 +16,7 @@ import { boolean, integer, number, string } from "../types";
  * A Snowflake client application name: what snowflake-sdk accepts, which the
  * ADBC driver shim checks too (adbc-shim/shim.c, `is_application_name`).
  */
-export const SNOWFLAKE_APPLICATION_NAME = /^[A-Za-z][A-Za-z0-9._-]{1,50}$/;
+const SNOWFLAKE_APPLICATION_NAME = /^[A-Za-z][A-Za-z0-9._-]{1,50}$/;
 
 /** The configuration design's `query`, `postgres`, `snowflake`, `memory`, `packageLoad` table. */
 export const query = [

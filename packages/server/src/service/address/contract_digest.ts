@@ -18,7 +18,7 @@ import { addressSpelling } from "./address_spelling";
 import { canonicalJson, sha256Hex, short } from "./digest";
 
 /** What the digest reads of a column contract (`ColumnContract`). */
-export interface DigestedContract {
+interface DigestedContract {
    dialect?: string;
    columns: readonly {
       name: string;

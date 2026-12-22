@@ -54,7 +54,7 @@ export interface RunRecord {
  */
 
 /** What these rules read off a loaded package. */
-export interface ScopedPackage {
+interface ScopedPackage {
    getVersionId(): string | undefined;
    getPackageMetadata(): { scope?: string | null };
    /**

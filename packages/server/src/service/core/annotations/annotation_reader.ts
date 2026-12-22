@@ -182,7 +182,7 @@ export function routeDeclarations<T extends { text: string }>(
 }
 
 /** The code of {@link deletedKeyResets}' warning. */
-export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
+const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
 
 /** One write or deletion of a key path, in the order the route reads it. */
 interface KeyStatement {
@@ -883,7 +883,7 @@ export interface KeySpec {
  * A MOTLY tag Publisher owns on the `#` route where it attaches: `## artifact
  * { … }` on the model, `# drill { … }` on a field, `# label="…"` on a given.
  */
-export interface OwnedTag {
+interface OwnedTag {
    /** Where Publisher reads it. Anywhere else, the tag is Malloy's, or nothing's. */
    attachesTo: readonly Placement[];
    /**
@@ -1115,10 +1115,7 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
  * `#(extract)`'s `freshness` group: an extract is never answered live, so it
  * takes a window and a `max`, never a fallback.
  */
-export const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
-   "window",
-   "max",
-]);
+const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
 /** The `freshness` group of a route that reads it as `#(materialize)` does. */
 const FRESHNESS_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -1139,7 +1136,7 @@ const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
  * set: any other key, or a path under `description`, is
  * `dbmeta-unknown-key`, which fails the load (service/core/annotations/dbmeta_note.ts).
  */
-export const DBMETA_KEYS: ReadonlySet<string> = new Set(["description"]);
+const DBMETA_KEYS: ReadonlySet<string> = new Set(["description"]);
 
 /**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
@@ -1902,7 +1899,7 @@ export function readRouteTag(
 }
 
 /** A key a route's key sets leave unread, with the accepted key it is nearest. */
-export interface UnreadKey {
+interface UnreadKey {
    /** `nmae`, or `freshness.windw` for a key in a group. */
    path: string;
    /** The accepted key within edit distance 2, spelled as `path` is. */

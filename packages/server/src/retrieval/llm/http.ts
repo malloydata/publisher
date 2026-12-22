@@ -45,13 +45,13 @@ interface PostJsonArgs {
  * `prod`) is not a secret, and scrubbing it would rewrite every occurrence of
  * that text in a vendor's message.
  */
-export const MIN_SCRUBBED_HEADER_CHARS = 8;
+const MIN_SCRUBBED_HEADER_CHARS = 8;
 
 /**
  * The client's own headers, then each extra one whose name the client does
  * not already use (compared without case) and that is not `Authorization`.
  */
-export function requestHeaders(
+function requestHeaders(
    own: Record<string, string>,
    extra: Record<string, string>,
 ): Record<string, string> {

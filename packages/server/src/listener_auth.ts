@@ -36,14 +36,14 @@ const PROBE_PATHS = new Set([
    "/health/liveness",
    "/health/readiness",
 ]);
-export const STATUS_PATH = "/api/v0/status";
+const STATUS_PATH = "/api/v0/status";
 
 /**
  * The header a caller may carry the token in instead of `Authorization`, for
  * a gateway that already puts the end user's own credential there. Lowercase,
  * as Node delivers header names.
  */
-export const LISTENER_AUTH_HEADER = "x-publisher-auth";
+const LISTENER_AUTH_HEADER = "x-publisher-auth";
 
 /** The headers that may carry the token, lowercase. */
 const TOKEN_HEADERS = new Set(["authorization", LISTENER_AUTH_HEADER]);
@@ -109,7 +109,7 @@ export function presentedBearerToken(
  * each as a fixed-width digest with `timingSafeEqual`, so neither a common
  * prefix, a length nor which token matched shows in the time taken.
  */
-export function bearerTokenMatches(
+function bearerTokenMatches(
    presented: string | undefined,
    tokenDigests: readonly Buffer[],
 ): boolean {
@@ -181,7 +181,7 @@ function sendsCredential(req: Request): boolean {
    );
 }
 
-export interface ListenerAuthOptions {
+interface ListenerAuthOptions {
    /**
     * Answer `GET /api/v0/status` without a token, reduced (the main API
     * only): see {@link isStatusRedacted}.
@@ -202,7 +202,7 @@ export interface ListenerAuthOptions {
  * Whether a request may pass without a token. Paths match exactly. The status
  * path, which passes only without a credential, is decided in the middleware.
  */
-export function isExemptRequest(
+function isExemptRequest(
    req: Request,
    { exemptPreflight = true, exemptMetrics = false }: ListenerAuthOptions = {},
 ): boolean {

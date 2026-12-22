@@ -54,7 +54,7 @@ export const CLASSIFICATION_MULTI_DECLARATION_CODE =
 export const SECURE_BAD_VALUE_CODE = "secure-bad-value";
 export const MATERIALIZE_MULTI_DECLARATION_CODE =
    "materialize-multi-declaration";
-export const PERSIST_UNKNOWN_KEY_CODE = "persist-unknown-key";
+const PERSIST_UNKNOWN_KEY_CODE = "persist-unknown-key";
 
 /** The `<route>-bad-value` code of a second route on a tag route's line. */
 export function badValueCode(route: string): string {
@@ -74,7 +74,7 @@ export const AT_ROUTE_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /** One note as these checks read it. */
-export interface ShapeNote {
+interface ShapeNote {
    text: string;
    at?: DocumentLocation;
    subject?: string;

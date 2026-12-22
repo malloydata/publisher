@@ -464,7 +464,7 @@ export interface VersionHost<P> {
 }
 
 /** What {@link VersionHost.recordContractLocation} recorded. */
-export interface RecordedContractLocation<P> {
+interface RecordedContractLocation<P> {
    /** Put the version's previous location back. */
    restore(): Promise<void>;
    /**
@@ -475,7 +475,7 @@ export interface RecordedContractLocation<P> {
    sameContract(loaded: P): boolean;
 }
 
-export interface PublishOptions<P> {
+interface PublishOptions<P> {
    /**
     * The location the version is fetched from, recorded as `redactLocation` leaves it: a URL's
     * userinfo, query and fragment are dropped (a GitHub location keeps its ref).
@@ -520,7 +520,7 @@ export interface PublishOptions<P> {
    accepted?: boolean;
 }
 
-export interface PublishResult<P> {
+interface PublishResult<P> {
    loaded: P;
    version: Version;
    /** False for a re-load of a version this server already had. */

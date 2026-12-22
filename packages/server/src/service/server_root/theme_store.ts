@@ -7,7 +7,7 @@ import type { CatalogDriver } from "../../storage/catalog_driver";
 import { Lock } from "../locks";
 
 /** Where the theme row lives: the catalog database, and whether it is open yet. */
-export interface ThemeStorage {
+interface ThemeStorage {
    /** The catalog's database, where the theme row lives. */
    getCatalogDriver(): CatalogDriver;
    isInitialized(): boolean;

@@ -20,8 +20,7 @@ a sync's schema.
 
 ## Interface
 
-Declared public file (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
-[`catalog_admin.ts`](./catalog_admin.ts).
+**Public files:** `catalog_admin.ts`.
 
 - [`catalog_admin.ts`](./catalog_admin.ts):
    - `catalogAdminConfig()`: reads the `admin.*` settings; null when no
@@ -35,7 +34,10 @@ Declared public file (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
      `deleteTable`, `listSnapshots`, `deleteSnapshots`, `loadTable`,
      `getLoad`, `listLoads`, `compactTable`. Called by `routes/admin.ts`.
    - `CatalogAdminError`: a refusal with its HTTP status, `reason` and
-     `detail`.
+     `detail`, defined in `catalog_admin_request.ts`.
+- [`catalog_admin_request.ts`](./catalog_admin_request.ts) and
+  [`storage_table_sql.ts`](./storage_table_sql.ts): read by
+  `catalog_admin.ts` and `storage_table_load.ts`.
 - [`storage_table_load.ts`](./storage_table_load.ts): read by
   `catalog_admin.ts`. Outside it, only `lostCreateRace` is imported, by
   `service/materialization/run/storage_admin.ts` (an allowlisted import).
@@ -70,10 +72,12 @@ Declared public file (`MODULE_PUBLIC` in `packages/server/module_public.mjs`):
 
 ## Architecture
 
-| File                                               | Holds                                                                                                                                                             |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`catalog_admin.ts`](./catalog_admin.ts)           | Config, `CatalogAdmin` (each route's operation, validation, refusals), table locks, load slots, idempotent replay                                                 |
-| [`storage_table_load.ts`](./storage_table_load.ts) | The reader SQL and data-path check, `loadStorageTable`, `mergeStorageTable`, `defineStorageTable`, `compactStorageTable`, the load and table records, file checks |
+| File                                                     | Holds                                                                                                                                              |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`catalog_admin.ts`](./catalog_admin.ts)                 | Config, `CatalogAdmin` (each route's operation, refusals), table locks, load slots, idempotent replay                                              |
+| [`catalog_admin_request.ts`](./catalog_admin_request.ts) | `CatalogAdminError` and the request validation: bodies, names, limits, cursors, the `Idempotency-Key` digest                                       |
+| [`storage_table_load.ts`](./storage_table_load.ts)       | The data-path check, `loadStorageTable`, `mergeStorageTable`, `defineStorageTable`, `compactStorageTable`, the load and table records, file checks |
+| [`storage_table_sql.ts`](./storage_table_sql.ts)         | The reader SQL, the load layout and its schema contract (`LoadRefusalError`), the merge and replace statements, row-width arithmetic               |
 
 **Concurrency.** Two kinds of limit:
 

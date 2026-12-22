@@ -99,7 +99,7 @@ export function unusableStoreReason(
 }
 
 /** Why a store was not set aside. The boot then fails as under `refuse`. */
-export type SetAsideRefusal =
+type SetAsideRefusal =
    /** Another process is setting this root's store aside. */
    | "set_aside_busy"
    /** The files at the root are not the ones that failed to open. */
@@ -132,7 +132,7 @@ export function storeIdentity(root: string): string {
       .join("|");
 }
 
-export interface SetAside {
+interface SetAside {
    reason: UnusableStoreReason;
    dir: string;
    /** What moved: `publisher.db`, `publisher.db.wal`, `publisher_data/<entry>`. */
@@ -452,7 +452,7 @@ export function countRecreation(reason?: UnusableStoreReason): void {
 }
 
 /** Why a store is unusable, in words, for the log line that names it. */
-export function explainUnusable(reason: UnusableStoreReason): string {
+function explainUnusable(reason: UnusableStoreReason): string {
    switch (reason) {
       case "too_new":
          return "a newer release migrated it past what this release reads";
@@ -500,7 +500,7 @@ export const RECREATABLE: ReadonlySet<UnusableStoreReason> = new Set([
 ]);
 
 /** The code a startup failure names, one per reason. */
-export function unusableStoreCode(reason: UnusableStoreReason): string {
+function unusableStoreCode(reason: UnusableStoreReason): string {
    switch (reason) {
       case "too_new":
          return "PUBLISHER_STORE_TOO_NEW";

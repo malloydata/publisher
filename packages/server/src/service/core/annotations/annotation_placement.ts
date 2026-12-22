@@ -197,7 +197,7 @@ function ownedRoute(text: string) {
  * The deprecated route (`replacedBy`) a note is on: `#(agent-hidden)` in
  * every spelling {@link marksAgentHidden} names, any other on its route.
  */
-export function deprecatedRouteOf(text: string): string | undefined {
+function deprecatedRouteOf(text: string): string | undefined {
    const route = publisherRouteOf(text.trimStart());
    if (route !== undefined && PUBLISHER_ROUTES[route]?.replacedBy !== undefined)
       return route;
@@ -710,7 +710,7 @@ const PUBLISHER_ONLY_TAGS: ReadonlySet<string> = new Set([
  * `given-control-misplaced` for a given's control tags, as their unknown
  * keys are coded, and `<tag>-misplaced` elsewhere (`drill-misplaced`).
  */
-export function ownedTagMisplacedCode(tag: string): string {
+function ownedTagMisplacedCode(tag: string): string {
    return PUBLISHER_ROUTES[""]?.ownedTags?.[tag]?.attachesTo.every(
       (p) => p === "given",
    )

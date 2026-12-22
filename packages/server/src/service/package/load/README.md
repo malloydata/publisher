@@ -20,6 +20,8 @@ into a `Package` is [`../package.ts`](../package.ts).
 
 ## Interface
 
+**Public files:** `package_load_pool.ts`.
+
 Only [`package_load_pool.ts`](./package_load_pool.ts) is public to other
 modules (`MODULE_PUBLIC`, lint R21):
 

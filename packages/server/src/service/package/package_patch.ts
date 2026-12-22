@@ -14,7 +14,7 @@ type ApiPackage = components["schemas"]["Package"];
  * again and replaces its files, keeping only its location and manifest
  * binding, so a change to any of these would be discarded.
  */
-export const LOST_ON_A_RELOAD = [
+const LOST_ON_A_RELOAD = [
    "description",
    "explores",
    "queryableSources",
@@ -23,10 +23,10 @@ export const LOST_ON_A_RELOAD = [
    "materialization",
 ] as const;
 
-export type LostOnAReload = (typeof LOST_ON_A_RELOAD)[number];
+type LostOnAReload = (typeof LOST_ON_A_RELOAD)[number];
 
 /** What a PATCH leaves each field a reload would lose set to. */
-export interface PatchedSettings {
+interface PatchedSettings {
    description: ApiPackage["description"];
    /** The body's listing, normalized as the worker normalizes on-disk explores. */
    explores: ApiPackage["explores"];
@@ -178,7 +178,7 @@ const settingsOf = (metadata: ApiPackage) =>
  * echoes the package back changes nothing, a clear of a field that is set is
  * a change, and a field the PATCH treats as omitted is not.
  */
-export function settingsAReloadWouldLose(
+function settingsAReloadWouldLose(
    body: ApiPackage,
    existing: ApiPackage,
 ): LostOnAReload[] {

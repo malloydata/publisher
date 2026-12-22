@@ -63,7 +63,7 @@ export type EnvironmentConnectionMetadata = {
    environmentName?: string;
 };
 
-export type AssembledEnvironmentConnections = {
+type AssembledEnvironmentConnections = {
    pojo: CoreConnectionsPojo;
    metadata: Map<string, EnvironmentConnectionMetadata>;
    apiConnections: ApiConnection[];
@@ -80,14 +80,14 @@ const PUBLISHER_DUCKDB_API_FIELDS = new Set<string>([
  * catalog alias and part of a secret's name, so it is held to it wherever a
  * connection's config is accepted.
  */
-export const ATTACHED_DATABASE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const ATTACHED_DATABASE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 /**
  * The shape an S3 region takes (`us-east-1`, an S3-compatible store's own
  * name). The region becomes a string literal in the attach's secret, so it is
  * held to it wherever a connection's config is accepted, as the name is.
  */
-export const S3_REGION_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const S3_REGION_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 /** Throws unless `region`, when set, matches {@link S3_REGION_PATTERN}. */
 function assertS3Region(
@@ -174,7 +174,7 @@ export function validateConnectionSqlFields(
  * `main`, or a `gcs`, `s3` or `azure` entry (only a secret, named from it), is
  * not refused.
  */
-export function reservedAttachNameRefusals(
+function reservedAttachNameRefusals(
    connection: Partial<ApiConnection>,
 ): string[] {
    const refusals: string[] = [];
@@ -583,8 +583,9 @@ function validateConnectionShape(
  * materialization_build_session, which accepts `duckdb` too; this set is the
  * only way a destination is configured, so widen it deliberately.
  */
-export const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> =
-   new Set(["ducklake"]);
+const DECLARABLE_STORAGE_DESTINATION_TYPES: ReadonlySet<string> = new Set([
+   "ducklake",
+]);
 
 /**
  * Whether a destination may be declared as `type`: one of
@@ -696,7 +697,7 @@ export function storageDestinationFile(
 }
 
 /** An entry of a `storageDestinations` list that cannot be used, and why. */
-export type RejectedStorageDestination = {
+type RejectedStorageDestination = {
    /** Absent when the entry carried no usable name to attribute the defect to. */
    name?: string;
    /** The defect, as a sentence naming what is wrong with the entry. */
