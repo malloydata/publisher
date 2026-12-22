@@ -154,6 +154,7 @@ class FakeEval:
         self.recovered: dict[str, list[str]] = {}  # label -> the qids its run answered a second time
         self.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]  # what a run asks
         self.scopes = None  # the scope a run's answerer sent its searches under; None: the run recorded none
+        self.lists = ()  # the questions whose answerer listed source s after its search
         self.answers: dict[str, dict[str, str]] = {}  # label -> qid -> the answer's text, else "It is 7 for <q>."
         # label -> qid -> the rows the judge was shown as the answer's result (its final query, run again).
         self.shown: dict[str, dict[str, list]] = {}
@@ -224,6 +225,9 @@ class FakeEval:
                                         "search_targets": self.searches(q),
                                         **({} if self.scopes is None else {"scopes": self.scopes}),
                                         "rankedSummary": {"entityIds": ["measure:s:total"]}}) + "\n")
+                    if q in self.lists:
+                        f.write(json.dumps({"kind": "tool_call", "qid": q, "sample": 0, "tool": "get_context",
+                                            "search_targets": [], "scopes": [{"package": TARGET, "source": "s"}]}) + "\n")
                     f.write(json.dumps({"kind": "score", "qid": q, "sample": 0, "verdict": vs.get(q),
                                         "reason": self.reasons.get(label, {}).get(q), **self.score}) + "\n")
             if self.after_run:
@@ -3267,6 +3271,9 @@ class SelectionBase(Base):
 def search_response(ids: list[str], args: dict) -> dict:
     """A fake get_context answer returning `ids` (kind:source:name), each matched by the target that names it,
     else by the first target."""
+    if not args.get("search_targets"):  # a listing: every field, matched by no target
+        return {"retrieval": "lexical", "sources": [{"source_info": {"resource_id": {"source": "s"}},
+                                                     "entities": [{"entity_id": e} for e in ids]}]}
     texts = [t["search_text"] for t in args["search_targets"]]
     sources = [{"source_info": {"resource_id": {"source": "s"}}, "entities": [
         {"entity_id": e, "matched_targets": [{"search_text": next((t for t in texts if e.rsplit(":", 1)[1] in t),
@@ -7958,6 +7965,34 @@ class ResumeTest(Base):
         self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         self.R("measure")
         self.assertIn("R check --abandon", self.refused("check"))
+
+    def test_a_runs_objective_is_set_once_and_a_resume_keeps_it(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            record.parser().parse_args(["begin", "--task", "improve-quality", "--objective", "right_answers"])
+        for name in record.loop_rules.RUN_OBJECTIVES:
+            self.assertIn(name, err.getvalue())
+        self.assertIn("--objective is for a quality run", self.refused(
+            "begin", "--task", "improve-latency", "--target", TARGET, "--objective", "first_search"))
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--objective", "first_search")
+        wf = self.state()["workflow"]
+        self.assertEqual([r["objective"] for r in self.rows("opt_workflow__")], ["first_search"])
+        self.assertIn("objective: first_search (", self.R("show")[1])
+        self.assertIn("began with the objective first_search, not answer_quality", self.refused(
+            "begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET, "--objective", "answer_quality"))
+        self.resume()
+        self.assertIn("objective: first_search (", self.R("show")[1])
+        self.R("end")
+        self.assertIn("# objective: first_search (", self.err)
+
+    def test_a_stored_run_with_no_objective_reads_as_the_default(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        (f,) = self.out.glob("opt_workflow__*.csv")
+        rows = list(csv.DictReader(f.read_text().splitlines()))
+        with f.open("w", newline="") as out:
+            w = csv.DictWriter(out, [k for k in rows[0] if k != "objective"], extrasaction="ignore")
+            w.writeheader(), w.writerows(rows)
+        self.resume()
+        self.assertIn("objective: answer_quality (", self.R("show")[1])
 
 
 class FirstPinSurvivesResumeTest(Base):

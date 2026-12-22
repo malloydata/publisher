@@ -16,6 +16,23 @@ to the last kept model and the server serves it. The same holds for edits
 kept at search whose answer check does not confirm them, an undecided check
 included. The rest of this file is the same workflow step by step.
 
+**The objective** says what the run works for. A person, or the workflow's
+inputs, chooses it once, when the run begins: `--objective <name>` on `R
+begin` or `eval.py optimize`. You never choose it yourself, and nothing
+changes it later: a resume or a take-over keeps it, and naming another one
+there is refused. `R show` and `R end` print it.
+
+- `answer_quality` (the default): the run may stop once every working
+  question is right on every try, even when an agent found its fields only
+  by listing a source.
+- `first_search`: right answers alone do not stop the run while the search
+  phase is open. It goes on until that phase ends for one of its own reasons
+  (step 2, "The order"), or the budget is reached. When every question left
+  has a cause no search change can act on (the server's, the agent's or the
+  set's to fix), the run stops and names each working question with its cause
+  and owner; held-out ones are counted. An edit kept at search still needs
+  its answer check, which must lose no answer.
+
 **Read the run through `R show`**: each check's scores per group, each
 working question's verdicts, where each question stands over its tries (its
 series: `../reference/framework.md`, "What is scored"), the questions set
@@ -167,7 +184,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every working question is right on every try of the newest check of the
-   current model (an unstable one is not right), or no finding owned by
+   current model (an unstable one is not right; with the objective
+   `first_search`, only once the search phase has ended too:
+   `right_answers_next` in `scripts/boxes/loop_rules.py`), or no finding owned by
    `model` or `package-skill` is open.
 
    **The order.** `R show` names the phase and what comes next.

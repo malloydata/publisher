@@ -256,6 +256,34 @@ def all_right(readings: dict[str, str | None]) -> bool:
     return bool(readings) and all(compare_rules.right_every_try(r) for r in readings.values())
 
 
+# ---- What an improve-quality run works for ----
+# Set once, when the run begins, by a person or by the workflow's inputs (R begin --objective, eval.py
+# optimize --objective), and kept on the run's row. A run that stored none reads as the default.
+RUN_OBJECTIVES = {
+    "answer_quality": "right answers: the run may stop once every working question is right on every try",
+    "first_search": "right answers, and the first search: once every answer is right, the run still goes on while "
+                    "the search phase is open",
+}
+DEFAULT_OBJECTIVE = "answer_quality"
+RIGHT_ANSWERS_NEXT = ("go_on", "answer_check", "end")
+
+
+def right_answers_next(*, all_right: bool, phase: str, objective: str, waiting: Iterable[str]) -> str:
+    """What right answers do to an improve-quality run now (RIGHT_ANSWERS_NEXT). The one answer for both ways
+    a run is conducted: optimize.py and R show (record.phase_steps).
+
+      go_on         they end nothing: not every working question is right (`all_right`), or the objective is
+                    `first_search` and the search phase is open. What closes that phase is search_phase's: the
+                    first search finds every question, the loop's limits, no cause left a search change can act
+                    on, or the conductor's written reason. The budget stops the run on its own
+      answer_check  nothing is left to fix, and the edits kept at search (`waiting`) still need their answer
+                    check before the run ends
+      end           nothing is left to do"""
+    if not all_right or (objective == "first_search" and phase == "search"):
+        return "go_on"
+    return "answer_check" if list(waiting) else "end"
+
+
 # ---- The stack of kept edits a run's checks stand on ----
 # A run's state (record.py keeps it in state.json and a resume rebuilds it from the stored rows) holds its
 # candidates, its checks and the check of every question it started from (`origin`). These rules read that

@@ -322,6 +322,102 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         self.assertEqual(st["search_n"], 1)
 
 
+    # ---- the objective: right answers and the questions the first search did not find ----
+
+    def two_listed(self):
+        """Every answer is right on every try, and q1 and q2 got their fields only by listing the source: the
+        base's first search returned the total alone. One edit makes the first search find both."""
+        import run_baseline
+        self.fake.base_verdicts, self.fake.edit_verdicts = {"q1": "match"}, {}
+        self.fake.lists = ("q1", "q2")
+        ranked = run_baseline.mcp_call
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: ranked(
+            url, tool, args) if args.get("search_targets") else record_test.search_response(
+                [self.TOTAL, self.REGION, self.CITY], args)
+        self.edits = [("candidate", ["q1", "q2"], {})]
+
+    def both_paths(self, *extra):
+        """(R show's next steps, the same from a resume of the run's rows, the calls that asked the unattended
+        conductor for an edit): both paths read one recorded state, the run's after its base search check."""
+        seen, real = {}, optimize.candidates
+
+        def candidates(run, why_gate):
+            a, st = run.ns, run.st()
+            seen["show"] = record.next_steps(a, st, record.loop_phase(a, st))
+            kept = self.out / "state.json"
+            was = kept.read_text()
+            self.resume()
+            st = run.st()
+            seen["resumed"] = record.next_steps(a, st, record.loop_phase(a, st))
+            kept.write_text(was)
+            return real(run, why_gate)
+        with mock.patch.object(optimize, "candidates", candidates):
+            self.assertEqual(self.optimize(*extra), optimize.EXIT_DONE, self.err)
+        return seen["show"], seen["resumed"], [r for r in self.agent_calls if r.get("task") == "candidate"]
+
+    def test_right_answers_do_not_end_a_first_search_run_and_both_paths_propose_the_same_edit(self):
+        self.two_listed()
+        show, resumed, calls = self.both_paths("--objective", "first_search")
+        (call,) = calls
+        self.assertTrue(call["show"]["standing"]["all_right"])
+        self.assertEqual([(x["qid"], x["outcome"]) for x in call["not_found_first"]],
+                         [("q1", "listing"), ("q2", "listing")])
+        # The unattended conductor's aim is the edit R show puts first, also after a resume.
+        self.assertEqual((call["phase"], call["aim"]["qids"]), ("search", ["q1", "q2"]))
+        self.assertIn(f"by cause: {call['aim']['cause']} ", show[0])
+        self.assertIn("R candidate --targets q1,q2 ", show[0])
+        self.assertIn(f"--edit-kind {call['aim']['kinds']} ", show[0])
+        self.assertEqual(resumed, show)
+        self.assertNotIn("right on every try", " ".join(show))
+        # The edit raised no score, since every answer was right before it: it is confirmed because it lost none.
+        st = self.state()
+        self.assertEqual((st["confirmed"], st["candidates"]["1"]["last"]), ([f"{st['workflow']}_c1"], "kept"))
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["objective"], "first_search")
+        self.assertIn("the first search finds every working question that has a route", self.err)
+
+    def test_right_answers_end_an_answer_quality_run_as_before(self):
+        self.two_listed()
+        show, resumed, calls = self.both_paths()
+        self.assertEqual((calls, self.state()["candidates"]), ([], {}))
+        self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}\n", self.err)
+        # R show names the search edit first, then the way to end, as it did.
+        self.assertIn("R candidate --targets q1,q2 ", show[0])
+        self.assertTrue(show[1].startswith("or, to end the search phase now, every working question is right on every "
+                                           "try of check 1, the newest of the current model: R end"), show[1])
+        self.assertEqual(resumed, show)
+
+    def test_a_first_search_edit_that_loses_an_answer_is_dropped_and_the_model_put_back(self):
+        self.two_listed()
+        self.fake.edit_verdicts = {"q5": "no_match"}
+        self.assertEqual(self.optimize("--objective", "first_search"), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        # Not confirmed, so the model served is the one before it: R decide itself serves nothing here.
+        self.assertEqual((self.state().get("confirmed") or [], self.fake.serving), ([], "baseline"))
+        # And the run's report counts what the first search finds on that model, not on the dropped edit's.
+        search = json.loads((self.out / "optimize.json").read_text())["headline"]["search"]
+        self.assertEqual((search["start"]["found"], search["now"]["found"]), (8, 8))
+
+    def test_a_first_search_run_stops_when_no_model_edit_acts_on_what_is_left_and_names_it(self):
+        self.two_listed()
+        # No search asked for the region or the city: the agent's to fix. q3, held out, is the same.
+        self.NEED = {**self.NEED, "q3": [self.CITY]}
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, **({"split": "holdout"} if c["qid"] == "q3" else {}),
+             "expectedEntities": {"required": self.NEED.get(c["qid"], [self.TOTAL])}}) + "\n" for c in cases))
+        record_test.write_routes(self.set, {q: self.NEED.get(q, [self.TOTAL]) for q in QIDS}, ["baseline"])
+        self.fake.lists = ("q1", "q2", "q3")
+        self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]
+        show, _, calls = self.both_paths("--objective", "first_search")
+        self.assertEqual(calls, [])
+        left = ("the first search still does not find: q1 (never_asked, owner agent-skill), q2 (never_asked, owner "
+                "agent-skill); and it does not find 1 held-out question(s)")
+        self.assertIn(left, next(x for x in self.err.splitlines() if "# optimize: stop:" in x))
+        self.assertIn(left, show[0])
+        self.assertTrue(show[0].endswith(": R end"), show[0])
+        self.assertNotIn("q3", show[0])
+
+
 class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
     """Unattended, with nobody to give a reason: an edit R measure stops before its answer run, because the
     searches already sent do not reach a field it added, is undone with no answer run, and the stop is its note."""

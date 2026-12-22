@@ -129,7 +129,7 @@ HOMES = {
                      "DEFINED_BY_VERSION", "defined_by"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS", "APP_PHASES",
-                   "search_phase", "all_right", "NOT_FOUND_FIRST_STATES", "not_found_first",
+                   "search_phase", "all_right", "RUN_OBJECTIVES", "right_answers_next", "NOT_FOUND_FIRST_STATES", "not_found_first",
                    "not_found_first_state", "no_gain_in_a_row",
                    "RUN_STACK_VERSION", "cand_n", "kept_quality", "SCREENS", "base_check", "current_check",
                    "confirm_due", "covered_edits", "base_is_origin", "origin_candidate", "base_candidate_of",

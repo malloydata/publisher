@@ -129,7 +129,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `subject_field` | `subject_id` and `source` and `name` | 14 |  |
 | `target` | `environment` and `target` | 9 |  |
 | `verdict` | `scorecard_id` and `qid` | 50 |  |
-| `workflow` | `workflow_run_id` | 83 |  |
+| `workflow` | `workflow_run_id` | 84 |  |
 | `workflow_event` | kind and the kind's key | 56 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
@@ -321,6 +321,7 @@ replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
 The run's budget (`R begin --budget-usd`) and what it paid for that no run
 folder holds (`workflow_event` rows of kind `spend`) come back too, so the budget does not undercount.
+Its objective comes back from the same row (`workflow.objective`); a row with none is `answer_quality`.
 What the run folders hold is read from them: on another machine, where they
 are gone, their answers are not in the total.
 

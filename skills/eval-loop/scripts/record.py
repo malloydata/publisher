@@ -530,6 +530,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # `eval.py optimize`, whose conductor calls are the transcripts the
         # golden audit reads. Both empty when not set. A resume reads them.
         ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # What a quality run works for (loop_rules.RUN_OBJECTIVES), set once at R begin. A resume reads it back.
+        # Empty on another kind of run, and on a row written before it was stored: loop_rules.DEFAULT_OBJECTIVE.
+        ("objective", "varchar", (*loop_rules.RUN_OBJECTIVES, "")),
         # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
         # stores rows this loop never reads, so a resume refuses it.
         ("record_shape", "integer", V)]),
@@ -2570,7 +2573,9 @@ def show_report(a, st: State) -> dict:
     import flip_table  # noqa: F401 -- answer_outcome's reading of a verdict
     splits = case_splits(a.set_dir)
     rep: dict = {"workflow": st.get("workflow"), "target": st.get("target"),
-                 "step": (st.get("step") or {}).get("task"), "checks": [], "working": {}, "clusters": [],
+                 "step": (st.get("step") or {}).get("task"),
+                 "objective": objective_of(st) if st.get("last_task") == "improve-quality" else None,
+                 "checks": [], "working": {}, "clusters": [],
                  "candidates": [], "waiting_for": [], "budget": budget_line(a, st),
                  "spend": [{"step": label, "usd": usd} for label, usd in spend_by_step(a, st)],
                  "spent": spend_words(a, st)}
@@ -2822,6 +2827,8 @@ def cmd_show(a) -> int:
     out = [f"workflow {rep['workflow']} on {rep['target']}; step: {rep['step'] or 'none open'}"]
     if rep.get("void"):
         out.append(rep["void"]["line"])
+    if rep["objective"]:
+        out.append(objective_words(st))
     if rep["budget"]:
         out.append(f"budget: {rep['budget']}")
     if rep.get("spent"):
@@ -3322,6 +3329,21 @@ def cmd_begin(a) -> int:
         raise
 
 
+def objective_of(st: State) -> str:
+    """What the run works for (loop_rules.RUN_OBJECTIVES); a run that stored none has the default."""
+    return st.get("objective") or loop_rules.DEFAULT_OBJECTIVE
+
+
+def objective_guard(a, wf: str, stored: str) -> None:
+    """A run keeps the objective it began with: going on with it under another name is refused."""
+    asked = getattr(a, "objective", None)
+    stored = stored or loop_rules.DEFAULT_OBJECTIVE
+    if asked and asked != stored:
+        raise Refused(f"workflow run {wf} began with the objective {stored}, not {asked}, and a run's objective "
+                      f"never changes.", f"leave --objective out, or begin another run: R begin --task <task> "
+                      f"--target <target> --new --objective {asked}")
+
+
 def begin(a) -> int:
     if a.mark:
         st = State.load(a.out)
@@ -3347,6 +3369,7 @@ def begin(a) -> int:
     if same:
         if void_of(a, st):
             raise void_refusal(a, st, "No step of it goes on.")
+        objective_guard(a, st.wf, objective_of(st))
         open_step = st.get("step")
         if open_step:
             # The workflow moved on to its next step: the one it leaves ended.
@@ -3366,8 +3389,11 @@ def begin(a) -> int:
         return 0
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
-    audit = run_set_audit(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
-    if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
+    quality = TASK_KIND.get(a.task) in QUALITY_TASK_KINDS
+    if getattr(a, "objective", None) and not quality:
+        raise Refused(f"--objective is for a quality run, not {a.task}.", "leave --objective out")
+    audit = run_set_audit(a) if quality else None
+    if quality:
         set_behind_check(a)
     wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: candidate_pin(c, st.get("target"))
@@ -3387,7 +3413,7 @@ def begin(a) -> int:
     # run's workflow row, so a resume reads it back. A setting that cannot be read is the strictest.
     st["signoff"] = signoff_now(a) or dict(STRICTEST_SIGNOFF)
     # How the model server searches, as a quality run begins: every measurement of the run is in this mode.
-    mode = live_search_mode(a) if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS else None
+    mode = live_search_mode(a) if quality else None
     if mode:
         st["pinned_search_mode"] = mode
         print(f"# search mode pinned: {measure_rules.mode_words(mode)}. A measurement on a server in another "
@@ -3401,11 +3427,14 @@ def begin(a) -> int:
            "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
            "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None,
+           "objective": (getattr(a, "objective", None) or loop_rules.DEFAULT_OBJECTIVE) if quality else None,
            "record_shape": RECORD_SCHEMA_VERSION,
            # The set audit is the run's own: its columns on the run's row.
            **({**audit, "set_audit_at": now()} if audit is not None else {})}
     if getattr(a, "budget_usd", None) is not None:
         st["budget_usd"] = float(a.budget_usd)
+    if row["objective"]:
+        st["objective"] = row["objective"]
     if getattr(a, "conductor", None) == "optimize":
         st["optimize"] = True
     write(a.out, "workflow", wf, [row])
@@ -3737,6 +3766,7 @@ def take_over(a) -> int:
     fresh = f"start a new run: R begin --task {st.get('last_task') or '<task>'} --target {st.get('target')} --new"
     if why:
         raise Refused(f"workflow run {wf} cannot be taken over: {why}.", fresh)
+    objective_guard(a, wf, objective_of(st))
     task = st["last_task"]
     if a.task and a.task != task:
         raise Refused(f"--take-over goes on with the run's own task, {task}, not {a.task}.", "R begin --take-over")
@@ -4096,6 +4126,7 @@ def resume(a) -> int:
                       "start a new record (a new local store, or the hosted tables loaded empty) and begin a "
                       "new run: nothing of an older record migrates")
     wfrow = R["workflow"][-1]
+    objective_guard(a, wf, wfrow.get("objective") or "")
     # The row as stored, and how many times it was written again (`<wf>_row<n>`): a rewrite after the resume
     # (write_workflow_row) starts from the whole row and sorts after every rewrite before it.
     row_n = max((int(m.group(1)) for d in {pathlib.Path(a.out), rows_dir} if d.is_dir() for f in d.iterdir()
@@ -4111,6 +4142,7 @@ def resume(a) -> int:
               # What the run may spend, and whether eval.py optimize conducts it (the golden audit then
               # reads its conductor calls, golden_audit_gate).
               **({"budget_usd": float(wfrow["budget_usd"])} if wfrow.get("budget_usd") else {}),
+              **({"objective": wfrow["objective"]} if wfrow.get("objective") else {}),
               **({"optimize": True} if wfrow.get("conductor") == "optimize" else {}))
     # Steps: the highest number used, the workflow steps begun, those ended.
     seq_max, started, ended = 0, {}, set()
@@ -4822,6 +4854,7 @@ def cmd_end(a) -> int:
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
     # The two numbers the run is read by, at its start and at its end: right answers, and the first search.
     if step["task"] == "improve-quality":
+        print(f"# {objective_words(st)}", file=sys.stderr)
         try:
             for line in headline_lines(headline(a, st)):
                 print(f"# headline: {line}", file=sys.stderr)
@@ -7260,13 +7293,17 @@ def search_account(a, st: State, new: tuple | None = None, closed: bool = False)
     None with no base. With `closed`, the loop an answer check has since
     covered is read where it stood then (`search_closed`), for the run's
     headline: its base and its newest kept check are still what search found
-    at the start of the run and at its end."""
+    at the start of the run and at its end. An edit its answer check dropped
+    is not in the model, so its check is left out of that reading."""
     sr = st.get("search") or (st.get("search_closed") if closed else None) or {}
     if not sr.get("base"):
         return None
     from boxes import search_loop, store as box_store
     store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
     steps = [(store.decision(d), store.comparison(c)) for d, c in sr.get("decisions") or []]
+    if not st.get("search"):
+        gone = {c["id"] for c in st.cands().values() if c.get("last") == "dropped"}
+        steps = [(d, c) for d, c in steps if not (d.result == "kept" and d.candidate_id in gone)]
     made = {new[2].id: new[2]} if new else {}
     steps += [new[:2]] if new else []
     cards = {c.candidate_scorecard_id: made.get(c.candidate_scorecard_id) or store.scorecard(c.candidate_scorecard_id)
@@ -7468,6 +7505,32 @@ def closed_search_findings(a, st: State, acc: dict) -> list[str]:
                 if (cause, need) not in after]
         before = after
     return out
+
+
+def objective_words(st: State) -> str:
+    """'objective: first_search (right answers, and ...)', for R show and R end."""
+    name = objective_of(st)
+    return f"objective: {name} ({loop_rules.RUN_OBJECTIVES[name]})"
+
+
+def first_search_left(a, st: State) -> str:
+    """For a run whose objective is `first_search`, once right answers end it: '; the first search still does
+    not find: q1 (server_cut, owner retrieval), ...', each working question on the newest search check with
+    its cause and owner. A held-out question is counted, never named. "" for another objective."""
+    if objective_of(st) != "first_search":
+        return ""
+    from boxes import store as box_store
+    acc = search_account(a, st, closed=True)
+    if not acc:
+        return "; the run has no search check, so nothing says what the first search finds"
+    named = [f"{x['qid']} (" + (", ".join(dict.fromkeys(f"{c['cause']}, owner {c['owner']}" for c in x["causes"]))
+                                or "no cause named") + ")" for x in questions_not_found_first(a, st, acc)]
+    sc = box_store.Store(a.out, st["target"], workflow_run_id=st.wf).scorecard(acc["current_scorecard_id"])
+    held = len(loop_rules.not_found_first(sc.items, {q for q, s in case_splits(a.set_dir).items()
+                                                     if s not in WORKING_SPLITS}))
+    return ("; the first search still does not find: " + ", ".join(named) if named else
+            "; the first search finds every working question that has a route") + (
+        f"; and it does not find {held} held-out question(s)" if held else "")
 
 
 def loop_phase(a, st: State) -> dict:
@@ -7891,8 +7954,8 @@ def next_steps(a, st: State, ph: dict) -> list[str]:
     finding a search edit can act on is open; else the one diagnose; else one
     answer candidate, a target per failing question, stacked on the edits
     kept at search; their answer check alone only when no question is left
-    to fix. Once every working question is right on every try, the pull
-    request and R end; after R end, R push and the history app."""
+    to fix. Once right answers end the run (loop_rules.right_answers_next),
+    the pull request and R end; after R end, R push and the history app."""
     phase = ph["phase"]
     if not st.get("step"):
         return [f"the step is ended: {after_end_words(a, st)}"] if st.get("workflow") else []
@@ -7965,10 +8028,14 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
     if reopen:
         out += reopen
         lead = "or " if out else ""
-    if right and not ph.get("waiting"):
+    after = loop_rules.right_answers_next(all_right=right, phase=phase, objective=objective_of(st),
+                                          waiting=ph.get("waiting") or [])
+    if after == "end":
         why = (f"{lead}every working question is right on every try of check {n_now}, the newest of the current "
-               f"model")
+               f"model{first_search_left(a, st)}")
         return out + end_steps(a, st, why)
+    if right and after == "go_on" and not ph.get("waiting"):
+        return out + end_steps(a, st, f"{lead}only when no search change is worth trying, with why in your reply")
     due = [c["id"] for _, c in kept_quality(st) if c["id"] in set(confirm_due(st))]
     searched = phase in ("search", "answer")
     if not searched and due and not st.get("confirm"):
@@ -13157,7 +13224,8 @@ def decide_confirm(a, st: State, cf: dict) -> int:
         print(f"# confirm check {cf['check']}: the kept edits together are kept on every question against the "
               f"baseline check{': ' + why if why else ''} (gained {len(sc.get('gained') or [])}, lost "
               f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}). {report}", file=sys.stderr)
-    st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
+    if cf["decided"] == "kept":  # a dropped edit is not confirmed: optimize.unconfirmed_edits puts the model back
+        st["confirmed"] = sorted(set(st.get("confirmed") or []) | set(cf["cids"]))
     if st.get("search"):
         # The search loop starts again from the model this check measured,
         # with the searches its runs sent (R measure --search).
@@ -16101,6 +16169,10 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--request", default="")
     b.add_argument("--budget-usd", type=float, default=None,
                    help="what the whole workflow run may spend: a step that would pass it is refused")
+    b.add_argument("--objective", choices=tuple(loop_rules.RUN_OBJECTIVES), default=None,
+                   help=f"what a quality run works for, set once for the whole run (default "
+                        f"{loop_rules.DEFAULT_OBJECTIVE}): first_search goes on after every answer is right, while "
+                        f"the search phase is open")
     b.add_argument("--conductor", choices=("optimize",), default=None,
                    help="set by eval.py optimize: the golden audit then reads its conductor calls' transcripts")
     b.add_argument("--agents-version", default="")
