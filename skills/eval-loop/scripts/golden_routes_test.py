@@ -235,6 +235,85 @@ class Check(Base):
         self.assertEqual(g["authority"], "model_definition")
 
 
+class Settled(Base):
+    """What the golden agent says a question's words mean, and what follows for the golden (GO1, C5, T5)."""
+    SALES = "run: order_items -> { aggregate: revenue is total_sales }"
+    COUNT = "run: order_items -> { aggregate: revenue is order_count }"
+
+    def setUp(self):
+        super().setUp()
+        self.answers[self.SALES] = answer([{"revenue": 10.0}], measures=["total_sales"])
+        self.answers[self.COUNT] = answer([{"revenue": 3}], measures=["order_count"])
+
+    def status(self, status):
+        (self.set / "cases.jsonl").write_text(json.dumps(
+            {**CASES[1], "golden": {**CASES[1]["golden"], "status": status}}) + "\n")
+
+    def said(self, field="measure:order_items:total_sales", **more):
+        return {"questions": [{"qid": "rev", "routes": [{"query": self.SALES}],
+                               "settled": [{"term": "revenue", "field": field, **more}]}]}
+
+    def also(self, query=None):
+        return self.said(alsoFits=[{"field": "measure:order_items:order_count", "query": query or self.COUNT}])
+
+    def golden(self):
+        return {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]
+
+    def line(self):
+        return ledger.read_jsonl(self.set / "routes.jsonl")[-1]
+
+    def test_the_words_are_settled_only_by_a_field_the_model_publishes(self):
+        gr.check(self.set, self.said(), self.server)
+        self.assertEqual(self.line()["settled"],
+                         [{"term": "revenue", "field": "measure:order_items:total_sales", "alsoFits": []}])
+        res = gr.check(self.set, self.said(field="measure:order_items:made_up"), self.server)
+        self.assertNotIn("settled", self.line())
+        self.assertIn("does not publish", res["flagged"][0])
+
+    def test_another_field_that_gives_another_value_leaves_an_unverified_golden_with_both_readings(self):
+        self.status("provisional")
+        res = gr.check(self.set, self.also(), self.server)
+        g = self.golden()
+        self.assertEqual((res["undefined"], g["authority"], g["kind"], g["status"], "value" in g),
+                         (["rev"], "nobody", "criteria", "provisional", False))
+        self.assertEqual([r["value"] for r in g["rubric"]["readings"]], [{"revenue": 10.0}, {"revenue": 3}])
+        line = self.line()
+        self.assertEqual((line["routes"], [m["term"] for m in line["missing"]], [d["state"] for d in line["derivation"]]),
+                         ([], ["revenue"], ["reproduces", "reproduces"]))
+        self.assertEqual(line["goldenSha"], gr.golden_sha({"golden": g}))
+
+    def test_a_verified_golden_is_only_flagged_and_the_same_value_is_no_other_reading(self):
+        before = (self.set / "cases.jsonl").read_text()
+        res = gr.check(self.set, self.also(), self.server)
+        self.assertIn("a person decides whether its term is defined", res["flagged"][0])
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)
+        self.status("provisional")
+        res = gr.check(self.set, self.also(self.SALES), self.server)   # the same figure by another name
+        self.assertEqual((res["undefined"], res["flagged"], self.line()["settled"][0]["alsoFits"]), ([], [], []))
+
+    def test_a_line_written_on_the_loops_edit_verifies_nothing_until_it_is_merged(self):
+        gr.check(self.set, self.said(), self.server, edit=True, mark=False)
+        case = gr.cases_by_qid(self.set)["rev"]
+        self.assertEqual((gr.on_edit(self.set, "hash-1"), gr.base_line(self.set, case)), (True, {}))
+        # Asked again by hand on the same model, the line still says so.
+        gr.check(self.set, self.said(), self.server)
+        self.assertEqual(gr.base_line(self.set, case), {})
+        gr.settle_edit(self.set, "hash-1")
+        self.assertEqual(gr.base_line(self.set, case)["state"], "reproduces")
+
+    def test_what_was_settled_on_an_edit_is_not_carried_to_another_model(self):
+        gr.check(self.set, self.said(), self.server)
+        self.hash = "hash-2"
+        gr.rerun(self.set, self.server, changed_by="person")
+        self.assertIn("settled", gr.routes_for(self.set, "hash-2")["rev"])
+        self.hash = "edit"
+        gr.rerun(self.set, self.server, changed_by="loop")
+        self.hash = "hash-3"
+        gr.rerun(self.set, self.server, changed_by="person")
+        line = gr.routes_for(self.set, "hash-3")["rev"]
+        self.assertEqual(("settled" in line, "onEdit" in line), (False, False))
+
+
 class NotAnsweredInFull(Base):
     """The three cases a question the model cannot answer in full is one of (golden_rules.NOT_ANSWERED_IN_FULL):
     each has its own place on the routes line, and search has nothing to find only for two of them."""

@@ -35,6 +35,7 @@ import history_model  # noqa: E402
 import history_server  # noqa: E402
 import record  # noqa: E402
 import golden_routes  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
 
@@ -6307,7 +6308,8 @@ class RoutesForKeysTest(Base):
         def agent(text, **kw):
             qids = [q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]]
             self.asked.append(qids)
-            said = self.reply or {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in qids]}
+            said = self.reply or {"questions": [{"qid": q, "routes": [{"query": self.QUERY}], "settled": [
+                {"term": "how many", "field": "measure:t:secret_measure", "alsoFits": []}]} for q in qids]}
             return mock.Mock(text=json.dumps(said), cost_usd=0.5, error=None)
 
         def call(words, env_file, capture=False):
@@ -6363,6 +6365,18 @@ class RoutesForKeysTest(Base):
         # Run again, nothing is asked or stored twice.
         self.assertEqual(self.keys(), 0)
         self.assertEqual((len(self.asked), len(self.rows("opt_golden__"))), (1, 2))
+
+    def test_a_set_with_no_truth_package_verifies_from_the_model_and_says_so(self):
+        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(self.stored(), {"q-dev": ("verified", ""), "q-held": ("verified", "")})
+        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_MODEL})
+        self.assertIn("2 verified (2 on the model alone, with no raw data check)", self.err)
+
+    def test_words_the_agent_did_not_settle_leave_the_golden_unverified(self):
+        self.reply = {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in ("q-dev", "q-held")]}
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
 
     def test_a_route_that_gives_another_value_is_stored_disagreed_with_both_values(self):
         self.modelled = 52018
@@ -6438,7 +6452,8 @@ class FirstRoutesTest(Base):
             qids = [q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]]
             self.asked.append(qids)
             return mock.Mock(text=json.dumps({"questions": [{"qid": q, "routes": [
-                {"query": f"run: s -> {{ aggregate: n is total }} // {q}"}]} for q in qids]}),
+                {"query": f"run: s -> {{ aggregate: n is total }} // {q}"}], "settled": [
+                {"term": "best", "field": "measure:s:total"}]} for q in qids]}),
                 cost_usd=self.cost, error=None)
 
         def send(publisher, environment, package, path, query):
@@ -6523,6 +6538,85 @@ class FirstRoutesTest(Base):
         kept = {r["qid"]: (r["status"], r["needs_review_because"], r["revision"]) for r in self.rows("opt_golden__")}
         self.assertEqual({q: kept.get(q) for q in ("q0", "q2")},
                          dict.fromkeys(("q0", "q2"), ("needs_review", "disagreed", "4")))
+
+    def undefined(self):
+        """q9's golden says nobody defines its term, and the set was measured on the model `older`."""
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        for c in cases:
+            if c["qid"] == "q9":
+                c["golden"] = {**golden_rules.undefined_golden([{"term": "best", "source": "nobody"}],
+                                                               [{"reading": "a"}, {"reading": "b"}]), "status": "verified"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.served = "older"
+        self.begin()
+        self.R("measure")
+        self.R("check", "--abandon")
+        self.assertEqual(self.asked, [self.want])   # nobody is paid to look at it on the model it was derived on
+        self.served = "c0ffee"
+
+    def q9(self):
+        return golden_routes.cases_by_qid(self.set)["q9"]["golden"]
+
+    def test_a_term_the_merged_model_defines_moves_the_golden_before_anything_is_answered(self):
+        self.undefined()
+        self.begin("--new")
+        self.R("measure")
+        self.assertEqual(self.asked[1:], [["q9"]])   # the rest carried over, free
+        g = self.q9()
+        self.assertEqual((g["authority"], g["value"], g["status"], g["verifiedBy"], g["repair"]["act"]),
+                         ("model_definition", {"n": 41907}, "verified", golden_rules.VERIFIED_BY_MODEL, "defined"))
+        self.assertIn("now defined: q9", self.err)
+        self.assertNotIn("41907", self.err)
+        self.assertIn("2", [r["revision"] for r in self.rows("opt_golden__") if r["qid"] == "q9"])
+        self.R("measure")
+        self.assertEqual(len(self.asked), 2)
+
+    def test_the_loops_own_unmerged_edit_never_defines_a_term(self):
+        self.undefined()
+        before = self.q9()
+        # An earlier run kept an edit and served it: R ran the routes on it, and nobody has merged it since.
+        server = golden_routes.Server(self.set)
+        golden_routes.rerun(self.set, server, changed_by="loop")
+        models = {"http://model": {"m.malloy": "edited"}, "http://live": {"m.malloy": "as published"}}
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('[published]\npublisher = "http://live"\n')
+        with mock.patch.object(record.publisher_rest, "package_models", lambda base, *a, **k: models[base]):
+            self.begin("--new")
+            self.R("measure")
+            self.assertEqual((len(self.asked), self.q9()), (1, before))
+            self.assertIn("nothing shows it is merged", self.err)
+            # Asked by hand on that model, the script still refuses.
+            golden_routes.check(self.set, {"questions": [{"qid": "q9", "routes": [{"query": "run: s -> total // q9"}],
+                                                          "settled": [{"term": "best", "field": "measure:s:total"}]}]}, server)
+            self.assertEqual(self.q9(), before)
+            # A person merges it: the same content is the published model now, and the golden follows it.
+            self.R("check", "--abandon")
+            models["http://live"] = models["http://model"]
+            self.begin("--new")
+            self.R("measure")
+        self.assertEqual((self.asked[1:], self.q9()["authority"]), ([["q9"]], "model_definition"))
+
+    def test_with_no_published_server_a_merged_model_is_the_text_of_the_remotes_default_branch(self):
+        repo = self.tmp / "model"
+        git = lambda at, *w: subprocess.run(["git", "-C", str(at), "-c", "user.name=t", "-c", "user.email=t@t", *w],  # noqa: E731
+                                            check=True, capture_output=True)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "x")
+        clone = self.tmp / "clone"
+        git(self.tmp, "clone", "-q", str(repo), str(clone))
+        (self.set / "eval.toml").write_text(f'[model]\nenvironment = "e"\npackage = "p"\nrepo = "{clone}"\n'
+                                            'publisher = "http://model"\n')
+        a, server = types.SimpleNamespace(set_dir=self.set), golden_routes.Server(self.set)
+        text = (clone / "m.malloy").read_text()
+        for served, merged in ({"m.malloy": text}, True), ({"m.malloy": text + "edit"}, False), ({}, False):
+            with mock.patch.object(record.publisher_rest, "package_models", lambda *a, **k: served):
+                self.assertEqual(record.served_is_merged(a, server), merged)
+        # Committed here and not merged there: still an edit.
+        (clone / "m.malloy").write_text("edit")
+        git(clone, "commit", "-qam", "e")
+        with mock.patch.object(record.publisher_rest, "package_models", lambda *a, **k: {"m.malloy": "edit"}):
+            self.assertFalse(record.served_is_merged(a, server))
 
     def test_what_goes_wrong_is_one_line_and_the_baseline_is_answered(self):
         self.served = None

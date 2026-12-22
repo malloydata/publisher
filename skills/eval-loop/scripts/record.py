@@ -13783,11 +13783,13 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
     it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
     it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
-    {qid: what golden_rules.after_change says of its earlier routes}}. Nothing that goes wrong here stops
-    the step."""
+    {qid: what golden_rules.after_change says of its earlier routes}, "moved": the goldens whose undefined
+    term the merged model now defines, "unmerged": whether the model served is an edit nothing shows to be
+    merged}. Nothing that goes wrong here stops the step."""
     from boxes import golden_rules
     import golden_routes
-    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}}
+    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "moved": [],
+                 "unmerged": False}
     if not want:
         return out
     work = a.out / "golden-agent" / name
@@ -13798,13 +13800,27 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
         if not out["model"]:
             raise ValueError("the model server names no content hash, so it is not reached or serves no package")
 
+        cases = golden_routes.cases_by_qid(a.set_dir)
+        undefined = [q for q in want if q in cases and golden_rules.undefined_terms(cases[q].get("golden"))]
+        if golden_routes.on_edit(a.set_dir, out["model"]):
+            if served_is_merged(a, server):
+                golden_routes.settle_edit(a.set_dir, out["model"])
+            else:
+                # An earlier run's edit, still not merged: it cannot say what an undefined term means.
+                out["unmerged"] = True
+                want = out["want"] = [q for q in want if q not in undefined]
+        if not out["unmerged"]:
+            golden_routes.note_undefined(a.set_dir, server, undefined)
+
         def without() -> list[str]:
             have = golden_routes.routes_for(a.set_dir, out["model"])
             return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE]
         todo = without()
         if set(todo) & set(golden_routes.latest_routes(a.set_dir)):
-            # What moved since is a model a person merged or published: no edit of this run is served here.
-            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person")["actions"]
+            # What moved since is a model a person merged or published: no edit of this run is served here. A
+            # golden that calls a term undefined is asked about again, once per new model version.
+            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person",
+                                                 aims=None if out["unmerged"] else undefined)["actions"]
             left_ = without()
             out["carried"], todo = len(todo) - len(left_), left_
         if not todo:
@@ -13831,12 +13847,31 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
             saved.write_text(json.dumps(got["reply"], indent=1))
         out["reply"] = saved
         reply = json.loads(saved.read_text())
-        golden_routes.check(a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict)
-                                                      and q.get("qid") in todo]}, server,
-                            by=f"golden agent, for {whose}")
+        out["moved"] = golden_routes.check(
+            a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict) and q.get("qid") in todo]},
+            server, by=f"golden agent, for {whose}")["moved"]
     except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
         out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
     return out
+
+
+def served_is_merged(a, server) -> bool:
+    """Whether the model served is one a person let in: each of its files is as [published] in eval.toml serves
+    it, or as the default branch of the model repository's remote holds it. False when neither can be read."""
+    import config
+    cfg = config.load(a.set_dir)
+    try:
+        served = publisher_rest.package_models(server.publisher, server.environment, server.package)
+        url = cfg.get("published", "publisher") if "published" in cfg.data else None
+        if url:
+            env = cfg.get("published", "environment") or server.environment
+            return bool(served) and publisher_rest.package_models(url, env, server.package) == served
+    except (OSError, ValueError):
+        return False
+    repo = model_repo(a)
+    branch = (git(repo, "rev-parse", "--abbrev-ref", "origin/HEAD") or "").strip() if repo else ""
+    return bool(served and branch) and all(git(repo, "show", f"{branch}:./{path}") == text
+                                           for path, text in served.items())
 
 
 def first_routes_later(a, res: dict, qids: list[str]) -> str:
@@ -13849,8 +13884,8 @@ def first_routes_later(a, res: dict, qids: list[str]) -> str:
 
 
 def routes_before_baseline(a, st: State, started: float) -> bool:
-    """Before run a of a baseline check: every scorable golden that holds a value has a routes line on the
-    served model version (first_routes), or Score could not say how any try got its fields, and Diagnose
+    """Before run a of a baseline check: every scorable golden that holds a value, or calls a term undefined,
+    has a routes line on the served model version (first_routes), or Score could not say how any try got its fields, and Diagnose
     could not say whether search caused a wrong answer. Done before the server's load and index are read
     (search_ready): the routes files are in the package's folder, and a server that watches it may load
     again when they are written. A golden every route of which gives another value is marked `disagreed`
@@ -13860,7 +13895,8 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
     from boxes import golden_rules
     import golden_routes
     import set_store
-    want = [c["qid"] for c in set_store.read_cases(a.set_dir) if (c.get("golden") or {}).get("value") is not None
+    want = [c["qid"] for c in set_store.read_cases(a.set_dir)
+            if ((c.get("golden") or {}).get("value") is not None or golden_rules.undefined_terms(c.get("golden")))
             and golden_rules.scorable(golden_rules.status_of(c.get("golden")))]
     res = first_routes(a, st, want, f"{st.wf}_baseline", started, "the baseline check",
                        reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a))
@@ -13868,6 +13904,11 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
         print("# exit 3: too little of this turn is left to have the goldens' first routes written before the "
               "baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
         return False
+    if res["unmerged"]:
+        print("# the served model is an earlier run's edit, and nothing shows it is merged (it is not the text of "
+              "[published] in eval.toml, nor of the model repository's origin/HEAD): it verifies no golden, and a "
+              "term a golden calls undefined stays so. Fix: merge it and fetch, then measure", file=sys.stderr)
+    want = res["want"]
     if not want or not (res["why"] or res["carried"] or res["reply"]):
         return True   # every golden has its line on this version already
     goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
@@ -13887,11 +13928,16 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
         may = [q for q in qids if splits.get(q) in WORKING_SPLITS]
         held = len(qids) - len(may)
         return ", ".join([*may, *([f"{held} held out"] if held else [])])
-    print(f"# routes of the {len(want)} scorable golden(s) with a value, before the baseline is answered: "
+    alone = sum(1 for g in goldens.values() if golden_rules.rests_on_model_alone(g))
+    print(f"# routes of the {len(want)} scorable golden(s) that need a line, before the baseline is answered: "
           f"{n('route')} have a route, {n('lacks')} rest on something the model or the data lacks, "
           f"{n('disagreed')} disagreed, {n('none')} have none"
-          + (f"; {res['carried']} came from an earlier model version, free" if res["carried"] else ""),
+          + (f"; {res['carried']} came from an earlier model version, free" if res["carried"] else "")
+          + (f". {alone} golden(s) rest on the model alone, with no raw data check" if alone else ""),
           file=sys.stderr)
+    if res["moved"]:
+        print(f"#   now defined: {named(res['moved'])}. The merged model defines a term the golden called "
+              f"undefined, so the golden takes the field's value. Applied without a person", file=sys.stderr)
     if by.get("disagreed"):
         print(f"#   disagreed: {named(by['disagreed'])}. The model's route gives another value than the golden, so "
               f"it needs review and is not scored in this check. Both values are kept. A person settles it: "
@@ -13920,18 +13966,23 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
         return []
     import golden_routes
     import set_store
+    from boxes import golden_rules
     goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
     lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
     by: dict[str, list[str]] = {}
     for q in res["want"]:
         state = (lines.get(q) or {}).get("state")
-        by.setdefault("verified" if goldens[q].get("status") == "verified" else
+        by.setdefault("undefined" if golden_rules.undefined_terms(goldens[q]) else
+                      "verified" if goldens[q].get("status") == "verified" else
                       "disagreed" if goldens[q].get("needsReviewBecause") == "disagreed" else
                       "missing" if state == "nothing_to_find" else
                       "held back" if state == "reproduces" else "unchecked", []).append(q)
     n = lambda k: len(by.get(k) or [])  # noqa: E731
-    out = [f"routes for {len(res['want'])} golden(s) that rest on the model's definition: {n('verified')} verified, "
-           f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
+    alone = sum(1 for q in res["want"] if golden_rules.rests_on_model_alone(goldens[q]))
+    out = [f"routes for {len(res['want'])} golden(s) that rest on the model's definition: {n('verified')} verified"
+           + (f" ({alone} on the model alone, with no raw data check)" if alone else "") + ", "
+           + (f"{n('undefined')} whose words fit several fields, so each reading is kept, " if n("undefined") else "")
+           + f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
            f"model lacks a definition, {n('unchecked')} could not be checked"
            + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
               f"above)" if n("held back") else "")]
@@ -15088,11 +15139,8 @@ def model_renames(a, old: dict, new: dict) -> dict[str, str]:
     except (SystemExit, OSError, ValueError):
         return {}
 
-    def there(eid: str) -> bool:
-        kind, _, rest = eid.partition(":")
-        source, _, name = rest.partition(":")
-        return f"{kind}:{name}" in (have.get(source) or set())
-    return {o: n for o, n in cand.items() if have and not there(o) and there(n)}
+    there = golden_routes.published
+    return {o: n for o, n in cand.items() if have and not there(o, have) and there(n, have)}
 
 
 def renames_only(a, old: dict) -> bool:

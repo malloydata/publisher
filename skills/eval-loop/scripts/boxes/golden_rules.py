@@ -88,6 +88,13 @@ def unscorable_message(qid: str, status: str | None) -> str | None:
 VERIFIED_BY_PROMOTE = "verify_goldens.py --promote"
 VERIFIED_BY_CRITERIA = "authored_criteria"   # its rubric is the golden: nothing to re-derive
 VERIFIED_BY_ATTESTED = "attested: "          # followed by who vouched, when and how
+# The value rests on the model alone (`rests_on_model_alone`): a bug in the model's field is in the golden too.
+VERIFIED_BY_MODEL = "a query over the model's own fields gave the value, and no check on the raw data was made"
+
+
+def rests_on_model_alone(golden: dict[str, Any] | None) -> bool:
+    """Whether a golden was verified from the model, with no raw data check: a report counts these."""
+    return (golden or {}).get("verifiedBy") == VERIFIED_BY_MODEL
 
 
 # ---------------------------------------------------------------- numbers
@@ -665,11 +672,12 @@ def rubric_findings(golden: dict[str, Any]) -> list[str]:
 # --promote asks `verified_blocker`; deriving-a-golden.md states it in words.
 VERIFIED_BY_AUTHORITY = {
     "data": "Two derivations on the raw data, by different routes, agree.",
-    "model_definition": "A route on the model reproduces the value (golden_routes.py check), and the "
-                        "derivation on the raw data agrees with it. The raw data only checks the model for bugs.",
+    "model_definition": "A route on the merged model gives the value, and the golden agent, which did not derive "
+                        "it, finds one field for each term (`settled`). The raw data must agree where a truth "
+                        "package is served; without one, the golden says it rests on the model alone.",
     "business_definition": "Every definition it rests on that the model lacks is attested (a convention that "
-                           "names who or which document, and when), and two derivations on the raw data under "
-                           "that definition agree.",
+                           "names who or which document, and when), and two raw derivations under it agree; "
+                           "with no truth package, one over the model's fields.",
     "attested_value": "A person attests the value: --promote --attest '<who, when, how>'. The logic behind it "
                       "is not checked.",
     "nobody": "Its rubric states the readings it accepts, each with its value, or leaves the answer to the "
@@ -680,14 +688,34 @@ NO_AUTHORITY = ("it states no authority, so nothing says what would verify it. F
                 "`authority` (golden_rules.AUTHORITIES); convert_set.py lists the goldens that lack one")
 
 
-def verified_blocker(golden: dict[str, Any], *, rederived: bool, derivations_agree: bool,
-                     route: str | None, attestation: str | None,
-                     definition_problems: list[str]) -> str | None:
+# A routes line's `settled`: what the golden agent says each term of the question means. It is a list of
+# {"term", "field" (kind:source:name), "alsoFits"}, where `alsoFits` holds the other published fields that fit
+# the words as well and, run by the script, do not give the golden's value.
+SETTLED = "settled"
+
+
+def settled_blocker(settled: Any) -> str | None:
+    """Why a question's words are not settled by the model, or None. Nothing said is not settled."""
+    said = [s for s in settled if isinstance(s, dict)] if isinstance(settled, list) else []
+    if not said or not all(s.get("term") and s.get("field") for s in said):
+        return ("the golden agent has not said which field each term means, so nothing says the question's words "
+                "are settled. Fix: golden_routes.py ask")
+    rivals = [f"{s['term']} ({len(s['alsoFits'])} more)" for s in said if s.get("alsoFits")]
+    if rivals:
+        return f"other published fields fit its words equally well: {', '.join(rivals)}"
+    return None
+
+
+def verified_blocker(golden: dict[str, Any], *, rederived: bool | None, derivations_agree: bool,
+                     route: str | None, attestation: str | None, definition_problems: list[str],
+                     settled: Any = None, derivation: str | None = None) -> str | None:
     """Why a value-bearing golden may not be `verified` yet, by its authority,
     or None when it may. `rederived`: its canonical query gave its value on
-    the raw data this run. `derivations_agree`: a second raw derivation was
-    run and agrees. `route`: the best state of its stored routes on the model
-    (ROUTE_STATES), None when none is stored. `attestation`: who vouched for
+    the raw data this run; None when nothing could run one (no truth package).
+    `derivations_agree`: a second raw derivation was run and agrees. `route`:
+    the best state of its stored routes on the merged model (ROUTE_STATES),
+    None when none is stored; `settled` and `derivation` (its best state) are
+    from the same routes line. `attestation`: who vouched for
     the value. `definition_problems`: definition_findings and the attested
     conventions' findings. A golden with no value goes by its rubric
     (`verify_goldens.py`), not here."""
@@ -702,7 +730,7 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool, derivations_agr
                 "readings in its rubric")
     if definition_problems:
         return "its definitions are not settled: " + "; ".join(definition_problems[:3])
-    if not rederived:
+    if rederived is False:
         return "its canonical query did not give its value on the raw data this run"
     if a == "model_definition":
         if route == "differs":
@@ -711,12 +739,78 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool, derivations_agr
         if route != "reproduces":
             return ("its authority is the model's definition, and no stored route on the model reproduces "
                     "the value. Fix: golden_routes.py check with the golden agent's routes")
-        return None
+        return settled_blocker(settled)
+    if rederived is None:
+        defs = [d.get("source") for d in golden.get("definitions") or [] if isinstance(d, dict)]
+        if a == "business_definition" and derivation == "reproduces" and "attested" in defs and "nobody" not in defs:
+            return None
+        return "no truth package is served, so nothing re-derived its value on the raw data"
     if not derivations_agree:
         return ("no second derivation on the raw data agrees: a golden is verified only after two "
                 "differently shaped derivations have been run and agree (a golden.verification.verifyQuery "
                 "this run, or gold/<qid>.json with truthRows and verifyRows)")
     return None
+
+
+# ---------------------------------------------------------------- a term nobody defines
+def undefined_terms(golden: dict[str, Any] | None) -> list[str]:
+    """The terms a golden says nobody defines (a definition with the source `nobody`)."""
+    return [str(d["term"]) for d in (golden or {}).get("definitions") or []
+            if isinstance(d, dict) and d.get("source") == "nobody" and d.get("term")]
+
+
+def undefined_missing(terms: list[str], why: str = "nobody defines it: neither the question nor the model") -> list[dict]:
+    """The routes line's `missing` entries for terms nobody defines."""
+    return [{"term": t, "why": why, "lacks": DEFAULT_LACKS} for t in terms]
+
+
+def undefined_golden(definitions: list[dict[str, Any]], readings: list[dict[str, Any]]) -> dict[str, Any]:
+    """The golden of a question whose term nobody defines: no value of its own, each defensible reading in
+    words with its `value` where there is one, decided by the set's policy (policy_applies). `definitions`
+    name the undefined terms with the source `nobody`. Each reading's `query` is kept as evidence, outside
+    the fixed part."""
+    terms = ", ".join(f'"{t}"' for t in undefined_terms({"definitions": definitions}))
+    return {"kind": "criteria", "status": "provisional", "authority": "nobody", "definitions": definitions,
+            "rubric": {"notes": f"Nobody defines {terms}: neither the question nor the model settles it. The policy "
+                                f"for an unclear question decides whether an answer is right; a figure it gives "
+                                f"must be right under the reading it takes.",
+                       "readings": [{k: r[k] for k in ("reading", "value") if r.get(k) is not None}
+                                    for r in readings]},
+            "evidence": [{"reading": r["reading"], "query": r["query"]} for r in readings if r.get("query")]}
+
+
+def defined_blocker(golden: dict[str, Any], settled: Any, was_missing: bool, on_edit: bool) -> str | None:
+    """Why a golden that calls a term undefined may not move to the model's definition, or None when it may
+    (the act `defined`, which nobody signs). A script gathers all of it: `settled` names only fields it found
+    in the served model, `was_missing` says the question's line on the version before this one said the model
+    lacked a definition, and `on_edit` says the model served is an edit the loop made that is not merged."""
+    if on_edit:
+        return "the model served is the loop's own edit and is not merged, so it cannot say what a term means"
+    if golden.get("authority") not in ("nobody", "model_definition"):
+        return "its authority is a person or a document, so a person changes it"
+    if not was_missing:
+        return "no check says the model lacked its definition before this version"
+    named = {str(s.get("term")).lower() for s in settled or [] if isinstance(s, dict) and s.get("field")}
+    for t in undefined_terms(golden):
+        if t.lower() not in named:
+            return f"the golden agent names no published field for {t!r}"
+    return settled_blocker(settled)
+
+
+def defined_golden(golden: dict[str, Any], settled: list[dict[str, Any]], value: Any, query: str) -> dict[str, Any]:
+    """The golden once the merged model defines its undefined terms: the model's definition is the authority
+    and the value is what the route gave. The caller asked defined_blocker first."""
+    fields = {str(s["term"]).lower(): s["field"] for s in settled}
+    undefined = set(undefined_terms(golden))
+    out = {k: v for k, v in golden.items() if k not in ("rubric", "mustState", "evidence", "canonicalQuery",
+                                                        "verification", "path", "needsReviewBecause")}
+    return {**out, "authority": "model_definition", "kind": "rows" if isinstance(value, list) else "scalar",
+            "value": value, "status": "verified", "verifiedBy": VERIFIED_BY_MODEL, "modelQuery": query,
+            "definitions": [{"term": d["term"], "source": "model", "field": fields[d["term"].lower()]}
+                            if isinstance(d, dict) and d.get("term") in undefined else d
+                            for d in golden.get("definitions") or []],
+            "repair": {"act": "defined", "signs": "nobody", "changed": "defined",
+                       "reason": f"the merged model now defines {', '.join(sorted(undefined))}"}}
 
 
 # ---------------------------------------------------------------- routes
@@ -1252,13 +1346,15 @@ def signoff_in_force(now: dict[str, Any] | None, pinned: dict[str, Any] | None,
 
 # ---------------------------------------------------------------- what a change to a golden is, and who signs it
 # A change to a golden's fixed part is one act, the one that needs the most
-# authority (GO8, FQ4). A rename the model made is applied without a person.
+# authority (GO8, FQ4). A rename the model made is applied without a person,
+# and so is a definition the merged model gained (defined_blocker).
 # A repair, and a value repair where the data or the model is the authority,
 # is signed by a person, or by the review agent when a person turned it on
 # (may_sign). The rest wait for a person, whoever asks: the loop never
 # attests what the business means, or what a person vouched for.
 REPAIR_ACTS = {
     "rename": "A rename the model made: the golden names the same fields by their new names",
+    "defined": "A term nobody defined that the merged model now does: the value is the field's",
     "repair": REVIEW_AGENT_MAY["repair"],
     "value_repair": REVIEW_AGENT_MAY["value_repair"],
     "attest_value": "A new value where a person or a document is the authority",
@@ -1266,7 +1362,7 @@ REPAIR_ACTS = {
     "policy": "A change to the policy for an unclear question",
 }
 # The acts nobody signs, and the ones that always wait for a person.
-SIGNED_BY_NOBODY = ("rename",)
+SIGNED_BY_NOBODY = ("rename", "defined")
 WAITS_FOR_A_PERSON = ("attest_value", "attest_definition", "policy")
 # The authorities under which a new value is a repair a script can check (two
 # derivations agree); under any other, a person or a document says the value.
@@ -1274,13 +1370,17 @@ DERIVED_AUTHORITIES = ("data", "model_definition")
 
 
 def repair_act(old: dict[str, Any] | None, new: dict[str, Any] | None,
-               renamed: dict[str, str] | None = None) -> str:
+               renamed: dict[str, str] | None = None, defined: bool = False) -> str:
     """The REPAIR_ACTS name for a golden changed from `old` to `new`.
     `renamed` maps an old field id to its new one, for the renames a script
     found in the served model (the old name is gone, the new one is there): a
-    name it does not hold is not a rename. A change outside the fixed part
-    (the wording, the derivation) is a plain repair."""
+    name it does not hold is not a rename. `defined` says a script found every
+    undefined term in the merged model (defined_blocker); without it the same
+    change waits for a person. A change outside the fixed part (the wording,
+    the derivation) is a plain repair."""
     o, n = old or {}, new or {}
+    if defined and undefined_terms(o) and not undefined_terms(n) and n.get("authority") == "model_definition":
+        return "defined"
     names = dict(renamed or {})
     if o.get("unclearPolicy") != n.get("unclearPolicy"):
         return "policy"
@@ -1316,7 +1416,7 @@ def renamed_fields(old: dict[str, Any] | None, new: dict[str, Any] | None) -> di
 
 def signs(act: str, setting: dict[str, Any] | None) -> str:
     """Who signs an act off under the set's sign-off setting (`signoff`'s
-    reading): "nobody" for a rename, the review agent when a person turned it
+    reading): "nobody" for SIGNED_BY_NOBODY, the review agent when a person turned it
     on and it may sign the act, else a person."""
     if act in SIGNED_BY_NOBODY:
         return "nobody"

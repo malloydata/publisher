@@ -746,6 +746,54 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         self.assertFalse(r["ledgerValidated"])
 
 
+class FromTheModel(unittest.TestCase):
+    """A golden that rests on the model's definition needs no raw derivation where none can be run."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = pathlib.Path(t.name)
+        (self.tmp / "set.json").write_text('{"name": "s"}')
+
+    def promote(self, line, *more, publisher=None, **golden):
+        g = {"status": "provisional", "kind": "scalar", "value": {"n": 42}, "authority": "model_definition", **golden}
+        (self.tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "q1", "question": "x", "golden": g}, *more)))
+        (self.tmp / "routes.jsonl").write_text(json.dumps({
+            "qid": "q1", "model": "m", "routes": [{"state": "reproduces"}],
+            "settled": [{"term": "n", "field": "measure:s:n", "alsoFits": []}], **line}) + "\n")
+        return verify(self.tmp, publisher, "samples", quiet=True, promote=True)
+
+    def test_a_route_and_settled_words_verify_it_and_it_is_counted(self):
+        r = self.promote({})
+        self.assertEqual((r["promoted"], r["onModelAlone"], r["allOnModel"]), (["q1"], ["q1"], True))
+        g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
+        self.assertIn("no check on the raw data was made", g["verifiedBy"])
+        # The audit before a run has no raw query to run for it, and does not call that an error.
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+        with unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
+            self.assertEqual(verify(self.tmp, "http://truth", "samples", quiet=True)["drifted"], 0)
+
+    def test_an_unmerged_edit_or_unsettled_words_verify_nothing(self):
+        for line in ({"onEdit": True}, {"settled": []}, {"routes": [{"state": "fails"}]}, {"action": "rewrite"}):
+            self.assertEqual(self.promote(line)["promoted"], [], line)
+
+    def test_a_golden_on_the_data_still_waits_for_a_truth_server(self):
+        other = {"qid": "q2", "question": "y", "golden": {"status": "provisional", "kind": "scalar", "value": {"n": 1},
+                                                          "authority": "data"}}
+        r = self.promote({}, other)
+        self.assertEqual((r["promoted"], r["allOnModel"]), (["q1"], False))
+        self.assertIn("no truth package", r["promotionNotes"][0])
+
+    def test_with_a_truth_server_a_raw_value_that_differs_still_blocks_it(self):
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+        for n, promoted in ((41, []), (42, ["q1"])):
+            with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": n}], None)), \
+                    unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
+                r = self.promote({}, publisher="http://truth", canonicalQuery="run: t -> n")
+            self.assertEqual((r["promoted"], r["onModelAlone"]), (promoted, []))
+
+
 class Promotion(unittest.TestCase):
     """`--promote` is the ONLY thing that writes `golden.status`.
 

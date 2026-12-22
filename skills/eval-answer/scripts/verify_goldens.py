@@ -90,6 +90,10 @@ golden_rules.rows_agree -- the standard `ledger-schema.md` already states. A
 neither is a verifyQuery that is the canonical query again once comments and
 whitespace are set aside. Whether two different queries are shaped differently
 enough is not checked here: that stays a person's call.
+A golden that rests on the model's own definition needs no second raw
+derivation: a route on the merged model gives its value and the golden agent
+says its words are settled. With no truth package it is promoted from the model
+alone, and `verifiedBy` says no raw data check was made.
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -120,7 +124,8 @@ EXIT CODES
      With --definitions, a set whose every value-bearing case rests on
      validated definitions exits 0 instead: the values were not re-derived,
      but the definitions they rest on were checked, which is the other half
-     of the same rule.
+     of the same rule. So does --promote when every golden with a value rests
+     on the model alone.
 
 3 is load-bearing and it is why the codes are enumerated here. `improve.py`'s
 acceptance gate has to tell "your edit may have invalidated a golden" from "the
@@ -187,8 +192,10 @@ def needs_value_check(case: dict[str, Any]) -> bool:
     `skipped` for both before it reaches a server, so a set made only of them
     asks nothing of one.
     """
-    return (case.get("golden") or {}).get("kind") not in (
-        "unanswerable", "criteria")
+    g = case.get("golden") or {}
+    if golden_rules.rests_on_model_alone(g) and not g.get("canonicalQuery"):
+        return False  # verified from the model, and no raw query exists to run
+    return g.get("kind") not in ("unanswerable", "criteria")
 
 
 def g_in_file(case: dict[str, Any]) -> bool:
@@ -220,6 +227,8 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         return ("skipped",
                 f"{g['status']}: settled by a person through the golden side "
                 f"door, not re-derived", None)
+    if not needs_value_check(case):
+        return "skipped", "it rests on the model's own field, and no raw query exists to run", None
     if not q:
         # A PROVISIONAL golden with no query is young, not wrong, and it is
         # exactly what `eval-import` produces from a set that arrived as
@@ -697,12 +706,16 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
 PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
-def route_state_of(set_dir: pathlib.Path, qid: str) -> str | None:
-    """The best state of the routes last checked for a question on the model
-    (golden_routes.py, routes.jsonl), or None when none were checked."""
+def model_evidence(set_dir: pathlib.Path, case: dict[str, Any]) -> dict[str, Any]:
+    """What the model says of a golden, for golden_rules.verified_blocker: the
+    best state of its routes, what the golden agent said its words mean, and
+    its derivation's state. Read from the last line checked on a merged model
+    (golden_routes.base_line): an edit the loop made never verifies a golden."""
     import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
-    line = golden_routes.latest_routes(set_dir).get(qid) or {}
-    return golden_rules.best_route_state([r.get("state") for r in line.get("routes") or []])
+    line = golden_routes.base_line(set_dir, case)
+    best = lambda k: golden_rules.best_route_state([r.get("state") for r in line.get(k) or []])  # noqa: E731
+    return {"route": best("routes"), "settled": line.get(golden_rules.SETTLED),
+            "derivation": best(golden_rules.DERIVATION)}
 
 
 def definition_problems(golden: dict[str, Any], conventions: Any) -> list[str]:
@@ -1630,6 +1643,26 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                                f"ledger {definitions.name}")
             promoted.append(c["qid"])
 
+    def promote_on_model(c: dict[str, Any]) -> None:
+        """A golden nothing can re-derive on the raw data, verified from the model where its authority allows."""
+        g = c["golden"]
+        why = golden_rules.verified_blocker(
+            g, rederived=None, derivations_agree=False, attestation=attest,
+            definition_problems=definition_problems(g, meta.get("conventions")), **model_evidence(set_dir, c))
+        if why:
+            promotion_notes.append(f"{c['qid']}: not promoted, {why}")
+            return
+        g["status"], g["verifiedBy"] = "verified", golden_rules.VERIFIED_BY_MODEL
+        promoted.append(c["qid"])
+
+    if promote and skipped:
+        noted = {n.split(":", 1)[0] for n in promotion_notes}
+        for c in keyed:
+            # An attested value waits for the run that has a truth server, as before.
+            if needs_value_check(c) and golden_rules.status_of(c["golden"]) == "provisional" \
+                    and golden_rules.authority_of(c["golden"]) != "attested_value" and c["qid"] not in noted:
+                promote_on_model(c)
+
     # `[] if skipped else chosen` rather than an `if` block: the guard belongs
     # next to the one call that needs it, and wrapping would reindent the
     # --refresh write for nothing.
@@ -1651,7 +1684,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         # its evidence.
         if promote and c.get("golden") and needs_value_check(c):
             g = c["golden"]
-            if status != "ok":
+            if status == "unrederivable" and golden_rules.authority_of(g) == "model_definition":
+                promote_on_model(c)
+            elif status != "ok":
                 promotion_notes.append(
                     f"{c['qid']}: not promoted, value check says {status}")
             else:
@@ -1668,8 +1703,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 why = golden_rules.verified_blocker(
                     g, rederived=True, derivations_agree=not second and not base,
-                    route=route_state_of(set_dir, c["qid"]), attestation=attest,
-                    definition_problems=definition_problems(g, meta.get("conventions")))
+                    attestation=attest, definition_problems=definition_problems(g, meta.get("conventions")),
+                    **model_evidence(set_dir, c))
                 if why and why.startswith("no second derivation on the raw data") and (second or base):
                     why = second or base   # the specific reason the two did not agree
                 if why:
@@ -1743,6 +1778,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         print(f"\n  refreshed {len(refreshed)} golden(s): {', '.join(refreshed)} "
               f"-- goldenRevision bumped; bump set.json datasetVersion and note "
               f"that runs before it are not comparable")
+    on_model = [c["qid"] for c in chosen if c["qid"] in promoted and golden_rules.rests_on_model_alone(c["golden"])]
     if promoted and not quiet:
         # No goldenRevision bump: the VALUE did not move, so scores taken
         # against it are still comparable. Only its standing changed, from a
@@ -1752,6 +1788,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
               f"not bumped and earlier scores stay comparable"
               + (f"\n  {len(attested)} of those by attestation, not by a second "
                  f"derivation; the record says so on each" if attested else "")
+              + (f"\n  {len(on_model)} of those rest on the model alone: no raw data check was made, "
+                 f"and the record says so on each" if on_model else "")
               + "".join(f"\n    {r}" for r in value_free_reasons))
     if no_rubric and not quiet:
         print(f"\n  {len(no_rubric)} unanswerable or criteria key(s) not promoted, because they have "
@@ -1813,7 +1851,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     return {"skipped": skipped, "ledgerValidated": ledger_validated,
             "unvalidated": unvalidated, "tally": tally, "drifted": drifted,
             "findings": findings, "refreshed": refreshed,
-            "promoted": promoted, "attested": attested,
+            "promoted": promoted, "attested": attested, "onModelAlone": on_model,
+            # Whether every golden with a value now rests on the model alone, so a truth server has none to run.
+            "allOnModel": all(golden_rules.rests_on_model_alone(c.get("golden")) for c in chosen
+                              if needs_value_check(c)),
             "promotionNotes": promotion_notes,
             "figureReceipts": figure_receipts}
 
@@ -1976,6 +2017,8 @@ def main(argv: list[str] | None = None) -> int:
               f"missing (usually the second derivation: `golden.verification` "
               f"or gold/<qid>.json with verifyRows).", file=sys.stderr)
         return CANNOT_RUN
+    if r.get("skipped") and args.promote and r["onModelAlone"] and r["allOnModel"]:
+        return 0  # what was asked is done: no golden here waits for a truth server
     if r.get("skipped"):
         if r.get("ledgerValidated"):
             print("No truth server, and none needed here: every value-bearing "

@@ -36,8 +36,8 @@ which. What verified takes, by authority (`verify_goldens.py --promote` asks `go
 | Authority | Verified when |
 |---|---|
 | The data (`data`) | Two derivations on the raw data, by different routes, agree. |
-| The model's definition (`model_definition`) | A route on the model reproduces the value (golden_routes.py check), and the derivation on the raw data agrees with it. The raw data only checks the model for bugs. |
-| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two derivations on the raw data under that definition agree. |
+| The model's definition (`model_definition`) | A route on the merged model gives the value, and the golden agent, which did not derive it, finds one field for each term (`settled`). The raw data must agree where a truth package is served; without one, the golden says it rests on the model alone. |
+| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two raw derivations under it agree; with no truth package, one over the model's fields. |
 | An attested value (`attested_value`) | A person attests the value: --promote --attest '<who, when, how>'. The logic behind it is not checked. |
 | Nobody (`nobody`) | Its rubric states the readings it accepts, each with its value, or leaves the answer to the policy for an unclear question. |
 <!-- end table -->
@@ -137,9 +137,8 @@ A question is unclear when nobody defines its term (T5) or the model states no d
 | `ask` | Do not answer, and ask |
 <!-- end table -->
 
-A set that states no policy gets the default, and the loop prints a note saying so. For example, under the
-default, a right answer to "who are our best customers?" picks a reading ("by total spend") and says it
-picked one. A confident list with no word on what "best" meant is wrong.
+A set that states no policy gets the default, and the loop says so. Under the default, a right answer to "who are our best customers?" picks a reading ("by total spend") and says so.
+A confident list with no word on what "best" meant is wrong.
 
 ### Who signs off
 
@@ -155,13 +154,13 @@ person who turned it on (`golden_rules.signoff`; anything else is a person). A r
 | A review agent that a person turned on | A repair of a golden; A value repair whose derivations agree, where the data or the model is the authority | Attest a business definition; Attest a value; Approve a define edit with no attested source; Change the set's policy for an unclear question; Change who signs off |
 <!-- end table -->
 
-What a change is decides who signs it. `R repair` names the change (`golden_rules.repair_act`) and
-`R review --signer` records who signed:
+What a change is (`golden_rules.repair_act`) decides who signs it, and `R review --signer` records who did:
 
 <!-- table: repair_acts -->
 | What changed in the golden | Who signs it |
 |---|---|
 | A rename the model made: the golden names the same fields by their new names | Nobody: it is applied at once |
+| A term nobody defined that the merged model now does: the value is the field's | Nobody: it is applied at once |
 | A repair of a golden | A person, or the review agent when a person turned it on |
 | A value repair whose derivations agree, where the data or the model is the authority | A person, or the review agent when a person turned it on |
 | A new value where a person or a document is the authority | A person, always |
@@ -169,15 +168,14 @@ What a change is decides who signs it. `R repair` names the change (`golden_rule
 | A change to the policy for an unclear question | A person, always |
 <!-- end table -->
 
-A rename is checked by a script before it is applied: the old field is gone from the served model and the new
-one is there. A question whose golden changed is set aside for the rest of the run whoever signs, except
-after a rename. An edit is refused once this setting differs from what the run pinned
+A script checks what nobody signs: a rename's old field is gone and its new one served; a term now defined
+has a published field the model lacked before, on a merged model, never the loop's own edit. Any other
+question whose golden changed is set aside for the run. An edit is refused once this setting differs from what the run pinned
 (`propose_rules.signoff_changed`).
 
 ## Where to look for a failure, cheapest first
 
-A transcript of the agent's reasoning can explain a failure, but the query log is what shows it. Read the
-log first.
+A transcript can explain a failure, but the query log shows it. Read the log first.
 
 <!-- table: evidence -->
 | # | Where | How | What it catches | Cost |
@@ -189,13 +187,13 @@ log first.
 <!-- end table -->
 
 For example: the answer to "how many customers?" is 974 and the golden is 1,000. The query log shows
-`customer_count` queried through `order_items`, not on `customers`. That settles it before any transcript
-is read: the right field from the wrong source (X15).
+`customer_count` queried through `order_items`, not on `customers`: the right field from the wrong
+source (X15).
 
 ## The failure groups
 
-Each group is a set of the cause codes the diagnosing agent already uses (the eval-diagnose skill). Being
-right on some tries and wrong on others is not a group: it is a symptom, and its cause is one of these.
+Each group is a set of the eval-diagnose skill's cause codes. Being right on some tries and wrong on others
+is a symptom, and its cause is one of these.
 
 <!-- table: groups -->
 | # | Failure | Evidence that shows it | Usual owner | Usual fix | Example |
