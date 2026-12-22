@@ -762,12 +762,15 @@ describe("labels filled from runtime values", () => {
          .filter(([, why]) => why === FRESHNESS_CHECK)
          .map(([c]) => c);
       expect(freshnessChecks).toHaveLength(7);
+      // The #(test) route's run results are declared in test_keys.ts beside
+      // its load findings, and only a test run writes them.
       const { literals } = codeSites();
       for (const [code, why] of Object.entries(OTHER_WARNING_CODES)) {
          if (
             why === SET_ASIDE ||
             why === PLAN_WARNING ||
-            why === FRESHNESS_CHECK
+            why === FRESHNESS_CHECK ||
+            why === TEST_RESULT
          )
             continue;
          for (const file of literals.get(code) ?? []) {
@@ -1031,9 +1034,9 @@ describe("one served-copy outcome per source per compile", () => {
 const CODE_FAMILY =
    "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column|incremental)";
 
-/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
+/** The producers of the findings the metric counts: the readers, the `#(column)`, index and `#(test)` checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:core\/annotations\/(?:annotation_reader|column_note|dbmeta_note|index_note)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|column_note|dbmeta_note|index_note|test_keys)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1046,6 +1049,8 @@ const PLAN_WARNING =
    "a planner's package warning, listed beside the findings, not one of them";
 const HOST_INPUT_DEPRECATION =
    "a deprecated host input's log and run-metadata code, not a package warning";
+const TEST_RESULT =
+   "a #(test) run's result code (test_keys.ts), never a load finding";
 const FRESHNESS_CHECK =
    "a freshness check's package warning (plan/freshness_checks.ts), about how settings fit together";
 
@@ -1056,6 +1061,12 @@ const FRESHNESS_CHECK =
  */
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
+   "test-failed": TEST_RESULT,
+   "test-not-run": TEST_RESULT,
+   "test-skipped": TEST_RESULT,
+   "test-xfailed": TEST_RESULT,
+   "test-xpassed": TEST_RESULT,
+   "test-not-applicable": TEST_RESULT,
    "deprecated-malloynb-notebook": DEPRECATION,
    // A deprecated host input (0.28.0, refusal planned for 0.29.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total.

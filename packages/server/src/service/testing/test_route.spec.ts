@@ -73,7 +73,7 @@ describe("the #(test) route in the load scan", () => {
       expect(findings).toHaveLength(1);
       expect(findings[0]).toMatchObject({
          route: "test",
-         code: "annotation-near-miss",
+         code: "test-near-miss",
          outcome: "malformed",
       });
       expect(findings[0].message).toContain("did you mean `#(test)`?");

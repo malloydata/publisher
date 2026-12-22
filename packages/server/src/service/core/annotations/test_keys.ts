@@ -138,6 +138,7 @@ export const REFUSAL_OUTCOMES: ReadonlySet<string> = new Set([
 export const TEST_INVALID_CODE = "test-invalid";
 export const TEST_UNPARSEABLE_CODE = "test-unparseable";
 export const TEST_UNKNOWN_KEY_CODE = "test-unknown-key";
+export const TEST_NEAR_MISS_CODE = "test-near-miss";
 export const TEST_FAILED_CODE = "test-failed";
 export const TEST_NOT_RUN_CODE = "test-not-run";
 export const TEST_SKIPPED_CODE = "test-skipped";

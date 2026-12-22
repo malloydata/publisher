@@ -413,12 +413,15 @@ with the line and the spelling it meant:
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
+- `test-near-miss` (a load failure): a near miss of `#(test)`, such as `#(tests)` or `#(Test)`. A
+  misspelled test checks nothing and its silence reads as a pass, so it fails the load
+  ([testing.md](testing.md#codes)).
 - `<route>-invalid` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
   owns, such as `# doc Revenue`, `# materialize name="t"`, `## markdown …` or `# test unique`. It is a
   render tag nothing reads; write `#(doc) Revenue`, `#(materialize) name="t"`. The code is the
-  route's own, as `doc-invalid` or `materialize-invalid`. The reserved route words (`test`, `pipeline`,
-  `contract`) are included: nothing reads those routes yet, so the message offers `#(test)` or a
-  rename. `# dbt` and `# ingest` fail as `dbt-retired` and `ingest-retired`: those routes are
+  route's own, as `doc-invalid` or `materialize-invalid`. The reserved route words (`pipeline`,
+  `contract`) are included: nothing reads those routes yet, so the message offers `#(pipeline)` or a
+  rename. `# test unique` is `test-invalid`, with the rewrite `#(test) unique`. `# dbt` and `# ingest` fail as `dbt-retired` and `ingest-retired`: those routes are
   retired for `#(pipeline)`, so the rewrite is `#(pipeline) dbt=…` or `#(pipeline) dlt=…`.
   `# column`, a tag the renderer reads, is exempt; `# persist` and `# preaggregate` stay `materialization-near-miss`, pointing at `#@`.
 - `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`

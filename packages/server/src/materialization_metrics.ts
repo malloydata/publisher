@@ -72,8 +72,12 @@ export function closedLabel<T extends string>(
  * plan/), so a code added there fails until it is listed here.
  */
 export const ANNOTATION_FINDING_CODES = [
-   // The #(test) route's placement finding (a registry template).
+   // The #(test) route's load findings: placement (a registry template),
+   // parse, key and near miss (test_keys.ts).
    "test-invalid",
+   "test-unparseable",
+   "test-unknown-key",
+   "test-near-miss",
    // An invalid annotation, which fails the load.
    "persist-invalid",
    "persist-unparseable",

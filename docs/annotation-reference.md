@@ -57,8 +57,9 @@ tag does not parse, rather than being dropped. A note that reads the server's en
 is dropped with its own warning instead.
 
 **Reserved routes** are read by nothing yet, and nothing on a bracketed note on one is checked, so
-a package that already writes `#(test) …` still loads. A bare tag that opens with a reserved route
-word (`# test …`, `## pipeline …`) fails the load like any bare tag named for an owned route: write the
+a package that already writes `#(pipeline) …` still loads. `#(test)` is no longer reserved: it is
+read, and checked like any closed route. A bare tag that opens with a reserved route word
+(`## pipeline …`, `# contract …`) fails the load like any bare tag named for an owned route: write the
 route in brackets, or rename the tag. Holding the name lets the near-miss scan warn about a
 misspelling of it. An **alias** is an older spelling read as its route; the near-miss scan never
 suggests one, so `#(text)` is not taken for a misspelled `#(test)`.

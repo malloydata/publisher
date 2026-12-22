@@ -7,7 +7,8 @@ rule says so under **Not yet**, rather than leaving the exception for a reader t
 The routes themselves, and what each one does, are documented where they are used:
 [materialization](materialization.md), [rollups](preaggregation.md), [extracts](extracts.md),
 [`#(authorize)` and `#(access_filter)`](authorize.md), [`#(classification)` and
-`#(carries)`](classification.md), [givens](givens.md), and [reports](reports.md). Each route's
+`#(carries)`](classification.md), [givens](givens.md), [reports](reports.md), and
+[`#(test)`](testing.md). Each route's
 placement, payload, keys and codes are in the generated [annotation reference](annotation-reference.md).
 The near-miss warnings are in [Annotations that do nothing](packages.md#annotations-that-do-nothing),
 and the old key forms with their rewrites in [Old key forms](packages.md#old-key-forms). The format
@@ -46,12 +47,13 @@ one line in its registry entry.
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
-| A bare `#` or `##` tag whose first word is an owned route, reserved routes (`test`, `pipeline`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
+| A bare `#` or `##` tag whose first word is an owned route, reserved routes (`pipeline`, `contract`) and the `text` alias included: `# doc Revenue`, `# index`, `# test unique`, `# authorize …` | `<route>-invalid`, with the bracketed rewrite | fails the load |
 | A bare `#` or `##` tag whose first word is `dbt` or `ingest`, routes retired for `#(pipeline)` | `dbt-retired`, `ingest-retired`, with the `#(pipeline) dbt=…` or `#(pipeline) dlt=…` rewrite | fails the load |
 | `# persist` and `# preaggregate` (a bare tag for a `#@` directive) | `materialization-near-miss` | fails the load |
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
 | The same note before a statement or list that covers one field (`#(column) compare="exact"` before a one-field `select:` included) | none: it is that field's note | read |
 | A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | `materialization-near-miss` | fails the load |
+| A near miss of `#(test)` (`#(tests)`, `#(Test)`) | `test-near-miss` | fails the load |
 | A near miss of another owned route (`#(clasification)`, `# (doc)`) | `annotation-near-miss` | warns |
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
@@ -60,6 +62,9 @@ one line in its registry entry.
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
 | A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
+| `#(test)` anywhere but a source, a named query, a dimension or a measure; a key written at a placement that does not take it; two expectations on one note; a bare `skip`; two tests with one name | `test-invalid` | fails the load |
+| A `#(test)` note that does not parse, or sets a key the route does not read | `test-unparseable`, `test-unknown-key` | fails the load |
+| A `#(test)` note in a test file (`*.test.malloy`, or a file under `tests/`), which the load does not read | none at load: the test run reports it, as a problem or an `invalid` result | fails the run, not the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
@@ -102,12 +107,14 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
 - **A bare tag named for an owned route fails the load.** A bare `#` or `##` tag whose first word is
   a route Publisher owns or reserves is a render tag nothing reads, so it fails with the route's
   `-invalid` code and the bracketed rewrite: `# doc Revenue` becomes `#(doc) Revenue`, and
-  `# materialize { name="t" }` becomes `#(materialize) name="t"`. A reserved word (`# test`) says the
-  route is reserved and not read yet. The one exemption is `column`, because the renderer reads
+  `# materialize { name="t" }` becomes `#(materialize) name="t"`. A reserved word (`# pipeline`) says
+  the route is reserved and not read yet. The one exemption is `column`, because the renderer reads
   `# column { … }` as its own tag. A longer word (`# documentation`), a capitalized one (`# Doc`)
   and the renderer's tags (`# bar_chart`) are untouched.
 - **A note that reaches for an owned route but misses it is reported.** A near miss of a
-  materialization route fails the load (`materialization-near-miss`); any other is an
+  materialization route fails the load (`materialization-near-miss`), and so does a near miss of
+  `#(test)` (`test-near-miss`), because a misspelled test checks nothing and its silence reads as a
+  pass. Any other is an
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
@@ -212,10 +219,12 @@ in [materialization.md](materialization.md#fails-the-load-or-refused-alone) list
 
 The rule runs one way. A code with one of these suffixes always has its outcome, but a code without
 one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-incomplete`,
-`materialization-near-miss`, `materialization-table-collision`,
+`materialization-near-miss`, `test-near-miss`, `materialization-table-collision`,
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
-the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load and
-`annotation-near-miss` warns.
+the load too. A `-near-miss` code is one route's, with one outcome: `materialization-near-miss` and
+`test-near-miss` fail the load, and `annotation-near-miss` warns. A `test-*` code a test run
+reports (`test-failed`, `test-not-run`, `test-xpassed`) fails the run, never the load
+([testing.md](testing.md#codes)).
 
 **The extract family is the exception.** An `extract-*` code's outcome is set by what the finding is
 about, and for some findings by whether a generation is already bound, not by its suffix

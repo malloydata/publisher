@@ -514,6 +514,7 @@ The check format's `--check-format json|junit` would replace
 | `test-invalid` | a note placed where it cannot test, a key at the wrong placement, two expectations, a bare `skip`, a duplicate name. Fails the load on a model file, and the run on a test file |
 | `test-unknown-key` | a key the route does not read, with the nearest one |
 | `test-unparseable` | a note that does not parse; for `cases=`, a reminder that list elements need commas |
+| `test-near-miss` | a misspelling of the route (`#(tests)`, `#(Test)`), which would check nothing. Fails the load |
 | `test-failed` | more failing rows than `max_failures`, or rows that differ from the expectation |
 | `test-not-run` | refused, timed out, did not compile, read an unpinned clock, or needs a bypass the run did not carry; `reason` says which |
 | `test-skipped`, `test-xfailed` | not run; failed as expected |

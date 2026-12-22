@@ -9,10 +9,11 @@
  *
  * Every finding is a coded publish warning (`annotation-near-miss`), never a
  * refusal: a route that merely looks like one of ours may be another app's,
- * and the outcome rule warns on what it cannot be sure of. The one exception
- * is a near miss of a materialization route or directive (`#(materialise)`,
+ * and the outcome rule warns on what it cannot be sure of. The exceptions
+ * are a near miss of a materialization route or directive (`#(materialise)`,
  * `#(extrct)`, `#@ persits`), which fails the load (`materialization-near-miss`), as a
- * misspelled gate does. The gate spellings
+ * misspelled gate does, and a near miss of `#(test)` (`#(tests)`), which
+ * fails it too (`test-near-miss`). The gate spellings
  * the load refuses (`collectAuthorizeNearMisses`), including a misspelled
  * gate such as `#(authorise)` (`misspelledGateRoute`), are left to that
  * refusal, and the matching itself is shared with it (`isRouteAttempt`).
@@ -119,7 +120,10 @@ import {
 import { indexNoteFindings } from "../core/annotations/index_note";
 import { rollupNoteFindings } from "../core/annotations/rollup_note";
 import { readTestNotes } from "../testing/test_discovery";
-import { TEST_INVALID_CODE } from "../core/annotations/test_keys";
+import {
+   TEST_INVALID_CODE,
+   TEST_NEAR_MISS_CODE,
+} from "../core/annotations/test_keys";
 import { isTestFileUrl } from "../testing/test_files";
 import {
    isRetiredPreaggregate,
@@ -679,7 +683,9 @@ export function annotationNearMisses(
          outcome: materialization || test ? "malformed" : "unservable",
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
-            : ANNOTATION_NEAR_MISS_CODE,
+            : test
+              ? TEST_NEAR_MISS_CODE
+              : ANNOTATION_NEAR_MISS_CODE,
          message: intended.glued
             ? `\`${written}\` is not read: nothing glued to ` +
               `\`${intended.spelling}\` is, so it does nothing`
