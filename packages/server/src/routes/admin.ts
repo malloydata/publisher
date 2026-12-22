@@ -66,22 +66,33 @@ function sendAdminRefusal(
 const invalidRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
 
-function refuseQueryParameters(req: express.Request): void {
+function refuseQueryParameters(req: express.Request, instead = ""): void {
    if (Object.keys(req.query).length > 0) {
-      throw invalidRequest("The request takes no query parameters.");
+      throw invalidRequest(`The request takes no query parameters.${instead}`);
    }
 }
 
 const MAX_SNAPSHOT_IDS = 1000;
 
-/** `shape`, when given, is the POST's: it also refuses a day `Date` would roll into the next month. */
+const ZONE_SUFFIX = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/** `shape`, when given, is the POST's: it also refuses a day or hour `Date` would roll into the next. */
 function snapshotCutoff(raw: unknown, shape?: RegExp): Date {
    const at =
       typeof raw === "string" &&
-      (!shape || (shape.test(raw) && isCalendarDate(raw.slice(0, 10))))
+      (!shape ||
+         (shape.test(raw) &&
+            isCalendarDate(raw.slice(0, 10)) &&
+            raw.slice(11, 13) !== "24"))
          ? new Date(raw)
          : null;
    if (!at || Number.isNaN(at.getTime())) {
+      if (shape && typeof raw === "string" && ZONE_SUFFIX.test(raw)) {
+         throw invalidRequest(
+            "'olderThan' must be a real ISO 8601 date-time, written like " +
+               `2026-01-31T00:00:00Z; got ${JSON.stringify(raw)}.`,
+         );
+      }
       throw invalidRequest(
          "'olderThan' is required: an ISO 8601 date-time" +
             (shape ? " with a zone." : "."),
@@ -362,7 +373,10 @@ function registerAdminRoutes(
    app.post(
       `${catalog}/snapshot-expirations`,
       adminRoute(catalogs, async (c, req) => {
-         refuseQueryParameters(req);
+         refuseQueryParameters(
+            req,
+            " Send 'olderThan' or 'snapshotIds' in the JSON body.",
+         );
          return c.deleteSnapshots(
             req.params.catalogName,
             snapshotSelection(req.body ?? {}),

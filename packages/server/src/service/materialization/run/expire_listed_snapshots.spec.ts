@@ -19,6 +19,7 @@ import { spyOnDuckDB } from "../../../test_helpers/duckdb_prototype_spy";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { withRolledBackTransaction } from "../../../test_helpers/rolled_back_transaction";
 import { tagCommitSql } from "../domain/extract_snapshots";
+import { liveTables } from "./ducklake_metadata";
 import {
    cleanupStorageFiles,
    dropStorageTable,
@@ -115,6 +116,10 @@ const generation = (snapshotId: number) => ({
    snapshotId,
    reason: "EXTRACT_GENERATION" as const,
 });
+const serving = (snapshotId: number) => ({
+   snapshotId,
+   reason: "SERVING_LISTENER" as const,
+});
 const latest = (snapshotId: number) => ({
    snapshotId,
    reason: "LATEST" as const,
@@ -204,7 +209,7 @@ describe("an expiry by id on a serving listener", () => {
       const done = await expireIds([missing, head, plain, s2, s1], "serving");
 
       expect(done.expired).toEqual([plain]);
-      expect(done.kept).toEqual([latest(head), generation(s2), generation(s1)]);
+      expect(done.kept).toEqual([latest(head), serving(s2), serving(s1)]);
       expect(done.notFound).toEqual([missing]);
       expect(await snapshots()).not.toContain(plain);
       expect(await snapshots()).toEqual(expect.arrayContaining([s1, s2, head]));
@@ -278,6 +283,34 @@ describe("an expiry by id on an admin-only listener", () => {
       await commit("a", 2, create("a__x0123456789abcdef__g2", 2));
       await expect(expireIds([s1], "admin-only")).rejects.toThrow();
       expect(await snapshots()).toContain(s1);
+   });
+
+   it("takes no tables only from SQL NULL, and refuses a live-table answer it cannot read", async () => {
+      expect(await liveTables(lake.query, "lake", undefined, "duckdb")).toEqual(
+         [],
+      );
+      const read = (answer: Record<string, unknown>[]) =>
+         liveTables(
+            async (sql) => (sql.includes("array_agg") ? answer : []),
+            "lake",
+            undefined,
+            "duckdb",
+         );
+      const one = { ids: [1], names: ["t"], schemas: ["main"] };
+      expect(await read([one])).toEqual([
+         { schema: "main", table: "t", id: 1 },
+      ]);
+      for (const answer of [
+         [],
+         [{}],
+         [{ ...one, ids: "{1}" }],
+         [{ ...one, names: null }],
+         [{ ...one, schemas: [] }],
+         [{ ...one, ids: [null, 2] }],
+         [{ ...one, ids: ["one"] }],
+      ]) {
+         await expect(read(answer)).rejects.toThrow("live tables");
+      }
    });
 });
 
@@ -359,7 +392,7 @@ describe("an expiry by id while others write the catalog", () => {
 describe("an expiry whose file cleanup fails after it committed", () => {
    const failCleanup = () =>
       around("ducklake_cleanup_old_files", "before", async () => {
-         throw new Error("the bucket refused the delete");
+         throw new Error("the bucket refused the delete: password=hunter2");
       });
 
    it("logs what was expired and still answers it", async () => {
@@ -371,6 +404,12 @@ describe("an expiry whose file cleanup fails after it committed", () => {
       try {
          const done = await expireIds([old], "serving");
          expect([done.expired, done.deletedFiles]).toEqual([[old], 0]);
+         // Fixed text and a code: none of the driver's.
+         expect(done.fileCleanupError).toEqual({
+            reason: "FILE_CLEANUP_FAILED",
+            message:
+               "The snapshots were expired, but deleting retired files failed (Error). A later expiry deletes them.",
+         });
          expect(info.mock.calls).toContainEqual([
             "Expired a catalog's snapshots",
             { destination: "lake", snapshots: [old] },
@@ -431,5 +470,6 @@ describe("an expiry by cut-off", () => {
       await commit("a", 1, create("a__x0123456789abcdef__g1", 1));
       const done = await expireOlderThan(new Date(0));
       expect(done).toMatchObject({ expired: [], kept: [], notFound: [] });
+      expect(done).not.toHaveProperty("fileCleanupError");
    });
 });

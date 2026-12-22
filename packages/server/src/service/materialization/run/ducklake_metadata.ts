@@ -134,7 +134,8 @@ export interface LiveTable {
 /**
  * The live tables of DuckLake catalog `catalog`, every schema's, or those
  * `only` names: one statement, whatever their number. Throws when the
- * metadata cannot be read: a caller fails closed.
+ * metadata cannot be read, or its answer is not one of tables: a caller fails
+ * closed.
  */
 export async function liveTables(
    rows: CatalogRows,
@@ -154,15 +155,24 @@ export async function liveTables(
             ? ` AND s.schema_name = ${m.lit(only.schema)} AND t.table_name IN (${only.tables.map((t) => m.lit(t)).join(", ")})`
             : ""),
    );
-   const list = (value: unknown) =>
-      Array.isArray(value) ? (value as unknown[]) : [];
-   const names = list(row?.names);
-   const schemas = list(row?.schemas);
-   return list(row?.ids).flatMap((value, i) => {
-      const id = Number(value);
-      return Number.isSafeInteger(id)
-         ? [{ schema: String(schemas[i]), table: String(names[i]), id }]
-         : [];
+   const { ids, names, schemas } = row ?? {};
+   // `array_agg` over no rows is SQL NULL; any other shape is a misread, never "no tables".
+   if (ids === null && names === null && schemas === null) return [];
+   const unreadable = () =>
+      new Error(`The live tables of catalog '${catalog}' could not be read.`);
+   if (
+      !Array.isArray(ids) ||
+      !Array.isArray(names) ||
+      !Array.isArray(schemas) ||
+      names.length !== ids.length ||
+      schemas.length !== ids.length
+   ) {
+      throw unreadable();
+   }
+   return ids.map((value: unknown, i) => {
+      const id = value === null ? NaN : Number(value);
+      if (!Number.isSafeInteger(id)) throw unreadable();
+      return { schema: String(schemas[i]), table: String(names[i]), id };
    });
 }
 

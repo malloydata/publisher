@@ -67,6 +67,7 @@ import {
    dropStorageTable,
    schemaExists,
    type AdminListener,
+   type FileCleanupError,
    type KeptSnapshot,
 } from "../materialization/run/storage_admin";
 import {
@@ -1445,6 +1446,7 @@ export class CatalogAdmin {
       kept: KeptSnapshot[];
       notFound: number[];
       filesDeleted: number;
+      fileCleanupError?: FileCleanupError;
    }> {
       refuseUnderSimulation("expiring a catalog's snapshots");
       attachableCatalogName(name, "catalog");
@@ -1487,6 +1489,7 @@ export class CatalogAdmin {
             kept: result.kept,
             notFound: result.notFound,
             filesDeleted: result.deletedFiles,
+            fileCleanupError: result.fileCleanupError,
          };
       } catch (error) {
          throw this.redacted(error);

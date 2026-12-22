@@ -572,6 +572,23 @@ describe("the admin listener", () => {
          .post(`${EXPIRATIONS}?olderThan=2026-01-01T00:00:00Z`)
          .send({ snapshotIds: [2] });
       expect(query.status).toBe(400);
+      expect(query.body.message).toContain("in the JSON body");
+      // A value with a zone is not told it lacks one.
+      for (const [olderThan, zoned] of [
+         ["2026-01-01T24:00:00Z", true],
+         ["2026-01-01T23:59:60Z", true],
+         ["2026-02-30T00:00:00+02:00", true],
+         ["2026-01-01 00:00:00Z", true],
+         ["2026-01-01T00:00:00", false],
+         ["2026-01-01", false],
+      ] as const) {
+         const res = await request(app).post(EXPIRATIONS).send({ olderThan });
+         expect([
+            olderThan,
+            res.status,
+            res.body.message?.includes("with a zone"),
+         ]).toEqual([olderThan, 400, !zoned]);
+      }
       expect(seen).toEqual([]);
       const most = await request(app)
          .post(EXPIRATIONS)

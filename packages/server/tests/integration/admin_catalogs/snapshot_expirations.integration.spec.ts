@@ -152,16 +152,16 @@ describe.skipIf(!SUPERUSER)(
          const live = files(`${ADDRESS}__g2`);
          expect(files(`${ADDRESS}__g1`)).not.toEqual([]);
          const tagged = [newest, superseded, dropped];
-         const kept = (snapshotId: number) => ({
+         const kept = (reason: string) => (snapshotId: number) => ({
             snapshotId,
-            reason: "EXTRACT_GENERATION",
+            reason,
          });
 
          const first = await expire(serving, [...listed, head + 100]);
 
          expect(first.kept).toEqual([
             { snapshotId: head, reason: "LATEST" },
-            ...tagged.map(kept),
+            ...tagged.map(kept("SERVING_LISTENER")),
          ]);
          expect(first.notFound).toEqual([head + 100]);
          // Ascending, where the listing is newest first.
@@ -178,7 +178,7 @@ describe.skipIf(!SUPERUSER)(
          expect(second.expired).toEqual([dropped, superseded]);
          expect(second.kept).toEqual([
             { snapshotId: head, reason: "LATEST" },
-            kept(newest),
+            kept("EXTRACT_GENERATION")(newest),
          ]);
          // Files this call retired go on a later one, past their grace.
          const again = await expire(adminOnly, [newest]);
@@ -335,7 +335,7 @@ describe.skipIf(!SUPERUSER)(
                ((await expired.json()) as { kept: unknown[] }).kept,
             ).toContainEqual({
                snapshotId: bound,
-               reason: "EXTRACT_GENERATION",
+               reason: "SERVING_LISTENER",
             });
          } finally {
             await server.stop();

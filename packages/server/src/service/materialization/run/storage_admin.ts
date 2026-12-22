@@ -257,7 +257,13 @@ export type AdminListener = "serving" | "admin-only";
 /** Why a snapshot an expiry was asked for, or cut off, stays; a release may add reasons. */
 export interface KeptSnapshot {
    snapshotId: number;
-   reason: "LATEST" | "EXTRACT_GENERATION";
+   reason: "LATEST" | "EXTRACT_GENERATION" | "SERVING_LISTENER";
+}
+
+/** A file cleanup that failed after its expiry committed; a release may add reasons. */
+export interface FileCleanupError {
+   reason: "FILE_CLEANUP_FAILED";
+   message: string;
 }
 
 /** What one expiry reclaimed, and left. */
@@ -271,6 +277,7 @@ interface SnapshotExpiry {
 /** What one storage file cleanup reclaimed. */
 interface StorageFileCleanupResult extends SnapshotExpiry {
    deletedFiles: number;
+   fileCleanupError?: FileCleanupError;
 }
 
 /**
@@ -383,6 +390,7 @@ export async function expireGenerationSnapshots(params: {
                session,
                destinationName,
                snapshots,
+               "EXTRACT_GENERATION",
                async () => keep,
             )
          ).expired.length,
@@ -405,7 +413,8 @@ export async function expireGenerationSnapshots(params: {
  *     an `admin-only` listener the caller's list is the only other guard.
  *  2. `ducklake_cleanup_old_files(older_than)` — deletes files scheduled before
  *     `filesOlderThan`, protecting a reader still scanning a just-expired
- *     snapshot.
+ *     snapshot. A failure here, once something has expired, is answered as
+ *     `fileCleanupError`, not thrown.
  *
  * NOT `CHECKPOINT` or `ducklake_delete_orphaned_files`: both delete untracked
  * files, which include another catalog's live files on a shared data path and a
@@ -450,6 +459,9 @@ export async function cleanupStorageFiles(
                     session,
                     destinationName,
                     params.snapshots,
+                    params.listener === "serving"
+                       ? "SERVING_LISTENER"
+                       : "EXTRACT_GENERATION",
                     (present) =>
                        protectedSnapshots(
                           session,
@@ -492,11 +504,20 @@ export async function cleanupStorageFiles(
             return { ...expiry, deletedFiles };
          } catch (error) {
             if (!gone) throw error;
+            const code = errorCodeOf(error);
             logger.warn(
                "Could not delete a catalog's retired files after expiring snapshots; a later expiry deletes them",
-               { destination: destinationName, code: errorCodeOf(error) },
+               { destination: destinationName, code },
             );
-            return { ...expiry, deletedFiles: 0 };
+            return {
+               ...expiry,
+               deletedFiles: 0,
+               // The code only: a driver's text can quote a credential.
+               fileCleanupError: {
+                  reason: "FILE_CLEANUP_FAILED",
+                  message: `The snapshots were expired, but deleting retired files failed (${code}). A later expiry deletes them.`,
+               },
+            };
          }
       },
    );
@@ -573,12 +594,14 @@ async function expireOlder(
 
 /**
  * Expire those of `snapshots` the catalog holds, but its head and each that
- * `protectedAmong` the present ones names, and answer what became of each.
+ * `protectedAmong` the present ones names (kept for `reason`), and answer what
+ * became of each.
  */
 async function expireListed(
    session: DuckDBConnection,
    catalog: string,
    snapshots: readonly number[],
+   reason: Exclude<KeptSnapshot["reason"], "LATEST">,
    protectedAmong: (
       present: ReadonlySet<number>,
    ) => Promise<ReadonlySet<number>>,
@@ -593,7 +616,7 @@ async function expireListed(
       head.includes(snapshotId)
          ? [{ snapshotId, reason: "LATEST" }]
          : keep.has(snapshotId)
-           ? [{ snapshotId, reason: "EXTRACT_GENERATION" }]
+           ? [{ snapshotId, reason }]
            : [],
    );
    const expired = await expireVersions(
