@@ -17,5 +17,5 @@ TypeScript client built against the SDK's `Version` type fails to compile until 
 
 **Rollback.** The `versions.git_commit_sha` column stays in `publisher.db`, so 0.28.x still opens
 the store. 0.29.0 no longer reads or writes it, and its schema check accepts a store without it
-(`RETIRED_COLUMNS`), so 0.29.x is a rollback target once 0.30.0 drops the column
+(`RETIRED_COLUMNS`). 0.31.0 drops the column
 ([#2851](https://github.com/malloydata/publisher/issues/2851)).

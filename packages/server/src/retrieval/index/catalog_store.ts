@@ -50,7 +50,7 @@ export async function deleteEngineRows(
  * Tables 0.29.0 stopped writing (#2850). Migration 0035 empties them, but a
  * server rolled back to 0.28.x writes them again, and 0035 does not run a
  * second time, so a delete still clears them while they exist:
- * `dimension_values` holds warehouse values. 0.30.0 drops them, and this.
+ * `dimension_values` holds warehouse values. 0.31.0 drops them, and this.
  */
 const RETIRED_ENGINE_TABLES = [
    "catalog_nodes",

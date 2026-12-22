@@ -96,7 +96,7 @@ describe("DuckDB storage repositories (real connection)", () => {
 
    describe("PackageRepository", () => {
       it("writes a package without the retired columns once a later release has dropped them (#2851)", async () => {
-         // What 0.30.0 leaves behind; a rollback to this release must still
+         // What 0.31.0 leaves behind; a rollback to this release must still
          // insert packages, by both of the paths that do.
          if (db.dialect === "duckdb") {
             // DuckDB drops no column of a table with a secondary index.

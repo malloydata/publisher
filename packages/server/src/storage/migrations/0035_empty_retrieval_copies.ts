@@ -10,7 +10,7 @@
 // every 0.28.x shape check refuses a store that lacks them, and 0.28.x writes
 // them on its next index build after a rollback. This release's shape check
 // accepts their absence (RETIRED_TABLES, storage/duckdb/schema_shape.ts), so
-// 0.30.0 can drop them and still be rolled back to this one.
+// 0.31.0 can drop them and this release still opens the store.
 
 import { tableExists } from "./introspect";
 import type { Migration } from "./migration";

@@ -17416,9 +17416,11 @@ components:
             the same table as a build that already happened is a re-send: it
             builds nothing and commits that build's entry, marked `reused:
             "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
-            generation for being older; 0.29.0 may refuse a stored
-            instruction whose generation is not newer than the newest
-            Publisher has committed for the table's address. An extract's instruction that names
+            generation for being older; 0.29.0 refuses one older than its
+            table's build only on a run that carries a `fence`, and a later
+            release may refuse a stored instruction whose generation is not
+            newer than the newest Publisher has committed for the table's
+            address. An extract's instruction that names
             its generation only as `extract.generation`, a name no longer
             read, answers 400.
         extract:
@@ -18159,7 +18161,7 @@ components:
             A stored entry written before 0.28.0 names none: it is still
             read, as a build of its own, counted and logged
             (`deprecated-stored-entry-without-generation`); refusing it is
-            planned for 0.29.0. A host stores and echoes
+            planned for 0.30.0. A host stores and echoes
             whichever it was given. An extract's entry that names its
             generation only as `extract.generation`, a name no longer read, is
             refused: a bind serves nothing from it, and an echoed entry on a

@@ -76,7 +76,7 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0034_materialization_host_fence":
       "6ebe89a5781490ff441c6c75a3198b52165532a31d585228fa0e22c666b7f3af",
    "0035_empty_retrieval_copies":
-      "91fe67ad857d2edb93c5db57c05da96ef4aeb2e4a71270c4d24ebabef1314ba0",
+      "b7790511bc4582fa8eb2d0e95e4ffadb2277dd03631d199837b9b981643660f7",
    "0036_owner_and_run_columns":
       "1f47e9624327b6e389ef1b4da78181dafcb6914c7f356b59e45c865f844187f5",
 };
