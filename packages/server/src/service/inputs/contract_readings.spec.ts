@@ -14,6 +14,7 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
+import { recordConnectionsAsConfigured } from "../connections/connection_type";
 import { compileRunPlan } from "../materialization/run/run_plan";
 import { Package } from "../package/package";
 import {
@@ -134,6 +135,30 @@ describe("the upstream types a contract holds", () => {
       restart();
       expect(addresses(await load({ contract }))).toEqual(addresses(first));
       await table();
+   });
+
+   it("compile and plan the version while its connection does not open", async () => {
+      const down = new Error("connect ECONNREFUSED");
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(() => ({
+         lookupConnection: async () => {
+            throw down;
+         },
+      }));
+      recordConnectionsAsConfigured(config, async (name) =>
+         name === "lake" ? lake : undefined,
+      );
+      const load = (contract?: VersionContract) =>
+         Package.create("env", "shop", dir, config, false, {
+            versionId: "1.0.0",
+            ...(contract ? { inputs: { contract } } : {}),
+         });
+      const pkg = await load(contract);
+      loaded.push(pkg);
+      expect(addresses(pkg)).toEqual(addresses(first));
+      expect(pkg.getModel("m.malloy")!.getSources()!.length).toBe(2);
+      // With no contract the compile reads the database, and fails with it.
+      await expect(load()).rejects.toThrow("ECONNREFUSED");
    });
 
    it("address a plan derived again, and a run's own plan, with no column read", async () => {

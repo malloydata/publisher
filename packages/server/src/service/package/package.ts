@@ -92,12 +92,14 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "../materialization/plan/increment
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
    catalogConnection,
+   connectionAsConfigured,
    inheritConnectionConfigs,
    isExtractBound,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
    extractScopeOf,
+   recordConnectionsAsConfigured,
    recordConnectionType,
 } from "../connections/connection_type";
 import { UnknownConnectionKeys } from "../address/stored_identity";
@@ -7371,6 +7373,12 @@ export class Package implements LoadGatedPackage {
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
       inheritConnectionConfigs(malloyConfig, getEnvironmentMalloyConfig);
+      // Its own sandbox is looked up.
+      recordConnectionsAsConfigured(malloyConfig, async (name) =>
+         name === PACKAGE_SANDBOX_CONNECTION
+            ? undefined
+            : connectionAsConfigured(getEnvironmentMalloyConfig(), name),
+      );
       // And the environment's session-cap findings (sessions-cap-too-small).
       inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {

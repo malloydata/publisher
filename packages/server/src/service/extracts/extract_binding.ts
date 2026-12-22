@@ -3688,6 +3688,12 @@ export class ExtractBinder {
       return this;
    }
 
+   /** Whether the served models declare an extract into connection `name`. */
+   async bindsConnection(name: string): Promise<boolean> {
+      const { declarations } = await this.current();
+      return declarations.some((d) => d.connection === name);
+   }
+
    /**
     * The package's declarations, read now from disk and `overlay`. Throws
     * {@link ExtractDeclarationError} when any cannot be bound.

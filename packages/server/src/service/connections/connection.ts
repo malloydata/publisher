@@ -148,6 +148,7 @@ import {
    type HeldConnection,
    proxyRemoteTypeOf,
    recordConnectionConfigs,
+   recordConnectionsAsConfigured,
    recordConnectionType,
 } from "./connection_type";
 import { POSTGRES } from "./types/postgres";
@@ -1828,6 +1829,15 @@ export function duckDBDigestUnopened(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
 ): string {
+   const connection = duckDBUnopened(metadata, entry);
+   return secretFreeDigest(connection) ?? connection.getDigest();
+}
+
+/** The connection {@link duckDBDigestUnopened} reads. It runs no statement. */
+function duckDBUnopened(
+   metadata: EnvironmentConnectionMetadata,
+   entry: CoreConnectionEntry,
+): DuckDBConnection {
    const [Class, args] = duckDBServedClass(metadata, entry);
    // The served class with `init()` (the open its constructor starts)
    // replaced by a no-op; every other member is the class's own. Guarded by
@@ -1838,12 +1848,7 @@ export function duckDBDigestUnopened(
    Unopened.prototype = Object.create(Class.prototype, {
       init: { value: () => Promise.resolve() },
    });
-   const connection = Reflect.construct(
-      Class,
-      args,
-      Unopened,
-   ) as DuckDBConnection;
-   return secretFreeDigest(connection) ?? connection.getDigest();
+   return Reflect.construct(Class, args, Unopened) as DuckDBConnection;
 }
 
 /**
@@ -1890,6 +1895,23 @@ export function applyConnectionFingerprint(
       connection.getDigest = () => digest;
    }
    return connection;
+}
+
+/**
+ * `connection` with what its settings say of it recorded: its configured
+ * type, whether it is managed, and its digest.
+ */
+function withConfiguredIdentity(
+   connection: Connection,
+   metadata: EnvironmentConnectionMetadata | undefined,
+): Connection {
+   recordConnectionType(connection, metadata?.apiConnection.type, {
+      managed: metadata?.apiConnection.managed === true,
+      schemas: managedReadSchemas(metadata?.apiConnection ?? {}),
+      config: metadata?.apiConnection,
+      ...proxyRemoteType(connection, metadata?.apiConnection.type),
+   });
+   return applyConnectionFingerprint(connection, metadata);
 }
 
 function isDuckDBConnection(
@@ -2175,6 +2197,12 @@ export function buildEnvironmentMalloyConfig(
    recordConnectionConfigs(
       malloyConfig,
       (name) => assembled.metadata.get(name)?.apiConnection,
+   );
+   // Each connection's facts with nothing opened: what a compile from a
+   // version's input contract needs of it.
+   recordConnectionsAsConfigured(
+      malloyConfig,
+      connectionsAsConfigured(assembled, environmentPath),
    );
    // The attaches the broker refuses (sessions-cap-too-small), for its
    // packages' warnings.
@@ -3152,13 +3180,7 @@ export function buildEnvironmentMalloyConfig(
                // Its configured type, and whether it is `managed`, which a
                // build's eligibility reads (a dialect does not tell DuckDB
                // from DuckLake, nor a managed catalog from another).
-               recordConnectionType(connection, metadata?.apiConnection.type, {
-                  managed: metadata?.apiConnection.managed === true,
-                  schemas: managedReadSchemas(metadata?.apiConnection ?? {}),
-                  config: metadata?.apiConnection,
-                  ...proxyRemoteType(connection, metadata?.apiConnection.type),
-               });
-               return applyConnectionFingerprint(connection, metadata);
+               return withConfiguredIdentity(connection, metadata);
             },
          };
       },
@@ -3648,6 +3670,76 @@ function withoutStandingSessions(
 }
 
 /**
+ * Each of an environment's connections as configured
+ * ({@link connectionAsConfigured}), built as its digest is read
+ * ({@link connectionDigestReaders}): never opened, attached or tunneled, and
+ * closed at once where its driver made a pool. Built once per name, so what
+ * is cached against one stays valid while the configuration does.
+ */
+export function connectionsAsConfigured(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   environmentPath: string,
+): (name: string) => Promise<Connection | undefined> {
+   const built = new Map<string, Promise<Connection>>();
+   const build = async (
+      name: string,
+      metadata: EnvironmentConnectionMetadata,
+   ): Promise<Connection> => {
+      const entry = assembled.pojo.connections[name];
+      if (buildsWithMalloyDuckDB(entry)) {
+         return withConfiguredIdentity(
+            duckDBUnopened(metadata, entry as CoreConnectionEntry),
+            metadata,
+         );
+      }
+      const connection = metadata.proxy
+         ? buildProxiedPostgresConnection(metadata, {
+              host: "localhost",
+              port: 0,
+              close: async () => undefined,
+              onClose: () => undefined,
+           })
+         : await unopenedConfig(
+              assembled,
+              environmentPath,
+           ).connections.lookupConnection(name);
+      withConfiguredIdentity(connection, metadata);
+      const digest = await connection.getDigest();
+      connection.getDigest = () => digest;
+      await connection.close().catch(() => undefined);
+      return connection;
+   };
+   return async (name) => {
+      const metadata = assembled.metadata.get(name);
+      // A proxy's dialect and digest are its remote's to give.
+      if (!metadata || metadata.apiConnection.type === PUBLISHER.type) {
+         return undefined;
+      }
+      let connection = built.get(name);
+      if (!connection) {
+         connection = build(name, metadata);
+         built.set(name, connection);
+         connection.catch(() => built.delete(name));
+      }
+      return connection;
+   };
+}
+
+/** A config whose lookups construct each connection and open none. */
+function unopenedConfig(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   environmentPath: string,
+): MalloyConfig {
+   return new MalloyConfig(
+      { connections: withoutStandingSessions(assembled.pojo.connections) },
+      {
+         config: contextOverlay({ rootDirectory: environmentPath }),
+         gcpImpersonation: gcpImpersonationOverlay(),
+      },
+   );
+}
+
+/**
  * How each of an environment's connections' digests is read for
  * connection_digest_peers.ts, without opening it: its `fingerprint` from
  * config; a DuckDB-backed one's (plain, MotherDuck, Azure-attached, DuckLake)
@@ -3665,13 +3757,7 @@ export function connectionDigestReaders(
 ): DigestConnection[] {
    let unwrapped: MalloyConfig | undefined;
    const constructed = () =>
-      (unwrapped ??= new MalloyConfig(
-         { connections: withoutStandingSessions(assembled.pojo.connections) },
-         {
-            config: contextOverlay({ rootDirectory: environmentPath }),
-            gcpImpersonation: gcpImpersonationOverlay(),
-         },
-      ));
+      (unwrapped ??= unopenedConfig(assembled, environmentPath));
    return [...assembled.metadata.values()].flatMap((m) => {
       const name = m.apiConnection.name;
       if (!name) return [];

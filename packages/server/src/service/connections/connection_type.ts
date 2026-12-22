@@ -18,6 +18,7 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { assertTestSeam } from "../../test_seam";
 import {
    CONNECTION_TYPE_DIALECTS,
@@ -290,6 +291,35 @@ export function connectionConfigNamed(
    } catch {
       return undefined;
    }
+}
+
+/** Each config's connections as configured, by name ({@link connectionAsConfigured}). */
+const asConfigured = new WeakMap<object, AsConfiguredReader>();
+type AsConfiguredReader = (
+   connectionName: string,
+) => Promise<Connection | undefined>;
+
+/** Record how each of `malloyConfig`'s connections is read as configured. */
+export function recordConnectionsAsConfigured(
+   malloyConfig: object,
+   read: AsConfiguredReader,
+): void {
+   asConfigured.set(malloyConfig, read);
+}
+
+/**
+ * Connection `connectionName` of `malloyConfig` as its settings alone
+ * describe it: its dialect, digest, recorded type and managed schemas are
+ * those a lookup's carry, and nothing was opened, attached or set up to
+ * read them. For those facts only: it runs no statement. Undefined when the
+ * settings do not hold them all (a `publisher` proxy, whose dialect is its
+ * remote's; a package's own sandbox) or none was recorded: look it up.
+ */
+export async function connectionAsConfigured(
+   malloyConfig: object,
+   connectionName: string,
+): Promise<Connection | undefined> {
+   return asConfigured.get(malloyConfig)?.(connectionName);
 }
 
 /**

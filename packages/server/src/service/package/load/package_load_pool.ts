@@ -126,6 +126,7 @@ import {
 } from "../../extracts/extract_scan";
 import {
    catalogConnection,
+   connectionAsConfigured,
    isExtractBound,
    connectionTypeOf,
    managedSchemasOf,
@@ -234,6 +235,11 @@ interface JobContext {
    /** When the job is cut off, on `performance.now()`: its reads wait for a session until then. */
    cutoffAt?: number;
    connections: LookupConnection<InfoConnection>;
+   /**
+    * A job with an input contract: a connection's facts from its settings
+    * ({@link connectionAsConfigured}), undefined where it must be looked up.
+    */
+   asConfigured?: (name: string) => Promise<InfoConnection | undefined>;
    urlReader: PackageLoadUrlReader;
    /** Settles the job with its result message, checked by kind. */
    resolve: (result: LoadPackageResult | CompileServedCopyResult) => void;
@@ -339,6 +345,8 @@ type QueuedJob =
         request: LoadPackageJob;
         /** The job's connections: the package's, its extracts bound for this compile. */
         connections: LookupConnection<InfoConnection>;
+        /** The connections the compiled files declare extracts into. */
+        extractConnections: ReadonlySet<string>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
@@ -764,7 +772,7 @@ export class PackageLoadPool {
       // Preparing the extracts can read a build manifest: the load stops
       // waiting for it when cancelled, and a late result is never adopted.
       const compiled = await unlessAborted(compileConnections(request), signal);
-      const { connections, adopt, mapNames } = compiled;
+      const { connections, extractConnections, adopt, mapNames } = compiled;
       request = compiled.request;
       signal?.throwIfAborted();
       setPhase?.("waiting for a package-load worker");
@@ -775,6 +783,7 @@ export class PackageLoadPool {
                kind: "load",
                request,
                connections,
+               extractConnections,
                resolve,
                reject,
                enqueuedAt: Date.now(),
@@ -996,6 +1005,9 @@ export class PackageLoadPool {
             signal,
             cancel,
             connections: qj.request.malloyConfig.connections,
+            ...(qj.request.contract
+               ? { asConfigured: asConfiguredOf(qj.request.malloyConfig) }
+               : {}),
             urlReader: defaultUrlReader,
             resolve: (result) => {
                clearJobTimer();
@@ -1042,6 +1054,14 @@ export class PackageLoadPool {
          signal,
          cancel,
          connections: qj.connections,
+         ...(qj.request.inputs?.contract
+            ? {
+                 asConfigured: asConfiguredOf(
+                    qj.request.malloyConfig,
+                    qj.extractConnections,
+                 ),
+              }
+            : {}),
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -1903,9 +1923,12 @@ export class PackageLoadPool {
          return;
       }
       try {
-         const conn = await ctx.connections.lookupConnection(
-            msg.connectionName,
-         );
+         // A compile from an input contract opens no connection: its
+         // settings hold every fact below, but for the few that are looked
+         // up still.
+         const conn =
+            (await ctx.asConfigured?.(msg.connectionName)) ??
+            (await ctx.connections.lookupConnection(msg.connectionName));
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
          const extractAddresses = extractAddressesOf(conn);
@@ -2677,6 +2700,8 @@ export function adoptOutcomeExtracts(outcome: LoadPackageOutcome): void {
  */
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
+   /** The connections the compiled files declare extracts into. */
+   extractConnections: ReadonlySet<string>;
    adopt?: () => void;
    /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
    mapNames?: (text: string) => string;
@@ -2685,7 +2710,11 @@ async function compileConnections(request: LoadPackageJob): Promise<{
 }> {
    const binder = extractBinderOf(request.malloyConfig);
    if (!binder) {
-      return { connections: request.malloyConfig.connections, request };
+      return {
+         connections: request.malloyConfig.connections,
+         extractConnections: new Set(),
+         request,
+      };
    }
    const overlay = new Map<string, string>();
    for (const file of request.overlay ?? []) {
@@ -2712,6 +2741,7 @@ async function compileConnections(request: LoadPackageJob): Promise<{
             : {}),
       },
       connections: binder.connectionsFor(scan),
+      extractConnections: new Set(scan.declarations.map((d) => d.connection)),
       mapNames: (text) => withGeneratedNamesMapped(scan, text),
       ...(request.adoptExtracts && overlay.size === 0
          ? { adopt: () => binder.adopt(scan) }
@@ -2775,6 +2805,20 @@ function withNamesMapped(
 
 const connectionGenerations = new WeakMap<object, number>();
 let lastConnectionGeneration = 0;
+
+/**
+ * How a job reads a connection's facts from its settings. Not one the files
+ * it compiles declare extracts into, whose targets the binder answers.
+ */
+function asConfiguredOf(
+   malloyConfig: MalloyConfig,
+   extractConnections?: ReadonlySet<string>,
+): NonNullable<JobContext["asConfigured"]> {
+   return async (name) =>
+      extractConnections?.has(name)
+         ? undefined
+         : connectionAsConfigured(malloyConfig, name);
+}
 
 /** A number unique to `conn`'s instance (see ConnectionMetadata.generation). */
 function connectionGeneration(conn: object): number {
