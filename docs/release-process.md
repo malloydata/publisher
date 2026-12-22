@@ -452,7 +452,7 @@ the others rebase, get a new review and run the local checks again. They merge a
   and no other release, and waives only the refusal over shared files.
 - **`--admin` skips every check the tool makes, so confirm the rest by hand before each merge:** `DCO`
   passed, the review passed, the security review passed on a [security path](#security-paths), the PR's
-  checks have finished, and the release branch is not red. Both verdicts name the exact head being merged, also after a PR is moved
+  checks have finished and passed, and the release branch is not red. Both verdicts name the exact head being merged, also after a PR is moved
   onto the new tip.
 - **Scope freezes when the last batch starts.** A row that is not ready then moves to a later release.
 - **The release's test runs come first.** While a release is merging, its runs go ahead of others in
@@ -1040,7 +1040,8 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    the fixes already on `main` that the patch ships. What it flags joins the list, and a PR it finds
    without its markers is a gap to close; CI and gate marks are read at the branch's tip instead. The approval names the landing PR's
    head: if any code changes after it, ask again. When the approver is the maintainer,
-   `merge-when-green.mjs` also asks for the review marker at that head and the logged exception
+   `merge-when-green.mjs` also asks for the review marker at that head, and for no exception file. It
+   refuses a branch that carries a breaking title or a changeset above `patch`
    ([section 3](#3-release), step 5). After the landing, the agent
    dispatches the release gates on the candidate commit, that merge commit on `main`, where they
    run in full again (`gate-reuse.mjs` reuses only runs of `main` and `release/<x.y>`):
@@ -1055,9 +1056,7 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    the three gate marks (unless `skip_gates`); a dispatch while `hold-release` is set, or while an
    older tagged release is unfinished, fails rather than releasing something else. The patch's
    notes and version count only the changes up to that commit, and a later merge waits for the
-   next patch or minor. The separate `Maintainer read` comment before publishing is dropped: no tool
-   checks for one, though `markers.mjs` still defines its form and `landing-report.mjs`'s header still
-   mentions it, until a tool change removes both.
+   next patch or minor. There is no separate read before publishing.
 5. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, the
    patch agent hands each issue to the rollout agent, which closes it with a link to the release and
    tells the reporter.
