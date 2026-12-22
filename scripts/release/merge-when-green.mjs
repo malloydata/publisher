@@ -32,6 +32,17 @@
 //        for example "Maintainer review (2026-12-20): approved at head a1b2c3d4e5f60718293a4b5c6d7e8f9012345678". The comment
 //        form exists because agents open PRs from the owner's account and GitHub
 //        takes no review from a PR's author;
+//        and, when the PR's diff is platform-sensitive (this runs
+//        scripts/ci/cross-platform-match.mjs on it; a diff it cannot read is
+//        refused) or a person added the PLATFORM_LABEL, PLATFORM_CHECK passed AT
+//        THE PINNED HEAD. The label is display only: one the workflow failed to
+//        write, or a person removed, skips nothing. The suite runs once per
+//        flagged PR, on its reviewed head: with the review marker for the pinned
+//        head present (newestMarker, full sha) and no run there, it dispatches
+//        PLATFORM_WORKFLOW on the PR's branch at the pin, beside the head's
+//        Linux CI (without the marker, once the merge needs it), and waits, timed out `--wait-timeout` after the dispatch if
+//        no run starts. A push voids the review and so the run; a pass at an
+//        older head counts for nothing;
 //      - into `release/<minor>`: no human approval. The independent reviewer's
 //        marker, review-tier.mjs --run's result block,
 //        `<!-- review: pass @<full sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`,
@@ -95,7 +106,11 @@ import {
 import { appsOn, prComments } from "./identities.mjs";
 import {
   exceptionLogged,
+  hasLabel,
   maintainerSaid,
+  PLATFORM_CHECK,
+  PLATFORM_LABEL,
+  platformAtHead,
   markerAtHead,
   MEMBERS,
   newestMarker,
@@ -103,6 +118,7 @@ import {
   syncBranch,
 } from "./markers.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
 
@@ -144,9 +160,11 @@ export const LOCAL_CHECKS = ["drift", "typecheck", "lint"];
 /** The one CI check a PR into a release branch needs: the DCO App's. */
 export const DCO_CHECK = "DCO";
 
-/** The nightly macOS and Windows roll-up (cross-platform-nightly.yml). A
- * landing no longer needs it (GATE_CHECKS); kept for the callers that name it. */
-export const PLATFORM_CHECK = "Cross Platform Tests / Platform: (macOS, Windows)";
+/** The macOS and Windows roll-up and its label are markers.mjs's. */
+export { PLATFORM_CHECK, PLATFORM_LABEL };
+
+/** The workflow that runs PLATFORM_CHECK, dispatched on a flagged PR's branch. */
+export const PLATFORM_WORKFLOW = "cross-platform-nightly.yml";
 
 /**
  * The release gates' roll-ups a landing needs on the branch's tip: a dispatch
@@ -568,6 +586,7 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
+  platformMatch = defaultPlatformMatch,
 }) {
   const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
   if (now.state === "MERGED" && now.baseRefName !== base) {
@@ -663,9 +682,146 @@ export function decide({
       };
     }
   }
+  const approved = owned.length ? "; owner approved this head" : "";
+  // The matcher decides, on the diff itself, not the label: a label the
+  // workflow failed to write, or a person removed, skips nothing. A label a
+  // person added asks for the run too. A matcher that cannot run refuses.
+  let why;
+  try {
+    why = platformReason({ gh, pr, platformMatch });
+  } catch (e) {
+    if (e instanceof TransientError) throw e;
+    return { action: "skip", why: `could not run the cross-platform matcher on the PR's diff (${e.message}); refused` };
+  }
+  if (why) {
+    const p = platformDecision({ gh, pinned, now, why });
+    if (p) return p;
+    return {
+      action: "merge", method: "squash",
+      why: `required checks pass${approved}; macOS and Windows passed at ${pinned.slice(0, 10)}`,
+    };
+  }
+  return { action: "merge", method: "squash", why: "required checks pass" + approved };
+}
+
+/**
+ * Why a PR into main needs the macOS and Windows run, or null: its diff
+ * matches the rule, or a person labelled it. Throws when the matcher cannot run.
+ */
+function platformReason({ gh, pr, platformMatch }) {
+  const flagged = platformMatch({ gh, pr });
+  if (flagged.match) {
+    return `the diff is platform-sensitive (${flagged.reasons.map((r) => `${r.rule} in ${r.file}`).slice(0, 2).join("; ")})`;
+  }
+  const { labels } = view(gh, pr, "labels");
+  return hasLabel(labels, PLATFORM_LABEL) ? `labelled ${PLATFORM_LABEL}` : null;
+}
+
+/**
+ * The platform run to dispatch at the pin, or null: a flagged PR into main
+ * still open at the pinned head, reviewed there, with no run there. The
+ * review is the independent reviewer's marker: the newest `review` marker
+ * naming the head passes, and one names the full sha. So the suite starts
+ * once the head is reviewed, beside its Linux CI, and never spends a macOS
+ * slot on an unreviewed head. Anything unreadable here is left to decide(),
+ * which refuses on it; without a marker the run is dispatched when the merge
+ * needs it, after Linux.
+ */
+function platformAtPin({ gh, pr, pinned, base, platformMatch, env }) {
+  try {
+    const now = view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+    if (now.state !== "OPEN" || now.headRefOid !== pinned || now.baseRefName !== base) return null;
+    if (isReleaseBranch(now.baseRefName) || isLanding(now)) return null;
+    const why = platformReason({ gh, pr, platformMatch });
+    if (!why || !reviewedAt({ gh, pr, pinned, env })) return null;
+    return platformDecision({ gh, pinned, now, why })?.dispatch ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the independent reviewer's newest `review` marker naming `pinned` passes, one naming it in full. */
+function reviewedAt({ gh, pr, pinned, env }) {
+  const comments = markerSource(gh, pr, env);
+  const canWrite = writeAccess(gh);
+  const passes = (list) => newestMarker({ kind: "review", head: pinned, comments: list, canWrite, env })?.verdict === "pass";
+  // The full sha, as markers name it (#2959): a pass among the comments that
+  // name it in full, and nothing newer voiding it.
+  const full = (comments ?? []).filter((c) => String(c.body ?? "").includes(`@${pinned}`));
+  return passes(comments) && passes(full);
+}
+
+/**
+ * Whether a PR's diff is platform-sensitive, by scripts/ci/cross-platform-match.mjs's
+ * rule over GitHub's file list with its patches. decide() reads it after
+ * pinning; the merge's --match-head-commit refuses a head that moved since.
+ * Throws when the diff cannot be read, so the merge is refused.
+ */
+function defaultPlatformMatch({ gh, pr }) {
+  const listed = ghCall(gh, [
+    "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
+    "--jq", ".[] | {filename, previous_filename, patch, changes} | tojson",
+  ]);
+  if (listed.status !== 0) throw new Error(`gh exited ${listed.status} listing its files`);
+  const entries = listed.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  if (!entries.length) throw new Error("GitHub listed no changed files");
+  // GitHub lists at most PR_FILE_LIMIT files: a list cut short could hide a
+  // match, so it counts as one (fails closed).
+  const { changedFiles } = view(gh, pr, "changedFiles");
+  if (entries.length >= PR_FILE_LIMIT || !(changedFiles <= entries.length)) {
+    return {
+      match: true,
+      reasons: [{ rule: "file list cut short", file: `${entries.length} of ${changedFiles} files listed` }],
+    };
+  }
+  return platformRuleMatch(fromPullRequestFiles(entries));
+}
+
+/**
+ * A flagged PR into main at its pinned head: null when PLATFORM_CHECK passed
+ * on that commit, else the decision. Only that commit's runs are read, so a
+ * pass at an older head never counts.
+ */
+function platformDecision({ gh, pinned, now, why: flagged }) {
+  const short = pinned.slice(0, 10);
+  const r = ghCall(gh, [
+    "api", `repos/{owner}/{repo}/commits/${pinned}/check-runs?check_name=${encodeURIComponent(PLATFORM_CHECK)}&filter=all&per_page=100`,
+    "--jq", '.check_runs[] | [(.id | tostring), .status, (.conclusion // ""), (.started_at // "")] | @tsv',
+  ]);
+  if (r.status !== 0) throw new Error(`could not read ${PLATFORM_CHECK} at ${short}: ${r.stderr.trim()}`);
+  const rows = r.stdout.split(/\r?\n/).filter(Boolean).map((l) => {
+    const [id, status, conclusion, startedAt] = l.split("\t");
+    return { id, status, conclusion, startedAt };
+  });
+  // The shared status logic, on this commit only (markers.mjs).
+  const v = platformAtHead(rows);
+  if (v === "pass") return null;
+  if (v === "fail") {
+    return {
+      action: "skip",
+      why: `${flagged}: ${PLATFORM_CHECK} failed at ${short}. Not retried: record a flake on its ci:flake issue first, then rerun the failed jobs and run this again`,
+    };
+  }
+  if (v === "pending") {
+    // Queued and never started: timed out like a required check's queued run (mergeWhenGreen).
+    const live = rows.filter((x) => x.status !== "completed");
+    if (live.length && live.every((x) => x.status !== "in_progress")) {
+      const queuedAt = Math.min(...live.map((x) => Date.parse(x.startedAt)).filter(Number.isFinite));
+      return { action: "wait", platform: true, queuedAt, why: `${flagged}: ${PLATFORM_CHECK} queued at ${short}` };
+    }
+    return { action: "wait", platform: true, why: `${flagged}: ${PLATFORM_CHECK} running at ${short}` };
+  }
+  if (now.isCrossRepository) {
+    return {
+      action: "skip",
+      why: `${flagged}: no ${PLATFORM_CHECK} at ${short}, and a fork's branch cannot be dispatched; push the head to a branch here and dispatch ${PLATFORM_WORKFLOW} on it`,
+    };
+  }
   return {
-    action: "merge", method: "squash",
-    why: "required checks pass" + (owned.length ? "; owner approved this head" : ""),
+    action: "wait",
+    platform: true,
+    why: `${flagged}: no ${PLATFORM_CHECK} at ${short} yet`,
+    dispatch: { workflow: PLATFORM_WORKFLOW, ref: now.headRefName },
   };
 }
 
@@ -1047,6 +1203,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
+  platformMatch = defaultPlatformMatch,
 }) {
   const since = now();
   // An outage is waited out, but no longer than --wait-timeout.
@@ -1063,6 +1220,21 @@ export async function mergeWhenGreen({
   }
   log(`pinned: ${prs.map((p) => `${p}=${pinned.get(p).slice(0, 10)}`).join(" ")}`);
   const result = { merged: [], held: [], timedOut: [] };
+  // When each PR's platform run was dispatched, and when its first dispatch
+  // was tried, in milliseconds: a dispatch that never succeeds still times out.
+  const dispatched = new Map();
+  const attempted = new Map();
+  // A flagged PR's platform run starts at the pin, beside its Linux CI.
+  for (const pr of dryRun ? [] : prs) {
+    const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch, env });
+    if (!d) continue;
+    attempted.set(pr, now());
+    const w = gh(["workflow", "run", d.workflow, "--ref", d.ref]);
+    if (w.status === 0) {
+      dispatched.set(pr, now());
+      log(`${pr}: dispatched ${d.workflow} on ${d.ref} at the pin`);
+    }
+  }
   let pending = [...prs];
   let outages = 0;
   for (let round = 0; pending.length; round++) {
@@ -1088,7 +1260,7 @@ export async function mergeWhenGreen({
       try {
         d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState, repoAt, env,
-          mergeExtra,
+          mergeExtra, platformMatch,
         });
       } catch (e) {
         if (e instanceof TransientError) {
@@ -1107,6 +1279,35 @@ export async function mergeWhenGreen({
         continue;
       }
       if (d.action === "timeout") {
+        log(`${pr} timed out: ${d.why}`);
+        result.timedOut.push(pr);
+        continue;
+      }
+      if (d.action === "wait" && d.dispatch && !dryRun && !dispatched.has(pr)) {
+        // Once per PR: the run's check takes a while to appear on the head.
+        if (!attempted.has(pr)) attempted.set(pr, now());
+        const w = gh(["workflow", "run", d.dispatch.workflow, "--ref", d.dispatch.ref]);
+        if (w.status === 0) {
+          dispatched.set(pr, now());
+          d = { ...d, why: `${d.why}; dispatched ${d.dispatch.workflow} on ${d.dispatch.ref}` };
+        } else if (isTransient(w)) {
+          unreachable = true;
+        } else {
+          d = { action: "skip", why: `${d.why}; dispatching ${d.dispatch.workflow} failed: ${(w.stderr || w.stdout).trim().split("\n").pop()}` };
+        }
+      }
+      // Timed from the dispatch (or its first try, when none succeeded), and only while no run has started: a run in
+      // progress is waited for, as liveRuns waits for a required check's run.
+      // A queued run that never starts is timed from the later of its queueing
+      // and the dispatch, the same limit.
+      const queuedSince = d.queuedAt === undefined
+        ? []
+        : [dispatched.get(pr), d.queuedAt].filter(Number.isFinite);
+      const platformSince = d.dispatch
+        ? (dispatched.get(pr) ?? attempted.get(pr))
+        : queuedSince.length ? Math.max(...queuedSince) : undefined;
+      if (d.action === "wait" && platformSince !== undefined && now() - platformSince > waitTimeout * 1000) {
+        d = { action: "timeout", why: `${d.why}, ${waitTimeout / 60} minutes after ${d.dispatch ? "the dispatch" : "it was queued"}` };
         log(`${pr} timed out: ${d.why}`);
         result.timedOut.push(pr);
         continue;

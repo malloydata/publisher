@@ -45,9 +45,22 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on a release candidate, as a release gate, and marks
-  each commit it tests with the result (see _Publishing_); `cross-platform-nightly.yml` runs it on a PR that
-  carries the `cross-platform` label (when it is added and on every push while it stays), and on
-  `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
+  each commit it tests with the result (see _Publishing_). `cross-platform-nightly.yml` runs it on
+  `workflow_dispatch` against any ref, on a push to `release/**` whose coalesced diff (from the last
+  push run's commit) the shared rule matches. On a PR into `main` it never runs on a push: its
+  `select` job labels a ready PR whose diff the rule matches `cross-platform`, for display only, and
+  the suite runs once per flagged PR, on its reviewed head. `merge-when-green.mjs` runs the same
+  rule on the diff at the pinned head and, with no run of `Platform: (macOS, Windows)` on that
+  commit, dispatches the workflow on the PR's branch: at the pin, beside that head's Linux CI, when
+  the review marker names the full pinned sha, otherwise once Linux passes. It refuses the merge unless the check passes there (a pass at an
+  older head counts for nothing; a diff the rule cannot read is refused). The rule is data, `scripts/ci/cross-platform-rules.json`:
+  path globs, and patterns matched against the changed lines of code files (paths as text, file
+  URLs, links, processes and signals, permissions, renames and syncs, DuckDB `ATTACH`, wall-clock
+  limits), each naming the release-gate failures it comes from; `cross-platform-match.mjs` applies
+  it in both lanes, and its spec pins it against those failures. The label is display only: removing it
+  opts nothing out, since `merge-when-green.mjs` runs the rule itself and `select` labels a match
+  again on the PR's next event; only a PR the rule does not match and nobody labelled skips the
+  platform run. None of the others is a required check, which is what lets
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
@@ -312,8 +325,7 @@ workflows that run on it and mark nothing (see _Runner load_), so a newer push c
 one; every other event (`workflow_run`, schedule, dispatch, the queue) is grouped by its own run id,
 so it is never cancelled or replaced. `app-playwright.yml` keeps a draft's runs apart from a
 ready PR's, so marking a draft ready does not cancel the draft run on the same commit, and
-`cross-platform-nightly.yml` runs on the `labeled` event a PR opened with its label fires, not on
-`opened` too. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
+`cross-platform-nightly.yml` runs only its labelling job on a PR, so a new push cancels it freely. `push:` triggers are `main` only (and `train/**` for `build.yml`), so a PR branch runs
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.
@@ -373,8 +385,8 @@ run on the same head; its check runs replace the draft run's. The queue never re
 named jobs a draft skips (`Docker smoke test`, `dlt child contract`, the Linux groups, the Playwright
 shards) are not `success` there, so keep such a job in each `checks:` list. `Lint and check formatting`
 also runs the drift tier (`bun run test:drift`, the specs that cross-check the whole codebase), so a
-draft catches a stale code map, ratchet or generated reference. A `cross-platform` label still
-runs macOS and Windows on a draft. A heavy new `pull_request` workflow follows the same pattern.
+draft catches a stale code map, ratchet or generated reference. A `cross-platform` label runs
+nothing on a PR's push, draft or ready: macOS and Windows run once, at merge. A heavy new `pull_request` workflow follows the same pattern.
 
 One step of `npx test`, the dlt-sync lifecycle against this build, is scoped by the gate job's `dlt_live`
 output: it runs when the diff reaches `skills/dlt-sync/` or the admin load, connection read and `sqlQuery`
@@ -447,9 +459,10 @@ of them:
 - **A draft runs the quick tier** (below). The spec lists every workflow a pull request triggers as
   one whose suites wait for `ready_for_review` (each of its jobs but the quick tier, gates and
   stand-ins guards on `github.event.pull_request.draft`) or one that runs on a draft as on a ready PR
-  (the `Release` check, the Trivy source scans, and the label-driven `cross-platform` and
-  `warehouse-conformance` suites), so a new heavy workflow has to choose. A draft that needs the full
-  run is marked ready, or takes the `cross-platform` label for macOS and Windows.
+  (the `Release` check, the Trivy source scans, `cross-platform-nightly.yml`, whose only PR job
+  labels, and the label-driven `warehouse-conformance` suite), so a new heavy workflow has to choose.
+  A draft that needs the full run is marked ready; macOS and Windows run on a flagged PR's reviewed
+  head, or by `gh workflow run cross-platform-nightly.yml --ref <branch>`.
 
 These rules serve throughput, not only cost: agents run independent work in parallel and start a
 step when its inputs are ready, and use the scarce runners once, at a reviewed head
