@@ -179,8 +179,9 @@ integration job), because one job kept hitting its limit
 on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
 catalog specs, the Postgres-gated materialization, component and integration specs, and the
 conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
-Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
-in exactly one job; a new Postgres-gated spec goes in the job whose step it
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every gated spec
+runs in exactly one job, except that the `Postgres store` job runs the crash matrix, and the version and
+run route specs, again with the server's store in Postgres (`store.backend=postgres`); a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
 **A red scheduled or `main` run opens an issue.** `red-run-issue.yml` runs on `workflow_run` when a

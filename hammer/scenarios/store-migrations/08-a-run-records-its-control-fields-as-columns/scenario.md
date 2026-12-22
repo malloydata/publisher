@@ -2,6 +2,7 @@
 id: run-control-columns
 tags: store-migrations, v1-columns
 package: v1r
+requires: store:duckdb
 ---
 <!--
 Copyright (c) Credible Data Inc.

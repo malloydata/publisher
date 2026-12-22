@@ -2,6 +2,7 @@
 id: settings-and-secrets
 tags: store-migrations, v1-columns
 package: v1s
+requires: store:duckdb
 ---
 <!--
 Copyright (c) Credible Data Inc.

@@ -59,6 +59,17 @@ const ENV_NAME = "crash-env";
  * run.
  */
 const LAKE_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+/**
+ * With `PUBLISHER_TEST_CATALOG=postgres` (and `PUBLISHER_TEST_POSTGRES_URL`),
+ * every server keeps its store in a Postgres database of its own instead of
+ * `publisher.db`, as the storage suite does (test_helpers/spec_catalog.ts).
+ */
+const STORE_ON_POSTGRES = process.env.PUBLISHER_TEST_CATALOG === "postgres";
+if (STORE_ON_POSTGRES && !LAKE_URL) {
+   throw new Error(
+      "PUBLISHER_TEST_CATALOG=postgres needs PUBLISHER_TEST_POSTGRES_URL",
+   );
+}
 const json = { "Content-Type": "application/json" };
 
 setDefaultTimeout(900_000);
@@ -74,6 +85,7 @@ function inheritedEnv(): NodeJS.ProcessEnv {
          key === "PUBLISHER_INITIALIZE_STORAGE" ||
          key === "PUBLISHER_CONFIG" ||
          key === "PUBLISHER_CONFIG_PATH" ||
+         key.startsWith("PUBLISHER_STORE_") ||
          key.startsWith("SHUTDOWN_") ||
          key.startsWith("PUBLISHER_SHUTDOWN_") ||
          key.startsWith("CRASH_")
@@ -98,6 +110,8 @@ class Server {
    constructor(
       private root: string,
       private armFile: string,
+      /** Where this server keeps its store ({@link storeEnv}). */
+      private store: Record<string, string>,
    ) {}
 
    /**
@@ -117,6 +131,7 @@ class Server {
          cwd: SERVER_DIR,
          env: {
             ...inheritedEnv(),
+            ...this.store,
             PUBLISHER_ROOT: this.root,
             PUBLISHER_HOST: "127.0.0.1",
             PUBLISHER_PORT: String(port),
@@ -1179,8 +1194,35 @@ function layDownUnversionedTree(name: string, n: number): void {
 /** What `aside_t` served before the boundary that cuts its swap short. */
 let asideBefore: unknown;
 
-/** The catalog databases {@link lakeConfig} created, dropped at teardown. */
-const lakeDatabases: string[] = [];
+/**
+ * The databases {@link lakeConfig} and {@link storeEnv} created, dropped at
+ * teardown.
+ */
+const databases: string[] = [];
+
+/**
+ * The settings that put a server's store in a new, empty Postgres database;
+ * none when the store is `publisher.db`.
+ */
+async function storeEnv(name: string): Promise<Record<string, string>> {
+   if (!STORE_ON_POSTGRES) return {};
+   const databaseName = `crash_store_${name}_${Date.now()}`;
+   const { Client } = await import("pg");
+   const admin = new Client({ connectionString: LAKE_URL });
+   await admin.connect();
+   try {
+      await admin.query(`CREATE DATABASE ${databaseName}`);
+      databases.push(databaseName);
+   } finally {
+      await admin.end();
+   }
+   const url = new URL(LAKE_URL!);
+   url.pathname = `/${databaseName}`;
+   return {
+      PUBLISHER_STORE_BACKEND: "postgres",
+      PUBLISHER_STORE_POSTGRES_URL: url.toString(),
+   };
+}
 
 /**
  * A DuckLake connection and storage destination over a catalog database of
@@ -1197,7 +1239,7 @@ async function lakeConfig(root: string): Promise<{
    await admin.connect();
    try {
       await admin.query(`CREATE DATABASE ${databaseName}`);
-      lakeDatabases.push(databaseName);
+      databases.push(databaseName);
    } finally {
       await admin.end();
    }
@@ -1299,7 +1341,7 @@ beforeAll(async () => {
          ],
       }),
    );
-   server = new Server(root, armFile);
+   server = new Server(root, armFile, await storeEnv("matrix"));
    await bumpDeltaWatermark();
 
    // ---- Setup boot: what the boundaries start from, then a clean stop. ----
@@ -1454,12 +1496,12 @@ afterAll(async () => {
    for (const dir of [root, srcRoot]) {
       if (dir) fs.rmSync(dir, { recursive: true, force: true });
    }
-   if (lakeDatabases.length > 0) {
+   if (databases.length > 0) {
       const { Client } = await import("pg");
       const admin = new Client({ connectionString: LAKE_URL });
       try {
          await admin.connect();
-         for (const name of lakeDatabases) {
+         for (const name of databases) {
             await admin
                .query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
                .catch(() => {});
@@ -2076,8 +2118,16 @@ describe.skipIf(!LAKE_URL)("crash matrix: two runners on one warehouse", () => {
       await admin(`CREATE DATABASE ${warehouseDb}`);
       const rootA = runnerRoot("a");
       const rootB = runnerRoot("b");
-      a = new Server(rootA, path.join(rootA, ".crash-arm"));
-      b = new Server(rootB, path.join(rootB, ".crash-arm"));
+      a = new Server(
+         rootA,
+         path.join(rootA, ".crash-arm"),
+         await storeEnv("race_a"),
+      );
+      b = new Server(
+         rootB,
+         path.join(rootB, ".crash-arm"),
+         await storeEnv("race_b"),
+      );
       armOf.set(a, path.join(rootA, ".crash-arm"));
       armOf.set(b, path.join(rootB, ".crash-arm"));
       await startOn(a);
