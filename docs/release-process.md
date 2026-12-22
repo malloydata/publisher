@@ -813,11 +813,14 @@ re-approval, a broken or bypassed check, a rule exception, or a step that had to
 agent lists what cost time, from the ledger and the release's PRs, and brings each proposed change
 to the maintainer as one decision with a recommendation. An accepted change lands in this document,
 the agent rules or the tooling the same day; a declined one is recorded with its reason, so it is
-not proposed again without new evidence. Both are recorded in
-[process-decisions.md](process-decisions.md), with the evidence that would reopen each, beside the
-log of exceptions to this process; its decision log lists every decision, newest first. Each entry
-is a new file under `docs/process-decisions/<log>/`, never a row added to a shared table, so PRs
-that record decisions in parallel do not conflict ([adding an entry](process-decisions.md#adding-an-entry)). Agents also propose a fix between releases when an
+not proposed again without new evidence. Both are recorded with the evidence that would reopen
+each, beside the log of exceptions to this process, as described in
+[process-decisions.md](process-decisions.md). Each entry is a new file under
+`docs/process-decisions/<log>/`, so PRs that record decisions in parallel do not conflict
+([adding an entry](process-decisions.md#adding-an-entry)). No table is generated or committed from
+them: `node scripts/release/process-decisions.mjs` prints the logs on demand, newest date first and,
+within one date, by file name (the slug, not the order the entries were written), and its `--check`
+validates every entry on every pull request. Agents also propose a fix between releases when an
 incident costs a release time, rather than waiting for the review.
 
 ### Review cases

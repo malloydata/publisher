@@ -144,9 +144,6 @@ const MAX_BACKOFF = 900;
  */
 export const LANDING_METHOD = "merge";
 
-/** The log of process exceptions the landing check reads, on main. */
-
-
 /** GitHub lists at most this many commits, and this many files, of a pull request. */
 const PR_COMMIT_LIMIT = 250;
 const PR_FILE_LIMIT = 3000;

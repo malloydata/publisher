@@ -23,7 +23,9 @@ conflict with every other open PR that added a row; GitHub's merge ignores `merg
 | [Declined](process-decisions/declined/)                    | declined proposal                                          | `<date>-<slug>.md`    | `date`, `proposal`, `why`, `reopen`            |
 | [Exceptions log](process-decisions/exceptions/)            | exception, logged before it is used                        | `<pr>.md`             | `date`, `pr`, `exception`, `why`, `evidence`   |
 
-To read every log as one page, newest first:
+No table of entries is generated or committed; the files are the record. To print every log as
+one page, newest date first and, within one date, by file name (the slug, not the order the entries
+were written):
 
 ```bash
 node scripts/release/process-decisions.mjs
@@ -31,7 +33,7 @@ node scripts/release/process-decisions.mjs
 
 ## Adding an entry
 
-Add a new file; never edit a table here or another PR's entry. The fields are front matter, one
+Add a new file; never edit another PR's entry. The fields are front matter, one
 `key: value` line each; a decision's text follows the front matter as Markdown. Links are relative
 to the entry's own file (`../../release-process.md`). The slug is lowercase words joined by `-`.
 
