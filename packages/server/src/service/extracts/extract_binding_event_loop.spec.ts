@@ -33,7 +33,11 @@ import { UnconfiguredConnectionError } from "../../errors";
 import { buildSQL, declaredBuild } from "../governance/build_statement";
 import { identifier } from "../core/malloy_text";
 import { setEventLoopYieldBudgetMsForTesting } from "../core/event_loop_yield";
-import { ExtractBinder, type ExtractEnvironment } from "./extract_binding";
+import {
+   ExtractBinder,
+   type ExtractBoundConnection,
+   type ExtractEnvironment,
+} from "./extract_binding";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-event-loop-"));
 const lake = path.join(tmp, "data") + "/";
@@ -571,6 +575,51 @@ describe("a load's describes of many extracts at once", () => {
    }, 120_000);
 });
 
+describe("a load whose describes find something for every extract", () => {
+   it("translates none of their definitions again before its predictions", async () => {
+      // Four extracts, each over a source of its own, each described as
+      // unreachable at its origin: the describe pass translates each set of
+      // definitions once, and the scan's pass after it leaves them out.
+      const files: Record<string, string> = {};
+      for (let k = 0; k < 4; k++) {
+         files[`found_${k}.malloy`] = [
+            "##! experimental.persistence",
+            `source: found_base_${k} is pg.table('main.src') extend {`,
+            `  dimension: label_${k} is concat(name, '${k}')`,
+            "}",
+            `#(extract) into="credible.found_${k}"`,
+            `source: found_${k} is found_base_${k} -> { select: id, label_${k} }`,
+            "",
+         ].join("\n");
+      }
+      const binder = binderWith("described_findings", files, {
+         ...env,
+         describe: async () => ({
+            columns: [],
+            notices: [],
+            findings: [
+               {
+                  code: "extract-origin-unreachable",
+                  message: "the origin did not answer",
+                  why: "an extract's types are read from its origin",
+                  location: {},
+                  fix: [],
+               },
+            ],
+         }),
+      });
+      const loads = await loadsDuring(async () => {
+         await binder.scan().catch(() => undefined);
+      });
+      // A set of definitions alone: its text holds no query statement.
+      const definitions = [...loads.entries()]
+         .filter(([text]) => text.includes("source: found_base_"))
+         .filter(([text]) => !text.includes("query:"))
+         .map(([, count]) => count);
+      expect(definitions).toEqual([1, 1, 1, 1]);
+   }, 120_000);
+});
+
 describe("an operation that leaves an async resource running", () => {
    it("keeps none of its translations: the resource keeps its context, which is emptied", async () => {
       // A describe that leaves a timer running, as a connection's keep-alive
@@ -724,43 +773,97 @@ describe("an extract query that reads its own target, as a load binds it", () =>
    const loads = async (binder: ExtractBinder) => {
       const scan = await binder.scan();
       await binder.rerootedFiles(scan);
+      return scan;
    };
 
-   it("settles, directly", async () => {
-      const binder = binderWith("self_read", {
-         "m.malloy": `#(extract) into="credible.loop" freshness.window="1h"
+   /**
+    * `text` loaded as a load binds it, with describes and without (a describe
+    * pass translates definitions of its own first): each settles, and a read
+    * of each of `tables` then reports its query reading its own target.
+    */
+   const refusesItsCycle = async (
+      name: string,
+      text: string,
+      tables: readonly string[],
+   ) => {
+      for (const described of [false, true]) {
+         const binder = binderWith(
+            described ? `${name}_described` : name,
+            { "m.malloy": text },
+            described
+               ? {
+                    ...env,
+                    describe: async () => ({
+                       columns: [],
+                       notices: [],
+                       findings: [],
+                    }),
+                 }
+               : env,
+         );
+         const loaded = loads(binder);
+         expect([described, await settlesWithin(loaded, 10_000)]).toEqual([
+            described,
+            true,
+         ]);
+         const scan = await loaded;
+         const bound = (await binder.lookup(
+            "credible",
+            scan,
+         )) as ExtractBoundConnection;
+         const { errors } = await bound.fetchSchemaForTables(
+            Object.fromEntries(tables.map((t) => [t, t])),
+            {},
+         );
+         for (const t of tables) {
+            expect([described, t, String(errors[t])]).toEqual([
+               described,
+               t,
+               expect.stringContaining("reads its own target"),
+            ]);
+         }
+      }
+   };
+
+   it("settles and refuses it, directly", async () => {
+      await refusesItsCycle(
+         "self_read",
+         `#(extract) into="credible.loop" freshness.window="1h"
 query: loop_extract is credible.table('loop') -> { select: * }
 `,
-      });
-      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
-   }, 30_000);
+         ["loop"],
+      );
+   }, 60_000);
 
-   it("settles, through another extract that reads it", async () => {
-      const binder = binderWith("mutual_read", {
-         "m.malloy": `#(extract) into="credible.a" freshness.window="1h"
+   it("settles and refuses it, through another extract that reads it", async () => {
+      await refusesItsCycle(
+         "mutual_read",
+         `#(extract) into="credible.a" freshness.window="1h"
 query: a_extract is credible.table('b') -> { select: * }
 #(extract) into="credible.b" freshness.window="1h"
 query: b_extract is credible.table('a') -> { select: * }
 `,
-      });
-      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
-   }, 30_000);
+         ["a", "b"],
+      );
+   }, 60_000);
 
-   it("settles, through sources the extracts share their definitions with", async () => {
+   it("settles and refuses it, through sources the extracts share their definitions with", async () => {
       // Each target is read in a definition before the query statement, the
       // part extracts share: its prediction must not start that shared
-      // translation outside its own set of targets.
-      const binder = binderWith("mutual_read_through_sources", {
-         "m.malloy": `source: sb is credible.table('b')
+      // translation outside its own set of targets, and the describe pass
+      // must leave those definitions to the scan's pass, one set at a time.
+      await refusesItsCycle(
+         "mutual_read_through_sources",
+         `source: sb is credible.table('b')
 source: sa is credible.table('a')
 #(extract) into="credible.a" freshness.window="1h"
 query: a_extract is sb -> { select: * }
 #(extract) into="credible.b" freshness.window="1h"
 query: b_extract is sa -> { select: * }
 `,
-      });
-      expect(await settlesWithin(loads(binder), 10_000)).toBe(true);
-   }, 30_000);
+         ["a", "b"],
+      );
+   }, 60_000);
 });
 
 describe("an extract whose shared definitions hold the words of a query statement", () => {

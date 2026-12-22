@@ -3959,7 +3959,14 @@ export class ExtractBinder {
          await this.describeEach(scan.declarations, scan, into, describes);
       }
       const derived = await this.describeHandWritten(scan, describes);
-      await this.translateSharedDefinitions(derived);
+      // Not an extract whose describe found something: its origin did not
+      // answer or its query does not compile there, so translating its
+      // definitions again would only repeat that, and its prediction
+      // compiles on its own.
+      await this.translateSharedDefinitions(
+         derived,
+         derived.declarations.filter((d) => !d.originFinding),
+      );
       await this.assertLoadOutcomes(derived);
       if (!whatIf) this.loadDescribes = describes.memo;
       return derived;
