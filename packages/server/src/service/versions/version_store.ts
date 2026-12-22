@@ -58,7 +58,7 @@ const COMMITTING = "committing";
  * committed, which only rows read after a replayed write-ahead log settle.
  * A marker that reads as anything else (a torn write) is `committing`.
  */
-export type PendingPhase = typeof PLACING | typeof COMMITTING;
+type PendingPhase = typeof PLACING | typeof COMMITTING;
 
 /**
  * Each pending placement under `environmentPath`, by package then version
@@ -119,7 +119,7 @@ export interface StagedVersion {
 }
 
 /** An unversioned tree held in `.legacy/` while a first versioned publish runs. */
-export interface LegacyTree {
+interface LegacyTree {
    packageName: string;
    heldPath: string;
 }

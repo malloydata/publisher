@@ -524,7 +524,7 @@ function mapRow(row: Row): Materialization {
  * which would be served as though fresh. A run read from the store is
  * the one way such an entry at rest reaches serving, reuse or a reclaim.
  */
-export function withoutLegacyFailedEntries(
+function withoutLegacyFailedEntries(
    manifest: BuildManifestResult | null,
 ): BuildManifestResult | null {
    const entries = manifest?.entries;

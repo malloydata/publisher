@@ -66,10 +66,7 @@ export const DIGEST_IDENTITY_PREFIX = "digest:";
  * Where a warning goes: the server's logger, passed in by the owner, so this
  * module imports nothing above it.
  */
-export type WarnPort = (
-   message: string,
-   fields: Record<string, unknown>,
-) => void;
+type WarnPort = (message: string, fields: Record<string, unknown>) => void;
 
 /**
  * The keys a connection carried that the `Connection` schema does not
@@ -105,7 +102,7 @@ export class UnknownConnectionKeys {
    }
 }
 
-export type StoredIdentityInputs = {
+type StoredIdentityInputs = {
    /**
     * The driver's secret-free digest of the connection
     * (`secretFreeDigest`, else the driver's own digest), read before any

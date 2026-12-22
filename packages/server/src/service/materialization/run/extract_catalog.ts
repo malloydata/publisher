@@ -453,7 +453,7 @@ export async function claimGeneration(
  * generation that changed the table. Anything else, a read that fails
  * included, is {@link ExtractUnconfirmedError}: the commit may have landed.
  */
-export async function confirmedSnapshot(
+async function confirmedSnapshot(
    session: DuckDBConnection,
    site: Site,
    order: ExtractBuildOrder,
@@ -488,7 +488,7 @@ export async function confirmedSnapshot(
 }
 
 /** `order`'s table's row count at `snapshot`, best-effort: null when unread. */
-export async function rowCountOf(
+async function rowCountOf(
    session: DuckDBConnection,
    site: Site,
    order: ExtractBuildOrder,
@@ -549,7 +549,7 @@ export async function confirmedApart<T extends object>(
  * on the same session (stored_table_facts.ts): absent when unread, never a
  * failed build.
  */
-export async function confirmedWithFacts(
+async function confirmedWithFacts(
    session: DuckDBConnection,
    site: Site,
    order: ExtractBuildOrder,

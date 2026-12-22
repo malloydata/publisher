@@ -10,7 +10,7 @@
 import { DuckDBConnection } from "./DuckDBConnection";
 
 /** What a shape is read through: a connection, or a transaction on one. */
-export interface ShapeReader {
+interface ShapeReader {
    all<T>(query: string, params?: unknown[]): Promise<T[]>;
 }
 
@@ -33,13 +33,13 @@ export interface ConstraintRow {
 // also matches DuckDB's `system.main` and `temp.main` catalogs, and since keys
 // are `table.column`, a same-named table in another attached database would
 // collide last-wins.
-export const COLUMN_SHAPE_QUERY = `
+const COLUMN_SHAPE_QUERY = `
    SELECT table_name, column_name, data_type, is_nullable, column_default
    FROM duckdb_columns()
    WHERE schema_name = 'main' AND database_name = current_database()
 `;
 
-export const CONSTRAINT_QUERY = `
+const CONSTRAINT_QUERY = `
    SELECT table_name, constraint_type, constraint_column_names
    FROM duckdb_constraints()
    WHERE schema_name = 'main' AND database_name = current_database()

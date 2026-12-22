@@ -60,7 +60,7 @@ export const REPORT_TEXT_LINT_CODES = [
    "report-unterminated-block",
 ] as const;
 
-export type ReportTextLintCode = (typeof REPORT_TEXT_LINT_CODES)[number];
+type ReportTextLintCode = (typeof REPORT_TEXT_LINT_CODES)[number];
 
 /** One finding on a report file (`report.ts`), wherever it lives. */
 export interface NotebookLintFinding {

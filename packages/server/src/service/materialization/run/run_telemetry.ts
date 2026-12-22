@@ -177,7 +177,7 @@ export function failureClassOf(
 }
 
 /** Where a run builds, for {@link RunTelemetry}. */
-export interface RunLocation {
+interface RunLocation {
    environmentName?: string;
    /** The package version the run builds; absent or null when unversioned. */
    version?: string | null;
@@ -624,7 +624,7 @@ export function recordOmissions(
  * (`owed`), a deleted version's (`version_deleted`), the sweep at
  * startup (`startup`), and the tables swept runs wrote (`swept`).
  */
-export type ReclaimPass =
+type ReclaimPass =
    | "retired_runs"
    | "renamed"
    | "version_archived"

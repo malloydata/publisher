@@ -831,7 +831,7 @@ export function initFailedLine(message: string): string {
 }
 
 /** `userinfoOnly` and `recorded` cut the written text, since the parser's serialization percent-encodes a ref or directory that a clone and a restore read. */
-export interface LocationScope {
+interface LocationScope {
    userinfoOnly?: boolean;
    /**
     * The form a version row records and a restore fetches again: a GitHub
@@ -996,7 +996,7 @@ export function redactRequestTarget(target: string): string {
 }
 
 /** A query string (no leading `?`) with its location parameters redacted, or undefined when it holds none. */
-export function redactLocationParams(query: string): string | undefined {
+function redactLocationParams(query: string): string | undefined {
    const hash = query.indexOf("#");
    const params = new URLSearchParams(hash < 0 ? query : query.slice(0, hash));
    if (![...params.keys()].some((name) => LOCATION_FIELDS.has(name))) {

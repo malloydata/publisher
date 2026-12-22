@@ -23,7 +23,7 @@ finding, once.
 
 ## Model
 
-**Model:** Opus 5.5 (`claude-opus-5-5`), full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
+**Model:** Opus, full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
 lower tier does not count and is run again.
 
 ## Trigger and input
@@ -75,8 +75,8 @@ a released version goes to a person privately as SECURITY.md says, not into the 
 ## Report and marker
 
 To whoever started you: the head SHA you reviewed, a verdict, and each finding with its label, file
-and line. The verdict is `pass` only with no blocking finding. Whoever started you posts it on the
-PR as a comment ending in the marker, exactly:
+and line. The verdict is `pass` only with no blocking finding. Only the maintainer's main session posts it
+on the PR, as a comment ending in the marker, exactly:
 
 ```
 <!-- security-review: pass @<the full 40-character head sha> -->

@@ -74,7 +74,7 @@ import {
 import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
-export type BindingKind = Exclude<TableKind, "pair">;
+type BindingKind = Exclude<TableKind, "pair">;
 
 /**
  * One stored table as serving reads it, under one source name: a
@@ -237,7 +237,7 @@ export interface Snapshot {
 const STORED = "stored:";
 
 /** A stored table's handle: its content address under `stored:`. */
-export type StoredHandle = `stored:${string}`;
+type StoredHandle = `stored:${string}`;
 
 /** A handle in the binding store: a stored table's, or an extract's address. */
 export type Handle = StoredHandle | string;
@@ -480,7 +480,7 @@ export interface Pinned {
 }
 
 /** One handle's resolution at the pin. */
-export type Resolution =
+type Resolution =
    /** A table is read: within its window, or past it and within its bound. */
    | { state: "bind"; freshness: "fresh" | "stale" }
    /** No table serves, and the source is answered live. */
@@ -489,13 +489,13 @@ export type Resolution =
    | { state: "refused"; code: RefusedCode };
 
 /** A stored handle the pin refuses, with the sources it stores. */
-export interface RefusedHandle extends RefusingTable {
+interface RefusedHandle extends RefusingTable {
    readonly address: string;
    readonly code: RefusedCode;
 }
 
 /** A relation-map key: a source (by sourceID) or a table on a connection. */
-export type RelationKey = `source:${string}` | `table:${string}:${string}`;
+type RelationKey = `source:${string}` | `table:${string}:${string}`;
 
 /** What the relation map says a key reads at the pin. */
 export type RelationEntry =
@@ -535,7 +535,7 @@ export interface RelationMap {
  * different tables, or one bound and one refused. The filed manifest never
  * gives it to any of them ({@link PinnedStore.file}).
  */
-export interface KeyConflict {
+interface KeyConflict {
    readonly key: string;
    /** The addresses filed under it, in plan order. */
    readonly addresses: readonly string[];
@@ -592,7 +592,7 @@ function factsOf(b: Binding) {
 }
 
 /** Whether a table in `state` is read (fresh, or stale within its bound). */
-export function readable(state: Freshness): boolean {
+function readable(state: Freshness): boolean {
    return state !== "expired";
 }
 

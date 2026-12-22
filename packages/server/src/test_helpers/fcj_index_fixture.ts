@@ -15,10 +15,7 @@ import { compileFcjFixture, openTempDb, type FcjFixture } from "./fcj_fixture";
 import { stubEmbeddingProvider } from "./get_context_llm_harness";
 
 /** Stands in for the warehouse: the fixture's two #(index) dimensions. */
-export const FCJ_VALUES: Record<
-   string,
-   Array<{ value: string; count: number }>
-> = {
+const FCJ_VALUES: Record<string, Array<{ value: string; count: number }>> = {
    "cities.city": [
       { value: "Denver", count: 3 },
       { value: "Boulder", count: 1 },

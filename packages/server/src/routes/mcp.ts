@@ -16,7 +16,7 @@ import { initializeMcpServer } from "../mcp/server";
 import type { McpServices } from "./app_services";
 import type { PackageUrlScope } from "../mcp/package_scope";
 
-export const MCP_ENDPOINT = "/mcp";
+const MCP_ENDPOINT = "/mcp";
 
 /**
  * One package's MCP URL, in the REST grammar: a plural collection, then the
@@ -26,7 +26,7 @@ export const MCP_ENDPOINT = "/mcp";
  * it answers the tool's own "not found" error, and `list_packages` and
  * `get_status` answer not found for it.
  */
-export const MCP_PACKAGE_ENDPOINT = `${MCP_ENDPOINT}/environments/:environmentName/packages/:packageName`;
+const MCP_PACKAGE_ENDPOINT = `${MCP_ENDPOINT}/environments/:environmentName/packages/:packageName`;
 
 /**
  * The MCP listener's app: health probes and one stateless streamable-HTTP

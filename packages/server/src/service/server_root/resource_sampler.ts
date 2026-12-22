@@ -7,19 +7,19 @@ import { cpuLimit } from "../../settings";
 import type { components } from "../../api";
 
 /** `/status` `resourceUsage`: this process's memory and CPU over three windows. */
-export type ResourceUsage = components["schemas"]["ResourceUsage"];
+type ResourceUsage = components["schemas"]["ResourceUsage"];
 
 /** How often the sampler reads RSS and CPU time. Fixed: a tick costs about a microsecond. */
 export const SAMPLE_INTERVAL_MS = 5_000;
 
 /** The window lengths reported, in seconds: 1 m, 10 m and 1 h. */
-export const WINDOW_SECONDS = [60, 600, 3600] as const;
+const WINDOW_SECONDS = [60, 600, 3600] as const;
 
 /** Samples a ring holds: one hour at {@link SAMPLE_INTERVAL_MS}. */
 export const RING_CAPACITY = 720;
 
 /** One window of a {@link SampleRing}: the time it covers, its average and its peak. */
-export interface RingWindow {
+interface RingWindow {
    coveredSeconds: number;
    avg: number;
    peak: number;
@@ -86,7 +86,7 @@ export interface CpuTime {
 }
 
 /** What the sampler reads; each is injectable for tests. */
-export interface ResourceSamplerProbes {
+interface ResourceSamplerProbes {
    /** The process's resident set size, in bytes. */
    rss?: () => number;
    /** The process's CPU time so far, every thread included. */

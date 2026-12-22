@@ -202,7 +202,7 @@ export function isPostgresSchemaUnread(message: string): boolean {
  * or not authorized." still refuses), or its SQL warehouse not usable
  * (Databricks's PERMISSION_DENIED for CAN_USE on a warehouse).
  */
-export function isConnectionLevelFailure(message: string): boolean {
+function isConnectionLevelFailure(message: string): boolean {
    return CONNECTION_LEVEL.some((re) => re.test(message));
 }
 

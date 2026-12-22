@@ -116,7 +116,7 @@ export interface SqlServerSession {
  * How long a login's connect may take (tedious's `connectTimeout`): the
  * driver's own default, kept, and set here so it is never left unset.
  */
-export const SQLSERVER_CONNECT_TIMEOUT_MS = 15_000;
+const SQLSERVER_CONNECT_TIMEOUT_MS = 15_000;
 
 /**
  * How long a cancel waits for the server's attention acknowledgement before
@@ -126,7 +126,7 @@ export const SQLSERVER_CONNECT_TIMEOUT_MS = 15_000;
 const CANCEL_WAIT_MS = 6_000;
 
 /** What every session's login names itself (`program_name`). */
-export const SQLSERVER_APPLICATION_NAME = "malloy-publisher";
+const SQLSERVER_APPLICATION_NAME = "malloy-publisher";
 
 /**
  * SQL Server's errors for a login refused for lack of room:
@@ -150,7 +150,7 @@ export const SQLSERVER_APPLICATION_NAME = "malloy-publisher";
  * the breaker, a failover's included. It then holds logins back for its
  * cool-down, which is no harm to a database that is failing over.
  */
-export const REFUSAL_ERROR_NUMBERS: ReadonlySet<number> = new Set([
+const REFUSAL_ERROR_NUMBERS: ReadonlySet<number> = new Set([
    17809, 10928, 10929, 10936,
 ]);
 
@@ -167,7 +167,7 @@ const REFUSED_LOGIN = [
  * it as its `number`, so it is never read as rejected credentials
  * (`driver_errors.ts`).
  */
-export const UNAVAILABLE_LOGIN_ERROR_NUMBERS: ReadonlySet<number> = new Set([
+const UNAVAILABLE_LOGIN_ERROR_NUMBERS: ReadonlySet<number> = new Set([
    40197, 40501, 40613, 10928, 10929, 10936,
 ]);
 
@@ -326,7 +326,7 @@ function checkDeadline(session: SqlServerSession): void {
  * broker's lend does for a reused session, and a connection test's pool does
  * itself for its own, which the broker lends without settings.
  */
-export async function lendToLane(
+async function lendToLane(
    session: SqlServerSession,
    lane: Lane,
    path: string,
@@ -362,7 +362,7 @@ function runBatch(connection: TdsConnection, sql: string): Promise<void> {
    });
 }
 
-export interface SqlServerSessionSpec {
+interface SqlServerSessionSpec {
    /**
     * Log in: one tedious connection. `observe` is given the connection before
     * the server answers, so the numbers of the errors it sends are heard.
@@ -384,7 +384,7 @@ export interface SqlServerSessionSpec {
  * retried on 40613 could still be running after the broker gave its slot to
  * another. Fixed, not a setting.
  */
-export const SQLSERVER_LOGIN_DEADLINE_MS = 30_000;
+const SQLSERVER_LOGIN_DEADLINE_MS = 30_000;
 
 /** The broker's driver for one SQL Server connection's sessions. */
 export function sqlserverSessionDriver(
@@ -654,7 +654,7 @@ const MssqlPool = mssql.ConnectionPool as unknown as new (
    config: MssqlConfig,
 ) => MssqlPoolInternals;
 
-export interface BrokeredSqlServerPoolArgs {
+interface BrokeredSqlServerPoolArgs {
    connectionName: string;
    /** The environment that names the connection, for /status and its warnings. */
    environment?: string;

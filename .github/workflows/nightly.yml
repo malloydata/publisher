@@ -4,8 +4,8 @@
 # Nightly checks too slow for every pull request (issue #1897). None is a PR
 # check and nothing depends on them. The hammer runs nightly from
 # hammer-nightly.yml. The upgrade test, which ran here, is a release gate now:
-# release-gates.yml runs it (upgrade-test.yml) on main as it moves and marks
-# each commit it tests (publisher/upgrade).
+# release-gates.yml runs it (upgrade-test.yml) on each release candidate and
+# marks each commit it tests (publisher/upgrade).
 #
 # mixed-version: the upgrade test's reverse, as in a rolling deploy. main's
 # build writes the manifest, and the last released server, bound to it
@@ -30,7 +30,7 @@
 #   hammer          NIGHTLY_HAMMER          hammer-nightly.yml; set this only
 #                                           with that file's own cron removed
 #   upgrade         NIGHTLY_UPGRADE         upgrade-test.yml, which release-gates.yml
-#                                           already runs on main
+#                                           runs on release candidates
 #   goldens         NIGHTLY_GOLDENS         the characterization goldens (lifecycle
 #                                           status, registries); once #2919 lands
 #                                           they skip unless PUBLISHER_TEST_NIGHTLY

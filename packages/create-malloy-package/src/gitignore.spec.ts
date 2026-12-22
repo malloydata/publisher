@@ -41,7 +41,7 @@ function ignoreFile(): string {
 /** The rules the file carries, ignoring comments, blanks and slash styling. */
 function rules(): string[] {
    return ignoreFile()
-      .split("\n")
+      .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line !== "" && !line.startsWith("#"))
       .map((line) => line.replace(/^\/+/, "").replace(/\/+$/, ""));
@@ -117,7 +117,7 @@ describe(".gitignore: a file the user wrote", () => {
    test("a file with no trailing newline is not run onto its last line", () => {
       fs.writeFileSync(path.join(tmp, ".gitignore"), "dist");
       run();
-      expect(ignoreFile().split("\n")[0]).toBe("dist");
+      expect(ignoreFile().split(/\r?\n/)[0]).toBe("dist");
       expect(rules()).toContain("dist");
       expect(rules()).toContain("publisher_data");
    });

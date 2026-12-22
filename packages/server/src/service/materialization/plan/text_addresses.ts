@@ -174,7 +174,7 @@ function sqlOutputOf(
  * The parts of a compiled model the reads are read from: its definitions
  * and its source registry, plain data, never the compiled model itself.
  */
-export interface AddressReadsModel {
+interface AddressReadsModel {
    readonly contents: Readonly<Record<string, unknown>>;
    readonly sourceRegistry?: Readonly<Record<string, unknown>>;
 }
@@ -283,7 +283,6 @@ function packageFilesRead(
    return [...files.values()];
 }
 
-export type { Untextable } from "./addressing";
 import type { Untextable } from "./addressing";
 
 /**

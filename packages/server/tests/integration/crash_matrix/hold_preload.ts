@@ -57,7 +57,7 @@ if (seed) {
       ...args
    ) {
       await initialize.apply(this, args);
-      const db = this.getDuckDbConnection();
+      const db = this.getCatalogDriver();
       const row = await db.get<{ id: string }>(
          "SELECT id FROM environments WHERE name = ?",
          [environment],

@@ -49,7 +49,7 @@ export function columnNamed<T>(
 export type ColumnFold = "exact" | "observed" | "unmatched";
 
 /** A captured column the walk found gone, or judged. */
-export type ColumnDiffEntry<C, O, K extends string> =
+type ColumnDiffEntry<C, O, K extends string> =
    | { kind: "gone"; captured: C }
    | { kind: K; captured: C; observed: O };
 

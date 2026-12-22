@@ -32,6 +32,9 @@ Two rules hold across the directory:
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 Outside `materialization/`, the server reaches `run/` through the barrel
 [`../index.ts`](../index.ts) (lint rule R10). What the barrel re-exports from
 here:

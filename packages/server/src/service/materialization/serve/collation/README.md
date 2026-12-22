@@ -18,6 +18,9 @@ is in
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 | Export                                                         | File                               | Called by                                                                                            |
 | -------------------------------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `collationReaderOf(dialect)`                                   | [`index.ts`](./index.ts)           | `../admission_lookup.ts`, `../source_capability.ts`                                                  |

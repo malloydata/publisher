@@ -68,7 +68,7 @@ export function contractFor(
  * (a float is not), as the build judges a column that copies no warehouse
  * column.
  */
-export function storageContractFor(
+function storageContractFor(
    columns: readonly FixtureColumn[],
 ): Record<string, unknown> {
    const contract = contractFor(columns) as {
@@ -106,9 +106,7 @@ export async function describedContract(
  * else {@link contractFor}'s stand-in. An entry that already carries one keeps it; a fixture
  * whose point is a table with no contract builds it by hand.
  */
-export function withContract<T extends object>(
-   entry: T,
-): T & { contract: unknown } {
+function withContract<T extends object>(entry: T): T & { contract: unknown } {
    const own = entry as { contract?: unknown; nativeSchema?: FixtureColumn[] };
    return own.contract !== undefined
       ? (entry as T & { contract: unknown })

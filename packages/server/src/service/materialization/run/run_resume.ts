@@ -54,9 +54,9 @@ import { isOpenTarget } from "./target_repair";
 /** On a resume: the run it resumes. */
 export const RESUME_OF_KEY = "resumeOf";
 /** On an interrupted run: the run that resumed it. */
-export const RESUMED_BY_KEY = "resumedBy";
+const RESUMED_BY_KEY = "resumedBy";
 /** On an interrupted run: why it was not resumed ({@link ResumeSkip}). */
-export const RESUME_SKIPPED_KEY = "resumeSkipped";
+const RESUME_SKIPPED_KEY = "resumeSkipped";
 /** The `reused` an entry a resume kept from the run it resumes carries. */
 export const RESUMED = "resumed";
 
@@ -70,7 +70,7 @@ export const RESUMED = "resumed";
  * - `refused`: the resume's create was refused (its version is gone, or no
  *   longer latest).
  */
-export type ResumeSkip =
+type ResumeSkip =
    | "host_instructed"
    | "repeated"
    | "superseded"
@@ -78,7 +78,7 @@ export type ResumeSkip =
    | "refused";
 
 /** What becomes of one interrupted run at a load. */
-export type ResumeDecision =
+type ResumeDecision =
    | { kind: "resume" }
    | { kind: "skip"; reason: ResumeSkip }
    /** Its repair is still owed: offered again at the next load or run. */
@@ -140,7 +140,7 @@ export interface ResumeCreateOptions {
 }
 
 /** What the resumer reads and writes. */
-export interface RunResumerDeps {
+interface RunResumerDeps {
    store: () => Pick<
       RunStore,
       | "listMaterializationTargets"

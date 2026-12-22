@@ -79,7 +79,7 @@ import { withPackageSandboxUse } from "../../service/duckdb/package_sandbox_use"
 import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
 /** One stored value of one dimension. */
-export interface IndexedValue {
+interface IndexedValue {
    value: string;
    normalized: string;
    /** Rows holding the value; 0 for a value a doc lists. */
@@ -188,7 +188,7 @@ export async function lockedSourcesFor(
 }
 
 /** A whole partition key as text, or undefined when a part is missing. */
-export function partitionKeyText(
+function partitionKeyText(
    parts: readonly unknown[],
    types: readonly string[],
 ): string | undefined {
@@ -345,12 +345,12 @@ const NGRAM_MIN_OVERLAP = 0.5;
  * needs its own numbers.
  */
 /** Lowest cosine a value may have to match a phrase by meaning. */
-export const MEANING_FLOOR = 0.5;
+const MEANING_FLOOR = 0.5;
 /** The floor for a phrase of at most MEANING_SHORT_CHARS letters and digits. */
 export const MEANING_SHORT_FLOOR = 0.7;
 const MEANING_SHORT_CHARS = 3;
 /** A value more than this below the phrase's best value does not match. */
-export const MEANING_MARGIN = 0.15;
+const MEANING_MARGIN = 0.15;
 /** Most distinct values one phrase matches by meaning. */
 const MEANING_MAX_VALUES = 20;
 

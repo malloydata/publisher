@@ -100,7 +100,7 @@ export interface SessionDriver<S> {
 /** A connection's two pools. */
 export type PoolClass = "query" | "build";
 
-export const POOL_CLASSES: readonly PoolClass[] = ["query", "build"];
+const POOL_CLASSES: readonly PoolClass[] = ["query", "build"];
 
 /** The limits the broker applies, read on each use. */
 export interface BrokerLimits {
@@ -124,7 +124,7 @@ export interface BrokerLimits {
  * queries and builds, or its `catalog` connection's, which carries only
  * catalog reads.
  */
-export type ConnectionRole = "user" | "catalog";
+type ConnectionRole = "user" | "catalog";
 
 /** What one connection registers with the broker. */
 export interface MemberSpec<S> {
@@ -253,7 +253,7 @@ export interface DatabaseConnectionRef {
 }
 
 /** `sessions-cap-too-small`: an attach the broker refused. */
-export interface DatabaseFinding {
+interface DatabaseFinding {
    code: string;
    /** The environment of the refused connection, when it has one. */
    environment?: string;
@@ -272,7 +272,7 @@ export interface PoolStatus {
 }
 
 /** One connection's sessions, for `/status.connections[].sessions`. */
-export interface ConnectionSessionsStatus {
+interface ConnectionSessionsStatus {
    query: PoolStatus;
    build: PoolStatus;
    breaker: "closed" | "open";
@@ -421,7 +421,7 @@ interface Member<S> extends BrokerMember<S> {
 }
 
 /** What a build's attach holds of the `build` pool: its attach, and its own statement beside it. */
-export const FEDERATED_BUILD_SESSIONS = 2;
+const FEDERATED_BUILD_SESSIONS = 2;
 
 /** The key of a connection identity, as a build's scope files its reservations by. */
 export function connectionKey(
@@ -443,7 +443,7 @@ function abortError(signal: AbortSignal): Error {
 }
 
 /** A login, reset or lane setting the database did not answer in time. */
-export class SessionRoundTripTimeout extends Error {
+class SessionRoundTripTimeout extends Error {
    constructor(what: string, ms: number) {
       super(`The database did not answer ${what} within ${ms / 1000} s`);
       this.name = "SessionRoundTripTimeout";
@@ -468,7 +468,7 @@ function closedError(member: { connectionName: string }): Error {
 }
 
 /** The broker's fixed timings, not settings; a spec shortens them. */
-export interface BrokerTimings {
+interface BrokerTimings {
    loginMs: number;
    roundTripMs: number;
    breakerCooldownMs: number;
@@ -484,7 +484,7 @@ const DEFAULT_TIMINGS: BrokerTimings = {
 };
 
 /** Whether a nested lease (or a catalog read on a user pool) throws (dev and specs) rather than only logging (production). */
-export type NestingPolicy = "throw" | "warn";
+type NestingPolicy = "throw" | "warn";
 
 /** The pool a lane's statement is lent from. */
 function classOf(lane: Lane): PoolClass {

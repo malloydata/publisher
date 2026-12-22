@@ -87,13 +87,13 @@ export interface EntitiesFinding {
 }
 
 /** A value found below a provisional descent holds only where its guard does. */
-export interface Guarded<T> {
+interface Guarded<T> {
    value: T;
    guard?: QueryabilityGuard;
 }
 
 /** An `#(index)` dimension whose fingerprint query did not compile. */
-export interface FingerprintFailure {
+interface FingerprintFailure {
    sourceName: string;
    fieldName: string;
    error: string;
@@ -139,7 +139,7 @@ export type ModelEntitiesPlan =
         error: string;
      };
 
-export interface PlanModelEntitiesOptions {
+interface PlanModelEntitiesOptions {
    /** Absolute path of the package root. */
    packageRoot: string;
    /**
@@ -282,7 +282,7 @@ async function plan(
  * `entities-…` code is made from. `unknown` is an index finding of a kind
  * this server does not classify.
  */
-export type EntitiesFindingReason =
+type EntitiesFindingReason =
    | DimIndexRejectionReason
    | "required_filter_missing_dimension"
    | "required_filter_non_public_dimension"

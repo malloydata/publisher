@@ -2,6 +2,7 @@
 id: drifted-retrieval-cache-table
 tags: store-migrations, durability
 package: mig
+requires: store:duckdb
 ---
 <!--
 Copyright (c) Credible Data Inc.

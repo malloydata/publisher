@@ -26,14 +26,6 @@ import {
    DIMENSION_VALUE_DEFAULTS,
 } from "./registry/retrieval_defaults";
 
-export {
-   DEFAULT_LLM_CONCURRENCY,
-   DEFAULT_LLM_MAX_CALLS_PER_REQUEST,
-   DEFAULT_LLM_MAX_CALLS_PER_SYNC,
-   DEFAULT_LLM_TIMEOUT_MS,
-   DIMENSION_VALUE_DEFAULTS,
-};
-
 export type RetrievalLlmConfig = {
    provider: ProviderName;
    model: string;
@@ -90,7 +82,7 @@ export type RetrievalConfig = {
 };
 
 /** The `retrieval.dimensionValues` block, as the operator wrote it. */
-export type DimensionValuesConfig = {
+type DimensionValuesConfig = {
    /**
     * `false` turns value search off: no `#(index)` value is read when a
     * package's search index is built, and a `dimensional_value` target gets
@@ -111,13 +103,13 @@ export type DimensionValuesConfig = {
 };
 
 /** A value `retrieval.dimensionValues.givens` may name. */
-export type GivenValue = string | number | boolean;
+type GivenValue = string | number | boolean;
 
 /**
  * Most reads one dimension may take under `retrieval.dimensionValues.givens`:
  * each combination of the listed values is one read.
  */
-export const MAX_GIVEN_COMBINATIONS = 50;
+const MAX_GIVEN_COMBINATIONS = 50;
 
 /**
  * Blocks whose only setting was removed (`indexing.maxEntities`,

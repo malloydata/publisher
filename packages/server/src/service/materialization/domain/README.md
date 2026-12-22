@@ -28,6 +28,8 @@ and [`docs/extracts.md`](../../../../../../docs/extracts.md).
 
 ## Interface
 
+**Public files:** every file (an open library).
+
 Every file here is public: outside `service/materialization/`, code may
 import only `materialization/index.ts` and `materialization/domain/` (lint
 rule R10 in [`eslint.config.mjs`](../../../../eslint.config.mjs); the

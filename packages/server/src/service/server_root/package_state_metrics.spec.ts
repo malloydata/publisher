@@ -82,7 +82,7 @@ describe("package state metrics", () => {
          "utf8",
       );
       const row = doc
-         .split("\n")
+         .split(/\r?\n/)
          .find((line) => line.startsWith("| `publisher_packages{state}`"));
       expect(row).toBeDefined();
       // The description holds no "|", so the row splits into its cells.

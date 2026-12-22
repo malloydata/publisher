@@ -151,7 +151,7 @@ async function extractBoundConnections(args: {
 }
 
 /** What {@link readUpstreamSchemas} reads, and how. */
-export interface UpstreamSchemaReadArgs {
+interface UpstreamSchemaReadArgs {
    tables: readonly UpstreamTable[];
    connection: (connectionName: string) => Promise<UpstreamReadConnection>;
    refresh: boolean;

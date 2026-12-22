@@ -47,18 +47,15 @@ import {
 
 export type { IndexFreshnessFact } from "../domain/freshness_facts";
 
-export const FRESHNESS_SCHEDULE_WITH_WINDOW_CODE =
-   "freshness-schedule-with-window";
-export const FRESHNESS_READER_FRESHER_THAN_INPUT_CODE =
+const FRESHNESS_SCHEDULE_WITH_WINDOW_CODE = "freshness-schedule-with-window";
+const FRESHNESS_READER_FRESHER_THAN_INPUT_CODE =
    "freshness-reader-fresher-than-input";
-export const FRESHNESS_KEY_ON_FOLLOWER_CODE = "freshness-key-on-follower";
-export const FRESHNESS_SHARED_TABLE_MISMATCH_CODE =
-   "freshness-shared-table-mismatch";
-export const FRESHNESS_MAX_BELOW_WINDOW_CODE = "freshness-max-below-window";
-export const FRESHNESS_FALLBACK_NOT_ALLOWED_CODE =
-   "freshness-fallback-not-allowed";
+const FRESHNESS_KEY_ON_FOLLOWER_CODE = "freshness-key-on-follower";
+const FRESHNESS_SHARED_TABLE_MISMATCH_CODE = "freshness-shared-table-mismatch";
+const FRESHNESS_MAX_BELOW_WINDOW_CODE = "freshness-max-below-window";
+const FRESHNESS_FALLBACK_NOT_ALLOWED_CODE = "freshness-fallback-not-allowed";
 export const FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
-export const FRESHNESS_MAX_BELOW_SCHEDULE_GAP_CODE =
+const FRESHNESS_MAX_BELOW_SCHEDULE_GAP_CODE =
    "freshness-max-below-schedule-gap";
 
 /** The package's `materialization`, as the checks read it. */

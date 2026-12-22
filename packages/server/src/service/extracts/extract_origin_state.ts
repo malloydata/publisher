@@ -33,7 +33,7 @@
 import type { ExtractFindingCode } from "./extract_findings";
 
 /** What a code an extract's load reports is about, which decides what it does. */
-export type FindingSubject = "origin_state" | "text";
+type FindingSubject = "origin_state" | "text";
 
 /** The codes no load decides by this rule. */
 export const NEVER_AT_LOAD = [
@@ -78,7 +78,7 @@ type ExtractDeclarationCode =
    | "storage-retired";
 
 /** Every code an extract's load may report. */
-export type ExtractLoadCode =
+type ExtractLoadCode =
    | Exclude<ExtractFindingCode, NeverAtLoad>
    | ExtractDeclarationCode;
 
@@ -135,7 +135,7 @@ export const ORIGIN_STATE_CODES: ReadonlySet<ExtractFindingCode> = new Set(
 );
 
 /** What a finding at load does to its extract's package load. */
-export type LoadOutcome =
+type LoadOutcome =
    /** The package's load fails. */
    | "fails_load"
    /** The extract keeps serving its bound generation, warned. */
@@ -156,13 +156,13 @@ export function loadOutcome(
 }
 
 /** The parts of a finding the rule reads. */
-export interface OriginStateFinding {
+interface OriginStateFinding {
    readonly code: string;
    readonly message: string;
 }
 
 /** What an extract carrying a load-time `finding` does. */
-export type OriginStateVerdict<F extends OriginStateFinding> =
+type OriginStateVerdict<F extends OriginStateFinding> =
    /** Keeps serving its bound generation, `finding` set, with a package warning. */
    | {
         readonly state: "bound";

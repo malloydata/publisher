@@ -32,9 +32,11 @@ What it does not do:
 
 ## Interface
 
-`governance/` is an **open library** in `MODULE_PUBLIC`
-([`module_public.mjs`](../../../module_public.mjs)): every file is public,
-held by the layer rules instead. The entry points most used from outside:
+**Public files:** every file (an open library).
+
+`governance/` is an open library in `MODULE_PUBLIC`
+([`module_public.mjs`](../../../module_public.mjs)), held by the layer rules
+instead. The entry points most used from outside:
 
 - [`query_governor.ts`](./query_governor.ts): `QueryGovernor`
   (`govern`, `check`, `governBuild`, `lockOutcome`, `assertAuthorized*`),

@@ -269,8 +269,8 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
   that is wrong as written (below) is different: it fails the publish and the load.
 - **`#(materialize)` takes only these keys:** `name`, `refresh`, `watermark`,
   `merge_key`, `freshness.*`, `query_metadata.*`, and `inline` (v2 only;
-  [joins](#joins-reference-by-default-inline-to-store-them)). `storage=` is also read, and turns
-  the source into an extract ([below](#storage-a-copy-in-a-lake)). Any other key, a misspelled `name=`
+  [joins](#joins-reference-by-default-inline-to-store-them)). `storage=` is retired and fails the
+  load (`storage-retired`), naming the `#(extract) into=` to write ([below](#storage-a-copy-in-a-lake)). Any other key, a misspelled `name=`
   for example, is malformed rather than a default table: the publish and the load fail with
   `materialize-unknown-key`, naming the key it was likely meant to be, on every load path, a
   package already published included. A `#(materialize)` line that does not parse (`name="t` with

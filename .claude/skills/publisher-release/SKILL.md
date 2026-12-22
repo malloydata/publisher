@@ -21,14 +21,15 @@ acting. This skill is the short list of what an agent is asked to do and how.
 
 - Every merge that changes shipped code is in the next release, and in a `canary` (npm and Docker, one version) when a maintainer builds one. Nothing has to be remembered for a change to ship.
 - A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check,
-  the upgrade test) run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
-  each commit they test with commit statuses; a release, dispatched by a repository admin
-  (`release.yml`, `task=release`, usually `-f commit=<sha>`), tags that commit, or the newest one
-  since the last release whose marks pass, and publishes `latest`, the Docker image and the GitHub
-  Release from it. Nothing releases on a schedule.
+  the upgrade test, `release-gates.yml`) run only on release candidates, dispatched, never on a
+  push (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), and mark each commit they
+  test with commit statuses; a release, dispatched by a repository admin (`release.yml`,
+  `task=release`, usually `-f commit=<sha>`), tags that commit, or the newest one since the last
+  release whose marks pass, and publishes `latest`, the Docker image and the GitHub Release from
+  it. Nothing releases on a schedule.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
-  A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
+  A breaking change is a `!` PR into the next minor's `release/<minor>` branch with its migration note.
 - `package.json` versions read `0.0.0-dev`; there is no `CHANGELOG.md`. Nobody sets a version or
   creates a release tag by hand.
 
@@ -68,8 +69,8 @@ The note: what they will notice, what to do, where the docs are.
 
 ## A breaking change
 
-Open it into `main` with a `!` title and a `minor` changeset whose note is the migration step; the
-next release is a minor, with the break first in its notes. Split out anything in the PR that
+Open it into the next minor's `release/<minor>` branch, never straight into `main`, with a `!` title and
+a `minor` changeset whose note is the migration step; the minor's notes list the break first. Split out anything in the PR that
 is not breaking (a fix, an additive field), so it is not read as part of the break.
 
 ## Ship now, or hold
@@ -84,8 +85,9 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
   `gates-on-main` step names, so `main` may move on): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f commit=<sha>`.
   The plan refuses a commit that is not on `main`'s first-parent line since the last release, or
   that lacks the three marks; the notes and version count only up to it.
-- **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
-  `main` (about an hour for the macOS and Windows legs), then task `release`.
+- **Now, including a commit that has not been gated yet:** gate it,
+  `gh workflow run release-gates.yml --repo malloydata/publisher --ref main -f commit=<sha>` (about an
+  hour for the macOS and Windows legs), then task `release` with `-f commit=<sha>`.
 - **Now, at a version chosen by hand** (repository admins only; the Publisher line only): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
   The plan refuses a version that is not plain `X.Y.Z`, is not above npm `latest` and every
   Publisher tag, or is already a tag, GitHub Release or npm version. The breaking notes stay as they
@@ -124,8 +126,8 @@ a failure.
   takes the next version and lists the abandoned one's changes. `abandon` refuses a release that
   shipped anything; finish that one instead.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
-  `main`; the gate run the fix's push starts marks it. To gate a commit now, run `release-gates.yml`
-  by hand.
+  `main`, then dispatch the gates on the fixed commit
+  (`gh workflow run release-gates.yml --ref main -f commit=<sha>`); no push starts them.
 - A bad release: run the `Release` workflow with task `set-latest` and the last good release's tag
   (`v0.19.3`, or `@malloy-publisher/skills@<version>`). It moves npm `latest`, the scaffolder pinning
   that server, the image's `latest` and `0.N`, and GitHub's latest release, and holds releases when
@@ -146,7 +148,7 @@ head <the full 40-character sha>`). It merges with `--squash --admin --match-hea
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
 review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
-landing needs the branch's tip green, nightly platform suites included
+landing needs the branch's tip green, release gates included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
 if any PR was held, a failed required check included: it never reruns one, so record a flake on its
 `ci:flake` issue first. It does nothing about labels or releases.

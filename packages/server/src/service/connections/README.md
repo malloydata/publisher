@@ -20,10 +20,10 @@ contract is [`docs/connections.md`](../../../../../docs/connections.md).
 
 ## Interface
 
-The declared public files (`service/connections` in
-[`module_public.mjs`](../../../module_public.mjs)) are `connection`,
-`connection_config`, `connection_type`, `query_metadata` and `types`. Other
-files are imported from outside only on allowlisted edges.
+**Public files:** `connection.ts`, `connection_config.ts`, `connection_type.ts`,
+`query_metadata.ts` and `types/index.ts`.
+
+Other files are imported from outside only on allowlisted edges.
 
 - [`connection.ts`](./connection.ts): `buildEnvironmentMalloyConfig` (an
   environment's Malloy config and its connections), `testConnectionConfig`,

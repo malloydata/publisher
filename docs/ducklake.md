@@ -175,7 +175,7 @@ configured with `ducklakeConnection.readOnly: false`, which attaches read-write 
 it read-write, user SQL included; set it only where something else decides who may run SQL there.
 
 **Read-write only to build, and only for the build.** A build writes into the catalog, which needs a
-read-write attach: an [extract](extracts.md) into its storage destination, and a `#@ persist` or
+read-write attach: an [extract](extracts.md) into its storage destination, and a
 `#(materialize)` source on a `managed` connection into that connection's own catalog
 ([below](#a-catalog-created-elsewhere-served-and-built-into)). That attach is confined to a
 transient build-scoped session and is dropped with it, so the serving path stays read-only.
@@ -695,7 +695,7 @@ unqualified name otherwise. `ducklakeConnection.readOnly` stays `true` (the defa
 decided who may write through the connection. Its storage secret reaches only the `main`
 schema's files; see [What the storage credential reaches](#what-the-storage-credential-reaches).
 
-**Persist from the catalog into itself.** A `#@ persist` or `#(materialize)` source on that connection is a
+**Persist from the catalog into itself.** A `#(materialize)` source on that connection is a
 database-tier build in it: it runs on a build-scoped session that attaches the catalog read-write under the
 connection's name, writes its table into the catalog's `main` (or the schema its `name=` names, which must be
 one the connection reads: `main` or a `readableSchemas` entry, else that source's build is refused), and is

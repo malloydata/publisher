@@ -74,7 +74,7 @@ export function extractRunTargetSourceNames(query?: string): string[] {
 }
 
 /** A run target, as {@link extractRunTargets} reads it. */
-export interface RunTarget {
+interface RunTarget {
    /** The name the target opens with. */
    name: string;
    /**
