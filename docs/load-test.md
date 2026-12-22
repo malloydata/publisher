@@ -90,8 +90,10 @@ versions. The server restarts warm and loads versions one by one, a query naming
 (`--version-steps`, default 1, 10, 50, 100) the runner records RSS, heap and external memory (RSS
 less the heap). The least-squares slope over the steps is the memory one more loaded version
 costs. The report then gives the number of loaded versions that 512 MiB, 1, 2 and 4 GiB would
-hold at that cost. A default for `packageLoad.maxLoadedVersions` (the plan's D2) is read off that
-table. `m0.json` in the results directory holds the raw points.
+hold at that cost. The default of the loaded versions' byte budget (the plan's D27, proposed
+`packageLoad.loadedVersionsMaxBytes`) starts from that
+table. The budget counts a version's serialized size times a factor, which this section does not measure
+yet; M0 has to add it. `m0.json` in the results directory holds the raw points.
 
 Two of #2454's three shapes are measured. `identical` versions differ only in `publisher.json`'s
 `version`. In `changed` versions, one model file also differs: each adds a source to `model_01`.

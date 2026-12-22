@@ -602,7 +602,7 @@ it is the merge base and not the tag.
   dispatched the gates on a `main` head a skipped push had left untested, is retired with the push
   trigger: no commit is gated unless someone names it. So `main` gets no macOS, Windows,
   main-thread or upgrade run between candidates; a break that merges is found at the next
-  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939, once merged).
+  candidate, and a flagged patch PR runs macOS and Windows before merge (#2939).
   Off `main`, `commit` must be the ref's head: the run's check runs land on that head, and a
   landing reads them there. A gate `reuse` skipped still gets its roll-up check run
   (`Gate (macOS, Windows) / Platform: (macOS, Windows)` and the like) posted on the commit by

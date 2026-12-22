@@ -22,7 +22,7 @@ Read it first; a row the brief does not list is a question for the maintainer, n
 **One job:** find every question the plan leaves open, before the run starts, so the run asks
 people at most twice.
 
-**Model:** Fable 5.2 (`claude-fable-5-2`), design review, per [Models](../../../docs/release-process.md#models). A pass run on another model
+**Model:** Fable, design review, per [Models](../../../docs/release-process.md#models). A pass run on another model
 does not count and is run again on Fable. A question missed here is asked mid-run, which blocks a
 lane.
 
