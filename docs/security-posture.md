@@ -123,9 +123,12 @@ stands in front of Publisher and does all of the following:
      relation the connection can see exists (404 `TABLE_NOT_FOUND` against a 409), for any name
      it asks about; it never names another table's owner. Both are acceptable only because the
      gateway admits the operator alone.
-5. Forwards who is asking in the caller header (`x-publisher-caller`, renamed with
-   `PUBLISHER_CALLER_HEADER`) and a `traceparent`, so
-   the [access record](access-record.md) names the caller.
+5. Sets the caller header (`x-publisher-caller`, renamed with `PUBLISHER_CALLER_HEADER`) from the
+   verified identity, replacing any value a client sent, as item 2 does for the givens, and forwards
+   a `traceparent`. The [access record](access-record.md) names the caller from it, and a test run's
+   `detail` and `error` go only to the caller that started the run
+   ([testing.md](testing.md#on-a-server)), so a caller who could set the header could read another
+   caller's run.
 
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
 changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a
