@@ -14,7 +14,6 @@
 //   formatMarker                           the same, written
 //   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
-//                                          Maintainer read (YYYY-MM-DD): read at head <full sha>
 //   exceptionLogged                        a named exception, docs/process-decisions/exceptions/<pr>.md
 //   SECURITY_REVIEW_LINE, approvesQuarantine   Security-review: approved (a backstop quarantine)
 //   markerAuthorTrusted                    whose comment counts
@@ -254,36 +253,38 @@ export function newestBatchRecord({ comments, canWrite = () => true, env = proce
 // ---- Maintainer statements -------------------------------------------------
 
 /**
- * The maintainer's statements, one grammar with a verb per kind:
- * "Maintainer review (YYYY-MM-DD): approved at head <full sha>" (an approval)
- * and "Maintainer read (YYYY-MM-DD): read at head <full sha>" (a recorded read).
+ * The maintainer's approval:
+ * "Maintainer review (YYYY-MM-DD): approved at head <full sha>".
  * Only a comment's first line counts, exactly, and the sha is all 40
  * characters: a prefix names every commit that shares it.
  */
-const MAINTAINER_VERB = { review: "approved", read: "read" };
 const MAINTAINER_LINE =
-  /^Maintainer (review|read) \((\d{4}-\d{2}-\d{2})\): (approved|read) at head ([0-9a-f]{40})$/;
+  /^Maintainer review \((\d{4}-\d{2}-\d{2})\): approved at head ([0-9a-f]{40})$/;
 
-/** A maintainer statement, written. */
-export const maintainerLine = (kind, date, sha) =>
-  `Maintainer ${kind} (${date}): ${MAINTAINER_VERB[kind]} at head ${sha}`;
+/** The maintainer's approval, written. */
+export const maintainerLine = (date, sha) => `Maintainer review (${date}): approved at head ${sha}`;
 
-/** `{ kind, date, sha }` of a comment's first line, or null. */
+/** `{ date, sha }` of a comment's first line, or null. */
 export function maintainerStatement(body) {
   const first = String(body ?? "").split(/\r?\n/)[0].trim();
   const m = first.match(MAINTAINER_LINE);
-  if (!m || MAINTAINER_VERB[m[1]] !== m[3]) return null;
-  return { kind: m[1], date: m[2], sha: m[4] };
+  return m ? { date: m[1], sha: m[2] } : null;
 }
 
 /**
- * Whether a comment holds the maintainer's `kind` statement at `head` from
- * one of `people` (logins). With the Apps on, the author must also be a
- * maintainer by user id (identities.mjs).
+ * Whether a comment holds the maintainer's approval at `head` from one of
+ * `people` (logins). With the Apps on, the author must also be a maintainer by
+ * user id (identities.mjs). An edited or hidden comment never counts, with the
+ * Apps on or off: anyone with write access can edit another person's comment,
+ * and GitHub still shows its first author. The maintainer posts a new one
+ * instead. `gh pr view` reports an edit as `includesCreatedEdit`, GraphQL as
+ * `lastEditedAt` and `editor`.
  */
-export function maintainerSaid({ comment, kind, head, people, env = process.env }) {
+export function maintainerSaid({ comment, head, people, env = process.env }) {
   const s = maintainerStatement(comment.body);
-  if (!s || s.kind !== kind || s.sha !== head) return false;
+  if (s?.sha !== head) return false;
+  const { isMinimized, includesCreatedEdit, lastEditedAt, editor } = comment;
+  if (isMinimized || includesCreatedEdit || lastEditedAt || editor) return false;
   if (!people.has(login(comment.author?.login))) return false;
   return appsOn(env) ? isMaintainer(comment.author) : true;
 }

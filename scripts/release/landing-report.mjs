@@ -67,9 +67,8 @@
 // without a DCO sign-off, a tip whose latest CI is not green, or a gate mark
 // missing or failing.
 // Otherwise exit 3 ("flagged for the maintainer") when anything is flagged,
-// and 0 ("nothing flagged") when nothing is. Either way the maintainer's read
-// is still recorded before a patch releases (docs/release-process.md, the
-// patch flow); the flagged section is what that read covers. Exit 2 is a usage
+// and 0 ("nothing flagged") when nothing is. The landing's approval reads the
+// flagged section first, for a patch too (docs/release-process.md). Exit 2 is a usage
 // error. docs/release-process.md has the comment conventions.
 //
 // A release branch's report also names its open landing PR, if any, and says

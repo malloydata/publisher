@@ -132,15 +132,12 @@ describe("gate markers", () => {
 });
 
 describe("maintainer statements", () => {
-  it("is one grammar with two verbs", () => {
-    expect(maintainerLine("review", "2026-12-21", HEAD)).toBe(`Maintainer review (2026-12-21): approved at head ${HEAD}`);
-    expect(maintainerLine("read", "2026-12-21", HEAD)).toBe(`Maintainer read (2026-12-21): read at head ${HEAD}`);
-    expect(maintainerStatement(`Maintainer read (2026-12-21): read at head ${HEAD}\nnotes`)).toEqual({
-      kind: "read", date: "2026-12-21", sha: HEAD,
-    });
+  it("is one approval, on the first line, exactly", () => {
+    expect(maintainerLine("2026-12-21", HEAD)).toBe(`Maintainer review (2026-12-21): approved at head ${HEAD}`);
+    expect(maintainerStatement(`${maintainerLine("2026-12-21", HEAD)}\nnotes`)).toEqual({ date: "2026-12-21", sha: HEAD });
     for (const bad of [
       `Maintainer review (2026-12-21): read at head ${HEAD}`,
-      `Maintainer read (2026-12-21): approved at head ${HEAD}`,
+      `Maintainer read (2026-12-21): read at head ${HEAD}`,
       `Maintainer review: approved at head ${HEAD}`,
       `Maintainer review (2026-12-21): approved at head ${HEAD}.`,
       `Maintainer review (2026-12-21): approved at head ${SHORT}`,
@@ -149,14 +146,25 @@ describe("maintainer statements", () => {
     }
   });
   it("needs a named person, and with the Apps on a maintainer by id", () => {
-    const body = maintainerLine("review", "2026-12-21", HEAD);
+    const body = maintainerLine("2026-12-21", HEAD);
     const people = new Set(["kylenesbit"]);
     const c = { author: { login: "kylenesbit" }, body };
-    expect(maintainerSaid({ comment: c, kind: "review", head: HEAD, people, env: OFF })).toBe(true);
-    expect(maintainerSaid({ comment: c, kind: "read", head: HEAD, people, env: OFF })).toBe(false);
-    expect(maintainerSaid({ comment: c, kind: "review", head: HEAD, people, env: APPS })).toBe(false);
+    expect(maintainerSaid({ comment: c, head: HEAD, people, env: OFF })).toBe(true);
+    expect(maintainerSaid({ comment: c, head: HEAD.replace("a", "b"), people, env: OFF })).toBe(false);
+    expect(maintainerSaid({ comment: c, head: HEAD, people, env: APPS })).toBe(false);
     const byId = { ...c, author: { login: "kylenesbit", databaseId: 148360916 } };
-    expect(maintainerSaid({ comment: byId, kind: "review", head: HEAD, people, env: APPS })).toBe(true);
+    expect(maintainerSaid({ comment: byId, head: HEAD, people, env: APPS })).toBe(true);
+    // Anyone with write access can edit it, and GitHub still shows its first author.
+    for (const change of [
+      { isMinimized: true },
+      { includesCreatedEdit: true },
+      { lastEditedAt: "2026-12-21T10:00:00Z" },
+      { editor: { login: "mallory" } },
+    ]) {
+      for (const env of [OFF, APPS]) {
+        expect(maintainerSaid({ comment: { ...byId, ...change }, head: HEAD, people, env })).toBe(false);
+      }
+    }
   });
 });
 
