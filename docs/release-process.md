@@ -452,15 +452,18 @@ the others rebase, get a new review and run the local checks again. They merge a
   and no other release, and waives only the refusal over shared files.
 - **`--admin` skips every check the tool makes, so confirm the rest by hand before each merge:** `DCO`
   passed, the review passed, the security review passed on a [security path](#security-paths), the PR's
-  checks have finished and passed, and the release branch is not red. Both verdicts name the exact head being merged, also after a PR is moved
-  onto the new tip.
+  checks have finished and passed, and the release branch is not red. Both
+  verdicts are markers on the PR that name the head being merged. One exception: a PR moved onto the
+  new tip with its tested tree unchanged keeps the verdicts at the head that was reviewed, and the
+  batch record names both heads.
+- **Record the batch** once its last PR has merged, with a [batch record](#3-release) on that PR. The
+  landing report takes it in place of a marker at each merged head.
 - **Scope freezes when the last batch starts.** A row that is not ready then moves to a later release.
 - **The release's test runs come first.** While a release is merging, its runs go ahead of others in
   the [shared spec queue](../.claude/skills/factory-agent-rules/SKILL.md#pushing), and new patch or
   planning work takes no slot from it.
 
-Follow-ups, neither built nor a rule yet: `merge-when-green.mjs` accepts a batch, and the landing report,
-which today needs a passing review marker at each PR's merged head, reads its record; and, after 0.29.0, a
+Follow-ups, not built and not yet a rule: `merge-when-green.mjs` accepts a batch; and, after 0.29.0, a
 merge tool change so that the database suites GitHub already passed on a commit are not run again
 locally on that commit.
 
@@ -903,7 +906,9 @@ holds, read from git and GitHub:
 
 Otherwise the record is a gap and covers no PR, so each one needs its own markers. The newest record
 on the PR decides, and one not in the exact form voids the older, as does a comment that begins
-`Batch record withdrawn`. Two things are the poster's word:
+`Batch record withdrawn`. A withdrawal stays a gap until each PR has its own markers at its merged head
+and both the withdrawal and the record are hidden; hiding the withdrawal alone brings the record back.
+Two things are the poster's word:
 that the merged head is the reviewed change moved onto the new tip, and what the check run concluded.
 
 **The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
