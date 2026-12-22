@@ -32,9 +32,11 @@
  * {@link makeLegs}, and its rows in `domain/leg_decline.ts`.
  */
 
-import { isDuckDBCatalogMissing } from "../../../driver_errors";
 import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
-import { isMissingRelation } from "../../../relation_errors";
+import {
+   isDuckDBCatalogMissing,
+   isMissingRelation,
+} from "../../../relation_errors";
 import type { Leg as LegName } from "../domain/vocabulary";
 import type {
    GivenValue,

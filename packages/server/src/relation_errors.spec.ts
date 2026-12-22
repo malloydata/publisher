@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    isContainerGone,
+   isDuckDBCatalogMissing,
    isDuckDBRelationMissing,
    isMissingRelation,
    isTableAbsent,
@@ -325,6 +326,7 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
       for (const message of [
          "Not found: Dataset proj:analytics",
          "Catalog Error: Schema with name analytics does not exist!",
+         'Catalog Error: Table with name "s.t" does not exist because schema "s" does not exist.',
          'ERROR: schema "analytics" does not exist',
          "Unknown database 'analytics'",
          "[SCHEMA_NOT_FOUND] The schema `analytics` cannot be found.",
@@ -345,11 +347,30 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
          "Not found: Dataset proj:analytics was not found in location US",
          // DuckDB's missing attach, not a database that is gone.
          "Catalog Error: Catalog with name lake does not exist!",
+         // The same as DuckDB 2.0 words it, for a three-part name.
+         'Catalog Error: Table with name "lake.s.t" does not exist because schema "lake.s" does not exist.',
          "ECONNREFUSED",
       ]) {
          expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
             { message, gone: false },
          );
+      }
+   });
+});
+
+describe("isDuckDBCatalogMissing", () => {
+   it("reads DuckDB 2.0's dotted schema as a missing catalog, and a bare one as a missing schema", () => {
+      expect(
+         isDuckDBCatalogMissing(
+            'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+         ),
+      ).toBe(true);
+      for (const message of [
+         'Catalog Error: Table with name "nos.t" does not exist because schema "nos" does not exist.',
+         "Catalog Error: Table with name t does not exist!",
+         'Binder Error: Referenced column "x" not found in FROM clause!',
+      ]) {
+         expect(isDuckDBCatalogMissing(message)).toBe(false);
       }
    });
 });
