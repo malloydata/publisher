@@ -1337,7 +1337,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("search_outcome", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED, "")),
         ("search_source", "varchar", V), ("search_rank", "integer", V), ("search_missing", "varchar", V),
         ("search_ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
-        ("search_picked_by", "varchar", ("model", "none", "degraded", ""))]),
+        ("search_picked_by", "varchar", ("model", "none", "degraded", "")),
+        # Whether the try's first get_context call was a search that held every field of one route
+        # (score_rules.first_call_complete); a search verdict's is over all its tries. Empty: the question is
+        # not in that count, or the row was stored before it. Reported only: no keep rule reads it.
+        ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, ""))]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -1456,7 +1460,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("picked_by", "varchar", ("model", "none", "degraded", "")),
         # True on a try an older loop's converter made from a search check stored before this measure: the old
         # check sent ONE merged request a question, so the try cannot show a second search or a listing.
-        ("converted", "boolean", V)]),
+        ("converted", "boolean", V),
+        # Whether this try's first get_context call was a search that held every field of one route
+        # (score_rules.first_call_complete). Empty: not in that count, or stored before it.
+        ("first_call_complete", "varchar", (*score_rules.FIRST_CALL_READINGS, ""))]),
     # Each field the final query of an answer read, with which call first returned it on the source the
     # query entered (score_rules.field_delivery): the first search, a later search, a listing, or no call.
     # `call_seq` is that call's `seq` among the answer's `tool_call` rows.
@@ -3529,7 +3536,7 @@ def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]
 
 def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) -> list[str]:
     """What search did for each of these answer runs, read from the calls its own answerer made
-    (boxes/score_search.report_lines over the run's Scorecard): the one sentence per run, and with
+    (boxes/score_search.report_lines over the run's Scorecard): the one sentence per run, the first-call count, and with
     `detail` the questions that needed a listing or never got a field, each with the search that fell
     short. The same measure the search check reads from those calls sent again. A held-out question is
     counted, never named. A run the record holds no Scorecard of is left out."""
@@ -3545,7 +3552,8 @@ def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) ->
         lines = score_search.report_lines(sc, held)
         if not lines:
             continue
-        out.append(f"{label}: {lines[0]}")
+        first = score_search.first_call_lines(sc)
+        out += [f"{label}: {x}" for x in (lines[0], *first)]
         if detail:
             keep, on = [], False
             for x in lines[1:]:
@@ -5842,7 +5850,9 @@ def record_search_line(a, label: str) -> str:
     lines = answer_search_lines(a, _NoRows(), [label], detail=False)
     if not lines:
         return ""
-    return (f"search, as the record reads {lines[0]} R show and the history app say this sentence; the run's own "
+    # The first-call count is a line of its own, before the sentence.
+    return ("".join(f"{x}\n# " for x in lines[1:]) +
+            f"search, as the record reads {lines[0]} R show and the history app say this sentence; the run's own "
             f"\"search\" line above counts the needs the set's cases carry, in things, so the two differ")
 
 

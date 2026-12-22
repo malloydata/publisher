@@ -342,6 +342,12 @@ B a listing, C never got it. D questions have no field to search for." M leaves 
 route. When a try that never got a field read its name in a description or a package guide that came back,
 the sentence says how many did. The number says how much work search saves the agent, not how many answers are right.
 
+Beside it, a second count asks more: was the try's first `get_context` call itself a search that put
+every field of one route on one source (`score_rules.first_call_complete`)? A try that lists a source first
+and searches second is `first_search` above, and `failed` here. So is a try that made no call. It is
+`unknown` when what the first call returned is not recorded. A question with no field to search for, or no
+route, is not in the count. The count is reported. It never keeps or drops a change.
+
 A question has several routes: the golden agent's, and the source and fields a right answer's final query
 read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
 when that query read a field no call returned. A question the model lacks a definition for has a

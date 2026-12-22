@@ -185,6 +185,47 @@ class TheRule(unittest.TestCase):
         self.assertEqual(R.SEARCH_RANKED_WORDS["semantic"], "embeddings")
 
 
+class TheFirstCall(unittest.TestCase):
+    """score_rules.first_call_complete: was the first get_context call itself a complete search?"""
+    R1 = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}))
+    BOTH = ["source:orders:orders", "dimension:orders:status", "measure:orders:revenue"]
+    PART, REST = BOTH[:2], [BOTH[0], BOTH[2]]
+
+    def test_each_order_of_calls(self):
+        two = routes(route("orders", ["status", "revenue"]), route("overview", ["status", "revenue"]))
+        lost = {"mode": "ranked", "ids": [], "unmeasured": True}
+        for name, calls, by, outcome, first in (
+                ("a complete search, then a listing", [call("ranked", self.BOTH), call("listing", self.BOTH)],
+                 self.R1, "first_search", "passed"),
+                ("a second search completes one route", [call("ranked", self.PART), call("ranked", self.REST)],
+                 self.R1, "later_search", "failed"),
+                ("a listing supplies the rest", [call("ranked", self.PART), call("listing", self.BOTH)],
+                 self.R1, "listing", "failed"),
+                ("a listing first, then a complete search", [call("listing", self.PART), call("ranked", self.BOTH)],
+                 self.R1, "first_search", "failed"),
+                ("an opening listing of the packages", [call("listing", []), call("ranked", self.BOTH)],
+                 self.R1, "first_search", "failed"),
+                ("parts of two routes", [call("ranked", ["dimension:orders:status"]),
+                                         call("ranked", ["dimension:overview:revenue"])], two, "never", "failed"),
+                ("the first response was not recorded", [lost, call("ranked", self.BOTH)],
+                 self.R1, "undecided", "unknown"),
+                ("no route", [call("ranked", self.BOTH)], None, "undecided", None),
+                ("no field to find", [call("ranked", self.BOTH)],
+                 routes(missing=[{"term": "x", "lacks": "data"}]), "no_route", None)):
+            with self.subTest(name):
+                self.assertEqual((R.search_outcome(calls, by)["search_outcome"], R.first_call_complete(calls, by)),
+                                 (outcome, first))
+        self.assertEqual([R.first_call_complete([], self.R1, trace_complete=x) for x in (True, False)],
+                         ["failed", "unknown"])
+
+    def test_the_count_says_its_denominator_and_what_is_outside_it(self):
+        rows = [{"first_call_complete": x} for x in ("passed", "failed", "failed", "unknown", None)]
+        self.assertIn("for 1 of 3 questions (no call, or a listing made first, is a miss); 1 unknown, 1 not counted",
+                      R.first_call_sentence(rows))
+        # A record stored before the reading has none, and nothing is said of it.
+        self.assertEqual(R.first_call_sentence([{"search_outcome": "first_search"}]), "")
+
+
 class TheHeadline(unittest.TestCase):
     def test_the_sentence_of_the_study_s_base(self):
         rows = ([{"search_outcome": "first_search", "rank": 1, "ranked_by": "lexical"}] * 37

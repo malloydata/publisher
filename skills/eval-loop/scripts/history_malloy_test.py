@@ -1295,6 +1295,9 @@ class SearchFamily(Served):
             # converted one.
             self.assertLessEqual(r["named_in_description"], r["never_returned"], r)
             self.assertEqual(r["converted_tries"], 0, r)
+            # Every stored try's one call was a search, so the stricter first-call count is the same here.
+            self.assertEqual((r["first_call_passed"], r["first_call_judged"], r["first_call_unknown"]),
+                             (r["by_first_search"], r["questions"], 0), r)
         # The answer run's own reading is a row of the same source, one per try and question.
         own = SERVER.rows("done", "run: search_tries -> { where: instrument = 'answer'; group_by: check_run; "
                                   "aggregate: tries is count(), questions is count(qid) }")

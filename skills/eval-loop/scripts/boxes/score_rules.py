@@ -1000,6 +1000,69 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
     return {**base, **got}
 
 
+# THE FIRST CALL. `first_search` means the first RANKED call held a whole route, so a try that listed a source
+# first and searched second is credited with it. This second reading asks more: was the try's first actual
+# get_context call a ranked search, and did that one response hold a whole route? It is reported beside the
+# search outcome. Compare, Decide and the loop's rules never read it.
+FIRST_CALL_READINGS = ("passed", "failed", "unknown")
+
+
+def first_call_complete(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None,
+                        joins: dict[str, dict[str, str]] | None = None, trace_complete: bool = False) -> str | None:
+    """One of FIRST_CALL_READINGS for one try, or None for a question with no usable route or no field to
+    search for, which is left out of the count.
+
+    `calls`, `routes` and `joins` are `search_outcome`'s, with the calls that errored kept in (`error`): the
+    first call is the first one made. `trace_complete` says the try's record is known to hold every call it
+    made, so a try with no call made none.
+
+      passed   the first call was a ranked search, and its own response held every need of one route.
+      failed   it was a ranked search that did not; or it was a listing or an enumeration, whatever came
+               back and whatever a later call found; or the try is known to have made no call. An opening
+               listing of the packages is a listing like any other: the harness names the environment and
+               the package in the answerer's prompt, so no call is needed to find them.
+      unknown  what the first call returned is not known (its response was not recorded, or it errored); or
+               its fields came back only where the route's query could not be checked; or no call is
+               recorded and the record may not be whole."""
+    usable = usable_routes(routes)
+    if not usable or no_route(routes):
+        return None
+    first = next(iter(calls), None)
+    if first is None:
+        return "failed" if trace_complete else "unknown"
+    if first.get("mode") != RANKED_CALL:
+        return "failed"
+    if first.get("unmeasured") or first.get("error"):
+        return "unknown"
+    if _complete([(0, first)], usable, joins):
+        return "passed"
+    return "unknown" if _complete([(0, first)], usable_routes(routes, unchecked=True), joins) else "failed"
+
+
+def question_first_call(readings: Iterable[str | None]) -> str | None:
+    """A question's first-call reading over its tries: `failed` when any try failed, else `unknown` when any
+    is, else `passed`. None when no try is in the count."""
+    got = set(readings)
+    return next((k for k in ("failed", "unknown", "passed") if k in got), None)
+
+
+FIRST_CALL_SENTENCE = ("The first get_context call was a search that put everything a right answer reads on one "
+                       "source for {passed} of {of} question{s} (no call, or a listing made first, is a miss); "
+                       "{unknown} unknown, {left_out} not counted (no field to search for, no route, or nothing sent).")
+
+
+def first_call_sentence(readings: Iterable[dict[str, Any]]) -> str:
+    """The first-call count over one reading per question (each with `first_call_complete`): how many passed,
+    of those that passed or failed, with the unknown and the left out beside it. "" when no question is in
+    the count, which is also how a record stored before this reading reads."""
+    said = [r.get("first_call_complete") or None for r in readings]
+    n = {k: said.count(k) for k in FIRST_CALL_READINGS}
+    if not any(n.values()):
+        return ""
+    of = n["passed"] + n["failed"]
+    return FIRST_CALL_SENTENCE.format(**n, of=of, s="" if of == 1 else "s", left_out=said.count(None))
+
+
 # The version of the rule below (a question's search outcome over its tries), to be stored beside each fact
 # it makes.
 SEARCH_OUTCOME_VERSION = 1

@@ -145,7 +145,8 @@ how the try got its fields: `first_search`, `later_search`, `listing` or `never`
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
 item's status is the worst search outcome of its tries, its score their mean. Each try keeps the
 source that held everything, its rank, the fields still missing, the fields held by a joined source's own
-card (`by_join`), and how the searches were ranked. Each need row says which card held it (`found_on`).
+card (`by_join`), how the searches were ranked, and whether its very first call was a search that held
+everything (`first_call_complete`, which Compare and Decide do not read). Each need row says which card held it (`found_on`).
 
 A question has several routes (`golden_routes.py`): the golden agent's, a published source built on a
 route's source where the same query gives the golden's value, and the source and fields a right answer's

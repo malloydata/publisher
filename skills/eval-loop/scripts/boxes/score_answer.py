@@ -105,7 +105,9 @@ def goldens(set_dir: pathlib.Path, workload_id: str) -> values.Golden:
 # `first_missing` what the first search did not return, `by_listing` what
 # only a listing did, and `fell_short` the search that fell short just
 # before; `ranked_by` how the searches were ranked; `searches` and
-# `listings` how many calls of each kind. `stale_routes` is SC3: a route the
+# `listings` how many calls of each kind; `first_call_complete` whether the
+# very first get_context call was a search that held everything
+# (score_rules.first_call_complete). `stale_routes` is SC3: a route the
 # golden agent wrote for this model version no longer gives the golden's
 # value, or no longer runs (score_rules.stale_routes), with why in
 # `stale_why`. It does not depend on the answer.
@@ -123,12 +125,21 @@ NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retriev
                  "search_outcome": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
                  "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "picked_by": "", "searches": 0,
                  "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
-                 "own_route": False, "search_ordered": False}
+                 "own_route": False, "search_ordered": False, "first_call_complete": None}
 
 
 def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
     """An answer's tool calls as the events the search measure reads."""
     return [{**c, "kind": "tool_call", "qid": qid, "sample": None, "phase": None} for c in att.get("calls") or []]
+
+
+def trace_complete(case: dict[str, Any], att: dict[str, Any]) -> bool:
+    """Is the answer's record known to hold every get_context call it made, so that none recorded means none
+    made? Its transcript is the host's own and did not end in an error, it holds each call the answerer
+    started, and no earlier question of the session (a follow-up's) could have done the searching."""
+    held = sum(1 for c in att.get("calls") or [] if c.get("tool") == "get_context")
+    return (att.get("host_log") is True and not att.get("error") and att.get("n_get_context") == held
+            and not (case.get("context") or {}).get("priorQuestions"))
 
 
 # What a reading says when the try was read by its own final query's fields (`own_route`).
@@ -163,12 +174,13 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     from boxes import score_search
     events = call_events(case["qid"], att)
     guides = att.get("guide_tokens") or []
-    got = score_search.reading(events, routes, guides, joins)
+    whole = trace_complete(case, att)
+    got = score_search.reading(events, routes, guides, joins, whole)
     own = own_route(final, try_out)
     if own and got["search_outcome"] != "first_search" and score_rules.no_route(routes) != "data":
         with_own = {"qid": case["qid"], "missing": (routes or {}).get("missing") or [],
                     "routes": [*((routes or {}).get("routes") or []), own]}
-        mine = score_search.reading(events, with_own, guides, joins)
+        mine = score_search.reading(events, with_own, guides, joins, whole)
         order = (*score_rules.SEARCH_OUTCOMES, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
         if order.index(mine["search_outcome"]) < order.index(got["search_outcome"]) or (
                 mine["search_outcome"] == got["search_outcome"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
@@ -393,7 +405,8 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
             # Nothing it missed is read as a miss: no need row, no finding, comes of it.
             v["search"] = {**NOT_CHECKABLE, **{k: found.get(k) for k in ("ranked_by", "picked_by", "searches", "listings",
                                                                            "first_search", "stale_routes", "stale_why", "search_ordered")},
-                           "read_as": found.get("search_outcome"), "note": score_rules.UNPICKED_NOTE}
+                           "read_as": found.get("search_outcome"), "note": score_rules.UNPICKED_NOTE,
+                           "first_call_complete": "unknown" if found.get("first_call_complete") else None}
             v["need_rows"] = []
     from boxes import score_search
     return values.Scorecard(
@@ -454,7 +467,7 @@ SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retri
 # The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.
 SEARCH_OUTCOME_COLUMNS = {"search_outcome": "search_outcome", "source": "search_source", "rank": "search_rank",
                   "ranked_by": "search_ranked_by", "picked_by": "search_picked_by", "searches": "searches",
-                  "listings": "listings"}
+                  "listings": "listings", "first_call_complete": "first_call_complete"}
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:

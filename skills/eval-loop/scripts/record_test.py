@@ -3558,6 +3558,10 @@ class SearchFirstTest(Base):
                       f"this sentence; the run's own \"search\" line above counts the needs the set's cases carry, "
                       f"in things, so the two differ.", self.err)
         self.assertNotIn("things the answers to", self.err)
+        # The first-call count has a line of its own. These answers made no get_context call, which is a miss.
+        self.assertIn(f"# q-{wf}-1a: The first get_context call was a search that put everything a right answer reads "
+                      f"on one source for 0 of 10 questions (no call, or a listing made first, is a miss); 0 unknown, 0 not counted",
+                      self.err)
         # Paid run 7, bug 3: the Routes value an answer run's Scorecard names is in the record, so the answer
         # page finds the question's route. It was built from the set's files and never stored.
         (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "answer"]
@@ -3771,6 +3775,15 @@ class SearchFirstTest(Base):
                  and r["qid"] in self.MISSING]
         self.assertEqual({(r["search_outcome"], r["source"], r["source_rank"]) for r in tries}, {("first_search", "view", "2")})
         self.assertEqual(len(tries), 6)   # three questions, two stored tries each
+        # The first-call reading is stored on each try and on the verdict, and the check and R show say its count.
+        self.assertEqual({r["first_call_complete"] for r in tries}, {"passed"})
+        first = {r["qid"]: r["first_call_complete"] for r in self.rows("opt_verdict__")
+                 if r["scorecard_id"] == card["scorecard_id"]}
+        self.assertEqual(sorted(first.values()), ["failed"] + ["passed"] * 9)
+        for said in (self.err, self.R("show")[1]):
+            self.assertIn("try 1: The first get_context call was a search that put everything a right answer reads on "
+                          "one source for 9 of 10 questions (no call, or a listing made first, is a miss); 0 unknown, 0 not counted",
+                          said)
         found = {r["qid"]: r["found"] for r in self.rows("opt_verdict__") if r["scorecard_id"] == card["scorecard_id"]}
         self.assertEqual([found[q] for q in self.MISSING], ["true"] * 3)
         # The only finding is the city, which no source returned.

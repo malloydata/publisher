@@ -123,7 +123,10 @@ is a row of `search_tries`. `instrument` says whose calls it read: `answer`
 for an answer run's own, `search` for a search check, which sends a stored
 answer run's calls again (`run` names that run). `search_outcome` is how the try
 got its fields: `first_search`, `later_search`, `listing`, `never`,
-`no_route` or `undecided`.
+`no_route` or `undecided`. `first_call_complete` says whether the try's very
+first `get_context` call was a search that held everything: `passed`,
+`failed` (a listing first is a failure) or `unknown`. It is null for a
+question with no route, and on a row stored before the column.
 
 | Source | One row is | Read it for |
 |---|---|---|
