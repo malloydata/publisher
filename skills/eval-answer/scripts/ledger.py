@@ -334,6 +334,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # latest mid-run, which leaves the run `incomplete`.
                 "packageVersion", "packageVersionMovedTo",
                 "callBudget", "status", "answererSkills",
+                # The models the CLI said the answerers ran on, beside
+                # `answererModel`, which is the one asked for.
+                "answererModelsReported",
                 "answererCostUsd", "judgeCostUsd", "goldenCheck",
                 # The run whose attempts this run's answerer cost was COPIED
                 # from, when it did not spawn an answerer at all (a re-judge, a

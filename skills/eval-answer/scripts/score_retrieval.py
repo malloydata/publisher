@@ -444,7 +444,10 @@ def coverage_report_summary(path: str) -> dict[str, Any]:
         d = json.load(fh)
     return {"path": path, "version": d.get("version"),
             "agentModel": d.get("agentModel"),
-            "decided": d.get("decided"), "cases": d.get("cases")}
+            "decided": d.get("decided"), "cases": d.get("cases"),
+            # Calls that failed, with the first one's own words, and what of
+            # the model the report did not read. Absent when there is none.
+            **{k: d[k] for k in ("errors", "firstError", "modelPartial") if d.get(k)}}
 
 
 def score_case(case: dict[str, Any], events: list[dict[str, Any]],

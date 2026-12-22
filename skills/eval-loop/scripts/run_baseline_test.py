@@ -1155,6 +1155,17 @@ class RunSummary(unittest.TestCase):
             "decided": 49, "cases": 49})
         self.assertNotIn("undecided cases fell back", "\n".join(lines))
 
+    def test_failed_coverage_calls_are_said_apart_from_gaps(self):
+        text = "\n".join(self.lines(coverage_report={
+            "path": "cov.json", "agentModel": "m", "decided": 3, "cases": 4, "errors": 1,
+            "firstError": "unknown option --restricted"}))
+        self.assertIn("1 of the coverage calls failed", text)
+        self.assertIn("unknown option --restricted", text)
+        text = "\n".join(self.lines(coverage_failed="check_coverage.py exited 1; its first error: rate limit"))
+        self.assertIn("coverage      FAILED", text)
+        self.assertIn("rate limit", text)
+        self.assertNotIn("not measured here", text)
+
     def test_no_report_keeps_the_pointer(self):
         self.assertIn("not measured here", "\n".join(self.lines()))
 
@@ -1182,7 +1193,12 @@ class RunSummary(unittest.TestCase):
         ]))
         text = "\n".join(lines)
         self.assertIn("cascade       49 cases", text)
-        self.assertIn("covered?      41 yes, 6 no (model gap), 2 unmeasured", text)
+        # No coverage report: the 6 are the author's label, and the line says so.
+        self.assertIn("covered?      41 yes, 6 no (the set's own `coverage` label says a gap; not measured), "
+                      "2 unmeasured", text)
+        report = {"path": "c.json", "agentModel": "m", "decided": 49, "cases": 49}
+        self.assertIn("6 no (model gap)", "\n".join(self.lines(coverage_report=report, cascade=self.rows(
+            [("absent", None, True, 6)]))))
         # 43 rows carried a recall (49 less the 6 coverage gaps), 5 fell short.
         # The step counts what recall MEASURED, not what the funnel let through.
         self.assertIn("retrieved?    38 yes, 5 no (the entity exists and did "
@@ -1209,7 +1225,7 @@ class RunSummary(unittest.TestCase):
             ("unknown", 0.5, False, 1),
             ("unknown", None, False, 1),
         ])))
-        self.assertIn("covered?      0 yes, 0 no (model gap), 12 unmeasured", text)
+        self.assertIn("covered?      0 yes, 0 no (the set's own `coverage` label says a gap; not measured), 12 unmeasured", text)
         self.assertIn("retrieved?    10 yes, 1 no", text)
         self.assertNotIn("retrieved?    12 yes", text)
         self.assertNotIn("retrieved?    0 yes", text)
@@ -1574,6 +1590,17 @@ class GoldenCheckScope(unittest.TestCase):
         self.assertIn("qids", src)
         self.assertIn('c["qid"] in qids', src)
 
+class ModelsReported(unittest.TestCase):
+    def test_the_transcripts_say_what_answered(self):
+        with tempfile.TemporaryDirectory() as d:
+            art = pathlib.Path(d)
+            for q, m in (("a", "claude-opus-5-6"), ("b", "claude-opus-5-6"), ("c", None)):
+                (art / q).mkdir()
+                (art / q / "answerer.jsonl").write_text(json.dumps(
+                    {"type": "system", "subtype": "init", **({"model": m} if m else {})}) + "\n")
+            self.assertEqual(rb.models_reported(art, ["a", "b", "c", "gone"]), ["claude-opus-5-6"])
+
+
 class CoverageByDefault(unittest.TestCase):
     """Coverage is measured unless asked not to.
 
@@ -1626,6 +1653,14 @@ class CoverageByDefault(unittest.TestCase):
         with mock.patch.object(rb, "subprocess") as sp:
             sp.run.return_value = argparse.Namespace(returncode=1)
             self.assertIsNone(rb.measure_coverage(a))
+
+    def test_a_failure_keeps_the_first_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.ns(out=pathlib.Path(d))
+            (a.out / "coverage.json").write_text(json.dumps({"firstError": "rate limit"}))
+            with mock.patch.object(rb.subprocess, "run", return_value=argparse.Namespace(returncode=1)):
+                self.assertIsNone(rb.measure_coverage(a))
+        self.assertEqual(a.coverage_failed, "check_coverage.py exited 1; its first error: rate limit")
 
 
 class NarrowedRebuildKeepsTheLedger(unittest.TestCase):

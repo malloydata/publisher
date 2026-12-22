@@ -10,6 +10,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -428,6 +430,49 @@ class ModelIdentity(unittest.TestCase):
 
 
 
+class ServedModelText(unittest.TestCase):
+    """A package with an index.malloy lists only that file. Coverage once
+    judged the 3 KB of one and called what the rest holds missing."""
+
+    INDEX = 'import "models/orders.malloy"\nexport { orders }'
+    ORDERS = 'import "../base.malloy"\nsource: orders is base'
+
+    def test_a_folder_on_this_machine_is_read_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "models").mkdir()
+            (root / "index.malloy").write_text(self.INDEX)
+            (root / "models" / "orders.malloy").write_text(self.ORDERS)
+            with mock.patch.object(cc, "served_package_dir", return_value=root):
+                text, partial = cc.served_model_text("http://p", "e", "p")
+        self.assertIn("source: orders", text)
+        self.assertIsNone(partial)
+
+    def over_rest(self, allowed, files):
+        def fake(base, path, timeout=30):
+            if "Hidden" in path and not allowed:
+                raise urllib.error.HTTPError(path, 400, "refused", {}, None)
+            shown = files if "Hidden" in path else {"index.malloy": files["index.malloy"]}
+            name = path.split("?")[0].split("/p/models")[1].strip("/")
+            if not name:
+                return [{"path": p} for p in shown]
+            return {"sourceText": shown[urllib.parse.unquote(name)]}
+        with mock.patch.object(cc, "served_package_dir", return_value=None), \
+             mock.patch("publisher_rest.get_json", side_effect=fake):
+            return cc.served_model_text("http://p", "e", "p")
+
+    def test_over_rest_the_hidden_files_are_asked_for(self):
+        files = {"index.malloy": self.INDEX, "models/orders.malloy": self.ORDERS, "base.malloy": "source: base is t"}
+        text, partial = self.over_rest(True, files)
+        self.assertIn("source: base", text)
+        self.assertIsNone(partial)
+
+    def test_a_server_that_refuses_them_leaves_the_text_partial_and_named(self):
+        text, partial = self.over_rest(False, {"index.malloy": self.INDEX})
+        self.assertIn("export { orders }", text)
+        self.assertIn("models/orders.malloy", partial)
+
+
 class CompiledSurface(unittest.TestCase):
     """`compiled_surface()` lists the fields a source exposes without declaring
     them. That the judge is SHOWN the list is pinned by `MainWiring`.
@@ -519,7 +564,7 @@ class MainWiring(unittest.TestCase):
                   "source": {"document": "questions.md", "when": "2026-09-21"}, "questions": ["a"]}
 
     def run_main(self, replies, *, conventions=None, surface=SURFACE,
-                 surface_raises=None, extra=()):
+                 surface_raises=None, partial=None, extra=()):
         """Run `main()` over a two-case set. `replies` maps qid -> the judge's
         JSON. Returns (the prompts sent, the --out report, stderr)."""
         d = pathlib.Path(tempfile.mkdtemp())
@@ -537,12 +582,14 @@ class MainWiring(unittest.TestCase):
             prompt = cmd[2]
             qid = next(q for q in replies if f"question {q}?" in prompt)
             prompts[qid] = prompt
+            if isinstance(replies[qid], str):       # the CLI's own report of a failed call
+                return [{"type": "result", "is_error": True, "result": replies[qid]}], replies[qid], "", 1, 0.1
             return [{"type": "assistant"}], json.dumps(replies[qid]), "", 1, 0.1
 
         entities = mock.Mock(side_effect=surface_raises, return_value=(surface, None))
         err = []
-        with mock.patch.object(cc, "rest_model_text",
-                               return_value="source: products is t"), \
+        with mock.patch.object(cc, "served_model_text",
+                               return_value=("source: products is t", partial)), \
              mock.patch.object(cc, "current_entities", entities), \
              mock.patch.object(cc, "run_cli", side_effect=fake_cli), \
              mock.patch("builtins.print",
@@ -556,6 +603,22 @@ class MainWiring(unittest.TestCase):
 
     OK_REPLY = {"verdict": "MODELLED", "why": "w",
                 "entities": ["products.retail_price"]}
+
+    def test_a_failed_call_is_an_error_not_a_gap(self):
+        _, out, _ = self.run_main({"a": self.OK_REPLY, "b": "API Error: rate limit"})
+        self.assertEqual((out["decided"], out["ok"], out["errors"]), (1, 1, 1))
+        self.assertEqual(out["firstError"], "API Error: rate limit")
+        self.assertNotIn("MISSING", out["by_verdict"])
+        _, out, _ = self.run_main({"a": self.OK_REPLY})
+        self.assertEqual((out["errors"], out["firstError"]), (0, None))
+
+    def test_part_of_a_model_never_yields_a_gap(self):
+        _, out, err = self.run_main(
+            {"a": self.OK_REPLY, "b": {"verdict": "MISSING", "why": "no such field", "entities": []}},
+            partial="1 of the package's files could not be read (base.malloy)")
+        self.assertEqual(out["by_verdict"], {"MODELLED": 1, "undecided": 1})
+        self.assertIn("base.malloy", out["modelPartial"])
+        self.assertIn("only part of the model was read", err)
 
     def test_the_judge_is_shown_the_compiled_surface(self):
         prompts, out, _ = self.run_main({"a": self.OK_REPLY})

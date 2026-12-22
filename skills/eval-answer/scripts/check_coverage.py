@@ -47,11 +47,10 @@ import concurrent.futures as futures
 import hashlib
 import json
 import pathlib
+import posixpath
 import re
 import sys
 import urllib.error
-import urllib.parse
-import urllib.request
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -62,6 +61,7 @@ import config  # noqa: E402
 from json_scan import json_objects  # noqa: E402
 from verify_goldens import model_text as local_model_text  # noqa: E402
 from check_findable import current_entities  # noqa: E402
+from publisher_rest import package_models, served_package_dir  # noqa: E402
 
 # The `claude -p` invocation lives once, in the harness, rather than being
 # rewritten here. It costs this script a reach into a sibling skill, which the
@@ -120,35 +120,42 @@ def verdicts() -> tuple[str, ...]:
 
 # --- the model under measurement ---------------------------------------------
 
-def rest_model_text(base: str, environment: str, package: str,
-                    model_path: str | None = None,
-                    timeout: int = 60) -> str:
-    """Every model's source in a served package, or one model's.
+IMPORTED = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s*from\s+)?["']([^"']+)["']""", re.M)
 
-    The REST model resource carries `sourceText`, which is the whole point of
-    reading coverage over HTTP: a published version can be measured without a
-    checkout of it.
+
+def served_model_text(base: str, environment: str, package: str,
+                      model_path: str | None = None) -> tuple[str, str | None]:
+    """The served package's model text, and what of it is missing or None.
+
+    The folder the server reads the package from (`served_package_dir`) holds
+    every file. When it is not on this machine, the REST route is asked for
+    them all: a package with an `index.malloy` lists only that one unless
+    asked to include the files it hides, which a server may refuse. A file
+    that one of those read imports and the server did not give is named: a
+    judge shown part of a model cannot say what the model lacks.
     """
-    def get(path: str) -> Any:
-        url = base.rstrip("/") + "/" + path.lstrip("/")
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return json.loads(r.read().decode())
-
-    env_q, pkg_q = (urllib.parse.quote(environment), urllib.parse.quote(package))
-    stem = f"api/v0/environments/{env_q}/packages/{pkg_q}"
     if model_path:
-        paths = [model_path]
-    else:
-        listed = get(f"{stem}/models")
-        rows = listed if isinstance(listed, list) else listed.get("models") or []
-        paths = [r.get("path") for r in rows if r.get("path")]
-    out = []
-    for p in paths:
-        body = get(f"{stem}/models/{urllib.parse.quote(p, safe='')}")
-        text = body.get("sourceText") or ""
-        if text:
-            out.append(f"-- {p}\n{text}")
-    return "\n\n".join(out)
+        text = package_models(base, environment, package, [model_path])[model_path]
+        # One file on request: a gap found in it is a gap in that file only.
+        return f"-- {model_path}\n{text}" if text else "", f"only {model_path} was read (--model-path)"
+    folder = served_package_dir(base, environment, package)
+    if folder:
+        files = config.malloy_files(folder)
+        if files:
+            return "\n\n".join(f"-- {f.relative_to(folder)}\n{f.read_text()}" for f in files), None
+    try:
+        texts = package_models(base, environment, package, hidden=True)
+    except urllib.error.HTTPError:      # this server does not show what an index.malloy hides
+        texts = package_models(base, environment, package)
+    unread = {p for p, t in texts.items() if not t}
+    for path, text in texts.items():
+        for ref in IMPORTED.findall(text):
+            to = posixpath.normpath(posixpath.join(posixpath.dirname(path), ref))
+            if "://" not in ref and not texts.get(to):
+                unread.add(to)
+    partial = (f"{len(unread)} of the package's files could not be read ({', '.join(sorted(unread)[:5])}"
+               f"{', ...' if len(unread) > 5 else ''})" if unread else None)
+    return "\n\n".join(f"-- {p}\n{t}" for p, t in texts.items() if t), partial
 
 
 def compiled_surface(base: str, environment: str, package: str) -> str:
@@ -445,20 +452,16 @@ def judge_case(case: dict[str, Any], model: str, a: argparse.Namespace,
                            question=case.get("question", ""),
                            concepts=", ".join(concepts) or "(none named)")
     if len(prompt) > MAX_PROMPT:
-        # The way out depends on the mode. `--model-path` narrows a
-        # `--publisher` read to one model. A local `--model` read has no such
-        # move: `model_text()` does not resolve `import`, so pointing it at one
-        # file drops every imported source and the judge answers MISSING for
-        # concepts the model does represent. That is a false gap that lands in
-        # a published trend (reference/coverage-limits.md), and this message
-        # used to recommend exactly that. The honest outcome is a failed
-        # measurement.
-        narrow = ("pass --model-path to measure one model file" if a.publisher
-                  else "this is a failed measurement, not a number to rescue: "
-                       "do NOT narrow --model to one file, that drops imported "
-                       "sources and manufactures MISSING verdicts "
-                       "(reference/coverage-limits.md). Record coverage as "
-                       "not measured for this package version")
+        # Narrowing to one file is no way out: nothing resolves `import`, so
+        # the judge answers MISSING for concepts the rest of the model holds.
+        # That is a false gap that lands in a published trend
+        # (reference/coverage-limits.md), and this message used to recommend
+        # exactly that. The honest outcome is a failed measurement.
+        narrow = ("this is a failed measurement, not a number to rescue: "
+                  "do NOT narrow to one file, that drops imported "
+                  "sources and manufactures MISSING verdicts "
+                  "(reference/coverage-limits.md). Record coverage as "
+                  "not measured for this package version")
         return {"qid": case["qid"], "verdict": None,
                 "why": f"model text too large for one prompt "
                        f"({len(prompt)} chars > {MAX_PROMPT}); {narrow}",
@@ -481,11 +484,23 @@ def judge_case(case: dict[str, Any], model: str, a: argparse.Namespace,
     # nothing to salvage and is worth re-running. `no_events` is the answerer's
     # predicate -- see the docstrings in agent_harness.py -- and it would leave
     # the `error_max_turns`-with-no-text case above unretried.
-    _, text, stderr, _, _ = run_cli(cmd, cwd=str(a.set_dir), timeout=a.timeout,
+    events, text, stderr, _, _ = run_cli(cmd, cwd=str(a.set_dir), timeout=a.timeout,
                                     retry_when=no_text, retries=a.retries)
     out = parse_reply(text, allowed)
-    if out["verdict"] is None and not text.strip():
-        out["why"] = f"no reply from the model ({(stderr or '').strip()[:120]})"
+    # The CLI's own report that the call failed. Its text (an API error) is
+    # not a reply, so nothing in it is read as a verdict.
+    broke = next((e for e in events if e.get("type") == "result" and e.get("is_error")), None)
+    if out["verdict"] is None and (broke or not text.strip()):
+        said = next((str(x).strip() for x in ((stderr or ""), text, (broke or {}).get("result"),
+                                              (broke or {}).get("subtype")) if x and str(x).strip()),
+                    "it returned nothing")
+        out.update(why=f"the judge call failed: {said[:200]}", error=said[:200])
+    elif out["verdict"] in FAIL_VERDICTS and getattr(a, "partial", None) \
+            and out["verdict"] != "UNDERSPECIFIED":
+        # Part of the model was not shown, so what this judge did not find may
+        # be in the rest. A pass still stands: it names what it found.
+        out.update(verdict=None, why=f"not a model gap: {a.partial}. The judge said "
+                                     f"{out['verdict']} of the part it was shown: {out['why']}")
     return {"qid": case["qid"], **out}
 
 
@@ -510,7 +525,10 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
         by[r["verdict"] or "undecided"] = by.get(r["verdict"] or "undecided", 0) + 1
     decided = sum(n for k, n in by.items() if k != "undecided")
     ok = by.get(OK, 0)
+    errors = [r["error"] for r in rows if r.get("error")]
     return {"cases": len(rows), "decided": decided, "ok": ok,
+            # Calls that failed: undecided, and not a judgement at all.
+            "errors": len(errors), "firstError": errors[0] if errors else None,
             "coverage": (ok / decided) if decided else None,
             "by_verdict": by}
 
@@ -615,6 +633,9 @@ def report(rows: list[dict[str, Any]], s: dict[str, Any],
                + (f", {s['cases']} cases" if s["cases"] != s["decided"] else "")
                + ")" + (f" at version {version}" if version else ""))
     out.append("  " + "  ".join(f"{k} {n}" for k, n in sorted(s["by_verdict"].items())))
+    if s.get("errors"):
+        out.append(f"! {s['errors']} of {s['cases']} judge calls failed, which says nothing about the model. "
+                   f"The first error: {s['firstError']}")
     return "\n".join(out)
 
 
@@ -769,6 +790,7 @@ def main(argv: list[str] | None = None) -> int:
         a.set_dir = a.set_dir or pathlib.Path.cwd()
         return self_check(a, allowed)
 
+    a.partial = None
     if not a.set_dir:
         raise SystemExit("--set is required (or --self-check)")
     if a.model_path:
@@ -781,8 +803,8 @@ def main(argv: list[str] | None = None) -> int:
                                  "--environment")
         a.package = cfg.need(a.package, "model", "package", "--package")
         try:
-            model = rest_model_text(a.publisher, a.environment, a.package,
-                                    a.one_model)
+            model, a.partial = served_model_text(a.publisher, a.environment,
+                                                 a.package, a.one_model)
         except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
             raise SystemExit(f"could not read the model from {a.publisher}: {exc}")
         if not model:
@@ -790,6 +812,10 @@ def main(argv: list[str] | None = None) -> int:
                              f"{a.environment}/{a.package}")
     else:
         raise SystemExit("pass --model <path>, or --publisher <url>")
+
+    if a.partial:
+        print(f"! only part of the model was read: {a.partial}. A question the judge finds a gap for is left "
+              f"undecided. Fix: pass --model <the package's folder>", file=sys.stderr)
 
     # The compiled surface names the columns a source exposes without declaring
     # them. Only REST can supply it; a --model run reads text off disk and has
@@ -861,6 +887,7 @@ def main(argv: list[str] | None = None) -> int:
             {"version": a.version, "set": str(a.set_dir),
              "modelSource": model_source, "modelSha256": model_sha,
              "agentModel": a.agent_model, "compiledSurface": surface_status,
+             "modelPartial": a.partial,
              "conventions": conventions, **s, "cases_detail": rows,
              **({"labelComparison": serialisable(cmp)} if cmp else {})},
             indent=2))

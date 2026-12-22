@@ -62,6 +62,7 @@ import argparse
 import concurrent.futures as futures
 import copy
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -365,6 +366,22 @@ def transcript_qids(art: pathlib.Path) -> set[str]:
             if d.is_dir() and (d / "answerer.jsonl").exists()}
 
 
+def models_reported(art: pathlib.Path, qids: Iterable[str]) -> list[str]:
+    """The models the CLI said it answered with, from each saved transcript's
+    init event (its first lines). A logged session has none."""
+    out = set()
+    for q in qids:
+        f = art / q / "answerer.jsonl"
+        if not f.exists():
+            continue
+        with f.open() as fh:
+            events = [json.loads(l) for l in itertools.islice(fh, 5) if l.startswith("{") and '"init"' in l]
+        used = agent_harness.model_reported(events)
+        if used:
+            out.add(used)
+    return sorted(out)
+
+
 # Tools only the open-source Publisher exposes. A skill naming these is a
 # host/router skill written for Publisher, and on a hosted target it teaches the
 # answerer tools it does not have. That does not error -- the answerer simply
@@ -610,13 +627,18 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     try:
         r = subprocess.run(cmd, timeout=a.timeout * 2)
     except Exception as e:  # noqa: BLE001 -- any failure is the same call here
+        a.coverage_failed = str(e)
         print(f"  ! coverage not measured ({e}); the covered? step will be "
               f"blank and no failure can be attributed to a model gap",
               flush=True)
         return None
     if r.returncode != 0 or not out.exists():
-        print("  ! coverage not measured (check_coverage.py exited "
-              f"{r.returncode}); the covered? step will be blank and no "
+        try:
+            first = json.loads(out.read_text()).get("firstError")
+        except (OSError, ValueError, AttributeError):
+            first = None
+        a.coverage_failed = f"check_coverage.py exited {r.returncode}" + (f"; its first error: {first}" if first else "")
+        print(f"  ! coverage not measured ({a.coverage_failed}); the covered? step will be blank and no "
               "failure can be attributed to a model gap", flush=True)
         return None
     return str(out)
@@ -928,7 +950,10 @@ def ranking_fallback(attempts) -> int:
                if c.get("tool") == "get_context" and c.get("ranking") == "search")
 
 
-def cascade_lines(c: dict | None) -> list[str]:
+GAP_BY_LABEL = "the set's own `coverage` label says a gap; not measured"
+
+
+def cascade_lines(c: dict | None, measured: bool = True) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
 
     Each step conditions the next, because three flat percentages read as three
@@ -938,7 +963,8 @@ def cascade_lines(c: dict | None) -> list[str]:
     No step names an owner the run has not established. The retrieval algorithm
     is fixed, so a miss is the docs or the search wording, and only diagnose can
     tell those apart; a delivered-but-wrong answer is the agent's or the docs'
-    for the same reason. An earlier version asserted the docs on a retrieval
+    for the same reason. Without a coverage report (`measured` False) a "no" is
+    the label the set's author wrote on the case, and the line says so. An earlier version asserted the docs on a retrieval
     miss and was wrong on the first real run: the agent had searched only for a
     source and a dimension, so the measure it needed could not come back, and
     the documented measure was blamed. The one mechanical exception is that
@@ -975,8 +1001,8 @@ def cascade_lines(c: dict | None) -> list[str]:
                          f"{anyway_bare(c.get('passed_no_entities_named', 0))}")
     scored_tail = f", {c['not scored']} not scored" if c["not scored"] else ""
     lines = [f"  cascade       {c['total']} cases",
-             f"    covered?      {covered} yes, {c['not covered']} no (model "
-             f"gap{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
+             f"    covered?      {covered} yes, {c['not covered']} no ("
+             f"{'model gap' if measured else GAP_BY_LABEL}{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
              f"    retrieved?    {retrieved} yes, {not_retrieved} no "
              f"(the entity exists and did not come back: the docs, or the "
              f"search wording; diagnose decides"
@@ -1113,6 +1139,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   answerer_cost: float, judge_cost: float,
                   evidence: dict | None = None,
                   coverage_report: dict | None = None,
+                  coverage_failed: str | None = None,
                   cascade: dict | None = None,
                   skill_uses: dict | None = None,
                   source: str = "spawned",
@@ -1308,7 +1335,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines += evidence_lines(evidence)
 
     lines += ["", "COVERAGE & RETRIEVAL"]
-    lines += cascade_lines(cascade)
+    lines += cascade_lines(cascade, bool(coverage_report))
     lines += [f"  retrieval     {retrieval_mode} (semantic {tally['semantic']},"
               f" lexical {tally['lexical']},"
               f" indexing {tally.get('indexing', 0)}, error {tally.get('error', 0)},"
@@ -1374,6 +1401,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             lines += ["                ! undecided cases fell back to the "
                       "authored label, or to nobody; `coverage_source` on "
                       "each retrieval row says which"]
+        if cr.get("modelPartial"):
+            lines += [f"                ! {cr['modelPartial']}, so it names no gap"]
+        if cr.get("errors"):
+            lines += [f"                ! {cr['errors']} of the coverage calls failed, which says nothing about "
+                      f"the model. The first error: {cr.get('firstError')}"]
+    elif coverage_failed:
+        lines += [f"  coverage      FAILED, so no gap above was measured: {coverage_failed}. Fix that, run "
+                  f"check_coverage.py --set {set_dir}, and hand its --out report back with --coverage"]
     else:
         lines += ["  coverage      not measured here: it reads the MODEL, not "
                   "the answers, and asks whether a",
@@ -3105,7 +3140,7 @@ def main(argv: list[str] | None = None) -> int:
             contamination_reasons=contamination_reasons,
             max_turns=a.max_turns, rerun_flags=a.rerun_flags,
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
-            coverage_report=coverage_report, cascade=funnel,
+            coverage_report=coverage_report, coverage_failed=getattr(a, "coverage_failed", None), cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
             answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted):
@@ -3167,7 +3202,11 @@ def main(argv: list[str] | None = None) -> int:
               f"this run. Its answers came from two package versions, so its "
               f"scores belong to neither. Re-run with nothing publishing.")
         ledger.update_run(a.out, packageVersionMovedTo=moved)
+    reported = models_reported(art, attempts)
+    for used in [] if answers_exist else reported:   # a re-score asked nothing of the answerer
+        agent_harness.warn_model(a.model, used)
     ledger.update_run(a.out, source=source, sourceTier=tier,
+                      answererModelsReported=reported or None,
                       answererCostUsd=round(cost, 4),
                       answererCostCopiedFrom=copied_from,
                       judgeCostCopiedFrom=copied_from if judge_carried else None,

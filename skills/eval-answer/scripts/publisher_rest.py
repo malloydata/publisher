@@ -621,26 +621,34 @@ def version_query(version: str | None) -> str:
     return f"?versionId={urllib.parse.quote(version)}" if version else ""
 
 
+def _model_query(version: str | None, hidden: bool) -> str:
+    q = version_query(version)
+    return f"{q}{'&' if q else '?'}includeHiddenFilesAndSources=true" if hidden else q
+
+
 def model_paths(base: str, environment: str, package: str,
-                version: str | None = None) -> list[str]:
+                version: str | None = None, hidden: bool = False) -> list[str]:
     """The path of every model a Publisher serves for a package (of the
-    published `version` when one is named, else of `latest`)."""
+    published `version` when one is named, else of `latest`). A package with
+    an `index.malloy` lists only what that shows; `hidden` asks for every
+    file, which a server may refuse (HTTP 400)."""
     root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
             f"{urllib.parse.quote(package)}/models")
-    return [m["path"] for m in get_json(base, root + version_query(version)) or []
+    return [m["path"] for m in get_json(base, root + _model_query(version, hidden)) or []
             if isinstance(m, dict) and m.get("path")]
 
 
 def package_models(base: str, environment: str, package: str,
                    paths: list[str] | None = None,
-                   version: str | None = None) -> dict[str, str]:
+                   version: str | None = None, hidden: bool = False) -> dict[str, str]:
     """A package's models as a Publisher serves them: path -> text. Every
-    model, or only `paths`; of the published `version` when one is named."""
+    model, or only `paths`; of the published `version` when one is named.
+    `hidden` is model_paths'. A withheld text is ""."""
     root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
             f"{urllib.parse.quote(package)}/models")
     out = {}
-    for path in model_paths(base, environment, package, version) if paths is None else paths:
-        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{version_query(version)}")
+    for path in model_paths(base, environment, package, version, hidden) if paths is None else paths:
+        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{_model_query(version, hidden)}")
         out[path] = (d or {}).get("sourceText") or ""
     return out
 

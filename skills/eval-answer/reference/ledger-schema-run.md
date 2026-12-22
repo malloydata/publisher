@@ -13,7 +13,8 @@ on that axis.
 |---|---|
 | `runId` *(required)* | Directory name. |
 | `target` *(required)* | Which server answered, and how it reached the data: `local`, `local-proxied`, or `platform`. Decides what an improve step is even allowed to do (see `skill:eval-loop`). It is also a retrieval pin: `flip_table.py` refuses a pair that differs. |
-| `answererModel` *(required)* | |
+| `answererModel` *(required)* | The model asked for. |
+| `answererModelsReported` | The models the CLI said the answerers ran on, from each transcript's init event. The run warns when one is another family or version than `answererModel`. |
 | `phase` / `started` *(required)* | |
 | `judgeModel` / `judgeVersion` / `rubricSha` *(pins)* | The judge's model, and the version + content sha of `skill:eval-judge`. |
 | `judgePromptSha` *(pin)* | Content sha of the prompt the judge is SHOWN (the harness's own template, not the skill file `rubricSha` covers). Two runs whose prompts differ are different judges. Absent on old runs. |
