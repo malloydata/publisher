@@ -85,10 +85,11 @@ restored:
 one. Before you roll back, make sure your gateway is the only path to the ports.
 
 0.28.x also exports SQL statement text on `pg`, `mysql2` and `tedious` spans again, and a failed
-statement's error text, which can quote its values. Publisher has no setting there to turn that off. If
-your trace collector must not receive them, first set
-`OTEL_NODE_DISABLED_INSTRUMENTATIONS=pg,mysql2,tedious`, which drops those spans, or unset
-`OTEL_EXPORTER_OTLP_ENDPOINT`, which stops all trace and log export.
+statement's error text, which can quote its values. Publisher has no setting there to turn that off. To
+keep the statement text out of your trace collector, first set
+`OTEL_NODE_DISABLED_INSTRUMENTATIONS=pg,mysql2,tedious`, which drops those spans. Publisher's own spans
+still carry a failed query's error text, with credentials masked, as they do in 0.29.0. To send
+neither, unset `OTEL_EXPORTER_OTLP_ENDPOINT`, which stops all trace and log export.
 
 Before you start 0.28.x, take out the settings it does not know: `auth.bearerTokens`,
 `auth.metricsOpen` and `tracing.sqlStatementsEnabled`. Any of them as a key in
