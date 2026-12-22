@@ -350,7 +350,7 @@ export function summaryViewFor(
  * The fixed reason on a field served for a target without the ranking
  * step's check (its source's pick call failed or was never sent).
  */
-export function uncheckedReason(searchText: string): string {
+function uncheckedReason(searchText: string): string {
    return `A top search match for ${JSON.stringify(searchText)}, served without the final ranking step's check.`;
 }
 

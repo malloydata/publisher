@@ -1047,7 +1047,7 @@ export function storedColumnsWithAccess(
  * names ({@link storedColumnsWithAccess}), then each one none names. The one
  * list the served copy re-roots on and the type warning checks.
  */
-export function persistStoredColumns(
+function persistStoredColumns(
    schema: readonly { name: string; type: string }[],
    fields: readonly unknown[] | undefined,
 ): { name: string; type: string }[] {

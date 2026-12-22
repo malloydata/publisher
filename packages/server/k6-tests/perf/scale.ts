@@ -8,7 +8,7 @@
 // Each iteration sends one request from a fixed round robin:
 //
 //   status       GET /status                          (whole server)
-//   env_get      GET /environments/{env}              (one environment)
+//   env_get      GET /environments/{env}              (embeds the package list)
 //   pkg_list     GET …/packages                       (the list; v0 is unpaged)
 //   pkg_get      GET …/packages/{p}, p uniform over N (one package)
 //   models       GET …/packages/{p}/models

@@ -50,12 +50,7 @@ export type { QueryMetadata };
  * bill answers "how much of this is interactive traffic vs builds vs indexing"
  * only if every statement says which it is.
  */
-export const QUERY_CLASSES = [
-   "interactive",
-   "materialize",
-   "index",
-   "ops",
-] as const;
+const QUERY_CLASSES = ["interactive", "materialize", "index", "ops"] as const;
 export type QueryClass = (typeof QUERY_CLASSES)[number];
 
 /**
@@ -71,7 +66,7 @@ export type QueryClass = (typeof QUERY_CLASSES)[number];
  *
  * Pinned to @malloydata/malloy 0.0.426 (`packages/malloy/src/query_metadata.ts`).
  */
-export const MAX_PROPERTY_NAME_LENGTH = 128;
+const MAX_PROPERTY_NAME_LENGTH = 128;
 export const MAX_PROPERTY_VALUE_LENGTH = 256;
 export const MAX_PROPERTIES = 20;
 const PROPERTY_NAME_RE = /^[A-Za-z0-9_]+$/;
@@ -292,7 +287,7 @@ export function queryContextProperties(context: QueryContext): QueryMetadata {
 }
 
 /** One layer of a resolved bag, least specific first. */
-export interface QueryMetadataLayers {
+interface QueryMetadataLayers {
    /** The executing connection's default (least specific). */
    connection?: QueryMetadata | null;
    /** The value the build plan resolved for this materialization unit. */
@@ -317,7 +312,7 @@ export interface QueryMetadataLayers {
 }
 
 /** How a property was lost, for the drop metric and the caller's log. */
-export type QueryMetadataDropReason =
+type QueryMetadataDropReason =
    | "invalid_name"
    | "invalid_value"
    | "reserved_name"
@@ -333,7 +328,7 @@ const DECLARED_LAYER_INDEX = 1;
 /** Context names, which an author may not declare. See the merge loop. */
 const RESERVED_NAMES = new Set(CONTEXT_SHED_ORDER);
 
-export interface ResolvedQueryMetadata {
+interface ResolvedQueryMetadata {
    /** The bag to hand to Malloy; undefined when there is nothing to attach. */
    metadata?: QueryMetadata;
    /** Properties that did not survive, most useful in a warning log. */
@@ -605,7 +600,7 @@ export function buildQueryMetadataInput(args: {
 }
 
 /** The environment a {@link meteringReaders} reads connections and destinations from. */
-export interface MeteringEnvironment {
+interface MeteringEnvironment {
    getApiConnection(connectionName: string): UsageCatalogSource & {
       managed?: boolean;
    };

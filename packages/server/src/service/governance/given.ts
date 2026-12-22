@@ -48,7 +48,7 @@ export interface MalloyGiven {
 }
 
 /** How a control renders. Absent means "infer from the given's type". */
-export type GivenControlKind = "select" | "multiselect";
+type GivenControlKind = "select" | "multiselect";
 
 /**
  * Where a `select`/`multiselect` control gets its options: `query=` alone
@@ -56,7 +56,7 @@ export type GivenControlKind = "select" | "multiselect";
  * `dimension=`. All run through the ordinary query endpoint. Mirrors the
  * `GivenSuggest` schema in `api-doc.yaml`; the two must move together.
  */
-export interface GivenSuggestSpec {
+interface GivenSuggestSpec {
    query?: string;
    source?: string;
    dimension?: string;
@@ -74,7 +74,7 @@ export interface GivenSuggestSpec {
  * itself so every surface (dashboard, notebook, SDK host) renders the same
  * control without restating it and drifting.
  */
-export interface GivenControlSpec {
+interface GivenControlSpec {
    label?: string;
    /**
     * Helper text, from a `# description=` tag. The older app-route spelling
@@ -173,7 +173,7 @@ export function readGivenControlSpec(
 }
 
 /** Whether a given declares no default: its parsed default and its rendered text are both absent. */
-export function givenDeclaresNoDefault(given: MalloyGiven): boolean {
+function givenDeclaresNoDefault(given: MalloyGiven): boolean {
    // MALLOY-GAP(unfiled): Given.required
    const loose = given as unknown as {
       default?: unknown;

@@ -9,7 +9,7 @@ import { VersionSlot, type Life } from "./version_slot";
 export { VersionSlot, type Life } from "./version_slot";
 
 /** A package's materialization scope (SD-K-D5). */
-export type PackageScope = "package" | "version";
+type PackageScope = "package" | "version";
 
 /**
  * The package aggregate (§1.1, SD-A8): one object per package in an

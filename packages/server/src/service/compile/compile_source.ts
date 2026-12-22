@@ -146,7 +146,7 @@ import {
  * The warning a `/compile` with `includeSql` carries when it withholds the
  * SQL: no model in the package to govern the query with (rule K-1).
  */
-export const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
+const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
 
 /**
  * Append-scope compile refusals, by reason.

@@ -502,7 +502,7 @@ function plannedTargetsOf(
  * `application_name` a Postgres build session carries says which run sent
  * the statement. `<kind>` alone when the run is not known.
  */
-export function runScopedPath(kind: string, runId: string | undefined): string {
+function runScopedPath(kind: string, runId: string | undefined): string {
    return runId ? `${kind}/${runId}` : kind;
 }
 

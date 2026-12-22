@@ -83,7 +83,7 @@ export function isHostOwner(owner: VersionOwner): boolean {
 }
 
 /** The stored form: `standalone` or `host:<id>` (the `versions.owner` column). */
-export type VersionOwnerCode = "standalone" | `host:${string}`;
+type VersionOwnerCode = "standalone" | `host:${string}`;
 
 export function encodeOwner(owner: VersionOwner): VersionOwnerCode {
    return owner.kind === "standalone" ? "standalone" : `host:${owner.hostId}`;

@@ -147,7 +147,7 @@ export function readableSegment(raw: string | undefined): string {
  * a valid leaf ({@link isReadablePrefix}). No leaf reproduces the readable
  * name `namespace=` gave the table, which joins its parts with `__`.
  */
-export function rollupLeafOfGrain(grain: readonly string[]): string {
+function rollupLeafOfGrain(grain: readonly string[]): string {
    return readableSegment(["by", ...grain].join("_"));
 }
 
