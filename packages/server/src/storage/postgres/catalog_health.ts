@@ -91,7 +91,7 @@ export class CatalogReachability {
    succeeded(): void {
       if (this.up) return;
       this.up = true;
-      logger.info("The store's Postgres database answers again; ready", {
+      logger.info("The store's Postgres database answers again", {
          code: "store_reachable",
       });
    }
