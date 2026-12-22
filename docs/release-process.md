@@ -269,7 +269,7 @@ release (section 3).
    (only `DCO` and the cheap `Release` title check); the branch's push runs test it once merged,
    the path-filtered suites included.
 2. **Get each PR ready on its own:** one independent review by a fresh agent (`pr-review`), with
-   fixes until no major finding remains, and CodeRabbit requested once. **The reviewer, not the
+   fixes until no major finding remains; CodeRabbit is advisory and not waited for. **The reviewer, not the
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
    module's own spec; and the specs that import a changed module, one hop out (a static scan of
@@ -1057,8 +1057,8 @@ A factory PR changes only the factory the agents run on, never the product: CI w
 `REVIEW.md`, `docs/process-decisions.md`, the release plans in `docs/plans/`) and the process skills
 in `.claude/skills/` (`factory-agent-rules`, `pr-review`, `security-review`, `release-run`,
 `patch-triage`, `publisher-release`, `community-usher`, `design-drafter`, `plan-dry-run`, `rollout`,
-`fix-scan-finding`). A PR that also touches anything else is not one. Factory PRs into `main` do not
-wait for CodeRabbit ([Costs](#costs)).
+`fix-scan-finding`). A PR that also touches anything else is not one. No PR waits for CodeRabbit
+([Costs](#costs)).
 
 ### Standing reviews
 
@@ -1169,10 +1169,9 @@ Most of the cost was in waiting and in re-running work nobody needed.
   narrows behavior (fails closed); a change to a gate's decision (what passes, holds or merges)
   always counts. Every round still gets a delta review, and each delta summary says
   `Round counts: yes|no (<why>)`, a `no` listing the code changes it relies on. Security-path and
-  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is requested once and never
-  waited for. A [factory PR](#factory-prs) into `main` whose reviews passed merges once CI is green and every
-  CodeRabbit thread is answered; when CodeRabbit did not review it, `@coderabbitai review` is posted
-  after the merge and any finding becomes a follow-up.
+  gate-loosening PRs still go to the maintainer at the end. CodeRabbit is advisory: it is never
+  requested or waited for, and its threads need no answer before a merge; a real defect it reports
+  is fixed like any other finding ([CLAUDE.md](../CLAUDE.md#coderabbit)).
 - **Model tiers.** Each agent runs on the model its kind of work names in [Models](#models); scripts
   with no model run the watchers, gate checks and merges.
 
