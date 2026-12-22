@@ -5,12 +5,6 @@ import { createHistogram } from "node:perf_hooks";
 
 const SAMPLE_INTERVAL_MS = 20;
 
-export interface EventLoopLagReading {
-   p50: number;
-   p99: number;
-   max: number;
-}
-
 /**
  * How late a 20 ms timer runs, in milliseconds, since the last {@link read}.
  *
@@ -44,7 +38,7 @@ export class EventLoopLag {
     * and `lastSampleAt` is left alone, so a block that spans a read is reported
     * at its full length by the next one too.
     */
-   read(): EventLoopLagReading {
+   read(): { p50: number; p99: number; max: number } {
       const overdue = this.now() - this.lastSampleAt - SAMPLE_INTERVAL_MS;
       if (overdue > 0) this.record(overdue);
       const reading = {
