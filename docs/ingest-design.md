@@ -255,15 +255,14 @@ snapshot. At the same digest it keeps the row allowance, with `maxDroppedRows` a
 change it skips the allowance: the old rows came from other settings, so comparing the counts means nothing, and
 `reseed` alone finishes the change.
 
-**A settings change waits for a reload** (D24, proposed). Mixing or serving another endpoint's or account's rows
-would be silent. So the plan entry, the commit's load record and the manifest entry each carry `digest`, the sha256 of
-the canonical JSON of `{source, stream, settings, credential}`: the settings as the tag writes them, no default filled
-in, the source's one stream by name, and the credential's name. An
-upgrade so never changes a digest, and a shipped source never changes a setting's default: a different one is a new
-setting. The name is in it because a token alone can decide the
-account, so moving from `acme-test` to `acme-live` would merge two accounts' rows. Two accepted costs: a secret
-replaced under the same name is not detected, and renaming a credential needs a reload. Freshness, the type and the
-source's code are not in it. Both sides compare it:
+**A settings change waits for a reload** (D24, proposed). Mixing or serving another endpoint's or account's rows would
+be silent. So the plan entry, the commit's load record and the manifest entry each carry `digest`, the sha256 of the
+canonical JSON of `{source, stream, settings, credential}`: the settings as the tag writes them, no default filled in,
+the source's one stream by name, and the credential's name. An upgrade so never changes a digest, and a shipped source
+never changes a setting's default: a different one is a new setting. The name is in it because a token alone can decide
+the account, so moving from `acme-test` to `acme-live` would merge two accounts' rows. Two accepted costs: a secret or
+an `auth` changed under the same name is not detected, and renaming a credential needs a reload. Freshness, the type and
+the source's code are not in it. Both sides compare it:
 
 - **A pull** into a table whose newest pipeline record has another digest fails the entry, `ingest-settings-changed`,
   `retryable: false`, until a reload.
@@ -381,15 +380,35 @@ file and its protocol tests live in `packages/server/dlt/` (proposed, §10), whi
 `-dlt` image both carry. A source the shipped ones don't cover is `rest_api` config (D23).
 
 **A credential** is an entry of the environment's `credentials`: a `name` (a DNS label), 1 to 10 exact `hosts`, optional
-`headers`, `queryParams` and `methods` ([Appendix L](#appendix-l-the-rest_api-source)), and write-only named `secrets`.
-A source with one secret takes a credential's only secret whatever its key; one with several takes them by name. The
-child gets each as a `DLT_SECRET_<n>` variable, named in the request. Anyone who can publish a package may name any
-credential of its environment, so `hosts` is the bound.
+`methods` ([Appendix L](#appendix-l-the-rest_api-source)), an optional `auth`, and write-only `secrets`. The child gets
+each secret as a `DLT_SECRET_<n>` variable, named in the request. Anyone who can publish a package may name any
+credential of its environment, so the credential alone says where its secret goes and how it is sent, and a tag has no
+key for either.
 
-**A secret is sent only to its credential's `hosts`, over verified TLS,** though a model may choose the address:
+| `auth.type` | Its other fields | `secrets` | Sent as |
+|---|---|---|---|
+| `bearer`, the default | none | `token` | `Authorization: Bearer` |
+| `api_key` | `name`, `location` (`header` or `query`) | `apiKey` | raw, in that header or query parameter |
+| `http_basic` | none | `username`, `password` | `Authorization: Basic` |
+| `oauth2_client_credentials` | `accessTokenUrl`, optional `accessTokenRequestData` | `clientId`, `clientSecret` | in the token request's form body, then `Bearer` |
 
-- **At load,** an address in the tag must be on one of the credential's `hosts`, its `method` in
-  its `methods`, and an `auth.name` in its `headers` or `queryParams`, else `pipeline-credential-invalid`.
+```json
+{ "name": "tracker", "hosts": ["api.example.com"], "methods": ["GET", "POST"],
+  "auth": { "type": "oauth2_client_credentials", "accessTokenUrl": "https://login.example.com/oauth/token",
+            "accessTokenRequestData": { "scope": "read" } },
+  "secrets": { "clientId": "…", "clientSecret": "…" } }
+```
+
+`accessTokenUrl` is `https`, and its host need not be in `hosts`, so no tag can reach it. `accessTokenRequestData` holds
+what a provider asks for beside the grant, such as `scope` or `audience`, and never `grant_type`, `client_id` or
+`client_secret`. A `url` source may instead take a credential whose one secret is `url`, the whole address, with no
+`auth`.
+
+**A secret is sent only to its credential's `hosts` and its `accessTokenUrl`, over verified TLS,** though a model may
+choose the address, and `dlt preview` runs under the same checks as a pull:
+
+- **At load,** an address in the tag must be on one of the credential's `hosts`, and its `method` in
+  its `methods`, else `pipeline-credential-invalid`.
 - **At run,** a check in the child's HTTP session refuses a request to another host, plain `http` with a credential in
   play, and a redirect to another host: `ingest-credential-host-refused`, naming the host, never the URL. It stops a
   wrong address, a redirect and a next link, not hostile code, and every source is Publisher's own.
@@ -407,7 +426,7 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 
 | Surface | Does |
 |---|---|
-| `credentials` | an environment field, in config and the environment push: `name`, `hosts`, `headers`, `queryParams`, `methods`, write-only `secrets`, held in the `secrets` table, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)). A list, not a connection type, because a connection is what model text reads through. A write is gated as a connection's is: omitting `secrets` keeps them, a key replaces that one, `null` clears. Removing a credential is accepted: a loaded package keeps serving, its next pull fails `ingest-credential-missing` and its next load `pipeline-credential-invalid` |
+| `credentials` | an environment field, in config and the environment push: `name`, `hosts`, `methods`, `auth`, write-only `secrets`, held in the `secrets` table, `withheldFields` included ([connections](connections.md#credentials-in-api-responses)). A list, not a connection type, because a connection is what model text reads through. A write is gated as a connection's is: omitting `secrets` keeps them, a key replaces that one, `null` clears. Removing a credential is accepted: a loaded package keeps serving, its next pull fails `ingest-credential-missing` and its next load `pipeline-credential-invalid` |
 | `POST …/packages/{p}/materializations` | in a run without `buildInstructions`, the request's existing `reseed` reloads a pipeline in full, and only one that `sourceNames` names, since a full re-pull could quietly drop history; naming one without `reseed` is an ordinary pull. With no `sourceNames`, a run's `reseed` leaves every pipeline's rows alone. A new `sources` field, `{<key>: {maxDroppedRows}}`, allows a run to drop more rows, and never selects. A run with `buildInstructions` says both on the source's own instruction, and there the run's own `reseed` never reaches a pipeline (Appendix D) |
 | `GET /api/v0/status`, `GET …/packages/{p}/status` | the ingest's `extracts[]` and `serveVerdicts` rows (Appendix D). Why the last pull failed is on its run, in `failures[]`, and not repeated here |
 | `GET …/versions/{v}/inputs` | the handle's provider, verdict and `dataAsOf` ([inputs §7](inputs.md#7-the-read)) |
@@ -527,7 +546,7 @@ run start, and an address the child refuses is its `source-address-refused`, rep
 | Quoting | Malloy's tag parser reads `credential=acme-api` as `"acme"` and a deleted property, and `path=1e3` as a number, and logs neither. So a deleted property, one with no value, a key written twice across a source's `#(pipeline)` lines, and a number where the manifest says string are each `pipeline-invalid`, "quote the value". Several lines otherwise merge into one tag |
 | Settings | coerced by the manifest's type: `array` (one string is a list of one), `object`, whose children are dotted keys, open ones typed by `additionalProperties` (`params.status="open"`), and `valueKey`, for a property with a value and children (`paginator="cursor" paginator.cursor_path="meta.next"`). An unknown key is `pipeline-unknown-key`; a missing required key, a wrong type or a broken pattern is `pipeline-invalid` |
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
-| Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, or whose `headers` or `queryParams` do not list `auth.name`, or that lacks a secret its `auth` needs, is `pipeline-credential-invalid` |
+| Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, or whose `auth` sends a header or parameter the tag also sets, is `pipeline-credential-invalid` |
 | Freshness | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`. `freshness.fallback` and `refresh.*` are `pipeline-unknown-key`: the fallback is fixed at `refuse`, and a package has one schedule, no cron per table ([freshness](freshness.md#5-open-decisions), Decisions 9 and 11) |
 | Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved or non-identifier name, a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
@@ -539,10 +558,10 @@ run start, and an address the child refuses is its `source-address-refused`, rep
 **The settings check** is the one in main's `sync_service.ts`, moved whole to the package load. It fails the load
 `pipeline-invalid`, naming the key and never the value, for a URL with a query string, userinfo or fragment; a string a
 redaction pass would mask; and a value under a secret's name, or beside a `name` or `header` that is one, its short list
-of harmless compounds aside (`HARMLESS_KEYS`). Under `params`, `headers`, `json`, `columns` and
-`auth.access_token_request_data` the names are the API's, such as `pageToken`, so only the value checks apply there. A
-query string that is not secret goes in `params.<name>`; an address that carries its token goes in the credential's
-`url` secret, which must be `https` with no userinfo, at most 2,048 characters.
+of harmless compounds aside (`HARMLESS_KEYS`). Under `params`, `headers`, `json` and `columns` the names are the API's,
+such as `pageToken`, so only the value checks apply there. A query string that is not secret goes in `params.<name>`; an
+address that carries its token goes in the credential's `url` secret, which must be `https` with no userinfo, at most
+2,048 characters.
 
 ## Appendix D. Contract fields
 
@@ -618,9 +637,12 @@ widens past "as the build instruction chose it". The top-level `snapshot` is lif
 `extract.snapshot` kept as an extract's alias for one release.
 
 **The credential write** (every push and config load) answers 400, naming the credential and the field and quoting no
-value, for a bad `name`, `hosts` or `headers`, and for:
-- a secret value under 8 characters, holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment
-  string at 128 KiB, `DLT_SECRET_<n>=` included;
+value, for a bad `name`, `hosts`, `methods` or `auth`, and for:
+- a secret its `auth.type` needs and lacks, or one it does not take, checked on the merged record;
+- an `api_key` header that is one Appendix L refuses in a tag, `Authorization` and `Cookie` aside;
+- a secret value under 8 characters, the shorter of an `http_basic` pair aside, which is then not redacted; or one
+  holding a NUL, or over 128 KiB less 64 bytes, since Linux caps one environment string at 128 KiB, `DLT_SECRET_<n>=`
+  included;
 - secrets over 1 MiB in all for one credential, counted on the merged record.
 
 `secrets: {}` keeps the stored secrets, as connections' rule says. An environment read names a credential's set secrets
@@ -866,7 +888,7 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `path` | required; no scheme, `//`, `?`, `#` or `..` segment |
 | `method` | `GET`, the default, or `POST`, dlt's whole list. With a credential, one its `methods` lists (below) |
 | `params.<name>` | strings, a number or a boolean among them written as text |
-| `headers.<name>` | strings. Not `Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-*`, one that overrides the method (`X-HTTP-Method-Override` and its variants), or the header `auth` sends |
+| `headers.<name>` | strings. Not `Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-*`, one that overrides the method (`X-HTTP-Method-Override` and its variants), or the header the credential's `auth` sends |
 | `json { … }` | with `POST` only: the body, as nested tag values. A number is a number, `@true` and `@false` are booleans, and a bare `true` is refused, since the parser reads it as text |
 | `data_selector` | required; a JSONPath to the rows, `$` for the whole body. dlt guesses without one. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only `errors` |
 | `columns.<column>` | a JSONPath in the row, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch` |
@@ -875,7 +897,7 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below; a `cursor` with neither is refused |
 | `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A coarser one widens the range outward, and the child drops the rows outside it. It changes nothing about how a row's own value is read |
 | `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default, and the module passes each one, so a dlt upgrade moves none |
-| `auth` | how the credential's secrets are sent: `bearer`, the default; `api_key`, with `auth.name` and `auth.location` (`header` or `query`); `http_basic`; or `oauth2_client_credentials`, with `auth.access_token_url` and `auth.access_token_request_data.<name>`, never `grant_type`, `client_id` or `client_secret`. Secrets are taken by dlt's names (`token`, `api_key`, `username`, `password`, `client_id`, `client_secret`), or the credential's only one |
+| `credential` | names the environment credential, which holds how its secret is sent ([§7](#7-execution-and-security)). `auth` is `pipeline-unknown-key` |
 
 **Bounds inside a request.** `{incremental.start_value}` and `{incremental.end_value}` may stand in a string of
 `params`, `headers` or `json`, for an API that takes its filter in a query or a body. Those are the only placeholders:
@@ -902,21 +924,20 @@ a settings change and waits for a `reseed` (§4).
 | dlt behaviour | Closed by |
 |---|---|
 | a `path` with a scheme replaces `base_url` and keeps the client's auth | `path` is relative, and the module joins it itself |
-| `{…}` is expanded with `string.Formatter`, which follows attributes | the module fills in the two placeholders and doubles every other brace, in keys and values; a brace in `base_url`, `path` or `auth` is refused |
+| `{…}` is expanded with `string.Formatter`, which follows attributes | the module fills in the two placeholders and doubles every other brace, in keys and values; a brace in `base_url` or `path` is refused |
 | a next-link paginator requests whatever URL the response names, and `auto` can pick one | `auto` is not offered; at run, every request has `base_url`'s scheme, host and port |
-| the OAuth token request uses dlt's own session, not the resource's | `access_token_url` is `https` and on the credential's `hosts`, and the module passes its checked session |
-| `access_token_request_data` overrides the client id, secret and grant | those three names are refused |
-| a key sent in the query can go in any parameter, one the API echoes included | `auth.name` must be in the credential's `queryParams`, as a header's must be in its `headers` |
+| the OAuth token request uses dlt's own session, not the resource's | the module passes its checked session, which allows the token request the credential's `accessTokenUrl` and nothing else, with no redirect |
 
-**`methods` on a credential,** `["GET"]` unless set, sits beside `hosts`, `headers` and `queryParams` (§7). Anyone who
+**`methods` on a credential,** `["GET"]` unless set, sits beside `hosts` (§7). Anyone who
 can publish can name any credential, and a `POST` can write. So whoever owns the key says whether a model may send one;
 another method is `pipeline-credential-invalid`. Allowing `POST` allows any write the key can make, so use a read-only
-key where the API has one. The OAuth token request is the module's own and does not count.
+key where the API has one. The OAuth token
+request is the credential's own and does not count.
 
 **Later, each a new key:** a resource that needs another's rows (dlt's `resources.<name>.<field>`), such as one request
-per project. **Not offered:** the `auto` paginator, which can pick a next link; form bodies and JWT auth, since no API
-looked at needs them; client credentials sent as a Basic header, which dlt does not do; response actions, which can hide
-a failed page; and processing steps, which are code.
+per project; and client credentials sent as a Basic header, which some token endpoints want and dlt does not do. **Not
+offered:** the `auto` paginator, which can pick a next link; form bodies and JWT auth, since no API looked at needs
+them; response actions, which can hide a failed page; and processing steps, which are code.
 
 ## Appendix M. Removing `syncs`
 
@@ -940,8 +961,8 @@ Pending the maintainer's sign-off, in one list:
 - **The tag:** `dlt=` as a source name; `stream`; `credential`; the reserved `refresh`, `tests` and `cadence`;
   `rest_api`'s `cursor`, `cursor_param`, `cursor_end_param`, `cursor_format` and `columns`, the rest being dlt's;
   `url`'s optional `format` and its `params`.
-- **The environment and the store:** `credentials` (`name`, `hosts`, `headers`, `queryParams`, `methods`, `secrets`);
-  the schema-ownership table; the code of a refused credential write and its `details {credential, field}`.
+- **The environment and the store:** `credentials` (`name`, `hosts`, `methods`, `auth` and its fields, `secrets` and its
+  keys); the schema-ownership table; the code of a refused credential write and its `details {credential, field}`.
 - **The commands:** `malloy-publisher dlt sources` and `malloy-publisher dlt preview`, with `preview`'s `--rows` and
   network option.
 - **Launch:** `dlt.command`, `dlt.workDir`, `dlt.stagingMaxBytes`; the `-dlt` image; `DLT_SECRET_<n>`.
