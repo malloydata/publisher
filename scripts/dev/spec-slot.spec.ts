@@ -134,4 +134,82 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
       `slot 1: ${process.pid} live\nslot 2: free\npostgres lock: free\n`,
     );
   });
+
+  it("lets SIGINT stop the command, as it does outside the queue", () => {
+    const r = spawnSync(
+      "bash",
+      [SCRIPT, "run", "--", "sh", "-c", "kill -INT $$; exit 0"],
+      { env: env(1), encoding: "utf8" },
+    );
+    expect(r.status).toBe(130);
+    expect(readdirSync(slots)).toEqual([]);
+  });
+
+  // The default size reads the machine through uname, sysctl, getconf and
+  // docker. Stubs first on PATH stand in for all four, so no real figure is used.
+  describe("default slots", () => {
+    const GIB = 1024 ** 3;
+
+    function slotCount(
+      os: "Darwin" | "Linux",
+      totalGiB: number,
+      docker: string,
+      override?: string,
+    ): number {
+      const bin = path.join(root, "bin");
+      mkdirSync(bin, { recursive: true });
+      const stub = (name: string, body: string) =>
+        writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, {
+          mode: 0o755,
+        });
+      const pages = (totalGiB * GIB) / 4096;
+      stub("uname", `echo ${os}`);
+      stub("sysctl", os === "Darwin" ? `echo ${totalGiB * GIB}` : "exit 1");
+      stub(
+        "getconf",
+        os === "Linux"
+          ? `case "$1" in _PHYS_PAGES) echo ${pages} ;; *) echo 4096 ;; esac`
+          : "exit 1",
+      );
+      stub("docker", docker);
+      const e: Record<string, string | undefined> = {
+        ...env(1),
+        PATH: `${bin}:${process.env.PATH}`,
+        SPEC_SLOTS: override,
+      };
+      if (override === undefined) delete e.SPEC_SLOTS;
+      const r = spawnSync("bash", [SCRIPT, "status"], {
+        env: e,
+        encoding: "utf8",
+      });
+      expect(r.stderr).toBe("");
+      expect(r.status).toBe(0);
+      return r.stdout.match(/^slot \d+: /gm)?.length ?? 0;
+    }
+    const vm = (gib: number) => `echo ${gib * GIB}`;
+    const NOT_RUNNING = "echo 0; echo 'Cannot connect' >&2; exit 1";
+
+    it("subtracts Docker's VM on macOS", () => {
+      expect(slotCount("Darwin", 48, vm(24))).toBe(2);
+      expect(slotCount("Darwin", 48, NOT_RUNNING)).toBe(5);
+    });
+
+    it("subtracts no VM on Linux, where docker reports the host's memory", () => {
+      expect(slotCount("Linux", 32, vm(32))).toBe(3);
+    });
+
+    it("stays between 1 and 6", () => {
+      expect(slotCount("Darwin", 16, vm(8))).toBe(1);
+      expect(slotCount("Linux", 4, NOT_RUNNING)).toBe(1);
+      expect(slotCount("Linux", 256, NOT_RUNNING)).toBe(6);
+    });
+
+    it("is overridden by SPEC_SLOTS", () => {
+      expect(slotCount("Darwin", 48, vm(24), "9")).toBe(9);
+    });
+
+    it("assumes half the machine when docker does not answer", () => {
+      expect(slotCount("Darwin", 48, "exec sleep 30")).toBe(2);
+    }, 20_000);
+  });
 });

@@ -29,6 +29,10 @@ name the blocked step in your report.
 - **Stop on the first failed step.** A script that edits and pushes runs under `set -euo pipefail`,
   and checks that its edit changed something (`git status --porcelain` is not empty) before it
   commits.
+- **Commit early.** A crash or reboot can wipe the scratchpad. Commits survive in the clone's object
+  store; uncommitted work does not.
+- **After a crash, record worktree heads first**: save `git worktree list --porcelain` before any
+  `git worktree prune`, which drops the record of commits that are still recoverable.
 - **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
   release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
   `release/<minor>`. Do not stack a draft on an unmerged release PR unless the code cannot compile
@@ -48,6 +52,9 @@ name the blocked step in your report.
   for a person who knows why a check fails, not a way past a red one.
 - **Full suites run in PR CI.** Locally, run only the specs your change touches.
 - **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`).
+  Never run a suite, review-tier or a load loop outside it.
+- **Size slots to memory.** A slot limits runs, not processes, and one run starts many. The default
+  counts total memory less Docker's VM; before raising `SPEC_SLOTS`, count what is free, Docker included.
 
 ## Briefs
 
@@ -68,6 +75,8 @@ name the blocked step in your report.
   clean sync (`sync-release-branch.mjs` marks its body "clean merge, no review needed"), which
   needs none; a sync with a resolution or a renumber is reviewed like any PR
   ([the release process](../../../docs/release-process.md)).
+- **Post a review to its PR as soon as it is written**, if your brief lets you post; otherwise hand it
+  over at once. A review that exists only in a scratchpad is lost with it.
 - **CodeRabbit is advisory.** Never wait for its review or its check, never request one, and do not
   treat answering its threads as a step. A real defect it reports is fixed like any other finding;
   reply `Fixed in <sha>` or `Not taking this: <why>` on its thread only when that is cheap, and
