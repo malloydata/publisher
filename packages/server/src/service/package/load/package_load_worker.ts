@@ -31,7 +31,6 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
-import { parseMalloynb } from "../../deprecated/malloynb";
 import {
    agentsNotReadFindings,
    declaredDeprecatedManifestKeys,
@@ -73,7 +72,6 @@ import { translatorMalloyError } from "../../model/translator_error";
 import { explainUnresolvedTables } from "../../model/unresolved_table_problem";
 import { extractCheckedModel } from "../../model/model_load_checks";
 import { modelInfoOf } from "../../model/model_info";
-import { compileNotebookCells } from "../../model/model_notebook_cell";
 import { boundedDeclaration } from "../../core/package_revision";
 import {
    readPackageWorkflows,
@@ -170,7 +168,6 @@ import type {
    SchemaForTablesRequest,
    SchemaForTablesResponse,
    SerializedModel,
-   SerializedNotebookCell,
    WorkerBuildPlan,
    WorkerLogMessage,
    WorkerPlanFindingsMessage,
@@ -1443,9 +1440,7 @@ async function listPackageFiles(packagePath: string): Promise<string[]> {
 }
 
 function filterModelPaths(allRelative: string[]): string[] {
-   return allRelative.filter(
-      (p) => p.endsWith(MODEL_FILE_SUFFIX) || p.endsWith(NOTEBOOK_FILE_SUFFIX),
-   );
+   return allRelative.filter((p) => p.endsWith(MODEL_FILE_SUFFIX));
 }
 
 // `explores` is not validated here: the policy differs by context (reject at
@@ -1455,46 +1450,6 @@ function filterModelPaths(allRelative: string[]): string[] {
 // ──────────────────────────────────────────────────────────────────────
 // Model compile (the served shape and load checks are model_load_checks.ts)
 // ──────────────────────────────────────────────────────────────────────
-
-/**
- * Wrap a URLReader so the text it hands the compiler is kept, keyed by URL:
- * the only copy of the bytes the IR was built from (see
- * `SerializedModel.modelSourceText`). First read wins.
- */
-function captureReadText(inner: {
-   readURL: (url: URL) => Promise<string>;
-   original?: (url: URL) => string | undefined;
-}): {
-   reader: { readURL: (url: URL) => Promise<string> };
-   textFor: (url: URL) => string | undefined;
-   /** Every `file:` text read so far, by absolute path. */
-   fileTexts: () => Map<string, string>;
-} {
-   const texts = new Map<string, string>();
-   return {
-      reader: {
-         readURL: async (url: URL): Promise<string> => {
-            const contents = await inner.readURL(url);
-            const key = url.toString();
-            // The file's own text, never a rewrite of it.
-            if (!texts.has(key)) {
-               texts.set(key, inner.original?.(url) ?? contents);
-            }
-            return contents;
-         },
-      },
-      textFor: (url: URL) => texts.get(url.toString()),
-      fileTexts: () => {
-         const byPath = new Map<string, string>();
-         for (const [href, text] of texts) {
-            if (href.startsWith("file:")) {
-               byPath.set(fileURLToPath(href), text);
-            }
-         }
-         return byPath;
-      },
-   };
-}
 
 /** `reader`, with `overlay`'s files (by URL) read in place of the ones it holds. */
 function overlaidReader(
@@ -1533,23 +1488,6 @@ function jobRuntime(
               }
             : undefined,
    });
-}
-
-function buildRuntimeForModel(
-   job: LoadPackageRequest,
-   malloyConfig: MalloyConfig,
-): {
-   runtime: Runtime;
-   urlReader: HackyDataStylesAccumulator;
-   textFor: (url: URL) => string | undefined;
-   fileTexts: () => Map<string, string>;
-} {
-   const { reader, textFor, fileTexts } = captureReadText(
-      makeWorkerUrlReader(job),
-   );
-   const urlReader = new HackyDataStylesAccumulator(reader);
-   const runtime = jobRuntime(job, malloyConfig, urlReader);
-   return { runtime, urlReader, textFor, fileTexts };
 }
 
 /**
@@ -1689,7 +1627,6 @@ async function compileMalloyModel(
 
    return {
       modelPath,
-      modelType: "model",
       modelDef,
       modelInfo: modelInfoOf(modelDef),
       sourceInfos,
@@ -1941,92 +1878,6 @@ async function prepareForMainThread(
    return { renderTagResults, renderTagResultsDigest };
 }
 
-async function compileNotebookModel(
-   job: LoadPackageRequest,
-   malloyConfig: MalloyConfig,
-   modelPath: string,
-   files: JobFiles,
-   load?: LoadContext,
-): Promise<SerializedModel> {
-   const compileStart = performance.now();
-   const fullPath = path.join(job.packagePath, modelPath);
-   const modelURL = pathToFileURL(fullPath);
-   const importBaseURL = new URL(".", modelURL);
-
-   const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
-   const fileContents = await readPackageURL(job.packagePath, modelURL);
-   files.notebookShas.set(urlKey(modelURL.href), sha256Hex(fileContents));
-   const { materializer, cells } = await compileNotebookCells(
-      runtime,
-      importBaseURL,
-      parseMalloynb(fileContents, modelPath).statements,
-   );
-   const notebookCells: SerializedNotebookCell[] = cells.map((cell) =>
-      cell.type === "markdown"
-         ? cell
-         : {
-              type: "code",
-              text: cell.text,
-              ...(cell.line !== undefined ? { line: cell.line } : {}),
-              cellModelDef: cell.modelDef,
-              cellQueryDef: cell.query?.queryDef,
-              newSources: cell.newSources,
-              queryInfo: cell.queryInfo,
-           },
-   );
-
-   // An all-markdown notebook has no model.
-   const compiled = await materializer?.getModel();
-   const checked =
-      materializer && compiled
-         ? await extractCheckedModel(materializer, compiled)
-         : undefined;
-   const modelDef = compiled?._modelDef;
-   // A notebook's own sources are on no surface; what its cells read counts.
-   if (modelDef) {
-      load?.inputs?.addModel(modelDef, {
-         surface: new Set(),
-         gateUsage: checked?.gateUsage,
-      });
-      // Each cell extends the model before it, which keeps no earlier cell's
-      // `run:` (its queryList starts empty): every cell's query is read
-      // against its own cell's model.
-      for (const cell of cells) {
-         if (cell.type !== "code" || !cell.modelDef) continue;
-         const queryDef = cell.query?.queryDef;
-         load?.inputs?.addModel(
-            queryDef
-               ? { ...cell.modelDef, queryList: [queryDef] }
-               : cell.modelDef,
-            { surface: new Set() },
-         );
-      }
-   }
-   return {
-      modelPath,
-      modelType: "notebook",
-      modelDef,
-      modelInfo: modelDef ? modelInfoOf(modelDef) : undefined,
-      sourceInfos: checked?.sourceInfos,
-      sources: checked?.sources,
-      queries: checked?.queries,
-      filterMap: checked ? Array.from(checked.filterMap.entries()) : undefined,
-      givens: checked?.givens,
-      notebookCells,
-      dataStyles: urlReader.getHackyAccumulatedDataStyles(),
-      compileDurationMs: performance.now() - compileStart,
-      problems: job.collectProblems ? compiled?.problems : undefined,
-      gateWarnings:
-         checked && checked.warnings.length > 0 ? checked.warnings : undefined,
-      governsAccess: modelDef ? governsAccess(modelDef) : undefined,
-      annotationFindings: modelDef
-         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
-         : undefined,
-      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
-      physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
-   };
-}
-
 /** Whether the job compiles `modelPath` from text it carries, not the disk. */
 function heldInMemory(job: LoadPackageRequest, modelPath: string): boolean {
    return (
@@ -2043,7 +1894,7 @@ async function compileOneModel(
    files: JobFiles,
 ): Promise<SerializedModel> {
    try {
-      // A model or notebook file that is itself a link out of the package is
+      // A model file that is itself a link out of the package is
       // refused before it is read, as an import out of it is. Text held in
       // memory (a dry run's replacement or overlay) is not on disk to check.
       if (!heldInMemory(job, modelPath)) {
@@ -2061,18 +1912,8 @@ async function compileOneModel(
             files,
          );
       }
-      if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return await compileNotebookModel(
-            job,
-            malloyConfig,
-            modelPath,
-            files,
-            load,
-         );
-      }
       return {
          modelPath,
-         modelType: "model",
          compilationError: {
             name: "Error",
             message: `Unknown model file suffix: ${modelPath}`,
@@ -2081,14 +1922,8 @@ async function compileOneModel(
    } catch (error) {
       // That load fails anyway; stop the remaining main-thread work.
       if (job.computeBuildPlan) load.failed = true;
-      const modelType: SerializedModel["modelType"] = modelPath.endsWith(
-         NOTEBOOK_FILE_SUFFIX,
-      )
-         ? "notebook"
-         : "model";
       return {
          modelPath,
-         modelType,
          // Classified before serializing (the check reads the stack), so it
          // crosses as a compile problem rather than an outage.
          compilationError: serializeError(
@@ -2120,6 +1955,10 @@ async function loadPackage(
    // index.malloy exists. Both are excluded from the compile timing.
    const allFiles = await listPackageFiles(job.packagePath);
    const modelPaths = filterModelPaths(allFiles);
+   // In any case, as the skill walk and watch mode match it.
+   const notebookPaths = allFiles.filter((p) =>
+      p.toLowerCase().endsWith(NOTEBOOK_FILE_SUFFIX),
+   );
 
    // Resolved against the ON-DISK tree, before the replacement: a /compile
    // preview proposing an index.malloy must not re-curate the package.
@@ -2322,6 +2161,13 @@ async function loadPackage(
          : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
+   // A `.malloynb` a model imports is read as that import, so it is not ignored.
+   const ignoredNotebookPaths = notebookPaths.filter(
+      (p) =>
+         fileDigests[
+            urlKey(pathToFileURL(path.join(job.packagePath, p)).href)
+         ] === undefined,
+   );
    return {
       type: "load-package-result",
       requestId: job.requestId,
@@ -2331,14 +2177,13 @@ async function loadPackage(
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
       fileDigests,
-      notebookDigests: Object.fromEntries(files.notebookShas),
+      ...(ignoredNotebookPaths.length > 0 ? { ignoredNotebookPaths } : {}),
       ...(walked
          ? {
               sourceContentSha: servedContentSha(
                  job.packagePath,
                  models,
                  fileDigests,
-                 files.notebookShas,
                  walked,
               ),
            }

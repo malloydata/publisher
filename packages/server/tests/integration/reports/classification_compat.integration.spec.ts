@@ -14,8 +14,8 @@
  * manifest and notebook body, the model listing, and the package warnings.
  * This test asserts that every report's layout equals its kind then (grid for a
  * dashboard, linear for a notebook), that the grid reports' listing and
- * manifests, and the linear reports' listing, manifests and `.malloynb` cells,
- * all read from the report routes now the dashboards and notebooks routes are
+ * manifests, and the linear reports' listing and manifests, all read from
+ * the report routes now the dashboards and notebooks routes are
  * gone, answer exactly what they answered (plus the new `layout` field), and
  * that the warnings are
  * the same apart from the new report findings and the two retired folder
@@ -63,9 +63,6 @@ const NEW_CODES = new Set([
    "report-cells-removed",
    "report-on-surface",
    "index-is-not-a-report",
-   // A `.malloynb` cell the query route refuses for every reader, such as
-   // `notebooks-malloyyo-surface`'s run of a source index.malloy hides.
-   "malloynb-cell-refused",
    // A model file's `##(filters)`, a notebook filter-bar setting nothing
    // reads, which `notebooks/structure.malloy` still writes.
    "deprecated-filters",
@@ -98,20 +95,35 @@ const MALLOYYO_CELL_FILES = [
  *
  * `rewritten` files were moved off the cell format onto tiles, so they are
  * still linear reports but their cells, listing and findings are new: they
- * are left out of every comparison but their layout.
+ * are left out of every comparison but their layout. In `dashboards-test`
+ * they are the `.malloynb` notebooks rewritten as linear `.malloy` reports.
  *
  * `removed` files were deleted with the form they tested: the
- * `dashboard_columns` alias, and a custom-component `.jsx` that was only
- * there to be warned about. They are left out of every comparison.
+ * `dashboard_columns` alias, a custom-component `.jsx` that was only there to
+ * be warned about, and the `.malloynb` notebooks, a format no longer read.
+ * They are left out of every comparison.
  */
 const DELIBERATE: Record<
    string,
    { becameModels: string[]; rewritten?: string[]; removed?: string[] }
 > = {
+   "dashboards-test": {
+      becameModels: [],
+      rewritten: [
+         "brands.malloy",
+         "orders-since.malloy",
+         "orders-start.malloy",
+      ],
+      removed: [
+         "brands.malloynb",
+         "orders-since.malloynb",
+         "orders-start.malloynb",
+      ],
+   },
    "dashboards-curated": { becameModels: ["dashboards/listed.malloy"] },
    "dashboards-lint": {
       becameModels: [],
-      removed: ["dashboards/orphan.jsx"],
+      removed: ["dashboards/orphan.jsx", "shipping.malloynb"],
    },
    "notebooks-lint": {
       removed: [
@@ -128,6 +140,7 @@ const DELIBERATE: Record<
    "notebooks-malloyyo-surface": {
       becameModels: [],
       rewritten: ["notebooks/cells.malloy", "notebooks/local.malloy"],
+      removed: ["notebooks/legacy.malloynb", "notebooks/legacy_open.malloynb"],
    },
    storefront: { becameModels: [], rewritten: ["category-review.malloy"] },
 };
@@ -190,15 +203,10 @@ type Baseline = Record<
 
 /** The rewording that came with the change, applied to a baseline message. */
 function reworded(message: string): string {
-   return message
-      .replace(
-         "which is not a dashboard in this package.",
-         "which is not a report in this package.",
-      )
-      .replace(
-         "Convert it to a .malloy notebook under notebooks/.",
-         "Convert it to a .malloy report.",
-      );
+   return message.replace(
+      "which is not a dashboard in this package.",
+      "which is not a report in this package.",
+   );
 }
 
 const key = (w: Warning) =>
@@ -216,8 +224,7 @@ const without = <T extends Record<string, unknown>>(
 /**
  * The baseline was captured from an LF checkout. A Windows checkout gives the
  * fixtures CRLF line endings, and cell and prose text is the file's own text,
- * so every `\r` is dropped before comparing: the legacy `.malloynb` reader
- * splits on `\n` alone and leaves a stray `\r` at both ends of a cell.
+ * so every `\r` is dropped before comparing.
  */
 const lf = (value: unknown): unknown =>
    typeof value === "string"
@@ -289,8 +296,8 @@ describe("Report classification compatibility (E2E)", () => {
                ).toEqual(without(manifest, "kind"));
             }
             // The removed notebooks routes' answers, read from the report
-            // routes: the linear reports, and each one's manifest, or a
-            // `.malloynb`'s cells, by its path.
+            // routes: the linear reports, and each one's manifest, by its
+            // path.
             const rewritten = rewrittenIn(pkg);
             const linear = reports.filter(
                (r) => r.layout === "linear" && !rewritten.has(r.path as string),
@@ -318,9 +325,7 @@ describe("Report classification compatibility (E2E)", () => {
                         .join("/")}`,
                   ),
                );
-               const now = (await res.json()) as Record<string, unknown> & {
-                  notebook?: { notebookCells?: Record<string, unknown>[] };
-               };
+               const now = (await res.json()) as Record<string, unknown>;
                if (body.dashboard) {
                   // A linear report written as tiles: its manifest, which
                   // the notebook route carried as `dashboard`.
@@ -328,15 +333,6 @@ describe("Report classification compatibility (E2E)", () => {
                   expect(
                      lf(without(now, "resource", "layout", "editable")),
                   ).toEqual(without(body.dashboard, "kind"));
-               } else if (notebookPath.endsWith(".malloynb")) {
-                  // `runQuery` is new on the reports read; the route had none.
-                  expect(
-                     lf(
-                        (now.notebook?.notebookCells ?? []).map((cell) =>
-                           without(cell, "newSources", "queryInfo", "runQuery"),
-                        ),
-                     ),
-                  ).toEqual(body.notebookCells);
                }
             }
             const models = await get<Record<string, unknown>[]>(

@@ -19,14 +19,11 @@ import {
 import { deprecatedRouteCode } from "../core/annotations/annotation_reader";
 import { FILTER_ROUTE } from "../governance/filter";
 import type { Model } from "../package/model";
-import { isMalloynbPath } from "./malloynb";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
 >[number];
 
-/** `PackageWarning.code` of a `.malloynb` notebook's deprecated-format warning. */
-const DEPRECATED_MALLOYNB_NOTEBOOK = "deprecated-malloynb-notebook";
 /** `PackageWarning.code` of a source's deprecated `#(filter)` annotations warning. */
 const DEPRECATED_FILTER = deprecatedRouteCode(FILTER_ROUTE);
 
@@ -34,18 +31,6 @@ const DEPRECATED_FILTER = deprecatedRouteCode(FILTER_ROUTE);
 type DeprecatedLint = (
    models: ReadonlyMap<string, Model>,
 ) => ApiPackageWarning[];
-
-const malloynbNotebooks: DeprecatedLint = (models) =>
-   Array.from(models.keys())
-      .filter(isMalloynbPath)
-      .map((modelPath) => ({
-         model: modelPath,
-         code: DEPRECATED_MALLOYNB_NOTEBOOK,
-         severity: "warn" as const,
-         message:
-            `${modelPath} is a .malloynb notebook, a deprecated format. ` +
-            `Convert it to a .malloy report.`,
-      }));
 
 /**
  * One per source a file declares deprecated `#(filter)` annotations on, naming
@@ -71,10 +56,7 @@ const filterAnnotations: DeprecatedLint = (models) =>
 const DEPRECATED_LINTS: readonly {
    feature: DeprecatedFeature;
    lint: DeprecatedLint;
-}[] = [
-   { feature: "malloynb", lint: malloynbNotebooks },
-   { feature: "filter_annotation", lint: filterAnnotations },
-];
+}[] = [{ feature: "filter_annotation", lint: filterAnnotations }];
 
 /** Every deprecated format's warnings, in registry order. */
 export function deprecatedFormatWarnings(
@@ -85,7 +67,7 @@ export function deprecatedFormatWarnings(
 
 /**
  * Count each deprecated-format warning as one use of its feature: a
- * `.malloynb` file or a source declaring `#(filter)`. Called once per load
+ * source declaring `#(filter)`. Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.
  */
@@ -95,4 +77,13 @@ export function recordDeprecatedFormatUsage(
    for (const { feature, lint } of DEPRECATED_LINTS) {
       recordDeprecatedUsage(feature, lint(models).length);
    }
+}
+
+/**
+ * Count each `.malloynb` file a load or reload left out as one use of
+ * `malloynb`. The format is no longer read, but it is still counted, so an
+ * operator can see which installs still carry notebooks to rewrite.
+ */
+export function recordIgnoredNotebooks(count: number): void {
+   recordDeprecatedUsage("malloynb", count);
 }

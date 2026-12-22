@@ -92,7 +92,6 @@ beforeAll(async () => {
          "orders_no_givens.malloy": MODEL_WITHOUT_GIVENS,
          "orders_annotated.malloy": MODEL_WITH_ANNOTATED_GIVEN,
          "orders_filter_givens.malloy": MODEL_WITH_FILTER_GIVENS,
-         "filter_givens.malloynb": `>>>malloy\nimport "orders_filter_givens.malloy"\n>>>malloy\nrun: orders -> filtered`,
       },
       { prefix: "givens-component-" },
    ));
@@ -279,25 +278,5 @@ describe("filter given values are checked on arrival", () => {
       expect(await count({ BIG: "" })).toBe(3);
       expect(await count({ MIN_ID: ">= 2" })).toBe(2);
       expect(await count({ SINCE: "2024-02" })).toBe(1);
-   });
-
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("checks a notebook cell's givens the same way", async () => {
-         const notebook = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "filter_givens.malloynb",
-            getConnections(),
-         );
-         // Cell 1's query, run on the notebook's own path.
-         await expect(
-            notebook.runQuery(unrecordedAudit(), {
-               query: "run: orders -> filtered",
-               givens: { BIG: "asdf" },
-            }),
-         ).rejects.toThrow("Invalid value for given BIG (filter<boolean>)");
-      });
    });
 });

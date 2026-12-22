@@ -11,7 +11,7 @@
  * leaving it out does.
  *
  * modes.integration.spec.ts covers 17 routes this way. This file covers the
- * rest: reports (list and one), a notebook cell, skills,
+ * rest: reports (list and one), skills,
  * skill sets, a set's file, workflows, the package duckdb connection's tables
  * (and one table), the report write, a materialization's create (body),
  * get, stop and delete, and the model query with the version in its URL.
@@ -19,7 +19,7 @@
  * Two packages are probed: one with two published versions (`latest` is the
  * higher, 2.0.0), and one an earlier release installed in place with
  * versioning off, so it has none. Each
- * package tree answers its own number from its model, report titles, notebook,
+ * package tree answers its own number from its model, report titles,
  * skills and workflow, so an answer proves which tree served it. A route's
  * answer with "" is compared to its answer with nothing, status and body.
  */
@@ -140,11 +140,6 @@ function writePackage(
       `## artifact { layout="grid" title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
          `import { numbers } from '../model.malloy'\n`,
    );
-   fs.writeFileSync(
-      path.join(dir, "notes.malloynb"),
-      `>>>markdown\n# Notes v${answer}\n>>>malloy\nimport "model.malloy"\n` +
-         `>>>malloy\nrun: numbers -> which_version\n`,
-   );
    return dir;
 }
 
@@ -177,13 +172,6 @@ async function answerOf(
    }
 }
 
-/** Running a query stamps each field with a fresh id; the rest is stable. */
-const withoutRunIds = (text: string) =>
-   text.replace(
-      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
-      "<id>",
-   );
-
 /** A read route, and a text its answer carries only when tree `n` served it. */
 interface ReadRoute {
    name: string;
@@ -198,12 +186,6 @@ const READ_ROUTES: ReadRoute[] = [
       name: "GET report",
       path: "/reports/dashboards/overview.malloy",
       marker: (n) => `Overview v${n}`,
-   },
-   {
-      name: "GET notebook report",
-      path: "/reports/notes.malloynb",
-      marker: (n) => `Notes v${n}`,
-      normalize: withoutRunIds,
    },
    { name: "GET skills", path: "/skills", marker: (n) => `House rules v${n}` },
    {
@@ -446,7 +428,7 @@ describe("an empty versionId answers as no versionId", () => {
             expect(built.status).toBe("MANIFEST_FILE_READY");
          }, 180_000);
 
-         it("answers each report, notebook cell, skill, workflow and connection-table read the same with versionId= as with none", async () => {
+         it("answers each report, skill, workflow and connection-table read the same with versionId= as with none", async () => {
             await expectEmptyReadsAsNone(kind.pkg, kind.n);
          });
 
@@ -610,10 +592,7 @@ describe("an empty versionId answers as no versionId", () => {
                   await fetch(`${pkgApi(VERSIONED)}/reports?versionId=`)
                ).json()) as { path: string }[]
             ).map((r) => r.path);
-            expect(paths).toEqual([
-               "dashboards/overview.malloy",
-               "notes.malloynb",
-            ]);
+            expect(paths).toEqual(["dashboards/overview.malloy"]);
          }
       });
 

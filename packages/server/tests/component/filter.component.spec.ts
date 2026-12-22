@@ -92,16 +92,6 @@ source: orders is duckdb.table('orders') extend {
 }
 `;
 
-const NOTEBOOK_MALLOYNB = `>>>markdown
-# Test Notebook
-
->>>malloy
-import "orders_optional.malloy"
-
->>>malloy
-run: orders -> summary
-`;
-
 // Base source with 3 filters: region (in), status (equal), customer_id (equal, required)
 const MODEL_BASE_FOR_EXTEND = `
 #(filter) name=region dimension=region type=in
@@ -130,25 +120,6 @@ import "base_orders.malloy"
 source: child_orders is base_orders extend {}
 `;
 
-// Model with a given: declaration — view filters rows by the given value
-const MODEL_WITH_GIVENS = `##! experimental.givens
-
-given: target_region :: string is 'US'
-
-source: orders is duckdb.table('orders') extend {
-   primary_key: order_id
-
-   measure:
-      order_count is count()
-      total_amount is sum(amount)
-
-   view: by_given_region is {
-      where: region = $target_region
-      aggregate: order_count, total_amount
-   }
-}
-`;
-
 // Model with both a #(filter) annotation and a given: declaration to verify composition
 const MODEL_WITH_GIVENS_AND_FILTER = `##! experimental.givens
 
@@ -169,15 +140,6 @@ source: orders is duckdb.table('orders') extend {
 }
 `;
 
-const NOTEBOOK_GIVENS = `>>>markdown
-# Givens Test
-
->>>malloy
-import "orders_givens.malloy"
-
->>>malloy
-run: orders -> by_given_region
-`;
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 // One malformed note (`type=between` is no filter type) beside a well-formed
@@ -238,13 +200,12 @@ describe("filter integration", () => {
    beforeEach(async () => {
       await writeFile("orders.malloy", MODEL_WITH_REQUIRED);
       await writeFile("orders_optional.malloy", MODEL_OPTIONAL_ONLY);
-      await writeFile("test_notebook.malloynb", NOTEBOOK_MALLOYNB);
    });
 
    afterEach(async () => {
       const files = await fs.readdir(TEST_PKG_DIR);
       for (const f of files) {
-         if (f.endsWith(".malloy") || f.endsWith(".malloynb")) {
+         if (f.endsWith(".malloy")) {
             await fs.unlink(path.join(TEST_PKG_DIR, f));
          }
       }
@@ -695,51 +656,6 @@ describe("filter integration", () => {
 
          const r = asRows(compactResult);
          expect(Number(r[0].order_count)).toBe(6);
-      });
-   });
-
-   // -----------------------------------------------------------------------
-   // A notebook's queries, run on the notebook's own path
-   // -----------------------------------------------------------------------
-   describe("notebook cell execution", () => {
-      it("executes notebook code cell without filters", async () => {
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "test_notebook.malloynb",
-            getConnections(),
-         );
-
-         // Cell 2 is `run: orders -> summary`.
-         const { compactResult } = await model.runQuery(unrecordedAudit(), {
-            query: "run: orders -> summary",
-         });
-         const notebookRows = asRows(compactResult);
-         expect(notebookRows.length).toBe(1);
-         expect(Number(notebookRows[0].order_count)).toBe(6);
-         expect(Number(notebookRows[0].total_amount)).toBe(875);
-      });
-
-      it("applies givens to notebook cell execution", async () => {
-         await writeFile("orders_givens.malloy", MODEL_WITH_GIVENS);
-         await writeFile("givens_notebook.malloynb", NOTEBOOK_GIVENS);
-         const model = await Model.create(
-            "test-pkg",
-            TEST_PKG_DIR,
-            "givens_notebook.malloynb",
-            getConnections(),
-         );
-
-         // Cell 2: run: orders -> by_given_region with target_region overridden to 'EU'
-         // EU rows: (3,'EU','active',150) and (4,'EU','cancelled',75) → order_count=2, total_amount=225
-         const { compactResult } = await model.runQuery(unrecordedAudit(), {
-            query: "run: orders -> by_given_region",
-            givens: { target_region: "EU" },
-         });
-         const notebookRows = asRows(compactResult);
-         expect(notebookRows.length).toBe(1);
-         expect(Number(notebookRows[0].order_count)).toBe(2);
-         expect(Number(notebookRows[0].total_amount)).toBe(225);
       });
    });
 

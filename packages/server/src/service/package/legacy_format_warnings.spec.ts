@@ -1,14 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// DEPRECATED FEATURE COVERAGE — delete together with `.malloynb` notebooks
-// and `#(filter)` (see RELEASE_NOTES deprecations). Every test in this file
-// is about those deprecated features.
+// DEPRECATED FEATURE COVERAGE — delete together with `#(filter)` (see
+// RELEASE_NOTES deprecations). Every test in this file is about that
+// deprecated feature.
 
 /**
  * A package on a deprecated format reports it in `getPackageMetadata().warnings`:
- * one warning per `.malloynb` notebook, and one per source declaring `#(filter)`
- * annotations however many models import it. Advisory: the package still loads.
+ * one per source declaring `#(filter)` annotations however many models import
+ * it. Advisory: the package still loads.
  * Drives `Package.create` on the worker path, as the other warnings specs do.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -96,7 +96,7 @@ describe("warnings for content on a deprecated format", () => {
       found: readonly T[],
    ) => found.filter((w) => w.message?.includes("#(filter)"));
 
-   it("reports each .malloynb, and each #(filter) declaration once, in the file that declares it", async () => {
+   it("reports each #(filter) declaration once, in the file that declares it", async () => {
       write("models/filtered.malloy", FILTERED_MODEL);
       // An importer (aliasing the source, too) and an `extend` of the filtered
       // source resolve its filter but declare none: neither is reported.
@@ -104,21 +104,8 @@ describe("warnings for content on a deprecated format", () => {
          "models/uses.malloy",
          `import { f is filtered } from "filtered.malloy"\n\nsource: east is f extend { where: region = 'east' }\n\nquery: q is east -> { aggregate: n }\n`,
       );
-      write(
-         "README.malloynb",
-         `>>>markdown\n# Legacy\n>>>malloy\nimport "models/filtered.malloy"\n>>>malloy\nrun: plain -> { aggregate: n }`,
-      );
 
       const found = await warnings();
-
-      const notebook = found.filter((w) => w.model === "README.malloynb");
-      expect(notebook).toHaveLength(1);
-      expect(notebook[0]).toMatchObject({
-         code: "deprecated-malloynb-notebook",
-         severity: "warn",
-         message:
-            "README.malloynb is a .malloynb notebook, a deprecated format. Convert it to a .malloy report.",
-      });
 
       const filters = filterWarnings(found);
       expect(filters).toHaveLength(1);
@@ -154,12 +141,6 @@ describe("warnings for content on a deprecated format", () => {
 
       const found = await warnings();
 
-      expect(
-         found.filter(
-            (w) =>
-               w.message?.includes("#(filter)") ||
-               w.message?.includes(".malloynb"),
-         ),
-      ).toEqual([]);
+      expect(found.filter((w) => w.message?.includes("#(filter)"))).toEqual([]);
    });
 });

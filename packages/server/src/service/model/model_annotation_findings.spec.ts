@@ -32,9 +32,7 @@ import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { Model } from "../package/model";
 import {
    annotationFindingsCacheStats,
-   atFileLine,
    modelAnnotationFindings,
-   type FindingCell,
 } from "./model_annotation_findings";
 import { ModelPolicy } from "./model_policy";
 import { Package } from "../package/package";
@@ -84,19 +82,6 @@ source: from_lib is shared extend {
   dimension: e is 1
 }
 `,
-   "book.malloynb": `>>>markdown
-# Orders
->>>malloy
-import "lib.malloy"
->>>malloy
-#(secure)
-source: nb_orders is raw
->>>malloy
-source: nb_more is raw extend {
-  #(clasification) "phi.nb"
-  dimension: nb_cat is category
-}
-`,
 };
 
 /** The scan as the main thread ran it on a model's IR. */
@@ -116,12 +101,9 @@ function hydrate(dir: string, sm: SerializedModel): Model {
 function bothWays(dir: string, sm: SerializedModel) {
    const shipped = hydrate(dir, sm).annotationNearMisses();
    const withoutModel = hydrate(dir, { ...sm, annotationFindings: undefined });
-   // The main thread's own scan, placed as it always placed it.
-   const cells = (
-      withoutModel as unknown as { runnableNotebookCells?: FindingCell[] }
-   ).runnableNotebookCells;
+   // The main thread's own scan.
    const recomputed = sm.modelDef
-      ? mainThreadScan(sm.modelDef as ModelDef).map((f) => atFileLine(f, cells))
+      ? mainThreadScan(sm.modelDef as ModelDef)
       : [];
    return {
       shipped,
@@ -209,7 +191,7 @@ describe("the worker's annotation findings", () => {
    }
 
    it(
-      "match the main thread's scan on the annotation fixtures, a notebook's placed at its cell",
+      "match the main thread's scan on the annotation fixtures",
       async () => {
          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ann-parity-"));
          dirs.push(dir);
@@ -220,8 +202,6 @@ describe("the worker's annotation findings", () => {
          // The fixture exercises every family it was written for.
          expect([...new Set(codes)].sort()).toEqual(
             [
-               "book.malloynb:annotation-near-miss",
-               "book.malloynb:secure-invalid",
                "lib.malloy:annotation-near-miss",
                "model.malloy:annotation-near-miss",
                "model.malloy:dbmeta-unparseable",
@@ -232,15 +212,6 @@ describe("the worker's annotation findings", () => {
                "model.malloy:secure-invalid",
             ].sort(),
          );
-         // The notebook's finding is at its line in the file, not its cell's.
-         const outcome = await loadInWorker(dir);
-         const book = outcome.models.find(
-            (m) => m.modelPath === "book.malloynb",
-         )!;
-         const secure = hydrate(dir, book)
-            .annotationNearMisses()
-            .find((f) => f.code === "secure-invalid");
-         expect(secure?.at?.range.start.line).toBe(5);
       },
       { timeout: 60000 },
    );
@@ -315,30 +286,6 @@ source: bad is base
       expect(
          await counted(async () => modelAnnotationFindings(second)),
       ).toEqual({ hits: 0, misses: 0 });
-   });
-
-   it("keeps a notebook's scan apart from a .malloy file's of the same IR", async () => {
-      const ir = await compile({
-         "lib.malloy": LIB,
-         "model.malloy": `import "lib.malloy"
-source: rolled is base extend {
-  #(rollup) grain=["category"] bogus=1
-  measure: total is amount.sum()
-}
-`,
-      });
-      const codes = (findings: readonly AnnotationFinding[]) =>
-         findings.map((f) => f.code);
-      // The .malloy check first: its planner reads the key, not the scan.
-      expect(codes(modelAnnotationFindings(ir))).not.toContain(
-         "rollup-unknown-key",
-      );
-      expect(codes(modelAnnotationFindings(ir, { notebook: true }))).toContain(
-         "rollup-unknown-key",
-      );
-      expect(codes(modelAnnotationFindings(ir))).not.toContain(
-         "rollup-unknown-key",
-      );
    });
 
    it("scans a changed file again", async () => {

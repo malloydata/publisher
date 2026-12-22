@@ -132,7 +132,6 @@ async function buildModel(src: string = MODEL_SRC): Promise<Model> {
       packageName: "pkg",
       modelPath: "m.malloy",
       dataStyles: {},
-      modelType: "model",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       modelMaterializer: mm as any,
       modelDef,

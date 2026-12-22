@@ -23,7 +23,7 @@ export function yieldToEventLoop(): Promise<void> {
    return new Promise((resolve) => setImmediate(resolve));
 }
 
-export interface EventLoopYielder {
+interface EventLoopYielder {
    /** Yields if the loop has run for the budget since it last yielded. */
    maybeYield(): Promise<void>;
 }

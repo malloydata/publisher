@@ -7,7 +7,7 @@ info:
   description: |
     The Malloy Publisher - Semantic Model Serving API provides access to Malloy packages and everything they contain.
     A Malloy package is a directory with a `publisher.json` manifest at its root, holding Malloy models (`.malloy` files),
-    notebooks (`.malloynb` files and tagged `.malloy` files that are notebooks), embedded data (`.parquet`, `.csv`, and `.xlsx` files), and optionally an HTML data app
+    notebooks (tagged `.malloy` files that are notebooks), embedded data (`.parquet`, `.csv`, and `.xlsx` files), and optionally an HTML data app
     under `public/`.
 
     ## Key Features
@@ -3471,7 +3471,7 @@ paths:
           including a tagged grid report that has no tiles yet, and a file
           whose tag makes no report (a `kind=` tag, or the retired `run:`
           cell format), so it can be rewritten as tiles. A model, an
-          untagged file, a `.malloynb`, the root `index.malloy` and anything in
+          untagged file, the root `index.malloy` and anything in
           `public/` cannot be overwritten, wherever they live, and answer 400.
 
         Two reports may share a basename in different directories; a report is
@@ -3735,13 +3735,6 @@ paths:
         The submitted source is appended to the full model content, giving it
         access to all sources, imports, and queries defined in the model.
         Relative imports resolve correctly against sibling model files.
-        A notebook (`.malloynb`) path is accepted at scope `append`, where the
-        source extends the model the notebook's code cells compile to, each
-        cell extending the one before: the model `/query` runs text against on
-        that path. A problem in the source is placed at its line in the
-        source, counted from 0. A notebook whose cells do not compile is
-        refused with a 400. It is also accepted at scope `package` with no
-        source. Scope `file`, and scope `package` with a source, refuse it.
         Returns compilation status and any problems (errors or warnings) found.
 
         When the submitted source (scope `append`) carries a model-level
@@ -3855,8 +3848,7 @@ paths:
         `.malloy` file anywhere in the package, outside `public/`, that carries
         an artifact tag: a model-level `## artifact`, or the deprecated
         query-level `# artifact` on a `query:`. The package's root
-        `index.malloy` is never a report (it is the surface). A legacy
-        `.malloynb` is also a report, linear and read-only. Where a file lives
+        `index.malloy` is never a report (it is the surface). Where a file lives
         carries no meaning: `dashboards/` and `notebooks/` are ordinary
         directory names. Everything else is an ordinary model, which a report
         may import.
@@ -3925,11 +3917,7 @@ paths:
         it (`sales/q3.malloy`). A `.malloy` report, of either layout, carries the
         manifest fields (`tiles` or `query`, `dashboardColumns`,
         `startingGivens`, `autorun`, `givens`): its tiles run through the model
-        query endpoint with `givens`, using `path` as the model. A
-        `.malloynb`, the one cell format left, carries `notebook` instead: its
-        cells and model. Its code cells run through the same model query
-        endpoint, using `path` as the model, where every cell compiles into one
-        model, so a cell's imports and declarations are in scope.
+        query endpoint with `givens`, using `path` as the model.
       parameters:
         - name: environmentName
           in: path
@@ -3946,8 +3934,8 @@ paths:
         - name: path
           in: path
           description: >-
-            The report's path within the package, including `.malloy` (or
-            `.malloynb`): the `path` list-reports returns.
+            The report's path within the package, including `.malloy`: the
+            `path` list-reports returns.
           required: true
           schema:
             type: string
@@ -6257,8 +6245,8 @@ components:
           description: >-
             Which page the Console shows for a model (`PUBLISHER_MODEL_PAGE`,
             "explorer" by default). "explorer" is the Malloy Explorer, which
-            builds queries. "viewer" shows a page that builds no query,
-            and takes the Explorer out of the legacy notebook too. Absent from
+            builds queries. "viewer" shows a page that builds no query.
+            Absent from
             a server that predates the setting, which reads as "explorer".
         includeHiddenFilesAndSources:
           type: boolean
@@ -8813,11 +8801,12 @@ components:
             publish removed from the version, a link out of the package, a
             dangling or looping link, or a special file
             (`package-link-dropped`; `subject` is the path).
-            Deprecated-format findings, all `warn`: each `.malloynb` notebook
-            (`model` is its path), and each source a file declares deprecated
-            `#(filter)` annotations on (`model` is that file, `subject` the
-            source; a source that only inherits or imports a filter is not
-            reported). Both still load and run.
+            Deprecated-format findings, all `warn`: each source a file
+            declares deprecated `#(filter)` annotations on (`model` is that
+            file, `subject` the source; a source that only inherits or imports
+            a filter is not reported), which still loads and runs. Each
+            `.malloynb` file in the package, a format Publisher no longer
+            reads, is one `malloynb-ignored` finding (`warn`).
             Server-computed and read-only:
             ignored on
             create/update requests and only returned in responses. Present only
@@ -9191,7 +9180,8 @@ components:
             materialization finding belongs to, for a report
             finding, the report's name or the `source.dimension` a
             `# drill` is declared on, or, for a workflow or skill set
-            finding, the workflow's or the skill set's name (see `code`). Absent
+            finding, the workflow's or the skill set's name, or, for a
+            `malloynb-ignored` finding, the file's path (see `code`). Absent
             when a finding sits on none
             of those, either because it spans several, in which case the
             message names them, or because it is about the lint itself
@@ -9219,40 +9209,10 @@ components:
             not finish (it could not be read, `error`, or the validator
             failed, `warn`), so its render-tag findings are unknown rather
             than clean; reported by a package-scope compile, one per
-            model. `deprecated-malloynb-notebook`: a `.malloynb`
-            notebook, the deprecated cell format (one per file, `model`
-            naming it). `malloynb-cell-refused`: a `.malloynb` code cell
-            whose `run:` statement the query route refuses for every
-            reader in the Console, which sends no privilege and no
-            `filterParams`, so the cell never runs there. One per cell,
-            up to the bound below, `model` naming the notebook, severity `warn`. The message
-            names the cell by its 1-based position among the notebook's
-            cells, markdown cells included, and the fix. `reason` names
-            the rule: `off_surface` is the 404 for a source the package
-            surface does not publish, which a source the notebook
-            declares never is on a package with a curated surface, an
-            `index.malloy` or the deprecated `explores`; a caller with `includeHiddenFilesAndSources` still runs such a
-            cell. `caller_annotation` is the 400 for text carrying an
-            annotation only the model author may write, such as
-            `#(authorize)`, comments included. `required_filter` is the
-            400 for a source with a required `#(filter)`.
-            `restricted_mode` is the 400 for a `sql_*` call or a direct
-            table read. `compile_error` is the 400 for any other failure
-            of the statement to compile on its own. A cell that only a
-            reader's givens refuse, by `#(authorize)` or a row-level
-            gate, is not reported. Markdown cells are not read, as the
-            Console does not run them. A notebook lists at most 10
-            refused cells one by one, and the package at most 50. The
-            rest of a notebook that lists some are named by number and
-            reason in one `malloynb-cells-unlisted` warning (`model` the
-            notebook; `warn`). The notebooks after the package limit
-            share one `malloynb-cells-unlisted` warning with no `model`,
-            which counts their cells by reason and names the first 10 of
-            them. The report lint metric still counts each refused cell
-            under `malloynb-cell-refused`.
-            `malloynb-cell-check-failed`: a notebook whose cell check
-            could not run, so a refused cell of it may have no warning;
-            the cause is in the server log (one per notebook, `warn`).
+            model. `malloynb-ignored`: a `.malloynb` file, a notebook
+            format Publisher no longer reads, so the file is not compiled,
+            listed as a report or served; the package loads without it (one
+            per file, `subject` its path, `warn`).
             `deprecated-filter`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
@@ -9634,9 +9594,7 @@ components:
             `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the refusal's code, in
-            snake_case, on `extract-refused`; the rule a cell breaks on
-            `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
-            `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
+            snake_case, on `extract-refused`. Always snake_case. An open
             string; absent on a finding that has none.
         sourceEntityId:
           type: string
@@ -9663,7 +9621,7 @@ components:
           description: >-
             Finding severity, `error` or `warn` and nothing else; a
             deprecated form that still loads (such as
-            `deprecated-malloynb-notebook`) is `warn`. Render-tag findings use both: `error` for
+            `deprecated-filter`) is `warn`. Render-tag findings use both: `error` for
             a tag malformed for the field it sits on, which renders as
             "[object Object]" or an inline error at query time, and `warn`
             for one that is well-formed but inert where it sits and so is
@@ -10524,7 +10482,7 @@ components:
       description: |
         One report in a package, as list-reports lists it: a `.malloy` file
         whose model-level `## artifact` tag makes it one, wherever it lives
-        outside `public/`, or a `.malloynb`. See ReportManifest for the detail a viewer needs to render
+        outside `public/`. See ReportManifest for the detail a viewer needs to render
         one.
       properties:
         resource:
@@ -10554,16 +10512,16 @@ components:
           type: string
           description: >-
             Human title: the artifact tag's `title`, else the first line of the
-            `"` notes above the tag, else,
-            for a `.malloynb`, its first markdown heading, else `name`.
+            `"` notes above the tag, else, on a linear report, its first
+            markdown heading when no prose precedes it, else `name`.
         description:
           type: string
           description: The report's doc comment, when it has one.
         editable:
           type: boolean
           description: >-
-            Whether the builder opens it as it is: true for a `.malloy` report,
-            false for a `.malloynb`.
+            Whether the builder opens it as it is. Always true: every report
+            is a `.malloy` file.
         error:
           type: string
           description: >-
@@ -10575,8 +10533,7 @@ components:
         A `Report` plus what a viewer needs to draw it. A `.malloy` report, of
         either layout, carries `tiles`, `dashboardColumns`, `startingGivens`,
         `autorun` and `givens`, whose tiles and suggest queries run through
-        `POST …/models/{path}/query` with `givens`. A `.malloynb` carries
-        `notebook` instead.
+        `POST …/models/{path}/query` with `givens`.
       allOf:
         - $ref: "#/components/schemas/Report"
         - type: object
@@ -10585,8 +10542,7 @@ components:
               type: array
               description: >-
                 The report's tiles, each run as its own query (or shown as text),
-                in order. Absent on a `.malloynb`, and on a report that failed
-                to compile.
+                in order. Absent on a report that failed to compile.
               items:
                 $ref: "#/components/schemas/ReportTile"
             dashboardColumns:
@@ -10617,14 +10573,6 @@ components:
                 declared `f'West'` publishes `West`.
               items:
                 $ref: "#/components/schemas/Given"
-            notebook:
-              allOf:
-                - $ref: "#/components/schemas/ReportCells"
-              description: >-
-                For a `.malloynb`: its cells and model, each code cell run
-                through `POST …/models/{path}/query` with `givens`, using the
-                report's `path` as the model. Absent on a `.malloy` report, and
-                on a `.malloynb` that failed to compile.
 
     ReportTile:
       type: object
@@ -10742,72 +10690,6 @@ components:
           description: >-
             The grid column the tile's left edge sits in, counted from 1, from
             `col=N` on its entry in `tiles=[…]`. See `row`.
-
-    ReportCells:
-      type: object
-      description: >-
-        A `.malloynb` read as cells: its cells, unexecuted, and its model.
-        `GET …/reports/{path}` serves it for a `.malloynb` only; a `.malloy`
-        report carries its manifest instead.
-      properties:
-        type:
-          type: string
-          description: Always `notebook`. Distinguishes the payload from the
-            compiled-model shape returned by the model endpoint.
-        packageName:
-          type: string
-          description: Name of the package containing this notebook
-        modelPath:
-          type: string
-          description: Relative path to the notebook file within its package directory
-        format:
-          type: string
-          enum: ["malloynb", "malloy"]
-          description: >-
-            The file format the notebook is written in. Always `malloynb`, the
-            cell-separated format. `malloy`, a linear `.malloy` report read
-            statement by statement, is no longer returned: no route serves a
-            `.malloy` report as cells.
-        malloyVersion:
-          type: string
-          description: Version of the Malloy compiler used to generate the notebook data
-        modelInfo:
-          type: string
-          description: JSON string containing model metadata and structure information
-        notebookCells:
-          type: array
-          description: Array of notebook cells containing raw markdown and code content
-          items:
-            $ref: "#/components/schemas/NotebookCell"
-        annotations:
-          type: array
-          description: Array of file-level (##) annotations attached to the notebook.
-          items:
-            type: string
-        startingGivens:
-          allOf:
-            - $ref: "#/components/schemas/EncodedGivenValues"
-          description:
-            Starting values for the notebook's controls, from its file-level
-            tags (`## givens { … }`). URL parameters override these. Omitted
-            when the notebook declares none.
-        autorun:
-          type: boolean
-          description:
-            False batches control changes behind an Apply button instead of
-            re-running on every change. Defaults to true. Read from the
-            notebook's file-level tags (`## autorun=@false`). The same flag, with
-            the same default, that `ReportManifest.autorun` carries.
-        sources:
-          type: array
-          description: Sources defined in the notebook's model
-          items:
-            $ref: "#/components/schemas/Source"
-        queries:
-          type: array
-          description: Named queries defined in the notebook's model
-          items:
-            $ref: "#/components/schemas/Query"
 
     DataApp:
       type: object
@@ -11666,8 +11548,7 @@ components:
         The role it names: a surface's URL parameters and the starting values a
         document declares share this shape, so the two can merge and then be
         decoded once against the declarations and sent as `GivenValues`.
-        `ReportCells.startingGivens` and `ReportManifest.startingGivens` are
-        both typed as it and both populated, so this schema now describes live
+        `ReportManifest.startingGivens` is typed as it and populated, so this schema now describes live
         traffic rather than only the contract. A `filter<…>` value is unwrapped
         to its body and every other type is published as declared, keyed on the
         declared type, so a plain string default that reads like `f'x'` survives
@@ -11930,7 +11811,7 @@ components:
           type: string
           description: >-
             The file's path relative to the package root, `/`-separated, ending
-            in `.malloy` or `.malloynb`.
+            in `.malloy`.
           example: orders/orders.malloy
         content:
           type: string
@@ -12072,8 +11953,8 @@ components:
             What a cell is, on a cell of a compiled document
             (`CompileResult.document.cells`), where every cell is a definition:
             a `source:`, `import`, `query:`, `given:`, `type:` or `export`
-            statement, with type `code`, that produces no result. Absent on a
-            `.malloynb`'s cells. `markdown` and `query` are no longer returned:
+            statement, with type `code`, that produces no result. `markdown`
+            and `query` are no longer returned:
             they marked a linear `.malloy` report's prose and query cells, which
             no route serves as cells now.
         text:
@@ -12085,14 +11966,13 @@ components:
             On a compiled document's code cell, the prose written on the
             `(markdown)` route in its own tag lines (`#(markdown) text` lines,
             `#|(markdown)` … `|#` blocks), which `text` still contains. Blocks
-            join with a blank line, adjacent lines with a newline. Author
-            prose, so it is served even when `queryInfo` is withheld. Absent
+            join with a blank line, adjacent lines with a newline. Absent
             when the cell has none.
         proseLines:
           type: array
           description:
-            Present on every code cell of a compiled document, and absent on
-            a `.malloynb`'s cells or from a server that predates it. The lines of
+            Present on every code cell of a compiled document, and absent
+            from a server that predates it. The lines of
             `text` that hold `markdown`, as `[start, end]` pairs in file order;
             `[]` when the cell has none. Lines are 0-based and inclusive,
             counted on `text` split at `\n`. Strip exactly these lines to get
@@ -12122,37 +12002,8 @@ components:
           type: string
           description:
             On a compiled document's code cell, the joined text of its leading
-            `#"` lines (space-joined, trimmed). Author prose, so it is served
-            even when `queryInfo` is withheld. Absent when the cell has none,
+            `#"` lines (space-joined, trimmed). Absent when the cell has none,
             which is authoritative wherever `proseLines` is present.
-        newSources:
-          type: array
-          description:
-            Array of JSON strings containing SourceInfo objects made available
-            in this cell
-          items:
-            type: string
-        queryInfo:
-          type: string
-          description:
-            JSON string containing QueryInfo object for the query in this cell
-            (if the cell contains a query). On a package with a surface, left out
-            for a cell whose query reads a source the notebook may not read.
-        runQuery:
-          type: string
-          description: >-
-            On a `.malloynb` code cell, the text to send as `query` to
-            `POST …/models/{path}/query`, with the notebook's own path as the
-            model, to run the cell. It is the cell's last top-level `run:`
-            statement, up to the next top-level statement or `;`, with the
-            render tags written above it: the `#` lines and `#|` … `|#` blocks
-            between the statement before it and the `run:`, and any comment
-            among them. A `##` line or `##|` block, the notebook's own, ends
-            them. The cell's imports and declarations are left out, since the
-            notebook's path compiles every cell. Read by Publisher's own lexer,
-            so a `run:` in a comment, a string or a block annotation does not
-            count. Absent on a markdown cell, on a code cell with no `run:`, on
-            a compiled document's cells, and from a server that predates it.
 
     QueryMetadata:
       type: object
@@ -15078,19 +14929,13 @@ components:
             inherited gate the model cannot express), each refusal an error
             worded as the load words it.
             "package" runs the same worker compiler and file selection as
-            reload over every .malloy and .malloynb file, without swapping the
+            reload over every .malloy file, without swapping the
             result into the served package; with a source, importers compile
             against the replacement. It also reports the render-tag findings
             (code "render-tag", or "render-tag-check-failed" for a model whose
             check did not finish), the report, given and drill findings
             (each under its own `report-…` code, docs/reports.md "Report
-            findings") and each .malloynb code cell the query
-            route would refuse (code "malloynb-cell-refused", at most 10 per
-            notebook and 50 per package, with the rest named in
-            "malloynb-cells-unlisted" summaries, one per notebook that lists
-            some and one for the notebooks past the package limit, and
-            "malloynb-cell-check-failed" for a notebook that could not be
-            checked) a reload would put on the package's warnings, at their own severity and with no
+            findings") a reload would put on the package's warnings, at their own severity and with no
             position, and the
             load's verdict on the materialization annotations: each line a
             load fails with as an error with its code, each annotation the
@@ -15164,7 +15009,7 @@ components:
             and `#(access_filter)` annotations gate as written, so a host must
             offer `files` only to callers who may edit the package. An empty
             list is no overlay. Only
-            `.malloy` and `.malloynb` files can be overlaid; data files and
+            `.malloy` files can be overlaid; data files and
             `publisher.json` are read from the package as published. A path that
             is absolute, has a "." or ".." segment or a backslash, names another
             kind of file, or appears twice is a 400; more than

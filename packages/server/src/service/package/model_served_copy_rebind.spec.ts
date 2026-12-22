@@ -76,7 +76,6 @@ async function buildModel(originalText: string, storageSQL: string) {
       packageName: "pkg",
       modelPath: "m.malloy",
       dataStyles: {},
-      modelType: "model",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       modelMaterializer: mm as any,
       modelDef,

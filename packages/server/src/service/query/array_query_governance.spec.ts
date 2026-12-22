@@ -568,7 +568,7 @@ source: open_a is duckdb.table('people') extend {
       ).toContain("`l`");
    });
 
-   it("refuses a notebook, or a model, whose own join reads a governed model it imports", async () => {
+   it("refuses a model whose own join reads a governed model it imports", async () => {
       const governed = `${FLAGS}
 source: base is duckdb.table('people.parquet') extend {
   #(classification) "phi.direct_identifier"
@@ -584,10 +584,6 @@ source: open_a is duckdb.table('people.parquet')
       const join =
          "items -> { extend: { join_one: c is car extend { dimension: z is social } on sku = c.k } aggregate: m is c.z.max() }";
       for (const [file, text] of [
-         [
-            "n.malloynb",
-            `>>>malloy\n${FLAGS}\nimport 'g.malloy'\n>>>malloy\nrun: open_a -> { select: id, x is ${join} }\n`,
-         ],
          [
             "u.malloy",
             `${FLAGS}\nimport { car } from 'g.malloy'\nsource: open_u is duckdb.table('people.parquet') extend { dimension: leak is ${join} }\n`,

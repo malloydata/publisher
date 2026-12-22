@@ -10,7 +10,6 @@ import {
    EnvironmentNotFoundError,
    ModelCompilationError,
    BuildPlanRefreshingError,
-   ModelNotFoundError,
    NotQueryableError,
    PackageNotFoundError,
 } from "../errors";
@@ -30,7 +29,6 @@ const SOURCE_TEXT = 'source: flights is duckdb.table("flights.parquet")\n';
 
 function buildController(
    model: {
-      getType: () => "model" | "notebook";
       getModel?: sinon.SinonStub;
       assertFileOnSurface?: () => void;
       showsFileText?: (text: string) => boolean;
@@ -94,7 +92,6 @@ describe("ModelController.getModel", () => {
          sourceInfos: ['{"name":"open_src"}', '{"name":"chart"}'],
       };
       const { controller } = buildController({
-         getType: () => "model",
          getModel: sinon.stub().resolves(compiled),
          // `chart`'s lock, as the query route's evaluator decides it.
          lockOutcome: async (
@@ -159,7 +156,6 @@ describe("ModelController.getModel", () => {
 
    it("returns the compiled model with the file's text alongside, read on the lock-free fast path", async () => {
       const { controller, getModelFileText } = buildController({
-         getType: () => "model",
          getModel: sinon.stub().resolves(COMPILED),
       });
 
@@ -183,7 +179,7 @@ describe("ModelController.getModel", () => {
          sourceInfos: [],
       };
       const { controller } = buildController(
-         { getType: () => "model", getModel: sinon.stub().resolves(compiled) },
+         { getModel: sinon.stub().resolves(compiled) },
          sinon.stub().resolves(SOURCE_TEXT),
          {
             getBuildPlan: () => {
@@ -197,7 +193,7 @@ describe("ModelController.getModel", () => {
 
    it("still returns the compiled model when the text cannot be read", async () => {
       const { controller } = buildController(
-         { getType: () => "model", getModel: sinon.stub().resolves(COMPILED) },
+         { getModel: sinon.stub().resolves(COMPILED) },
          sinon.stub().rejects(new Error("EACCES")),
       );
 
@@ -212,7 +208,6 @@ describe("ModelController.getModel", () => {
          'No queryable model "orders.malloy".',
       );
       const { controller, getModelFileText } = buildController({
-         getType: () => "model",
          getModel: sinon.stub().resolves(COMPILED),
          assertFileOnSurface: () => {
             throw refusal;
@@ -228,7 +223,6 @@ describe("ModelController.getModel", () => {
    it("withholds the text when the model says it names something unpublished", async () => {
       const showsFileText = sinon.stub().returns(false);
       const { controller } = buildController({
-         getType: () => "model",
          getModel: sinon.stub().resolves(COMPILED),
          showsFileText,
       });
@@ -246,7 +240,6 @@ describe("ModelController.getModel", () => {
          .throws(new NotQueryableError('No queryable model "orders.malloy".'));
       const showsFileText = sinon.stub().returns(false);
       const { controller } = buildController({
-         getType: () => "model",
          getModel: sinon.stub().resolves(COMPILED),
          assertFileOnSurface,
          showsFileText,
@@ -272,7 +265,6 @@ describe("ModelController.getModel", () => {
          'No queryable model "orders.malloy".',
       );
       const { controller } = buildController({
-         getType: () => "model",
          getModel: sinon.stub().resolves(COMPILED),
          assertFileOnSurface: () => {
             throw refusal;
@@ -284,17 +276,6 @@ describe("ModelController.getModel", () => {
             includeHiddenFilesAndSources: false,
          }),
       ).rejects.toBe(refusal);
-   });
-
-   it("still refuses a notebook before reading anything", async () => {
-      const { controller, getModelFileText } = buildController({
-         getType: () => "notebook",
-      });
-
-      await expect(
-         controller.getModel("env", "faa", "README.malloy"),
-      ).rejects.toBeInstanceOf(ModelNotFoundError);
-      expect(getModelFileText.called).toBe(false);
    });
 });
 
@@ -317,7 +298,6 @@ describe("GET …/models/{path} error mapping", () => {
                if (step === "package") throw error;
                return {
                   getModel: () => ({
-                     getType: () => "model",
                      assertFileOnSurface: () => {},
                      showsFileText: () => true,
                      getModel: async () => {
@@ -370,7 +350,6 @@ describe("ModelController.getModel with include", () => {
    it("builds every part, the served modelDef too, and reads the text when the read names none", async () => {
       const getModel = compiled();
       const { controller, getModelFileText } = buildController({
-         getType: () => "model",
          getModel,
       });
       await controller.getModel("env", "faa", "flights.malloy");
@@ -385,7 +364,6 @@ describe("ModelController.getModel with include", () => {
    it("builds only the parts the read names, never the served modelDef, and reads no text without content", async () => {
       const getModel = compiled();
       const { controller, getModelFileText } = buildController({
-         getType: () => "model",
          getModel,
       });
       const result = await controller.getModel("env", "faa", "flights.malloy", {
@@ -403,7 +381,6 @@ describe("ModelController.getModel with include", () => {
    it("reads the text when the read names content", async () => {
       const getModel = compiled();
       const { controller, getModelFileText } = buildController({
-         getType: () => "model",
          getModel,
       });
       const result = await controller.getModel("env", "faa", "flights.malloy", {
@@ -423,7 +400,6 @@ describe("ModelController.getModel with include", () => {
    it("builds no larger part and reads no text for an empty include", async () => {
       const getModel = compiled();
       const { controller, getModelFileText } = buildController({
-         getType: () => "model",
          getModel,
       });
       await controller.getModel("env", "faa", "flights.malloy", {
@@ -439,7 +415,7 @@ describe("ModelController.getModel with include", () => {
 
    it("names the files the model imports, whatever the read includes", async () => {
       const { controller } = buildController(
-         { getType: () => "model", getModel: compiled() },
+         { getModel: compiled() },
          sinon.stub().resolves(SOURCE_TEXT),
          {},
          ["airports.malloy", "lib/carriers.malloy"],

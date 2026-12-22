@@ -17,7 +17,7 @@ function result(overrides: Record<string, unknown> = {}) {
       requestId: "job-1",
       protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
       packageMetadata: { name: "pkg" },
-      models: [{ modelPath: "m.malloy", modelType: "model" }],
+      models: [{ modelPath: "m.malloy" }],
       loadDurationMs: 1,
       timings: {
          compileDurationMs: 0,
@@ -28,10 +28,9 @@ function result(overrides: Record<string, unknown> = {}) {
    };
 }
 
-/** Every optional field set, as a compiled model and a notebook carry them. */
+/** Every optional field set, as a compiled model carries them. */
 const fullModel = {
    modelPath: "m.malloy",
-   modelType: "model",
    modelDef: { contents: {}, exports: [] },
    modelInfo: { entries: [] },
    sourceInfos: [],
@@ -39,10 +38,6 @@ const fullModel = {
    queries: [],
    filterMap: [["orders", []]],
    givens: [],
-   notebookCells: [
-      { type: "markdown", text: "# hi" },
-      { type: "code", text: "run: x", cellModelDef: {} },
-   ],
    modelSourceText: "source: x is duckdb.sql('select 1')",
    dataStyles: {},
    compileDurationMs: 3,
@@ -95,7 +90,6 @@ describe("decodeSerializedModel", () => {
       expect(() =>
          decodeSerializedModel({
             modelPath: "m.malloy",
-            modelType: "model",
             entities: {
                status: "failed",
                relativePath: "m.malloy",
@@ -109,14 +103,12 @@ describe("decodeSerializedModel", () => {
    it("accepts a minimal model and a failed one", () => {
       expect(() =>
          decodeSerializedModel({
-            modelPath: "a.malloynb",
-            modelType: "notebook",
+            modelPath: "a.malloy",
          }),
       ).not.toThrow();
       expect(() =>
          decodeSerializedModel({
             modelPath: "a.malloy",
-            modelType: "model",
             compilationError: { name: "Error", message: "boom" },
          }),
       ).not.toThrow();
@@ -125,42 +117,36 @@ describe("decodeSerializedModel", () => {
    const malformed: Array<[string, unknown, RegExp]> = [
       ["a non-object", "nope", /must be an object, got string/],
       ["null", null, /must be an object, got null/],
-      ["no modelPath", { modelType: "model" }, /has no modelPath/],
-      [
-         "an unknown modelType",
-         { modelPath: "m.malloy", modelType: "view" },
-         /modelType "view"; expected "model" or "notebook"/,
-      ],
+      ["no modelPath", {}, /has no modelPath/],
       [
          "a modelDef that is not an object",
-         { modelPath: "m.malloy", modelType: "model", modelDef: "x" },
+         { modelPath: "m.malloy", modelDef: "x" },
          /modelDef of kind string; expected object/,
       ],
       [
          "sources that are not an array",
-         { modelPath: "m.malloy", modelType: "model", sources: {} },
+         { modelPath: "m.malloy", sources: {} },
          /sources of kind object; expected array/,
       ],
       [
          "a filterMap entry that is not a pair",
-         { modelPath: "m.malloy", modelType: "model", filterMap: [["x"]] },
+         { modelPath: "m.malloy", filterMap: [["x"]] },
          /filterMap entry that is not a \[sourceName, filters\[\]\] pair/,
       ],
       [
          "gateWarnings that are not an array",
-         { modelPath: "m.malloy", modelType: "model", gateWarnings: "w" },
+         { modelPath: "m.malloy", gateWarnings: "w" },
          /gateWarnings of kind string; expected array/,
       ],
       [
          "physicalTableReads that are not an array",
-         { modelPath: "m.malloy", modelType: "model", physicalTableReads: {} },
+         { modelPath: "m.malloy", physicalTableReads: {} },
          /physicalTableReads of kind object; expected array/,
       ],
       [
          "a physical table read without its table",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             physicalTableReads: [
                { connection: "duckdb", what: "A .sql() source" },
             ],
@@ -169,23 +155,13 @@ describe("decodeSerializedModel", () => {
       ],
       [
          "a governsAccess that is not a boolean",
-         { modelPath: "m.malloy", modelType: "model", governsAccess: "no" },
+         { modelPath: "m.malloy", governsAccess: "no" },
          /governsAccess of kind string; expected boolean/,
-      ],
-      [
-         "a notebook cell without text",
-         {
-            modelPath: "n.malloynb",
-            modelType: "notebook",
-            notebookCells: [{ type: "code" }],
-         },
-         /notebook cell without a code\/markdown type and text/,
       ],
       [
          "an entities plan with an unknown status",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             entities: plannedEntities({ status: "done" }),
          },
          /entities plan with status "done"; expected "planned" or "failed"/,
@@ -194,7 +170,6 @@ describe("decodeSerializedModel", () => {
          "an entities plan for another model",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             entities: plannedEntities({ relativePath: "other.malloy" }),
          },
          /entities plan for "other.malloy"/,
@@ -203,7 +178,6 @@ describe("decodeSerializedModel", () => {
          "an entities plan whose entities are not an array",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             entities: plannedEntities({ entities: {} }),
          },
          /entities plan whose entities is of kind object; expected array/,
@@ -212,7 +186,6 @@ describe("decodeSerializedModel", () => {
          "an entities plan with a malformed source",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             entities: plannedEntities({ metadata: [{ sourceName: "x" }] }),
          },
          /entities plan with a source that is not/,
@@ -221,7 +194,6 @@ describe("decodeSerializedModel", () => {
          "a failed entities plan without an error",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             entities: {
                status: "failed",
                relativePath: "m.malloy",
@@ -234,7 +206,6 @@ describe("decodeSerializedModel", () => {
          "a compilationError without a message",
          {
             modelPath: "m.malloy",
-            modelType: "model",
             compilationError: { name: "E" },
          },
          /compilationError without a name and message/,
@@ -300,12 +271,18 @@ describe("checkLoadPackageResult", () => {
       expect(() =>
          checkLoadPackageResult(
             result({
-               models: [
-                  { modelPath: "m.malloy", modelType: "model", givens: 1 },
-               ],
+               models: [{ modelPath: "m.malloy", givens: 1 }],
             }),
          ),
       ).toThrow(/serialized model "m\.malloy" has givens of kind number/);
+   });
+
+   it("accepts the ignored notebook paths, and rejects one that is not a string", () => {
+      const ignored = result({ ignoredNotebookPaths: ["a.malloynb"] });
+      expect(checkLoadPackageResult(ignored)).toBe(ignored as never);
+      expect(() =>
+         checkLoadPackageResult(result({ ignoredNotebookPaths: [1] })),
+      ).toThrow(/ignoredNotebookPaths that are not strings/);
    });
 
    describe("the refusal a load ships", () => {
@@ -433,7 +410,7 @@ describe("Model.fromSerialized: decode check", () => {
       );
 
    it("hydrates a well-formed model with no modelDef as before", () => {
-      const model = hydrate({ modelPath: "m.malloy", modelType: "model" });
+      const model = hydrate({ modelPath: "m.malloy" });
       expect(model).toBeInstanceOf(Model);
    });
 
@@ -441,10 +418,9 @@ describe("Model.fromSerialized: decode check", () => {
       expect(() =>
          hydrate({
             modelPath: "m.malloy",
-            modelType: "model",
             sources: "nope",
          }),
       ).toThrow(PackageLoadProtocolError);
-      expect(() => hydrate({ modelType: "model" })).toThrow(/has no modelPath/);
+      expect(() => hydrate({})).toThrow(/has no modelPath/);
    });
 });

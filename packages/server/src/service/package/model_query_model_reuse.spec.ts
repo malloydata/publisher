@@ -381,7 +381,6 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
                packageName: "pkg",
                modelPath: "m.malloy",
                dataStyles: {},
-               modelType: "model",
                modelMaterializer: mm as never,
                modelDef,
                modelInfo: modelDefToModelInfo(modelDef),

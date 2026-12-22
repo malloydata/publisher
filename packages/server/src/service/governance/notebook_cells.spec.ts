@@ -14,7 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { ModelCompilationError, ModelNotFoundError } from "../../errors";
+import { ModelCompilationError } from "../../errors";
 import { resetReportMetricsForTest } from "../reports/report_metrics";
 import {
    PackageLoadPool,
@@ -98,12 +98,6 @@ describe("served linear report cells", () => {
       if (!found) throw new Error(`${modelPath} is not in the package`);
       return found;
    };
-
-   it("refuses to read a linear .malloy report as cells", async () => {
-      await expect(model(LAYOUT).getNotebook()).rejects.toThrow(
-         ModelNotFoundError,
-      );
-   });
 
    it("attaches a report's definitions as cells, then its tiles in tile order", async () => {
       const cells = attachedCells(model(LAYOUT));

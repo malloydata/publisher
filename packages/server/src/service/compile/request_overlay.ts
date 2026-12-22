@@ -18,7 +18,6 @@ import {
    MAX_OVERLAY_BYTES,
    MAX_OVERLAY_FILES,
    MODEL_FILE_SUFFIX,
-   NOTEBOOK_FILE_SUFFIX,
 } from "../../constants";
 import { BadRequestError, PayloadTooLargeError } from "../../errors";
 import { assertSafeRelativeModelPath } from "../../path_safety";
@@ -92,12 +91,9 @@ function checkOverlayFiles(input: unknown): OverlayFile[] {
             `${where}.path must be a package-relative path with no "." or ".." segment, no leading "/" and no backslash (got ${JSON.stringify(filePath)}).`,
          );
       }
-      if (
-         !filePath.endsWith(MODEL_FILE_SUFFIX) &&
-         !filePath.endsWith(NOTEBOOK_FILE_SUFFIX)
-      ) {
+      if (!filePath.endsWith(MODEL_FILE_SUFFIX)) {
          throw new BadRequestError(
-            `${where}.path must name a ${MODEL_FILE_SUFFIX} or ${NOTEBOOK_FILE_SUFFIX} file (got "${filePath}"); other files are read from the package as published.`,
+            `${where}.path must name a ${MODEL_FILE_SUFFIX} file (got "${filePath}"); other files are read from the package as published.`,
          );
       }
       if (seen.has(filePath)) {

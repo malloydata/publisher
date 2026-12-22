@@ -5,7 +5,7 @@
 Runs the CPU-bound bulk of a package load in `worker_threads` workers, so a
 large compile never holds the main event loop long enough to fail the
 liveness probe. The worker reads the package manifest, compiles every
-`.malloy` and `.malloynb`, derives the build plan, and returns a
+`.malloy` file (a `.malloynb` is left out and named in the result), derives the build plan, and returns a
 structured-clonable result the main thread hydrates into a live `Package`.
 It also compiles a served copy's re-rooted files when a worker is idle.
 
@@ -38,9 +38,7 @@ Inside `service/package/`, `model.ts`, `package.ts` and
 `package_load_gates.ts` also read [`protocol.ts`](./protocol.ts),
 [`protocol_decode.ts`](./protocol_decode.ts),
 [`served_copy_compile.ts`](./served_copy_compile.ts) and
-[`job_files.ts`](./job_files.ts). `service/model/model_runtime.ts` reads
-[`notebook_cell_wire.ts`](./notebook_cell_wire.ts), a leaf kept apart so it
-need not import the whole protocol.
+[`job_files.ts`](./job_files.ts).
 
 The worker entry, [`package_load_worker.ts`](./package_load_worker.ts),
 exports nothing: `build.ts` bundles it as its own entry,

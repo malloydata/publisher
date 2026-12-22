@@ -189,7 +189,6 @@
         "@malloydata/malloy": "^0.0.442",
         "@malloydata/malloy-filter": "^0.0.442",
         "@malloydata/malloy-interfaces": "^0.0.442",
-        "@malloydata/malloy-sql": "^0.0.442",
         "@malloydata/malloy-tag": "^0.0.442",
         "@malloydata/motly-ts-parser": "0.9.1",
         "@malloydata/render": "^0.0.442",
@@ -673,8 +672,6 @@
     "@malloydata/malloy-interfaces": ["@malloydata/malloy-interfaces@0.0.442", "", { "dependencies": { "@creditkarma/thrift-server-core": "^1.0.4" } }, "sha512-3Kcq+bjnAz0SryEJrw18X655PfkWg8Z+0vEZh6sTR4mtnd48hEKtOWbaU9js3/TcaULUtgW/4AQMH8Mq529BZA=="],
 
     "@malloydata/malloy-query-builder": ["@malloydata/malloy-query-builder@0.0.442", "", { "dependencies": { "@malloydata/malloy-filter": "0.0.442", "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/malloy-tag": "0.0.442" } }, "sha512-CbX/IqUIwvECEU8aWuhxJxY1+HOlSIz35xgOciY4QGYovGcRcplyZwAp43cJgNYwgBWzovDMUIOFR0iZLMLE7Q=="],
-
-    "@malloydata/malloy-sql": ["@malloydata/malloy-sql@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442" } }, "sha512-M17CA517mrmt3WfzWHOuGtP8lkqp02G5YVZ6Z1K7D0cBoXqv3DDW4YVfgKFA/KaB29xwy7Jd6HQIbngm7ovdLw=="],
 
     "@malloydata/malloy-tag": ["@malloydata/malloy-tag@0.0.442", "", { "dependencies": { "@malloydata/motly-ts-parser": "^0.9.1", "assert": "^2.0.0" } }, "sha512-vTZv+OmiJ6Ch9b9m0VEYFjdFACWIVcaLuVmO7mKO4v+4/B/xka6ifren31pv/HEPiaMI8762yCrHmYO5g34DwA=="],
 

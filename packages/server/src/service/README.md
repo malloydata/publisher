@@ -90,7 +90,7 @@ contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored ta
 | [`syncs/`](./syncs/README.md)                     | an environment's dlt syncs                                                                  |
 | [`skills/`](./skills/README.md)                   | bundled and package skills                                                                  |
 | [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                                             |
-| [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`, retired manifest keys)                 |
+| [`deprecated/`](./deprecated/README.md)           | retired formats still read (`explores`, retired manifest keys)                              |
 | [`core/`](./core/README.md)                       | leaf utilities: Malloy text, identity, quoting, deadlines; `annotations/`                   |
 | [`locks/`](./locks/README.md)                     | `Lock`, ranks, the test-only held set                                                       |
 
