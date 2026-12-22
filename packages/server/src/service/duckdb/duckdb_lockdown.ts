@@ -566,8 +566,28 @@ export function differsOnlyInLockedSetup(keyA: string, keyB: string): boolean {
 
 // --- The post-setup lock -----------------------------------------------------
 
-/** Paths each networked connection's own setup says it reads. */
-const allowedByConnection = new WeakMap<object, Set<string>>();
+/**
+ * Paths each networked connection's own setup says it reads: directory and
+ * URL prefixes ({@link allowForLockdown}) and single local files
+ * ({@link allowFileForLockdown}).
+ */
+const allowedByConnection = new WeakMap<
+   object,
+   { prefixes: Set<string>; files: Set<string> }
+>();
+
+/** What `connection`'s setup has recorded, made on first use. */
+function allowedOf(connection: object): {
+   prefixes: Set<string>;
+   files: Set<string>;
+} {
+   let allowed = allowedByConnection.get(connection);
+   if (!allowed) {
+      allowed = { prefixes: new Set(), files: new Set() };
+      allowedByConnection.set(connection, allowed);
+   }
+   return allowed;
+}
 
 /**
  * Record that `connection`'s setup reads `prefix` (a data path, a bucket
@@ -581,12 +601,20 @@ export function allowForLockdown(connection: object, prefix: string): void {
          `The storage location ${redactUrlQuery(prefix)} has a '.' or '..' path segment: name its directory without one.`,
       );
    }
-   let allowed = allowedByConnection.get(connection);
-   if (!allowed) {
-      allowed = new Set();
-      allowedByConnection.set(connection, allowed);
+   allowedOf(connection).prefixes.add(prefix);
+}
+
+/**
+ * Record that `connection`'s setup reads the one local file `file`, so
+ * {@link lockDownDuckDBSession} allows that file, and nothing beside it, as
+ * an `allowed_paths` entry. For a file an extension opens itself after the
+ * lock (the bigquery extension's CA bundle), never for a directory.
+ */
+export function allowFileForLockdown(connection: object, file: string): void {
+   if (hasUrlScheme(file) || !path.isAbsolute(file)) {
+      throw new Error(`Not an absolute local file path: ${file}`);
    }
-   allowed.add(prefix);
+   allowedOf(connection).files.add(file);
 }
 
 /** `url` without its query and fragment, which may carry a credential. */
@@ -596,7 +624,12 @@ function redactUrlQuery(url: string): string {
 
 /** The prefixes recorded for `connection` ({@link allowForLockdown}). */
 export function allowedForLockdown(connection: object): string[] {
-   return [...(allowedByConnection.get(connection) ?? [])];
+   return [...(allowedByConnection.get(connection)?.prefixes ?? [])];
+}
+
+/** The single files recorded for `connection` ({@link allowFileForLockdown}). */
+export function allowedFilesForLockdown(connection: object): string[] {
+   return [...(allowedByConnection.get(connection)?.files ?? [])];
 }
 
 /** A DuckDB string literal. */
@@ -922,7 +955,10 @@ async function lockDownOnce(
    }: {
       /** Directories and URL prefixes, beyond those its setup recorded. */
       allow?: string[];
-      /** Single files (its own database file and WAL), as `allowed_paths`. */
+      /**
+       * Single files (its own database file and WAL), as `allowed_paths`,
+       * beyond those its setup recorded ({@link allowFileForLockdown}).
+       */
       paths?: string[];
       lockConfiguration?: boolean;
       /**
@@ -1018,13 +1054,16 @@ async function lockDownOnce(
    await step("secret manager start", () =>
       runSQLBounded(connection, "SELECT count(*) FROM duckdb_secrets()"),
    );
+   const files = [
+      ...new Set([...paths, ...allowedFilesForLockdown(connection)]),
+   ];
    await step("allowlist", async () => {
       await connection.runSQL(
          `SET allowed_directories=[${[...entries].map(duckdbLiteral).join(",")}]`,
       );
-      if (paths.length > 0) {
+      if (files.length > 0) {
          await connection.runSQL(
-            `SET allowed_paths=[${paths.map(duckdbLiteral).join(",")}]`,
+            `SET allowed_paths=[${files.map(duckdbLiteral).join(",")}]`,
          );
       }
    });

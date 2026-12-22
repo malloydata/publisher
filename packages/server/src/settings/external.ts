@@ -11,6 +11,9 @@
 export type ExternalVariable =
    | "NODE_ENV"
    | "NODE_EXTRA_CA_CERTS"
+   // The CA bundle OpenSSL reads, which the bigquery extension looks for
+   // first (connections/types/bigquery.ts).
+   | "SSL_CERT_FILE"
    | "OTEL_EXPORTER_OTLP_ENDPOINT"
    | "GOOGLE_APPLICATION_CREDENTIALS"
    | "PGSSLMODE"
