@@ -2,101 +2,29 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Writes a package's catalog, as a diff, to `catalog_nodes` and `catalog_edges` (see
- * storage/duckdb/schema.ts) and formats its build report. The rows are a copy
- * for an operator to read; nothing at request time reads them back, so a
- * failed write is logged by the caller and never fails a search.
+ * The engine's per-package tables, the delete that clears them, and the
+ * catalog's build report. The catalog itself lives in memory: since 0.29.0 no
+ * table holds a copy of it (#2850).
  */
 
 import type {
    DuckDBConnection,
    TransactionQueries,
 } from "../../storage/duckdb/DuckDBConnection";
-import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
 import {
    JOIN_WALK_MAX_HOPS,
    JOIN_WALK_MAX_PATHS,
-   type Catalog,
    type CatalogReport,
 } from "../model/catalog";
 
-const NODE_SPEC: RowDiffSpec = {
-   table: "catalog_nodes",
-   keyColumns: ["node_key"],
-   valueColumns: [
-      { name: "entity_id" },
-      { name: "kind" },
-      { name: "source_key" },
-      { name: "name" },
-      { name: "model_paths" },
-      { name: "derived_text" },
-   ],
-   stampColumns: ["updated_at"],
-};
-
-const EDGE_SPEC: RowDiffSpec = {
-   table: "catalog_edges",
-   keyColumns: ["kind", "from_key", "to_key", "path"],
-   valueColumns: [],
-};
-
-/**
- * Make the stored catalog of one package equal `catalog`, as a diff: a node
- * or edge that is new is inserted, a node whose columns changed is updated, one
- * that is gone is deleted, and the rest are not written. Both tables change in
- * one transaction, so a failed write leaves the previous catalog.
- */
-export async function saveCatalog(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-   catalog: Catalog,
-   textOf: (nodeKey: string) => string,
-): Promise<void> {
-   const nodes: DesiredRow[] = [...catalog.nodes.values()].map((n) => {
-      const modelPaths = JSON.stringify(n.modelPaths);
-      const text = textOf(n.key);
-      return {
-         key: [n.key],
-         params: [n.id, n.kind, n.sourceKey, n.name, modelPaths, text],
-      };
-   });
-   const seen = new Set<string>();
-   const edges: DesiredRow[] = [];
-   for (const e of catalog.edges) {
-      const path = (e.path ?? []).join(".");
-      const id = [e.kind, e.from, e.to, path].join("\u0000");
-      if (seen.has(id)) continue;
-      seen.add(id);
-      edges.push({
-         key: [e.kind, e.from, e.to, path],
-         params: [],
-      });
-   }
-   const now = new Date().toISOString();
-   await db.transaction(async (tx) => {
-      await writeRowDiff(
-         tx,
-         { ...NODE_SPEC, stampParams: [now] },
-         environmentName,
-         packageName,
-         nodes,
-      );
-      await writeRowDiff(tx, EDGE_SPEC, environmentName, packageName, edges);
-   });
-}
-
 /**
  * Every table the engine writes per package (schema.ts createCatalogTables).
- * Kept beside the writer so a new table is added to the delete with it.
+ * A table the engine starts writing is added here, so the delete covers it.
  */
 export const ENGINE_TABLES = [
-   "catalog_nodes",
-   "catalog_edges",
    "doc_parts",
    "node_questions",
    "catalog_embeddings",
-   "dimension_values",
    "value_embeddings",
    "dimension_value_reads",
 ] as const;
@@ -104,9 +32,9 @@ export const ENGINE_TABLES = [
 /**
  * Remove a deleted package's rows (or, with no `packageName`, a deleted
  * environment's) from every engine table, in one transaction: a failure
- * part-way removes none of them, never the catalog without the stored values
- * beside it. `dimension_values`, `dimension_value_reads` and `value_embeddings`
- * hold warehouse values, so a delete must not leave them.
+ * part-way removes none of them, never the derived rows without the stored
+ * values beside them. `dimension_value_reads` and `value_embeddings` hold
+ * warehouse values, so a delete must not leave them.
  */
 export async function deleteEngineRows(
    db: DuckDBConnection,
@@ -119,16 +47,37 @@ export async function deleteEngineRows(
 }
 
 /**
+ * Tables 0.29.0 stopped writing (#2850). Migration 0035 empties them, but a
+ * server rolled back to 0.28.x writes them again, and 0035 does not run a
+ * second time, so a delete still clears them while they exist:
+ * `dimension_values` holds warehouse values. 0.30.0 drops them, and this.
+ */
+const RETIRED_ENGINE_TABLES = [
+   "catalog_nodes",
+   "catalog_edges",
+   "dimension_values",
+] as const;
+
+/**
  * {@link deleteEngineRows} on a transaction the caller already holds, for a
  * delete that removes more than the engine's rows in one commit. The
  * connection does not nest transactions, so one cannot call the other.
  */
 export async function deleteEngineRowsIn(
-   tx: Pick<TransactionQueries, "run">,
+   tx: Pick<TransactionQueries, "run" | "all">,
    environmentName: string,
    packageName?: string,
 ): Promise<void> {
-   for (const table of ENGINE_TABLES) {
+   const retired: string[] = [];
+   for (const table of RETIRED_ENGINE_TABLES) {
+      const found = await tx.all(
+         `SELECT 1 FROM information_schema.tables
+          WHERE table_schema = current_schema() AND table_name = ?`,
+         [table],
+      );
+      if (found.length > 0) retired.push(table);
+   }
+   for (const table of [...ENGINE_TABLES, ...retired]) {
       await (packageName === undefined
          ? tx.run(`DELETE FROM ${table} WHERE environment_name = ?`, [
               environmentName,
