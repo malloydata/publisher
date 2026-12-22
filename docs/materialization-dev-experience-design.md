@@ -505,19 +505,16 @@ it cannot follow there is refused. A named base is the remedy only for a query o
 or over a base more than one source declares. A string read through a join to a source not
 stored in the downstream's destination needs the join pointed at a source stored there. Raw SQL (a `sql_` function, a `name!(…)` call) is
 never built over a stored table, named base or not. The shapes below are the ones
-`stacked_storage_inline_extend_collation.component.spec.ts` builds against Postgres, written there as a
-`#@ persist storage="lake"` downstream over a base of the same kind. Both spellings are retired and fail the load
-(`persist-retired`, `storage-retired`); the shapes are written here as `#(materialize)`, which builds from the
-warehouse, unstacked, so the rule reaches them only as the record of what the stacked build checked.
+`stacked_storage_inline_extend_collation.component.spec.ts` built against Postgres at the pinned citation (`8448af8ad`). The `#@ persist storage="lake"` syntax is retired and fails the load (`persist-retired`, `storage-retired`, since v0.28.0); [materialization.md](materialization.md) and [extracts.md](extracts.md) have today's form.
 
 ```malloy
 // Builds: the downstream reads a NAMED stored base.
-#(materialize)
+#@ persist storage="lake"
 source: orders_base is warehouse.table('sales.orders') -> { select: * } extend {
   dimension: region_name is upper(region)
 }
 
-#(materialize)
+#@ persist storage="lake"
 source: orders_by_region is orders_base -> {
   group_by: region_name
   aggregate: order_count is count()
@@ -526,7 +523,7 @@ source: orders_by_region is orders_base -> {
 
 ```malloy
 // Builds too: `r` is followed to orders_base.region_name, so to `region`.
-#(materialize)
+#@ persist storage="lake"
 source: orders_by_region is (orders_base extend { dimension: r is lower(region_name) }) -> {
   group_by: r
   aggregate: order_count is count()
@@ -535,7 +532,7 @@ source: orders_by_region is (orders_base extend { dimension: r is lower(region_n
 
 ```malloy
 // Refused, and answered live: `r` is raw SQL, which no chained build carries, named base or not.
-#(materialize)
+#@ persist storage="lake"
 source: orders_by_region is (orders_base extend { dimension: r is sql_string("lower(${region_name})") }) -> {
   group_by: r
   aggregate: order_count is count()
@@ -580,7 +577,7 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   author's action: rebuild the upstream, make the upstream's read find byte order (Postgres: a `C`
   collation; DuckDB: no `default_collation` and no `COLLATE` in any table, view or macro the instance
   holds; BigQuery: no collation on the tables it reads and no `COLLATE` in its SQL), materialize the warehouse source (declaring an
-  inline table as a named source first), or write `#(materialize)` instead of the retired `storage=` so the chain builds in the warehouse;
+  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse (`storage=` is retired and fails the load since v0.28.0);
   one awaiting a capability read says the plan is derived again once it lands, and reads Publisher
   did not record, or could not trace to a given upstream, say to report it (a source under a
   dot-directory records none, which moving its file clears).

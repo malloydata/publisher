@@ -18,7 +18,7 @@ Every refusal in this area names its code and, almost always, the edit that fixe
 
 ## Fixes that take two steps
 
-- **A `#@ persist` line refused for a key** (`needs_qualified_name` on BigQuery, `persist-unknown-key` for a misspelling): apply the `#(materialize)` line the message gives, in place of the `#@ persist` line, not the key on `#@ persist`.
+- **A `#@ persist` line fails the load** (`persist-retired`): apply the `#(materialize)` line the message gives, in place of the `#@ persist` line, not the key on `#@ persist`. A `#(materialize)` line refused for a key (`needs_qualified_name` on BigQuery) is fixed on that line.
 - **An extract that copies every column**, as a hand-written `#(extract)` of `source: b is a extend {…}` does (`select: *`), and any column the copy cannot hold (GEOGRAPHY, BYTES, JSON, ...) then refuses the extract. List the columns.
 - **A query that reads a rollup through a join answers live with `COUNT_SEMANTICS`.** Each fix (cast the join key to one type, declare the querying source's `primary_key`) can reveal the next reason, and a rollup the publish reused carries no key check until it is rebuilt. After the model is right, rebuild the rollup once.
 - **An `#(access_filter)` the source inherits** keeps the same refusal after a regrouping edit. Put `#(materialize)` on a query-shaped source that declares the gate itself (`access-filter.md`).
