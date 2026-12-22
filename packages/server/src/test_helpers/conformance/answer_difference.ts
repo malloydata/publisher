@@ -18,6 +18,9 @@
  *   decimal subtype (known limitation 12, accepted for the cutover) and the
  *   `#(malloy)` drill annotations. A difference is described by its place (a
  *   row index and column, a field and key), never by a value.
+ *
+ * Both pair unordered rows by {@link unpairedRow}, so float noise within the
+ * tolerance never decides which rows are compared.
  */
 
 /** Relative tolerance for floats, as R4 states it. */
@@ -26,91 +29,75 @@ const FLOAT_TOLERANCE = 1e-9;
 /** A result row, as `compactResult` carries it. */
 export type Row = Record<string, unknown>;
 
+/** How a comparison reads two values: R4's rules, or the strict ones. */
+interface Rules {
+   /** A value in the form it is compared in. */
+   normalize(value: unknown): unknown;
+   /** Two normalized numbers or bigints equal. */
+   numbersEqual(x: number | bigint, y: number | bigint): boolean;
+}
+
 /**
- * A value in a form that compares exactly: a bigint and a date as text, an
- * object's keys sorted. A string stays a string, so `"007"` and `"7"` differ.
+ * A value in a form that compares exactly: a date as text. A string stays a
+ * string, so `"007"` and `"7"` differ.
  */
 function normalize(value: unknown): unknown {
-   if (typeof value === "bigint") return `${value}n`;
    if (value instanceof Date) return value.toISOString();
    if (Array.isArray(value)) return value.map(normalize);
-   if (value !== null && typeof value === "object") {
+   if (isRecord(value)) {
       return Object.fromEntries(
-         Object.keys(value)
-            .sort()
-            .map((k) => [k, normalize((value as Record<string, unknown>)[k])]),
+         Object.entries(value).map(([k, v]) => [k, normalize(v)]),
       );
    }
    return value;
 }
 
 /**
- * Equal values. Numbers compare exactly, except when either is a non-integer
+ * Equal numbers. They compare exactly, except when either is a non-integer
  * number: two plans may sum floats in another order, which can differ in the
  * last bits and even land one side on an integer (`1` against
  * `0.9999999999999999`), so they are equal within a relative tolerance. Two
  * integers, or a bigint, never are. A bigint equals a number only when the
  * number is that integer exactly.
  */
-function valuesEqual(a: unknown, b: unknown): boolean {
+function strictNumbersEqual(a: number | bigint, b: number | bigint): boolean {
    if (typeof a === "bigint" || typeof b === "bigint") {
-      const exact = (v: unknown) =>
-         typeof v === "bigint"
-            ? v.toString()
-            : typeof v === "number" && Number.isSafeInteger(v)
-              ? String(v)
-              : undefined;
+      const exact = (v: number | bigint) =>
+         typeof v === "bigint" || Number.isSafeInteger(v)
+            ? String(v)
+            : undefined;
       const x = exact(a);
       return x !== undefined && x === exact(b);
    }
-   if (typeof a === "number" && typeof b === "number") {
-      if (a === b) return true;
-      if (Number.isInteger(a) && Number.isInteger(b)) return false;
-      const scale = Math.max(Math.abs(a), Math.abs(b), 1);
-      return Math.abs(a - b) <= FLOAT_TOLERANCE * scale;
-   }
-   return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
+   if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
+   if (Number.isInteger(a) && Number.isInteger(b)) return false;
+   return withinTolerance(a, b);
 }
+
+/** Within the relative float tolerance, floored at 1. */
+function withinTolerance(x: number, y: number): boolean {
+   const scale = Math.max(Math.abs(x), Math.abs(y), 1);
+   return Math.abs(x - y) <= FLOAT_TOLERANCE * scale;
+}
+
+const STRICT: Rules = { normalize, numbersEqual: strictNumbersEqual };
 
 /**
- * A row value's sort key: numbers and bigints as one kind (an integer as its
- * exact text, any other number to 12 significant digits, so float noise in the
- * last bits does not reorder rows {@link valuesEqual} calls equal), so the same
- * row sorts alike on both sides.
+ * Where two row sets differ (ignoring the top level's order), or undefined
+ * when they match. A nest is held to its own ordering, when the rows were
+ * recorded with one ({@link withOrdering}), else compared in order.
  */
-function sortable(value: unknown): unknown {
-   if (typeof value === "bigint") return value.toString();
-   if (typeof value === "number") {
-      return Number.isInteger(value)
-         ? String(value)
-         : String(Number(value.toPrecision(12)));
-   }
-   return normalize(value);
-}
-
-/** Where two row sets differ (ignoring order), or undefined when they match. */
 export function strictRowDifference(
    a: readonly Record<string, unknown>[],
    b: readonly Record<string, unknown>[],
 ): string | undefined {
-   const columns = Object.keys(a[0] ?? b[0] ?? {}).sort();
-   const other = Object.keys(b[0] ?? a[0] ?? {}).sort();
-   if (JSON.stringify(columns) !== JSON.stringify(other)) {
-      return `columns differ: ${columns.join(",")} against ${other.join(",")}`;
-   }
-   if (a.length !== b.length) {
-      return `row counts differ: ${a.length} against ${b.length}`;
-   }
-   const key = (r: Record<string, unknown>) =>
-      JSON.stringify(columns.map((c) => sortable(r[c])));
-   const x = [...a].sort((p, q) => key(p).localeCompare(key(q)));
-   const y = [...b].sort((p, q) => key(p).localeCompare(key(q)));
-   for (let i = 0; i < x.length; i++) {
-      for (const c of columns) {
-         if (!valuesEqual(x[i][c], y[i][c])) return `row ${i} column ${c}`;
-      }
-   }
-   return undefined;
+   const known = orderings.get(a) ?? orderings.get(b);
+   return rowsDifference(
+      a,
+      b,
+      { orderBy: [], nests: known?.nests ?? {} },
+      STRICT,
+   )?.place;
 }
 
 /**
@@ -181,7 +168,7 @@ export interface RowOrdering {
 }
 
 /** The ordering each run's rows were answered under, by the rows array. */
-const orderings = new WeakMap<Row[], RowOrdering>();
+const orderings = new WeakMap<readonly Row[], RowOrdering>();
 
 /** Record the ordering `rows` were answered under, for {@link rowDifference}. */
 export function withOrdering(rows: Row[], ordering?: RowOrdering): Row[] {
@@ -253,76 +240,222 @@ function isRecord(value: unknown): value is Record<string, unknown> {
    );
 }
 
-/** JSON with object keys sorted, so key order never decides a row's place. */
-function canonicalJson(value: unknown): string {
+/**
+ * A row's text for pairing, each number written by `num`: object keys sorted,
+ * and nested rows too, so two rows that differ only in how tied nested rows
+ * came back write alike. Only the pairing uses it; nested rows' order is
+ * judged against the nest's own ordering.
+ */
+function rowText(
+   value: unknown,
+   num: (value: number | bigint) => string,
+): string {
+   if (typeof value === "number" || typeof value === "bigint")
+      return num(value);
+   if (Array.isArray(value)) {
+      const items = value.map((v) => rowText(v, num));
+      return `[${(value.every(isRecord) ? items.sort() : items).join()}]`;
+   }
+   if (isRecord(value)) {
+      const fields = Object.keys(value)
+         .sort()
+         .map((k) => `${JSON.stringify(k)}:${rowText(value[k], num)}`);
+      return `{${fields.join()}}`;
+   }
+   return JSON.stringify(value) ?? "undefined";
+}
+
+/** A row's text as it stands, nested rows in their own order. */
+function exactText(value: unknown): string {
    return JSON.stringify(value, (_key, v: unknown) =>
-      isRecord(v)
-         ? Object.fromEntries(
-              Object.keys(v)
-                 .sort()
-                 .map((k) => [k, v[k]]),
-           )
-         : v,
+      isNumeric(v) ? `#${v}` : v,
    );
 }
 
-/**
- * A row's sort key for pairing it with its counterpart: its normalized value
- * with nested rows in a canonical order, so two rows that differ only in how
- * tied nested rows came back still pair. Only the pairing uses it; the nested
- * rows' order is judged separately, against the nest's own ordering.
- */
-function pairingKey(value: unknown): string {
-   const canonical = (v: unknown): unknown => {
-      if (Array.isArray(v)) {
-         const items = v.map(canonical);
-         return items.every(isRecord)
-            ? items
-                 .map((item) => ({ item, key: canonicalJson(item) }))
-                 .sort((p, q) => p.key.localeCompare(q.key))
-                 .map(({ item }) => item)
-            : items;
-      }
-      if (isRecord(v)) {
-         return Object.fromEntries(
-            Object.entries(v).map(([k, x]) => [k, canonical(x)]),
-         );
-      }
-      return v;
-   };
-   return canonicalJson(canonical(normalizeValue(value)));
+/** A number to 12 significant digits, an integer exactly: a first guess at its pair. */
+function roundedNumber(value: number | bigint): string {
+   return typeof value === "bigint" || Number.isSafeInteger(value)
+      ? String(value)
+      : String(Number(value.toPrecision(12)));
 }
 
 /**
- * Integers (counts, sums of integers) must match exactly; other numbers
- * within the relative float tolerance, floored at 1 so two values near zero
- * are compared absolutely. NaN matches NaN: DuckDB divides 0.0 by 0 as NaN,
- * which a ratio over a childless parent's sum and count is.
+ * R4's numbers: integers (counts, sums of integers) must match exactly; other
+ * numbers within the relative float tolerance, floored at 1 so two values near
+ * zero are compared absolutely. NaN matches NaN: DuckDB divides 0.0 by 0 as
+ * NaN, which a ratio over a childless parent's sum and count is.
  */
-function numbersEqual(x: number, y: number): boolean {
+function numbersEqual(x: number | bigint, y: number | bigint): boolean {
+   // normalizeValue leaves no bigint.
+   if (typeof x === "bigint" || typeof y === "bigint") return x === y;
    if (x === y || (Number.isNaN(x) && Number.isNaN(y))) return true;
    if (Number.isSafeInteger(x) && Number.isSafeInteger(y)) return false;
-   const scale = Math.max(Math.abs(x), Math.abs(y), 1);
-   return Math.abs(x - y) <= FLOAT_TOLERANCE * scale;
+   return withinTolerance(x, y);
 }
 
-/** Two normalized scalars (or nests with no known ordering, in order) equal. */
-function normalizedEqual(x: unknown, y: unknown): boolean {
-   if (typeof x === "number" && typeof y === "number")
-      return numbersEqual(x, y);
+const R4: Rules = { normalize: normalizeValue, numbersEqual };
+
+function isRows(value: unknown): value is Row[] {
+   return Array.isArray(value) && value.every(isRecord);
+}
+
+function isNumeric(value: unknown): value is number | bigint {
+   return typeof value === "number" || typeof value === "bigint";
+}
+
+/** Two normalized scalars, structs, or arrays (in order) equal. */
+function normalizedEqual(x: unknown, y: unknown, rules: Rules): boolean {
+   if (isNumeric(x) && isNumeric(y)) return rules.numbersEqual(x, y);
    if (Array.isArray(x) && Array.isArray(y)) {
       return (
-         x.length === y.length && x.every((v, i) => normalizedEqual(v, y[i]))
+         x.length === y.length &&
+         x.every((v, i) => normalizedEqual(v, y[i], rules))
       );
    }
    if (isRecord(x) && isRecord(y)) {
       const keys = Object.keys(x).sort();
       return (
          JSON.stringify(keys) === JSON.stringify(Object.keys(y).sort()) &&
-         keys.every((k) => normalizedEqual(x[k], y[k]))
+         keys.every((k) => normalizedEqual(x[k], y[k], rules))
       );
    }
-   return canonicalJson(x) === canonicalJson(y);
+   return x === y;
+}
+
+/**
+ * The first row of `expected` that no pairing of the two sets can place, with
+ * the rows of `actual` left over (each by its index); undefined when every row
+ * pairs with one it equals. The sets have one length.
+ *
+ * Equality within a tolerance does not carry over (a = b and b = c, but not
+ * a = c), so no sort by value pairs rows safely: noise in one column would
+ * decide which rows meet. Rows are matched instead. Each takes a row that
+ * rounds as it does, which settles nearly all; for one left over, the search
+ * re-pairs earlier rows until it finds a place (an augmenting path), so rows
+ * fail to pair only when no pairing exists.
+ */
+function unpairedRow(
+   expected: readonly Row[],
+   actual: readonly Row[],
+   rules: Rules,
+   equal: (expected: Row, actual: Row) => boolean,
+): { row: number; left: number[] } | undefined {
+   // Normalized, so two values the rules call equal write alike.
+   const text = (row: Row, num: (value: number | bigint) => string) =>
+      rowText(rules.normalize(row), num);
+   const blank = () => "#";
+   /** Rows by their text with every number blank: equal rows share it. */
+   const alike = new Map<string, number[]>();
+   const byRounded = new Map<string, number[]>();
+   for (let j = actual.length - 1; j >= 0; j--) {
+      push(alike, text(actual[j], blank), j);
+      push(byRounded, text(actual[j], roundedNumber), j);
+   }
+   /** Each side's partner on the other, by index. */
+   const pairOf = new Map<number, number>();
+   const takenBy = new Map<number, number>();
+   const unsettled: number[] = [];
+   expected.forEach((row, i) => {
+      const j = byRounded.get(text(row, roundedNumber))?.pop();
+      if (j !== undefined && equal(row, actual[j])) {
+         pairOf.set(i, j);
+         takenBy.set(j, i);
+      } else {
+         unsettled.push(i);
+      }
+   });
+
+   const place = (start: number): boolean => {
+      const candidates = alike.get(text(expected[start], blank)) ?? [];
+      /** The expected row that reached each actual row. */
+      const reachedFrom = new Map<number, number>();
+      /** Rows searched from, by exact text: a duplicate reaches nothing new. */
+      const searched = new Set<string>();
+      const queue = [start];
+      for (const i of queue) {
+         const exact = exactText(rules.normalize(expected[i]));
+         if (searched.has(exact)) continue;
+         searched.add(exact);
+         for (const j of candidates) {
+            if (reachedFrom.has(j) || !equal(expected[i], actual[j])) continue;
+            reachedFrom.set(j, i);
+            const holder = takenBy.get(j);
+            if (holder !== undefined) {
+               queue.push(holder);
+               continue;
+            }
+            // Free: each row on the path takes the one it reached.
+            for (let at: number | undefined = j; at !== undefined; ) {
+               const row: number = reachedFrom.get(at)!;
+               const before = pairOf.get(row);
+               pairOf.set(row, at);
+               takenBy.set(at, row);
+               at = before;
+            }
+            return true;
+         }
+      }
+      return false;
+   };
+   const row = unsettled.find((i) => !place(i));
+   if (row === undefined) return undefined;
+   return { row, left: [...actual.keys()].filter((j) => !takenBy.has(j)) };
+}
+
+function push<K>(map: Map<K, number[]>, key: K, value: number): void {
+   const list = map.get(key);
+   if (list) list.push(value);
+   else map.set(key, [value]);
+}
+
+/** Where two row sets differ, and the two values there when it is one. */
+interface Difference {
+   place: string;
+   values?: string;
+}
+
+/** Every column two rows differ in, and how; at most the first when `one`. */
+function columnDifferences(
+   expected: Row,
+   actual: Row,
+   ordering: RowOrdering | undefined,
+   rules: Rules,
+   one: boolean,
+): Difference[] {
+   const columns = Object.keys(expected).sort();
+   const others = Object.keys(actual).sort();
+   if (JSON.stringify(columns) !== JSON.stringify(others)) {
+      return [
+         {
+            place: `columns differ: ${columns.join(",")} against ${others.join(",")}`,
+         },
+      ];
+   }
+   const out: Difference[] = [];
+   for (const c of columns) {
+      const x = expected[c];
+      const y = actual[c];
+      if (isRows(x) && isRows(y)) {
+         const inner = rowsDifference(x, y, ordering?.nests[c], rules);
+         if (inner) {
+            out.push({ ...inner, place: `column ${c}: ${inner.place}` });
+         }
+      } else if (
+         !normalizedEqual(rules.normalize(x), rules.normalize(y), rules)
+      ) {
+         out.push({ place: `column ${c}`, values: against(x, y, rules) });
+      }
+      if (one && out.length > 0) break;
+   }
+   return out;
+}
+
+function against(x: unknown, y: unknown, rules: Rules): string {
+   const text = (v: unknown) =>
+      JSON.stringify(rules.normalize(v), (_key, w: unknown) =>
+         typeof w === "bigint" ? String(w) : w,
+      );
+   return `${text(x)} against ${text(y)}`;
 }
 
 /**
@@ -331,24 +464,20 @@ function normalizedEqual(x: unknown, y: unknown): boolean {
  * With an ordering that sorts by some fields, the rows must come back in that
  * order: row i's sort-key values must equal row i's on the other side, so the
  * only freedom left is among rows that tie on every sort key, whose order the
- * engine decides. Unordered (no ordering, at the top level, or a nest whose
- * ordering is empty), the rows are compared as a set. A nest whose ordering is
- * not known at all is compared in order, the strict reading.
+ * engine decides. Then, and unordered (an ordering that is empty), the rows
+ * are compared as a set. Rows whose ordering is not known at all (a nest's)
+ * are compared in order, the strict reading.
  */
 function rowsDifference(
-   expected: unknown[],
-   actual: unknown[],
+   expected: readonly Row[],
+   actual: readonly Row[],
    ordering: RowOrdering | undefined,
-   where: string,
-): string | undefined {
+   rules: Rules,
+): Difference | undefined {
    if (expected.length !== actual.length) {
-      return `${where}row counts differ: ${expected.length} against ${actual.length}`;
-   }
-   const records = expected.every(isRecord) && actual.every(isRecord);
-   if (!records) {
-      return normalizedEqual(normalizeValue(expected), normalizeValue(actual))
-         ? undefined
-         : `${where}${JSON.stringify(normalizeValue(expected))} against ${JSON.stringify(normalizeValue(actual))}`;
+      return {
+         place: `row counts differ: ${expected.length} against ${actual.length}`,
+      };
    }
    const sortedBy = (ordering?.orderBy ?? []).filter(
       (o) =>
@@ -357,45 +486,42 @@ function rowsDifference(
    );
    for (let i = 0; i < expected.length && sortedBy.length > 0; i++) {
       for (const { field } of sortedBy) {
-         const x = normalizeValue(expected[i][field]);
-         const y = normalizeValue(actual[i][field]);
-         if (!normalizedEqual(x, y)) {
-            return `${where}row ${i} is out of order on ${field}: ${JSON.stringify(x)} against ${JSON.stringify(y)}`;
+         const x = expected[i][field];
+         const y = actual[i][field];
+         if (!normalizedEqual(rules.normalize(x), rules.normalize(y), rules)) {
+            return {
+               place: `row ${i} is out of order on ${field}`,
+               values: against(x, y, rules),
+            };
          }
       }
    }
-   const pair = (rows: Record<string, unknown>[]) =>
-      ordering === undefined && where !== ""
-         ? rows
-         : rows
-              .map((row) => ({ row, key: pairingKey(row) }))
-              .sort((p, q) => p.key.localeCompare(q.key))
-              .map(({ row }) => row);
-   const a = pair(expected);
-   const b = pair(actual);
-   for (let i = 0; i < a.length; i++) {
-      const columns = Object.keys(a[i]).sort();
-      const otherColumns = Object.keys(b[i]).sort();
-      if (JSON.stringify(columns) !== JSON.stringify(otherColumns)) {
-         return `${where}columns differ: ${columns.join(",")} against ${otherColumns.join(",")}`;
+   const differences = (x: Row, y: Row, one: boolean) =>
+      columnDifferences(x, y, ordering, rules, one);
+   const at = (row: number, d: Difference): Difference =>
+      d.place.startsWith("columns differ")
+         ? d
+         : { ...d, place: `row ${row} ${d.place}` };
+   if (ordering === undefined) {
+      for (let i = 0; i < expected.length; i++) {
+         const [first] = differences(expected[i], actual[i], true);
+         if (first) return at(i, first);
       }
-      for (const c of columns) {
-         const x = a[i][c];
-         const y = b[i][c];
-         if (Array.isArray(x) && Array.isArray(y)) {
-            const inner = rowsDifference(
-               x,
-               y,
-               ordering?.nests[c],
-               `${where}row ${i} column ${c}: `,
-            );
-            if (inner) return inner;
-         } else if (!normalizedEqual(normalizeValue(x), normalizeValue(y))) {
-            return `${where}row ${i} column ${c}: ${JSON.stringify(normalizeValue(x))} against ${JSON.stringify(normalizeValue(y))}`;
-         }
-      }
+      return undefined;
    }
-   return undefined;
+   const unpaired = unpairedRow(
+      expected,
+      actual,
+      rules,
+      (x, y) => differences(x, y, true).length === 0,
+   );
+   if (!unpaired) return undefined;
+   // Told against the row left over that is nearest to it.
+   const { row, left } = unpaired;
+   const nearest = left
+      .map((j) => differences(expected[row], actual[j], false))
+      .reduce((best, d) => (d.length < best.length ? d : best));
+   return at(row, nearest[0]);
 }
 
 /**
@@ -427,10 +553,12 @@ export function rowDifference(
    const bothAnswers =
       ordering !== undefined ||
       (orderings.has(expected) && orderings.has(actual));
-   return rowsDifference(
+   const difference = rowsDifference(
       expected,
       actual,
-      known && !bothAnswers ? { orderBy: [], nests: known.nests } : known,
-      "",
+      bothAnswers && known ? known : { orderBy: [], nests: known?.nests ?? {} },
+      R4,
    );
+   if (!difference?.values) return difference?.place;
+   return `${difference.place}: ${difference.values}`;
 }
