@@ -544,7 +544,7 @@ export function show({ dir, pr, head, pid, log = console.log, now = Date.now() }
     log(JSON.stringify({ pr, unavailable: s.why }));
     return 3;
   }
-  if (head && s.entry.state === "OPEN" && s.entry.headRefOid !== head) {
+  if (head && s.entry.headRefOid !== head) {
     log(`${pr} head moved from ${head} to ${s.entry.headRefOid}; not merging`);
     if (pid) unregister(dir, { pr, pid });
     return 4;

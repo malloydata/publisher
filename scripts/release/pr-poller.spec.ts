@@ -312,6 +312,16 @@ describe("show, for a shell watcher", () => {
     expect(existsSync(join(dir, "watch", "7.55.json"))).toBe(false);
     expect(show({ dir, pr: 8, log: () => {}, now: T0 })).toBe(3);
   });
+  it("exits 4 for a PR merged at another head", () => {
+    const dir = tmp();
+    register(dir, { pr: 7, head: HEAD, pid: 55 });
+    const moved = mapPullRequest(prNode({ headRefOid: MOVED, commits: { nodes: [{ commit: { ...prNode().commits.nodes[0].commit, oid: MOVED } }] } }));
+    writeAtomic(statePath(dir), JSON.stringify({ interval: 60, polledAt: new Date(T0).toISOString(), prs: { 7: { ...moved, state: "MERGED" } } }));
+    const lines: string[] = [];
+    expect(show({ dir, pr: 7, head: HEAD, pid: 55, log: (l: string) => lines.push(l), now: T0 })).toBe(4);
+    expect(lines[0]).toBe(`7 head moved from ${HEAD} to ${MOVED}; not merging`);
+    expect(existsSync(join(dir, "watch", "7.55.json"))).toBe(false);
+  });
   it("parses its commands", () => {
     expect(parseArgs(["show", "7", "--head", HEAD, "--dir", "/d"], {})).toMatchObject({ command: "show", pr: 7, head: HEAD, dir: "/d" });
     expect(() => parseArgs(["register", "x"], {})).toThrow("needs a PR number");
