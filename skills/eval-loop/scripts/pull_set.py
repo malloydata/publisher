@@ -208,7 +208,7 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
     question has its newest for each model version. A line is left out when its golden's fixed part has changed
     since. A held-out question's go to the sealed file. Returns how many questions have one."""
     import golden_routes
-    from boxes import store
+    from boxes import golden_rules, store
     cases = golden_routes.cases_by_qid(set_dir)
     sha = {q: golden_routes.golden_sha(c) for q, c in cases.items()}
     done = set()
@@ -220,6 +220,9 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
             if (q, line.get("model"), sha[q]) not in here:
                 golden_routes.write_line(set_dir, cases[q], line)
             done.add(q)
+    # What a line says beside its routes has no stored column, so a stored route written over it keeps it.
+    beside = {(x["qid"], x.get("model")): {k: x[k] for k in (golden_rules.DATA_HOLDS, golden_rules.DERIVATION) if k in x}
+              for x in golden_routes.read_routes(set_dir) if x.get("goldenSha") == sha.get(x["qid"])}
     # The same row can come from storage and from --local. A CSV holds its numbers as text.
     by_id: dict[str, dict[tuple, dict]] = {}
     number = lambda v: None if v in (None, "") else int(v)  # noqa: E731
@@ -236,7 +239,8 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
                 golden_routes.write_line(set_dir, cases[q], {
                     "qid": q, "model": h["content_hash"], "goldenSha": it["golden_sha"],
                     "checkedAt": str(h.get("at") or ""), "by": f"the stored record, run {h.get('workflow_run_id') or '?'}",
-                    "routes": it["routes"], "missing": it["missing"], "state": it["state"]})
+                    "routes": it["routes"], "missing": it["missing"], "state": it["state"],
+                    **beside.get((q, h["content_hash"]), {})})
                 done.add(q)
     return len(done)
 

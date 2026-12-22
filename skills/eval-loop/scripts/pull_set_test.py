@@ -257,7 +257,7 @@ class PullTest(unittest.TestCase):
                               ("t-rows", "another golden", "run: s -> stale")):
             golden_routes.write_line(base, cases[q], {
                 "qid": q, "model": "m1", "goldenSha": sha or golden_routes.golden_sha(cases[q]),
-                "state": "reproduces", "missing": [], "routes": [{"query": query, "state": "reproduces"}]})
+                "dataHolds": "seasons from 2020", "state": "reproduces", "missing": [], "routes": [{"query": query, "state": "reproduces"}]})
         (base / "slices.json").write_text('{"mine": {"qids": ["t-scalar"]}}')
         _, counts = self.pull_on(self.stored, base)
         out = self.tmp / "out"
@@ -271,6 +271,8 @@ class PullTest(unittest.TestCase):
         self.pull_on(rows, base)
         self.assertEqual({q: r["routes"][0]["query"] for q, r in golden_routes.routes_for(out, "m1").items()},
                          {"t-scalar": "run: s -> stored", "t-gap": "run: s -> sealed"})
+        # Storage has no column for what the data holds, so the folder's note stays.
+        self.assertEqual(golden_routes.routes_for(out, "m1")["t-scalar"]["dataHolds"], "seasons from 2020")
 
     def route_rows(self, routes_id, case, *queries):
         import golden_routes
