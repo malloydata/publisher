@@ -239,8 +239,9 @@ object of no rows typed as the table. The first pull of a stream commits that em
 record, so a source with nothing in it yet is built and not `load-table-unbuilt`.
 
 **A run that names a source is an ordinary pull.** A reload is asked for by `reseed: true`, for a source the request
-names (§8). It is a guarded replace from a full pull, so one that drops more than the allowance needs `maxDroppedRows` in
-the same request, as a change of repository will.
+names (§8). It is a replace from a full pull. At the same digest it keeps the row allowance, with `maxDroppedRows` as
+the way past it. Across a digest change it skips the allowance: the old rows came from other settings, so comparing the
+counts means nothing, and `reseed` alone finishes the change.
 
 **A settings change waits for a reload** (D24, proposed). Mixing or serving another repository's rows would be
 silent. So the plan entry, the commit's load record and the
@@ -407,7 +408,7 @@ The table, the commit, the row guard and pinning are §3 and §4, decided as wri
 
 | # | Decision | Chosen, and why |
 |---|---|---|
-| D1 | What lands | One release, in §9's stages. The server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while its schema has an owner; and the snapshot delete takes an explicit list. The `role` setting shipped in 0.26.3 (#2583) |
+| D1 | What lands | One release, in §9's stages. The server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while its schema has an owner; the snapshot delete takes an explicit list; and `dlt-child-protocol.yaml` changes for `sources.dir` and the other proposed parts of Appendix F. The `role` setting shipped in 0.26.3 (#2583) |
 | D12 | Stop and cadence | §5: `retryable: false` stops a scheduler, kind-neutral (proposed); an outage is retryable and never stops one. Standalone the scheduler remembers the failure, keyed (environment, package, source), never the handle, and forgets it on a change to `credentials`, a new package version, or a run naming the source; a restart forgets it, at the cost of one more failing attempt. A host derives it the same way, from the manifests it receives. |
 | D13 | Execution (proposed) | Publisher starts the child by `dlt.command`, as an external-pipelines child; whether it runs only in a build runner is [build runner](build-runner.md#9-open-decisions) Decision 4 |
 | D17 | One owning package per schema | Recorded at its first pull (§3), with no author input or release event. Rejected: at the publish, since a host decides its own; per table, by its mark, since a second package would find out only at run time; and a hand-edited owner field |
@@ -531,7 +532,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 |---|---|
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
 | `source`, `settings`, `secrets` | `builtin:<dlt=>`; its parameters; each secret named by its `DLT_SECRET_<n>` variable, never by value |
-| `sources.dir` | an empty directory: Publisher sends no loose file |
+| `sources.dir` | an empty directory: Publisher sends no loose file. The code PR rewrites its description in `dlt-child-protocol.yaml`, which still gives it the skill's `run` |
 | `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
@@ -593,7 +594,7 @@ Windows refuses startup; one child runs at a time per Publisher process.
 | a staged value doesn't fit its column (`OBJECT_UNREADABLE`) | `ingest-type-mismatch` | false |
 | a staged object is missing or malformed (`OBJECT_UNREADABLE`), the host's own staging fault | `ingest-staging-unreadable`; a rerun re-stages | true |
 | a NULL key (a load's `null_key`) | `ingest-merge-key-null` | false |
-| a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check | `ingest-row-drop-guard`, with the counts | false |
+| a keyed replace past its `maxDeletedRows` (`LOAD_DELETE_LIMIT_EXCEEDED`), or a keyless one past the net-shrink check, except a reload across a digest change (§4) | `ingest-row-drop-guard`, with the counts | false |
 | a multi-range plan or a cursor stream with no key; a staged path outside staging | `ingest-plan-rejected`; `ingest-path-outside-staging` | false |
 | the credential missing at run start; a request to a host outside its `hosts` | `ingest-credential-missing`; `ingest-credential-host-refused` | false |
 | the source's address is not public, refused by the child's guard or by the egress proxy's 403 (proposed, Appendix F) | `ingest-source-address-refused` | false |
@@ -669,7 +670,7 @@ from binding ([testing design](testing-design.md#decided), D8).
 asserts that `revenue` is 42.5 and `daily_revenue` has two rows. It also asserts: a keyed replace past the allowance is
 refused by the load and a keyless one by net shrink, and a run with `maxDroppedRows` commits it; a prefix commit carries
 `dlt.retryable`; after a changed `path` is published, the pull fails `ingest-settings-changed`, the new version answers
-`load-table-unbuilt` and the old one its own rows, until a run with `reseed` that names the source; an admin load is
+`load-table-unbuilt` and the old one its own rows, until a run with `reseed` alone that names the source, which commits though it drops every old row; a `reseed` at the same digest past the allowance is still refused; an admin load is
 refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours after the run.
 
 ## Appendix I. Test tiers
