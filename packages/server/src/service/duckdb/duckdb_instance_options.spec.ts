@@ -17,12 +17,14 @@ import { DUCKDB_STORAGE_COMPATIBILITY_VERSION } from "../../config";
 import { DuckDBConnection as StoreConnection } from "../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../test_helpers/settings_env";
 import { threadCount } from "../../test_helpers/thread_count";
+import { hardCloseWhenIdle, installDuckDBHardClose } from "./duckdb_hard_close";
 import {
    installDuckDBInstanceSharing,
    withStorageCompatibility,
    withThreadCap,
 } from "./duckdb_instance_sharing";
 
+installDuckDBHardClose();
 installDuckDBInstanceSharing();
 
 /**
@@ -39,25 +41,6 @@ function storageVersionOf(file: string): number {
    }
    expect(header.subarray(8, 12).toString("latin1")).toBe("DUCK");
    return Number(header.readBigUInt64LE(12));
-}
-
-/**
- * {@link storageVersionOf} of a file whose connection has closed. DuckDB lets go
- * of it only once the connection's handles are garbage-collected, and until then
- * Windows refuses to open it (`EBUSY`).
- */
-async function releasedStorageVersionOf(file: string): Promise<number> {
-   const deadline = Date.now() + 4_000;
-   for (;;) {
-      try {
-         return storageVersionOf(file);
-      } catch (error) {
-         const { code } = error as NodeJS.ErrnoException;
-         if (code !== "EBUSY" || Date.now() >= deadline) throw error;
-      }
-      Bun.gc(true);
-      await Bun.sleep(50);
-   }
 }
 
 /**
@@ -167,9 +150,12 @@ describe("DuckDB storage compatibility pin", () => {
          await connection.runSQL("CHECKPOINT a");
       } finally {
          await connection.close();
+         // As the server does: db-duckdb's close() alone keeps the files open
+         // until GC, and Windows refuses to read an open file (EBUSY).
+         hardCloseWhenIdle(connection);
       }
       for (const written of [file, attached]) {
-         const version = await releasedStorageVersionOf(written);
+         const version = storageVersionOf(written);
          expect(version).toBeGreaterThanOrEqual(READABLE_BY_1_5.min);
          expect(version).toBeLessThanOrEqual(READABLE_BY_1_5.max);
       }
