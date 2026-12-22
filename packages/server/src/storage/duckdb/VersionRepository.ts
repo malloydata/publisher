@@ -18,6 +18,7 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
+import { retiredManifestPath } from "./PackageRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
@@ -134,9 +135,10 @@ export class VersionRepository {
          if (options.createPackage) {
             // A package's first version: its row is written with it, never
             // before it, so no crash leaves a package with no version.
+            const retired = await retiredManifestPath(tx);
             const inserted = await tx.all<{ id: string }>(
-               `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-                SELECT ?, ?, ?, NULL, '', NULL, ?, ?
+               `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
+                SELECT ?, ?, ?, NULL${retired.value}, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
                 RETURNING id`,
                [
@@ -215,8 +217,6 @@ export class VersionRepository {
                 VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
-                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
-                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
                    content_hash = excluded.content_hash,
                    contract_location = excluded.contract_location,
                    updated_at = excluded.updated_at`,
@@ -237,14 +237,12 @@ export class VersionRepository {
          if (options.capturedContract !== undefined) {
             const captured = options.capturedContract;
             await tx.run(
-               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
                    content_hash = excluded.content_hash,
                    contract = excluded.contract,
-                   contracts_malloy = excluded.contracts_malloy,
-                   captured_at = excluded.captured_at,
                    updated_at = excluded.updated_at`,
                [
                   environmentId,
@@ -252,8 +250,6 @@ export class VersionRepository {
                   versionId,
                   version.contentHash,
                   captured.contract,
-                  captured.contractsMalloy,
-                  captured.capturedAt,
                   now,
                ],
             );

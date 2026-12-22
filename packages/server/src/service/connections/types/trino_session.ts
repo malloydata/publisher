@@ -6,7 +6,7 @@
  * (`POST /v1/statement`, then each `nextUri`), for the describe and the
  * build's read. It reaches the coordinator exactly as the connection's
  * driver does: its settings are the connection's core entry
- * (`dialects/trino.ts`, the one `@malloydata/db-trino` is built from), sent
+ * (`trino.ts`, the one `@malloydata/db-trino` is built from), sent
  * as `@trinodb/trino-js-client` sends them:
  *
  *  - the server URL with the port merged in when it names none;
@@ -47,7 +47,9 @@
  * the origin (trino_origin_read.ts).
  */
 
+import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { connectionConfigOf } from "../connection_type";
 import { TRINO } from "./trino";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -148,6 +150,15 @@ export function trinoSessionOf(config: ApiConnection): TrinoSession {
          .join(",");
    }
    return { base, headers };
+}
+
+/** The session a Trino connection's extract reads through, from the configuration it was resolved from. */
+export function trinoSessionOfConnection(connection: Connection): TrinoSession {
+   const config = connectionConfigOf(connection) as ApiConnection | undefined;
+   if (config?.type !== "trino") {
+      throw new Error(`${connection.name} has no Trino configuration`);
+   }
+   return trinoSessionOf(config);
 }
 
 /** One page of a statement's results: its columns, once known, and rows. */

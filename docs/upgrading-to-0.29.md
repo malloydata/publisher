@@ -44,16 +44,25 @@ default, so it has no row.
 
 ## 3. Operators
 
-| Situation                                                                        | 0.28.x                                           | 0.29.0                                             | What to do                          |
-| -------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------- | ----------------------------------- |
-| `reseededTables` on a run record (`reseeded-tables-write`). **TODO**             | written beside each `rebuilt` record in `writes` | no longer written; 0.27.x is not a rollback target | **TODO** fill in when the PR boards |
-| Connection secrets, read half. Additive. **TODO**                                | read as plaintext                                | sealed values are read; plaintext is still written | **TODO** fill in when the PR boards |
-| The host fence and listener authentication settings (opt-in, additive). **TODO** | not shipped                                      | **TODO** the settings and their defaults           | **TODO** fill in when the PR boards |
+| Situation                                                                              | 0.28.x                                                   | 0.29.0                                                                                                                   | What to do                                                                                              |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `reseededTables` on a run record (`reseeded-tables-write`). **TODO**                   | written beside each `rebuilt` record in `writes`         | no longer written; 0.27.x is not a rollback target                                                                       | **TODO** fill in when the PR boards                                                                     |
+| Connection secrets, read half. Additive. **TODO**                                      | read as plaintext                                        | sealed values are read; plaintext is still written                                                                       | **TODO** fill in when the PR boards                                                                     |
+| The host fence and listener authentication settings (opt-in, additive). **TODO**       | not shipped                                              | **TODO** the settings and their defaults                                                                                 | **TODO** fill in when the PR boards                                                                     |
+| A store on Postgres (`store.postgresUrl`) whose connection is aborted (`ECONNABORTED`) | readiness stayed ready; the failure answered as an error | readiness answers 503 until the store answers again, as it already did for `ENOTFOUND` and the other connection failures | alert on `/health/readiness` and `publisher_store_reachable` as for any store outage; nothing to change |
+| Four unused `publisher.db` columns (#2851), listed under Rolling back                  | written, never read                                      | neither read nor written; kept; 0.30.0 drops them                                                                        | Nothing                                                                                                 |
 
 ### Rolling back
 
 **TODO** fill in before release. The plan's rollback floor is 0.28.x for Publisher's own files;
 0.29.0 stays on DuckDB 1.5.5. 0.27.x is not a rollback target once `reseededTables` stops.
+
+0.29.0 retires `packages.metadata`, `packages.manifest_path`, `version_contracts.contracts_malloy`
+and `version_contracts.captured_at` ([#2851](https://github.com/malloydata/publisher/issues/2851)):
+it neither reads nor writes them, except that it writes `packages.manifest_path`, which is NOT NULL,
+as `''` while the column exists. They stay in the store, so 0.28.x opens it and reads what it read
+before; and 0.29.0's shape check accepts a store without them, so 0.29.x is a rollback target once
+0.30.0 drops them.
 
 ## 4. Check before you upgrade
 

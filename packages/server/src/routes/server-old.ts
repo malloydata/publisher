@@ -20,7 +20,7 @@ import { recordDeprecatedUsage } from "../deprecations/deprecated_usage_metrics"
 import {
    loadLabelOf,
    withRequestLoadDeadline,
-} from "../service/core/package_load_deadline";
+} from "../service/sessions/package_load_deadline";
 import { requestTimeoutMs } from "../service/query/query_request_timeout";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import type { Express, Request } from "express";

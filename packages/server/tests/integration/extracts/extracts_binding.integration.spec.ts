@@ -2718,7 +2718,7 @@ source: probe is credible.table('customers') extend {
       await server.waitForExit(150_000);
       const findings = server
          .stdout()
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => line.includes(": error: "));
       // `broken` fails to load for bad.malloy alone: its extract's readers
       // compile against their binding, as the load's do.

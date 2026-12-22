@@ -48,6 +48,7 @@ import type { ModelDef } from "@malloydata/malloy";
 import { parseAuthorizeAnnotation } from "../../governance/authorize";
 import { rowFilterOnComposite } from "../../governance/composite_row_filter";
 import { errorCodeOf } from "../../../error_code";
+import { assertTestSeam } from "../../../test_seam";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { resolveStructRefSource } from "../../model/ir/prepared_query";
 import type { Binding, Snapshot } from "../domain/binding";
@@ -315,6 +316,7 @@ export function takeScopeFactWalksForTesting(): {
    reused: number;
    undecided: number;
 } {
+   assertTestSeam("takeScopeFactWalksForTesting");
    const taken = { ...walks };
    walks.walked = 0;
    walks.reused = 0;

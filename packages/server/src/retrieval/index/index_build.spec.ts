@@ -11,7 +11,7 @@ import { Model } from "../../service/package/model";
 import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
-import { setRetrievalConfig } from "../config";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
 import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";

@@ -9,8 +9,9 @@ import { assertDuckDBResourceConfig } from "../config";
 import {
    markReady,
    registerSignalHandlers,
+   setTelemetryShutdown,
 } from "../service/server_root/health";
-import { getPrometheusMetricsHandler } from "./instrumentation";
+import { getPrometheusMetricsHandler, shutdownSDK } from "./instrumentation";
 import { logger } from "../logger";
 import { logListening, longTimeouts } from "./listen";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
@@ -61,6 +62,7 @@ adminServer.on("error", (error: NodeJS.ErrnoException) => {
 });
 longTimeouts(adminServer, settings.get("admin.requestTimeoutMs"));
 
+setTelemetryShutdown(shutdownSDK);
 registerSignalHandlers(
    null,
    null,

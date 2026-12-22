@@ -55,7 +55,6 @@ async function freshRepo(): Promise<{
    const pkg = await repo.createPackage({
       environmentId: ENV_ID,
       name: PKG,
-      manifestPath: "/env/sales",
    });
    return { db, repo, packageId: pkg.id };
 }
@@ -474,7 +473,6 @@ describe("VersionRepository", () => {
       await repo.createPackage({
          environmentId: ENV_ID,
          name: "other",
-         manifestPath: "/env/other",
       });
       await repo.createMaterialization(ENV_ID, "other", "MANIFEST_FILE_READY");
 
@@ -648,7 +646,6 @@ describe("VersionRepository", () => {
       const again = await repo.createPackage({
          environmentId: ENV_ID,
          name: PKG,
-         manifestPath: "/env/sales",
       });
       expect(again.latestVersion).toBeNull();
       await repo.commitPublish(newVersion("1.0.0"), always);

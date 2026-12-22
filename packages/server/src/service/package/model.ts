@@ -3349,6 +3349,8 @@ export class Model {
             this.ensureSharedQueryModel(materializer),
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
+         packageName: this.packageName,
+         versionId: () => this.policy.versionId?.(),
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
          // Off this thread when a load worker is free; inline otherwise.

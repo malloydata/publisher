@@ -17,7 +17,7 @@ import {
    parseLimitParam,
 } from "../query_param_utils";
 import { VersionRef } from "../service/core/identity";
-import { LATEST_VERSION_ALIAS } from "../service/versions/version_service";
+import { LATEST_VERSION_ALIAS } from "../service/core/version_id";
 
 /**
  * Read a boolean query param, keeping absent distinct from `false`, and throw

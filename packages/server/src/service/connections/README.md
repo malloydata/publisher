@@ -25,14 +25,13 @@ The declared public files (`service/connections` in
 `connection_config`, `connection_type`, `query_metadata` and `types`. Other
 files are imported from outside only on allowlisted edges.
 
-- [`connection.ts`](./connection.ts): `createEnvironmentConnections` and
-  `buildEnvironmentMalloyConfig` (an environment's Malloy config and its
-  connections), `testConnectionConfig`, the DuckLake attaches
-  (`attachDuckLakeForCreate`, `attachDuckLakeReadOnly`, `…ReadWrite`),
-  `connectionDigestReaders`, and `InternalConnection`. Importing it installs
-  the DuckDB patches from [`duckdb/`](../duckdb/README.md) (instance sharing,
-  statement gate, hard close, statement lockdown, spill marking), in that
-  order.
+- [`connection.ts`](./connection.ts): `buildEnvironmentMalloyConfig` (an
+  environment's Malloy config and its connections), `testConnectionConfig`,
+  the DuckLake attaches (`attachDuckLakeForCreate`, `attachDuckLakeReadOnly`,
+  `…ReadWrite`), `connectionDigestReaders`, and `InternalConnection`.
+  Importing it installs the DuckDB patches from [`duckdb/`](../duckdb/README.md)
+  (instance sharing, statement gate, hard close, statement lockdown, spill
+  marking), in that order.
 - [`connection_config.ts`](./connection_config.ts):
   `assembleEnvironmentConnections`, shape validation, storage-destination
   validation and paths, `getStaticConnectionAttributes`,
@@ -64,7 +63,7 @@ also `plan/`, `serve/`), `sessions/`, `syncs/`, `admin/`, `package_sources/`,
 - **Connection config** (`ApiConnection` from the OpenAPI schema, and
   `InternalConnection`): what the environment's config or the API declares.
   `assembleEnvironmentConnections` validates and assembles it, then
-  `createEnvironmentConnections` builds the live connections.
+  `buildEnvironmentMalloyConfig` builds the live connections.
 - **Environment Malloy config** (`EnvironmentMalloyConfig`): the connections
   one environment resolves by name. A connection edit builds a new generation
   while the old one drains; see
@@ -132,8 +131,7 @@ bounded SQL, deadline, simulation), `address/digest`, `query/`
 ## Where to start reading
 
 1. [`connection_config.ts`](./connection_config.ts): what a config may say.
-2. [`connection.ts`](./connection.ts): `createEnvironmentConnections` and
-   `buildEnvironmentMalloyConfig`.
+2. [`connection.ts`](./connection.ts): `buildEnvironmentMalloyConfig`.
 3. [`types/README.md`](./types/README.md): the per-type registry.
 4. [`connection_type.ts`](./connection_type.ts): how a resolved connection's
    type is known.

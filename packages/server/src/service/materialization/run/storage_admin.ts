@@ -47,7 +47,7 @@ import {
    withIsolatedSession,
 } from "./materialization_build_session";
 import { runSQLBounded } from "../../core/bounded_sql";
-import { lostCreateRace } from "../../admin/storage_table_load";
+import { lostCreateRace } from "./materialization_build_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 

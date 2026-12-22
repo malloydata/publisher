@@ -462,7 +462,9 @@ export function readsRun(m: RunRecord, reader: ServingReader): boolean {
 }
 
 /** When a committed run committed; runs are ordered by it, not by creation. */
-function committedAt(m: RunRecord): number {
+export function committedAt(
+   m: Pick<RunRecord, "completedAt" | "createdAt">,
+): number {
    return (m.completedAt ?? m.createdAt).getTime();
 }
 

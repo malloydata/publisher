@@ -14,7 +14,7 @@ import {
    assertSafePackageName,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import { noteLoadFailure } from "../core/package_load_deadline";
+import { noteLoadFailure } from "../sessions/package_load_deadline";
 import {
    hashPackageTreeWithFiles,
    type VersionFiles,

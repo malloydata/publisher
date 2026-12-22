@@ -7,7 +7,7 @@
  * ({@link managedSchemas}), and nothing else.
  *
  * A managed connection's storage secret and file allowlist reach only those
- * schemas' files (dialects/ducklake_catalog.ts, `storageSecretScope`), but DuckLake
+ * schemas' files (connections/types/ducklake_catalog.ts, `storageSecretScope`), but DuckLake
  * answers a good deal without opening a file: a table's columns and types, its
  * row count, unfiltered min and max from file statistics, the catalog listing,
  * and every row of a table small enough that the catalog keeps it inline. When

@@ -149,7 +149,7 @@ import {
    scheduleAt,
    outsideAnyLoad,
    packageLoadSignal,
-} from "../../core/package_load_deadline";
+} from "../../sessions/package_load_deadline";
 import {
    outsidePackageSandboxUse,
    withPackageSandboxUse,

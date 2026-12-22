@@ -11,7 +11,7 @@ import { PackageLoadPool } from "./load/package_load_pool";
 import { installSettings } from "../../test_helpers/settings_env";
 import * as extractBinding from "../extracts/extract_binding";
 import { Package } from "./package";
-import { withPackageLoadDeadline } from "../core/package_load_deadline";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 
 describe("a cancelled load's probes", () => {
    it("make no sandbox once the load stopped waiting", async () => {

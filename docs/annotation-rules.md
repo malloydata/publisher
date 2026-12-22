@@ -59,7 +59,7 @@ one line in its registry entry.
 | `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
 | A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
-| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
+| The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `refuse` (the retired `"fail"` and `"stale_ok"` included, each named with its fix), or a `freshness.window` or `freshness.max` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
@@ -111,12 +111,13 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
-**Given helper text follows the rule.** A given's description is presentation, so it is the bare
-tag `# description="…"`, which the server returns as `Given.description` and the report builder
-writes. `#(description="…")` is an app route that does not exist: for a value of more than one word
-Malloy reports `malformed-route`, and it is listed as deprecated in
-[publisher-v1.md](publisher-v1.md#model-annotations). See [givens](givens.md#annotations) for
-which spelling the Console's given control renders today.
+**Given helper text is a description.** A given is described the way every other object is, with
+`#(doc)`, the one author-written description; its control tags (`label`, `control`, `range_min`,
+`range_max`, `suggest`) stay bare `#` tags. The older bare tag `# description="…"`, which the server
+returns as `Given.description`, is still read when there is no `#(doc)`. `#(description="…")` is an
+app route that does not exist: for a value of more than one word Malloy reports `malformed-route`,
+and it is listed as deprecated in [publisher-v1.md](publisher-v1.md#model-annotations). See
+[givens](givens.md#annotations).
 
 **Not yet.**
 

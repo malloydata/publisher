@@ -78,7 +78,9 @@ describe.skipIf(!PG_URL)(
             new Response(child.stderr).text(),
             child.exited,
          ]);
-         const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
+         const line = stdout
+            .split(/\r?\n/)
+            .find((l) => l.startsWith("RESULT "));
          return {
             exitCode,
             signal: child.signalCode,

@@ -356,6 +356,16 @@ The embedded store's engine sets three limits worth knowing before writing the S
   foreign key references ("Cannot alter entry … because there are entries that depend on it"). Most control
   tables have one, so such a change is expand/contract: create the new table, copy, switch the readers, and drop
   the old table a release later, with a guarded drop.
+- A column follows the same two steps. In release N, stop reading and writing it and add it to
+  `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
+  In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
+  index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
+  A retired column that is `NOT NULL` with no default must still be written while it exists, and must not
+  be named once N+1 has dropped it: N asks the store whether it has the column before each insert
+  (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
+  a shape difference the release before refuses. `packages.metadata`, `packages.manifest_path`,
+  `version_contracts.contracts_malloy` and `version_contracts.captured_at` are retired in 0.29.0 and
+  dropped in 0.30.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.

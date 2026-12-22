@@ -111,7 +111,7 @@ package, path, connections, cleanupOnFailure, options)`. Its options say
 ## Architecture
 
 - **Loading.** `Package.create` runs under the load deadline
-  (`core/package_load_deadline.ts`) and builds the package's `MalloyConfig`
+  (`sessions/package_load_deadline.ts`) and builds the package's `MalloyConfig`
   (its connections) on the main thread, since native handles cannot cross a
   thread. It then hands the compile to the worker pool in [`load/`](./load/README.md)
   (`getPackageLoadPool().loadPackage`), hydrates each returned model, and

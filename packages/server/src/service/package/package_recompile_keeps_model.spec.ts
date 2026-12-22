@@ -30,7 +30,7 @@ import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
-import { withPackageLoadDeadline } from "../core/package_load_deadline";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"

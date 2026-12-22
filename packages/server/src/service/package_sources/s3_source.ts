@@ -122,15 +122,17 @@ export class S3PackageSource implements PackageSource {
             ? page.NextContinuationToken
             : undefined;
       } while (continuationToken);
-      await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
-      await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
       const objects = contents.filter(
          (object) =>
             object.Key !== undefined &&
             pathInFolder(object.Key, folder) !== undefined,
       );
+      // Checked before the target is cleared, so an empty or mistyped
+      // prefix leaves what the target already holds.
       if (objects.length === 0) throw nothingAt(s3Path);
+      await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
+      await fs.promises.mkdir(absoluteDirPath, { recursive: true });
       const entries = objects.flatMap((object) => {
          const key = object.Key!;
          const relativePath = pathInFolder(key, folder)!;

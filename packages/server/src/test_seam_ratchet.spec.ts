@@ -41,13 +41,11 @@ const ALSO_SEAMS: Record<string, string> = {
  */
 const UNGUARDED: Record<string, string> = {
    "service/package/load/package_load_pool.ts#__setPackageLoadPoolForTests":
-      "the standalone conformance CLI (packages/server/scripts/v1-cutover-conformance.ts) and tests/perf/chain_depth_load_bench.ts swap the pool outside bun test",
+      "the standalone conformance CLI (packages/server/scripts/v1-cutover-conformance.ts) swaps the pool outside bun test",
    "service/package/load/package_load_pool.ts#__setPackageLoadPoolFactoryForTests":
       "the standalone conformance CLI sets the pool factory outside bun test",
    "service/package/load/package_load_pool.ts#isShutDownForTests":
       "a read-only getter the standalone conformance CLI reads",
-   "service/materialization/serve/scope_facts.ts#takeScopeFactWalksForTesting":
-      "a walk counter tests/perf/scope_facts_lookup_bench.ts reads outside bun test",
 };
 
 type Seam = {

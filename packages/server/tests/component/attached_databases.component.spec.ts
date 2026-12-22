@@ -16,7 +16,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import type { components } from "../../src/api";
-import { createEnvironmentConnections } from "../../src/service/connections/connection";
+import { createEnvironmentConnections } from "../../src/test_helpers/environment_connections";
 
 type ApiConnection = components["schemas"]["Connection"];
 

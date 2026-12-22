@@ -213,7 +213,7 @@ function parseScenario(dir: string): Scenario {
       const seed = /^Data\s+(?:\([^)]*\)\s*)?([\w-]+)\.([\w.]+)/.exec(header);
       if (seed) {
          const lines = body
-            .split("\n")
+            .split(/\r?\n/)
             .filter((l) => l.trim().startsWith("|"))
             .map((l) =>
                l

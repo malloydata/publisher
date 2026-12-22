@@ -2,7 +2,7 @@
 
 Previous release: 0.28.0. Plan: this ledger (patch plan; no plan review: no fix touches an ask category).
 
-Patch gates: API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean. Caps: at most 5 fixes, one patch a day.
+Patch gates: API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean. Caps: at most 5 user-visible fixes, one patch a day.
 
 ## Routed out
 

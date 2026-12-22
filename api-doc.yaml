@@ -16119,6 +16119,7 @@ components:
               extract_reader_stored,
               column_name_case_collision,
               managed_build_destination_ambiguous,
+              dot_directory,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -16141,6 +16142,13 @@ components:
             connection's data path. `message` names the destinations. Only
             that source is refused, never the run; it answers live until the
             configuration leaves one destination over the catalog.
+
+
+            `dot_directory`: a `#(materialize)` source declared in a file under
+            a dot-directory of the package (`.shared/`), which is in no model
+            list, so nothing plans its table. It is answered live, with the
+            same `materialize-not-built` warning; moving the file out of the
+            dot-directory stores it.
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load

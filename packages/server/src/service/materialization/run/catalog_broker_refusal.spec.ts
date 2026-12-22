@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
-import { withPackageLoadDeadline } from "../../core/package_load_deadline";
+import { withPackageLoadDeadline } from "../../sessions/package_load_deadline";
 import { upstreamTableKey } from "../domain/upstream_schemas";
 import {
    readTableCollations,

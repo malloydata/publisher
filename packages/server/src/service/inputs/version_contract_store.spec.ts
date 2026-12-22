@@ -39,7 +39,7 @@ import { VersionController } from "../../controller/version.controller";
 import { MISSING_CONFIRM_DELAY_MS } from "../package/load/check_reads";
 import type { Package } from "../package/package";
 import { unrecordedAudit } from "../governance/access_record";
-import type { VersionContract } from "./contract";
+import { contractsMalloyText, type VersionContract } from "./contract";
 import {
    peekVersionSlot,
    versionSlotField,
@@ -153,7 +153,15 @@ describe("a version's input contract, standalone", () => {
       const versionRow = await repo.getVersion(ENV_ID, PKG, "1.0.0");
       expect(row?.contentHash).toBe(versionRow!.contentHash);
       expect(JSON.parse(row!.contract!)).toEqual(captured);
-      expect(row?.contractsMalloy).toContain("answer :: number");
+      // Retired (RETIRED_COLUMNS, #2851): the text is regenerated from
+      // `contract` and the capture time is inside it, so neither is written.
+      expect(
+         await db.get(
+            `SELECT contracts_malloy, captured_at FROM version_contracts
+             WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+            [ENV_ID, PKG, "1.0.0"],
+         ),
+      ).toEqual({ contracts_malloy: null, captured_at: null });
 
       // A restart: the version compiles from its registry row, with the
       // contract it stored, and captures none.
@@ -173,9 +181,9 @@ describe("a version's input contract, standalone", () => {
       // A row left for other content (a version deleted and published
       // again under its id): written past the store's version check.
       await db.run(
-         `UPDATE version_contracts SET content_hash = 'other-content', contract = ?, captured_at = CAST(? AS TIMESTAMP)
+         `UPDATE version_contracts SET content_hash = 'other-content', contract = ?
           WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
-         [JSON.stringify(marked), marked.capturedAt, ENV_ID, PKG, "1.0.0"],
+         [JSON.stringify(marked), ENV_ID, PKG, "1.0.0"],
       );
       const restarted = await version(await newEnvironment(), "1.0.0");
       expect(restarted.capturedInputContract()).toBe(true);
@@ -272,8 +280,6 @@ describe("a version's input contract, standalone", () => {
       await versionRow("9.1.0", "content-a");
       await store.putCapturedVersionContract(ENV_ID, PKG, "9.1.0", {
          contract: "{}",
-         contractsMalloy: "m",
-         capturedAt: "2026-01-01T00:00:00.000Z",
          contentHash: "content-a",
       });
       // A location for the same content keeps the capture.
@@ -305,8 +311,6 @@ describe("a version's input contract, standalone", () => {
          contentHash: "content-b",
          contractLocation: "/hosted/b.json",
          contract: null,
-         contractsMalloy: null,
-         capturedAt: null,
       });
    });
 
@@ -1140,7 +1144,7 @@ describe("a version's input contract, behind a host", () => {
                JSON.parse(stored.contract!),
             );
             expect(answer.contract?.contractsMalloy).toBe(
-               stored.contractsMalloy!,
+               contractsMalloyText(JSON.parse(stored.contract!)),
             );
             expect(answer.inferredContracts?.length).toBe(1);
             expect(answer.inputs?.map((i) => i.kind)).toEqual(["sql"]);
@@ -2727,6 +2731,9 @@ describe("what a version's binding check reports", () => {
       expect(scheduled.has(key)).toBe(true);
       env.getVersionService()!.cache.evict(PKG, "1.0.0");
       expect(scheduled.has(key)).toBe(false);
+      // Only a re-check after the unload counts: on a loaded runner the load
+      // can outlast one sweep period, so a sweep may run before it.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
@@ -2747,6 +2754,9 @@ describe("what a version's binding check reports", () => {
       expect(hasTimer(env)).toBe(true);
       await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
       expect(hasTimer(env)).toBe(false);
+      // Only a re-check after the delete counts: on a loaded runner the load
+      // and the delete can outlast one sweep period, so a sweep may run first.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);
@@ -2760,6 +2770,9 @@ describe("what a version's binding check reports", () => {
       expect(hasTimer(env)).toBe(true);
       await env.closeAllConnections();
       expect(hasTimer(env)).toBe(false);
+      // Only a re-check after the close counts: on a loaded runner the load
+      // and the close can outlast one sweep period, so a sweep may run first.
+      recheck.mockClear();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(recheck).not.toHaveBeenCalled();
    }, 60_000);

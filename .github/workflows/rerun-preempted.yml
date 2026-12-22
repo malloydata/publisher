@@ -15,7 +15,9 @@
 # too, below), so a run that keeps failing is not retried forever.
 #
 # A pull request's run is rerun only while its commit is still the pull request's head. A newer push has
-# its own run in the same concurrency group, and rerunning the older one would cancel it.
+# its own run in the same concurrency group, and rerunning the older one would cancel it. A push run (not
+# a gate's) is rerun only while it is its workflow's newest push run on its branch, for the same reason:
+# a push to main cancels main's older run.
 #
 # The release gates (release-gates.yml) run on GitHub's macOS runners, whose capacity is scarce: a macOS
 # job that waits too long is cancelled, "The job was not acquired by Runner of type hosted", with no test
@@ -133,6 +135,21 @@ jobs:
             current=$(gh api "repos/$REPO/pulls?state=open&head=$HEAD_OWNER:$HEAD_BRANCH" --jq '.[0].head.sha // ""')
             if [ "$current" != "$HEAD_SHA" ]; then
               echo "Leaving $RUN_URL as it is: its pull request has moved on (head ${current:-closed})."
+              exit 0
+            fi
+          fi
+
+          # A push run on main shares main's concurrency group with the next push, which cancels it
+          # (CONTEXT.md, "Runner load"): rerunning a superseded commit's run would cancel the newest
+          # commit's. So a push run is rerun only while it is its workflow's newest push run on the
+          # branch. A push landing between this check and the rerun still loses its attempt to the
+          # rerun: a window of seconds, which costs a Linux run and never a mark. The gates keep their
+          # own rule below.
+          if [ "$EVENT" = "push" ] && [ "$IS_GATE" != "true" ]; then
+            newest=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&event=push&per_page=1" \
+              --jq '.workflow_runs[0].id // ""') || newest=""
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "Leaving $RUN_URL as it is: a newer push to $HEAD_BRANCH has its own run (${newest:-unknown})."
               exit 0
             fi
           fi
