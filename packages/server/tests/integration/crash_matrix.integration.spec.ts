@@ -933,16 +933,9 @@ const boundaries: Boundary[] = [
       async observe() {
          const id = "run-mid-swap-aside";
          const [run] = await listRuns(id);
-         // The repair runs once the package has loaded after the boot.
-         // Settled once its target is no longer open (the repair's last
-         // write), not once the restored value reads.
-         await pollUntil(
-            async () =>
-               (await runTargets(id, run.id)).every(
-                  (t) => t.phase === "failed" || t.phase === "swapped",
-               ),
-            60_000,
-         );
+         // Settled once its target is (the repair's last write), not once the
+         // restored value reads.
+         const targets = await repairedTargets(id, run.id);
          const served = await fileDbValue("aside_t");
          // What the server answers, before any rebuild: the restored table,
          // bound again once the repair settled (the load, before the repair,
@@ -952,7 +945,6 @@ const boundaries: Boundary[] = [
             async () => (queried = await answerAside(id)) === served,
             30_000,
          ).catch(() => {});
-         const targets = await runTargets(id, run.id);
          const tables = (await fileDbTables()).filter((t) =>
             t.startsWith("aside_t"),
          );
@@ -984,7 +976,7 @@ const boundaries: Boundary[] = [
       async observe() {
          const id = "run-delta-before-commit";
          const [run] = await listRuns(id);
-         const targets = await runTargets(id, run.id);
+         const targets = await repairedTargets(id, run.id);
          const before = await deltaRows();
          const retry = await startBuild(id);
          const rebuilt = retry.id
@@ -1020,7 +1012,7 @@ const boundaries: Boundary[] = [
               async observe() {
                  const id = "run-extract-before-manifest";
                  const [run] = await listRuns(id);
-                 const targets = await runTargets(id, run.id);
+                 const targets = await repairedTargets(id, run.id);
                  const retry = await startBuild(id);
                  const rebuilt = retry.id
                     ? await settleBuild(id, retry.id)
@@ -1098,6 +1090,24 @@ async function runTargets(
 > {
    const res = await fetch(`${pkgApi(name)}/materializations/${runId}`);
    return ((await res.json()) as { targets?: [] }).targets ?? [];
+}
+
+/**
+ * An interrupted run's targets once their repair is over: the boot records the
+ * run `FAILED`, and repairs its targets later, once the package has loaded.
+ */
+async function repairedTargets(
+   name: string,
+   runId: string,
+): ReturnType<typeof runTargets> {
+   let targets: Awaited<ReturnType<typeof runTargets>> = [];
+   await pollUntil(async () => {
+      targets = await runTargets(name, runId);
+      return targets.every(
+         (t) => t.phase === "failed" || t.phase === "swapped",
+      );
+   }, 60_000);
+   return targets;
 }
 
 /** The one `r` a file-backed table holds, or why it could not be read. */
