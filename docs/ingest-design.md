@@ -394,7 +394,7 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
    so a pinned pipeline read needs no exception?
 6. **D13 and D19.** Publisher starting the child by `dlt.command`, and the change to main's inputs check so a
    `virtual()` pipeline handle takes the package-provider step.
-7. **D17: a second package's publish is refused.** Main's rule for other tables refuses the source alone.
+7. **D17: standalone, a second package's publish is refused.** Main's rule for other tables refuses the source alone.
 8. **D24: the settings digest guards reads too.** The alternative stops only the pull, and a new version serves the old
    settings' rows until its reload.
 
