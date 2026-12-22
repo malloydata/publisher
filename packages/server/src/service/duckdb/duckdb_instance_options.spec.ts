@@ -17,13 +17,19 @@ import { DUCKDB_STORAGE_COMPATIBILITY_VERSION } from "../../config";
 import { DuckDBConnection as StoreConnection } from "../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../test_helpers/settings_env";
 import { threadCount } from "../../test_helpers/thread_count";
+import { hardCloseWhenIdle, installDuckDBHardClose } from "./duckdb_hard_close";
 import {
    installDuckDBInstanceSharing,
    withStorageCompatibility,
    withThreadCap,
 } from "./duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 
+// In connection.ts's order: each patches a prototype every spec in the process
+// shares, and the gate goes in before the hard close.
 installDuckDBInstanceSharing();
+installDuckDBStatementGate();
+installDuckDBHardClose();
 
 /**
  * The storage version a DuckDB file's main header records: a little-endian
@@ -148,6 +154,9 @@ describe("DuckDB storage compatibility pin", () => {
          await connection.runSQL("CHECKPOINT a");
       } finally {
          await connection.close();
+         // As the server does: db-duckdb's close() alone keeps the files open
+         // until GC, and Windows refuses to read an open file (EBUSY).
+         hardCloseWhenIdle(connection);
       }
       for (const written of [file, attached]) {
          const version = storageVersionOf(written);
