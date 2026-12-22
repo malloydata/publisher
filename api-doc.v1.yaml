@@ -55,9 +55,9 @@ info:
     character.
 
     - A `GET` changes no record. It may load the version, or start work a `profile=light` publish deferred, which only
-    `VersionStatus` and the deferred part's own `status` show. `:reload` recompiles a version from its files against the
-    warehouse's current schemas and makes no version: on a live package it is the edit loop, on any other version a
-    schema refresh. Publishing a version is `PUT …/versions/{versionId}` when the caller names it, or `POST …/versions`
+    `VersionStatus` and the deferred part's own `status` show. `:reload` makes no version: on a live package it is the edit
+    loop, a recompile from the author's files against the warehouse's current schemas; on any other version it checks
+    the tables for drift and never changes the version's input contract. Publishing a version is `PUT …/versions/{versionId}` when the caller names it, or `POST …/versions`
     from the recorded location or a new one. A host places a version on this server with the same idempotent `PUT`,
     sent again after a restart or an eviction, and `:unload` drops it, which changes no record (memory state is
     `VersionStatus.status`, never a field of `Version`).
@@ -66,8 +66,8 @@ info:
     version that is not loaded; every other content read loads it on demand, as each such operation's description says.
     A version that cannot load (its models no longer compile, or its stored content cannot be read) answers 424
     `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, the version `PUT` and a run included, and its
-    `VersionStatus.status` reads `failed`; the next such operation tries the load again. `:reload` is the exception:
-    compiling is what it is asked to do, so a compile that fails is its 400 `COMPILE_ERROR`, and the version keeps
+    `VersionStatus.status` reads `failed`; the next such operation tries the load again. `:reload` is the exception: where it compiles,
+    a compile that fails is its 400 `COMPILE_ERROR`, and the version keeps
     serving its last good compile with `VersionStatus.stale` and `error` set. `:unload` and `:reload` each
     answer the version's `VersionStatus`, whose `warnings` are the load's non-fatal findings. A version loads whole: no
     listing shows a model that failed while the rest serve. A `{path}` that names no file of the version answers 404
@@ -179,7 +179,8 @@ info:
     changed: the `revision` of a revisioned resource, and otherwise a digest of the representation, always computed
     (no setting turns it off). `Cache-Control` is `no-store` on `/status` and, on every other read, `private, no-cache`,
     because a
-    compiled model under a concrete version can still change with `:reload`, and a read through `latest` or `live` can
+    live package's compiled model can change with `:reload`, what a version refuses for drift can change at any check,
+    and a read through `latest` or `live` can
     resolve differently next time.
 
     - A data app's page and the files it loads are not API content. `DataApp.url` names them on Publisher's static
@@ -1211,22 +1212,23 @@ paths:
       operationId: reload-version
       tags:
         - versions
-      summary: Recompile a version from its files against the warehouse's current schemas, and wait
-      description: "Recompiles the version now, with the schema cache bypassed, replaces its compiled-model store entry,
-        and answers when it is done, with the compile errors if it failed (the version then keeps serving its last good
-        compile, and its status says `stale`); a version whose stored content cannot be read answers 424
-        `VERSION_LOAD_FAILED`. It answers the version's status, as `:unload` does: for a live package, the
-        receipt that the edit is served (`contentHash`, `loadId`), with the load's `warnings`. It changes no record, so
-        it sends no `ETag`; a `PATCH` after it sends the `ETag` of `GET …/versions/{versionId}`. A compile that fails
-        answers 400 `COMPILE_ERROR`, not 424, because compiling is what a reload is asked to do. On a live package
-        (`live`, which `latest` resolves to) it first re-reads the author's files, settling any recompile the watcher
-        already started: the handshake an edit loop needs, since watch mode recompiles in the background and skips a
-        save that does not compile without saying so. On a stored version the files cannot change, so a reload is a
-        schema refresh. No version is made. Loads the version if it is not loaded. 409 `VERSION_BUILDING` while a run is
-        building it. To pick up a changed source, publish a version (`POST …/versions`)."
+      summary: Recompile a live package, or check a stored version for drift, and wait
+      description: "On a live package (`live`, which `latest` resolves to) it re-reads the author's files, settling any
+        recompile the watcher already started, and recompiles them with the schema cache bypassed: the handshake an edit
+        loop needs, since watch mode recompiles in the background and skips a save that does not compile without saying
+        so. On a stored version the files cannot change: it checks the version's tables for drift, answers when the
+        check is done, and never changes the version's input contract, so using a new column means publishing a new
+        version. A stored version is compiled only when it has no usable compiled-model store entry or its contract is
+        not complete; then what is missing is read and the entry replaced. A compile that fails answers 400
+        `COMPILE_ERROR`, not 424 (the version then keeps serving its last good compile, and its status says `stale`); a
+        version whose stored content cannot be read answers 424 `VERSION_LOAD_FAILED`. It answers the version's status,
+        as `:unload` does: for a live package, the receipt that the edit is served (`contentHash`, `loadId`), with the
+        load's `warnings`. It makes no version and changes no record, so it sends no `ETag`; a `PATCH` after it sends
+        the `ETag` of `GET …/versions/{versionId}`. Loads the version if it is not loaded. 409 `VERSION_BUILDING` while a
+        run is building it. To pick up a changed source, publish a version (`POST …/versions`)."
       responses:
         "200":
-          description: Recompiled; the version's status.
+          description: The reload is done; the version's status.
           content:
             application/json:
               schema:
@@ -4365,7 +4367,8 @@ components:
         type: string
     CacheControl:
       description: "`private, no-cache` on every read, which a client may store but must revalidate with `If-None-Match`,
-        since a compiled model under a concrete version can still change with `:reload`; `no-store` on `/status`, a
+        since a live package's compiled model can change with `:reload`, and what a version refuses for drift can change at
+        any check; `no-store` on `/status`, a
         current snapshot. Always `private`, because the gateway in front authenticates the caller."
       schema:
         type: string
@@ -8128,12 +8131,12 @@ components:
                 `extract.address`), as the build instruction chose it or, for a
                 standalone run, as Publisher minted it. A carry-forward, a reuse
                 and a refresh that applied nothing keep it; a delta is a new one.
-                Echoed unchanged. A host may bind an older extract generation
-                again (a rollback to the last good table) by echoing its entry,
-                since each full extract generation is a table of its own; a
-                stored table's generations overwrite one table, so an older
-                stored entry is never a rollback, and a bind may decline a stored
-                entry older than the newest bound for its `builtAddress`.
+                Echoed unchanged. Rolling a version back to an older generation
+                is a rebuild, for an extract as for a stored table (decided
+                2026-12-20). A stored table's generations overwrite one table,
+                so an older stored entry is never a rollback, and a bind may
+                decline a stored entry older than the newest bound for its
+                `builtAddress`.
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
@@ -12000,9 +12003,10 @@ components:
     VersionLoadFailedDetails:
       type: object
       description: "`details` of a `VERSION_LOAD_FAILED`: why the version named could not load, so nothing answered. The
-        request is not at fault: the stored version no longer compiles (against a drifted warehouse schema, say) or
-        cannot be read. Fix the cause and publish a version, or `:reload` it once the warehouse is fixed; retrying the
-        same request fails the same way."
+        request is not at fault: the stored version does not compile (this release rejects its model, say) or cannot be
+        read. A table that no longer matches the version's input contract is drift, not a load failure. Fix the cause and
+        publish a version; one whose contract is not complete can be sent `:reload` once its database is fixed. Retrying
+        the same request fails the same way."
       required:
         - problems
       properties:
@@ -12148,7 +12152,7 @@ components:
             `DerivedState`. `ready`: a compiled copy answers queries here now, even
             while a recompile runs. `in_progress`: the first load is in progress and nothing answers yet; the 200
             carries `Retry-After`. `not_started`: this server knows the version but has not loaded it, or unloaded it
-            (`:unload`); the next content read or the version `PUT` loads it. `failed`: the last load failed and nothing
+            (`:unload`, or to stay within its memory budget, `latest` included); the next content read or the version `PUT` loads it. `failed`: the last load failed and nothing
             answers; `error` says why, and `/status` names it under `loadErrors`. A content read or `PUT` of a `failed` version
             tries the load again, so a fixed dependency recovers with no other step, and answers 424
             `VERSION_LOAD_FAILED` when it fails again. Memory state is not on the version's record: `Version` carries
@@ -12181,8 +12185,8 @@ components:
           type: string
           format: date-time
           description: When the warehouse schema the served models carry was read. Equals `compiledAt` when that compile read
-            the warehouse's schemas, as a `:reload` always does (it bypasses the schema cache); earlier when the compile
-            reused cached schemas.
+            the warehouse's schemas, as a live package's `:reload` always does (it bypasses the schema cache); earlier
+            when the compile took them from the version's input contract or reused cached schemas.
           readOnly: true
         compiledModelBytes:
           type: integer

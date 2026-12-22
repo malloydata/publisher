@@ -13,6 +13,8 @@ SPDX-License-Identifier: MIT
 > `/api/v1`, the MCP tools, and the API explorer. The design decisions behind v1 are recorded in
 > [the plan's decision register](publisher-v1.md#6-decisions).
 > The plan that builds this API, moves every client to it and retires v0 in Publisher 1.0.0 is [publisher-v1.md](publisher-v1.md).
+> The whole API is reviewed and simplified [before any of it is built](publisher-v1.md#before-any-code-the-api-review),
+> so what follows may get smaller. Its routes then ship as 0.31.x patches, marked preview until all of v1 is served.
 
 ## Two surfaces
 
@@ -47,7 +49,8 @@ Environment                     a namespace for packages and connections; the un
         ├── workflows, skills   what the package declares for agents: workflows; the guides in force
         ├── entities, classification, index
         ├── build-plan, status  the build plan; this server's serving state, with its bindings
-        ├── :load, :unload, :reload
+        ├── contract            the input contract this server holds, which a host reads and stores
+        ├── :unload, :reload
         └── connections         the version's own `duckdb` sandbox over its data files
 ```
 
@@ -70,34 +73,35 @@ These are the rules the spec's `info` states, in the same words where they can b
 - **Reads change no record.** A `GET` may load the version, or start work a `profile=light` publish deferred, which only
   `VersionStatus` and the deferred part's own `status` show. `POST …/versions/{versionId}:reload` makes no version: on a live package it is the
   edit loop, a recompile from the author's files against the warehouse's current schemas; on any other version it checks
-  the tables for drift and never changes the version's contract. Publishing a version, from the recorded source or a new one, is `POST …/versions`; loading and unloading a
-  version on this server are `:load` and `:unload`, which change no record. Memory state is `VersionStatus.status`,
+  the tables for drift and never changes the version's contract. Publishing a version is `PUT …/versions/{versionId}` when the caller names it, or `POST …/versions`
+  from the recorded source or a new one. A host places a version on this server with the same idempotent `PUT`, sent
+  again after a restart or an eviction, and `:unload` drops it, which changes no record. Memory state is `VersionStatus.status`,
   never a field of `Version`.
 - **Which reads load.** `/status`, a version's `status`, the versions list, the version record, `:unload` and
   `…/index` never load a version that is not loaded. Every other content read loads it on demand (a hydrate when the
   compiled-model store has it), as each such operation's description says; read `VersionStatus.status` first to know
   what a read will cost. A version that cannot load (its models no longer compile, or its stored content cannot be
-  read) answers 424 `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, `:load` and a run
+  read) answers 424 `VERSION_LOAD_FAILED` with `details.problems` on every operation that loads it, the version `PUT` and a run
   included, and its status reads `failed`; the next such operation tries the load again. `:reload` is the exception: a
   compile that fails is its 400 `COMPILE_ERROR`, and the version keeps serving its last good compile, its status
-  `stale` with `error` set. `:load`, `:unload` and `:reload` each answer the version's `VersionStatus`, whose
+  `stale` with `error` set. `:unload` and `:reload` each answer the version's `VersionStatus`, whose
   `warnings` are the load's non-fatal findings. A version loads whole, and a `{path}` that names no file answers 404
   `NOT_FOUND` on every operation. A derived state (`BuildPlan.status`, `DiscoveryIndex.status`,
   `DataFile.rowCountStatus`, `VersionStatus.status`) is one of `not_started`, `in_progress`, `ready` and `failed`, and
   a 200 that reports an unsettled one carries `Retry-After`.
-- **State changes are fields.** `PATCH …/versions/{versionId}` with `archived`, `pinned` or `manifestLocation`;
+- **State changes are fields.** `PATCH …/versions/{versionId}` with `archived` or `pinned`, or with a host's write-only `serving` alone;
   `PATCH …/packages/{packageName}` with `latestVersionId`; `PATCH …/runs/{runId}` with `status: "cancelled"`. What is
-  not a field of a record is an action, `POST` with a `:verb` suffix on the resource it acts on (`:load`, `:unload`,
+  not a field of a record is an action, `POST` with a `:verb` suffix on the resource it acts on (`:unload`,
   `:reload`, `:query`, `:compile`, `:run-sql`), so an action can never collide with a child's name. An unsaved
   connection is tested with `?dryRun=true` on create or update.
 - **One mutation shape.** `PATCH` is JSON merge-patch: present fields are set, `null` unsets, absent fields are
   untouched, lists replace. A merge-patch body, its nested objects included, is not checked against the schema's
   `required`, and its `null` clears an optional field although no schema spells `null`. An orchestrator pushes an
   environment's desired state as a `PATCH` whose `connections` list replaces the stored one, each entry merging into its
-  stored one by `name` as `update-connection` does, so withheld credentials are kept. `PUT` is used only by the report write, which replaces a file. `POST` on a collection answers
+  stored one by `name` as `update-connection` does, so withheld credentials are kept. A version's `serving` is the exception: it is replaced whole, never merged. `PUT` is used only by the report write, which replaces a file, and by the version `PUT`, which publishes or places one version, idempotently. `POST` on a collection answers
   201 with the resource and a `Location`; `DELETE` answers 204. A create or a write takes its own resource's writable
   fields; an action that takes input (`:query`, `:compile`, `:run-sql`) takes an `…Request` body, since it creates no
-  resource, and `:reload`, `:load` and `:unload` take none.
+  resource, and `:reload` and `:unload` take none.
 - **Concurrency.** Every mutable resource but a report carries a `revision`, returned as `ETag` on reads. Every `PATCH`
   and `DELETE` accepts `If-Match` and answers 412 `REVISION_MISMATCH` (with `details.currentRevision`) when the resource
   has moved on. A report is revisioned by its `contentHash`, which is the report write's precondition in place of
@@ -130,10 +134,10 @@ These are the rules the spec's `info` states, in the same words where they can b
 - **Field names.** camelCase. A reference is `xName` or `xPath`; a file's path is `path` and its text `content`, while
   Malloy text that is not a file (a compile check's or a query's) is `source` or `query`. A hash is `…Hash` of what it
   hashes (a file's `contentHash`); a count ends in `Count` and a size in `Bytes`; a boolean has no `is` prefix. One word,
-  one meaning: `origin` is provenance, `kind` is what a thing is (a persisted source's `persist`, `materialize`, `view`, `query` or `rollup`),
+  one meaning: `origin` is provenance, `kind` is what a thing is (a persisted source's `materialize`, `view`, `query` or `rollup`),
   `live` is the pseudo-version and, as a serving value, an answer read from the source warehouse rather than a stored
-  table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest` is a run's manifest, or an external file of the
-  same entries that `manifestLocation` names; a report's structure is its `layout`. A connection's own settings keep
+  table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest` is only a
+  run's; a report's structure is its `layout`. A connection's own settings keep
   their warehouse's words.
 - **Timestamps.** Every timestamp is an RFC 3339 `date-time` in UTC, read-only, and absent until it has a value, never
   `null`. An event's time ends in `At` (`createdAt`, `startedAt`, `failedAt`); the moment some data reflects ends in
@@ -150,7 +154,7 @@ These are the rules the spec's `info` states, in the same words where they can b
 - **Schema names.** A resource read two ways is `X` from its own `GET` and `XSummary` in its list, and its list is
   `XList` (`Model` and `ModelSummary`, `Report` and `ReportSummary`); nothing else is named `…Summary`.
 - **Conditional reads.** Every read but `/status` answers with an `ETag` and takes `If-None-Match`, answering 304 with no
-  body when nothing changed. `Cache-Control` is `no-store` on `/status` and, on every other read, `private, no-cache`, because a compiled model under a concrete version can still change with `:reload`, and a
+  body when nothing changed. `Cache-Control` is `no-store` on `/status` and, on every other read, `private, no-cache`, because a live package's compiled model can change with `:reload`, and what a version refuses for drift can change at any check, and a
   read through `latest` or `live` can resolve differently next time.
 - **Back-pressure.** Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in
   seconds, except a 503 `CONNECTION_UNRECOVERABLE`, which has none. `/status` is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports
@@ -187,13 +191,12 @@ These are the rules the spec's `info` states, in the same words where they can b
   `INVALID_REQUEST`.
 - **Status codes.** No operation answers 401; a gateway may answer 401 or 403 before a request reaches Publisher, in its
   own body shape. Each operation declares only the codes its shape can produce: 404 when it names a resource; 409 on
-  writes and on `:reload`, `:load` and `:unload`; 412 when it takes `If-Match`; 413 when it takes a body
+  writes and on `:reload` and `:unload`; 412 when it takes `If-Match`; 413 when it takes a body
   (`PAYLOAD_TOO_LARGE`), or for a query or SQL result over a cap (`RESULT_TOO_LARGE`); 403 on a resource write under
   `resources.readOnly` (`READ_ONLY`) and on an `#(authorize)` gate (`ACCESS_DENIED`); 403 on a query or SQL whose read storage refused (`STORAGE_ACCESS_DENIED`, `PATH_ACCESS_DENIED`); 410 `VERSION_ARCHIVED` when it uses
   an archived version's content (a content read, an action on it, the report write, a run, or `latestVersionId`'s
   target), never on that version's record, its status, its `PATCH`, `DELETE` or `:unload`, or the index; and 424, 502 and 504 when it loads a version or reaches a warehouse. 400 is your request or your Malloy; 424
-  is something the operation depends on (your connection: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`; an
-  external manifest: `MANIFEST_UNAVAILABLE`; a package location that cannot be fetched, missing or refusing its
+  is something the operation depends on (your connection: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`; a package location that cannot be fetched, missing or refusing its
   credentials: `PACKAGE_FETCH_FAILED`; or the version itself, which cannot load: `VERSION_LOAD_FAILED`), and
   retrying fails the same way; 502 is the database (`CONNECTION_FAILED`) or a package location's unreachable host
   (`PACKAGE_FETCH_FAILED`);
@@ -211,10 +214,12 @@ Each row names its operations by `operationId`, which the generated clients use.
 | `GET …/connections/{connectionName}/schemas`, `…/schemas/{schemaName}/tables`, `…/tables/{tableName}`, `POST …/connections/{connectionName}:run-sql` | `list-schemas`, `list-tables`, `get-table`, `run-sql`. Browse what a connection can read; run or describe SQL. The same routes exist under a version for its `duckdb` sandbox (`…-in-version`), beside `list-connections-in-version` and `get-connection-in-version`, which list and read that sandbox. A missing schema or table is 404 `TABLE_NOT_FOUND`. SQL runs no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a package keeps `run-sql` and `run-sql-in-version` from that package's callers at its gateway. |
 | `GET …/packages`, `POST …/packages` | `list-packages`, `create-package`. List the records; create a record with its `location` (no `latestVersionId`: 400). Every version, the first included, is `POST …/versions`. |
 | `GET …/packages/{packageName}`, `PATCH`, `DELETE` | `get-package`, `update-package`, `delete-package`. `PATCH` sets `description` and `latestVersionId` (send `If-Match` to make the move a compare-and-swap; moving it back is undo). `location` moves only with a publish from a new location. Scope and schedule come from a version's `publisher.json` (`materialization`). |
-| `GET …/versions`, `GET …/versions/{versionId}`, `PATCH`, `DELETE` | `list-versions`, `get-version`, `update-version`, `delete-version`. The package's versions, newest first (`?archived=` narrows); one version (`live` has no record: 404); its lifecycle fields (`archived`, `pinned`, `manifestLocation`; 424 `MANIFEST_UNAVAILABLE` when the manifest cannot be bound); delete for good. |
+| `GET …/versions`, `GET …/versions/{versionId}`, `PATCH`, `DELETE` | `list-versions`, `get-version`, `update-version`, `delete-version`. The package's versions, newest first (`?archived=` narrows); one version (`live` has no record: 404); its lifecycle fields (`archived`, `pinned`), and a host's rebind, `serving` alone at a newer `servingGeneration` (409 `SERVING_GENERATION_STALE` for an older one; 404 for a version this server does not hold); delete for good. |
+| `PUT …/versions/{versionId}` | `put-version`: publish or place this version, idempotently. An author's publish sends no `serving` and is strict; a host's placement sends `?strict=false` and `serving`. A version this server holds is never fetched again, and is loaded if it is not loaded; the `PUT` never rebinds (409 `SERVING_GENERATION_AHEAD`). 201 when it made the version, 200 when the server already held it, 424 `VERSION_LOAD_FAILED` when it cannot load. |
+| `GET …/versions/{versionId}/contract` | `get-version-contract`: the input contract this server holds for the version, for a host. Loads nothing. |
 | `POST …/versions` | `publish-version`: fetch the package location and publish the version its `publisher.json` declares, or `<parent>+republish.N` (`origin: republish`) when that version exists with other content. From a new location (the body's `location`), which becomes the package's recorded one, or with no body from the recorded one; a location that cannot be fetched answers `PACKAGE_FETCH_FAILED` (424, or 502 when its host is unreachable). 201 with the version it made; 200 with the current version when nothing changed. `?dryRun=true` always answers 200, with the `Version` it would make (no `resource`, `revision` or timestamps) and no `ETag`; a `publisher.json` with no `version` is 400 `PACKAGE_VERSION_MISSING`; `?profile=light` defers what a draft does not need (the build plan, report lint, the discovery index, data-file row counts) to its first read. |
 | `GET …/versions/{versionId}/status` | `get-version-status`: the `VersionStatus` of one version, with the fields `/status` leaves out (`loadId`, `contentHash`, `bindings`, `warnings`). Loads nothing. |
-| `POST …/versions/{versionId}:load`, `POST …/versions/{versionId}:unload` | `load-version`, `unload-version`: load the version on this server and wait, or drain and unload it (409 `VERSION_BUILDING` while a run builds it); each answers the `VersionStatus`. Changes no record. A version that cannot load answers 424 `VERSION_LOAD_FAILED`. |
+| `POST …/versions/{versionId}:unload` | `unload-version`: drain the version's queries and unload it from this server (409 `VERSION_BUILDING` while a run builds it); answers the `VersionStatus`. Changes no record. The next content read or the version `PUT` loads it again. |
 | `POST …/versions/{versionId}:reload` | `reload-version`: a live package's edit loop, which recompiles its files against current warehouse schemas; on a stored version, a drift check that never changes its contract. Waits for the result. Makes no version and changes no record. Answers the `VersionStatus` (on `live`, the receipt that the edit is served: `contentHash`, `loadId`, `warnings`), with no `ETag`; a failed compile is 400 `COMPILE_ERROR`. |
 | `GET …/versions/{versionId}/models`, `GET …/models/{path}` | `list-models`, `get-model`: model files (`?include=sources` adds each model's sources, with `Source.exported`); one model's sources, views and givens (`?include=content,modelInfo,sourceInfos` for the larger parts). |
 | `POST …/versions/{versionId}/models/{path}:query` | `query-model`: run a query. See [request shapes](#query-request-shapes). |
@@ -315,7 +320,7 @@ The spec's nouns are the vocabulary, and the Console and the docs follow them:
 | index            | the discovery index `get_context` ranks against                                                         |
 | stale            | a version serving a model older than its content because the newer content failed to compile           |
 
-v0 names a few of these differently. A source's `materialization` says what a stored source is as `origin` on v0 and as `kind` here (`persist`, `materialize` or `extract`), by the rule that `origin` is provenance and `kind` what a thing is; its other fields, and `AnnotatedField`, `IndexPolicy`, `FieldRollup` and `ExtractInto`, are the same on both.
+v0 names a few of these differently. A source's `materialization` says what a stored source is as `origin` on v0 and as `kind` here (`materialize` or `extract`), by the rule that `origin` is provenance and `kind` what a thing is; its other fields, and `AnnotatedField`, `IndexPolicy`, `FieldRollup` and `ExtractInto`, are the same on both.
 
 ## API explorer (planned)
 
