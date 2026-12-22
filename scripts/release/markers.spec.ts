@@ -266,6 +266,7 @@ describe("batch records", () => {
       "text before the header": text.replace("Batch record", "- **Batch record**"),
       "another claim": text.replace("checks ran once, on the combined commit, not at each PR's head", "checks ran at each head"),
       "another branch form": text.replace("release/0.29", "main"),
+      "a withdrawal": "Batch record withdrawn: a check failed after all.",
     };
     for (const [what, body] of Object.entries(bad)) {
       expect([what, newest([by(text), by(body)])]).toEqual([what, { malformed: true }]);

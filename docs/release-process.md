@@ -831,13 +831,18 @@ holds, read from git and GitHub:
   another in the record's order.
 - The tested commit is on GitHub with the tested tree, and the branch's tree after the batch's last
   squash is that same tree.
-- Each PR whose squash changes a [security path](#security-paths) says `security pass`.
+- Each PR has its own passing review marker naming the full reviewed head, and GitHub's timeline shows
+  that the PR had that head.
+- Each PR whose squash changes a [security path](#security-paths) says `security pass`, and has its own
+  passing security-review marker at the reviewed head.
 - The checks include every one the batch's whole diff derives (`review-tier.mjs`), and all passed.
-- No review or security-review marker at a reviewed or merged head says anything but pass.
+- No review or security-review marker at a reviewed or merged head, or at the tested commit, says
+  anything but pass, and neither does a PR's newest marker of each kind, whatever head it names.
 
 Otherwise the record is a gap and covers no PR, so each one needs its own markers. The newest record
-on the PR decides, and one not in the exact form voids the older. That the reviews and the run
-concluded what the record says is the poster's word, as it is for a marker.
+on the PR decides, and one not in the exact form voids the older, as does a comment that begins
+`Batch record withdrawn`. Two things are the poster's word:
+that the merged head is the reviewed change moved onto the new tip, and what the check run concluded.
 
 **The landing dry run.** Each push to a release branch, `release/<minor>` or a patch line's
 `release/<x.y.z>`, runs [`landing-dry-run.yml`](../.github/workflows/landing-dry-run.yml): the

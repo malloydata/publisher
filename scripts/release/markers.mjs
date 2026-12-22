@@ -9,7 +9,8 @@
 //
 //   RELEASE_BRANCH, releaseMinor(ref)      release/<minor>, minor x.y or x.y.z
 //   SYNC_BRANCH, syncBranch(ref)           sync/<minor>-<main sha10>, a sync of main into release/<minor>
-//   newestMarker, markerAtHead             <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
+//   newestMarker, newestMarkerAnywhere, markerAtHead
+//                                          <!-- review|security-review: pass|fail @<full sha>[ tier: t][ checks: a=pass,...] -->
 //   formatMarker                           the same, written
 //   newestBatchRecord, formatBatchRecord   Batch record (release/<minor>): ..., one record for PRs checked together
 //   maintainerStatement, maintainerLine    Maintainer review (YYYY-MM-DD): approved at head <full sha>
@@ -120,10 +121,24 @@ export const SHORT_SHA = "marker names a short sha; post the full sha";
  * comment counts for nothing: the identity GitHub shows is the comment's
  * first author, not its editor.
  */
-export function newestMarker({
+export function newestMarker({ kind, head, comments, canWrite, env }) {
+  return readMarkers({ kind, comments, canWrite, env, counts: (named) => named === head, head });
+}
+
+/**
+ * The newest marker of `kind` at ANY head, by newestMarker's rules, with the
+ * `head` it names, or null. It says only whether a PR's last word was a pass:
+ * a pass here is a pass at that head, never at another.
+ */
+export function newestMarkerAnywhere({ kind, comments, canWrite, env }) {
+  return readMarkers({ kind, comments, canWrite, env, counts: () => true });
+}
+
+function readMarkers({
   kind,
-  head,
   comments,
+  counts,
+  head = null,
   canWrite = () => true,
   env = process.env,
 }) {
@@ -143,9 +158,9 @@ export function newestMarker({
   for (const c of gateComments({ comments, canWrite, env })) {
     for (const near of String(c.body ?? "").matchAll(loose)) {
       const named = near[2].toLowerCase();
-      if (named !== head) {
+      if (!counts(named)) {
         // Only to say why it does not count: a prefix never passes.
-        if (named.length < 40 && head.startsWith(named)) {
+        if (named.length < 40 && head?.startsWith(named)) {
           found = { verdict: "fail", checks: [], results: {}, why: SHORT_SHA };
         }
         continue;
@@ -165,6 +180,7 @@ export function newestMarker({
       );
       found = {
         verdict,
+        ...(head === null ? { head: named } : {}),
         ...(rest?.[1] ? { tier: rest[1] } : {}),
         checks: Object.keys(results),
         results,
@@ -186,7 +202,7 @@ export function markerAtHead(opts) {
 // a comment's whole body, on the batch's last PR, one line per PR in merge
 // order. Only landing-report.mjs reads it, and verifies it against the branch.
 const BATCH_CLAIM = "checks ran once, on the combined commit, not at each PR's head";
-const BATCH_NEAR = /^\W*batch\W*record\W*\(/im;
+const BATCH_NEAR = /^\W*batch\W*record\W*(?:\(|withdrawn\b)/im;
 const BATCH_HEADER = /^Batch record \((release\/[\d.]+)\): (.*)$/;
 const BATCH_PR = /^#([1-9]\d*) reviewed ([0-9a-f]{40}) merged ([0-9a-f]{40}) security (none|pass)$/;
 

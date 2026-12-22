@@ -37,9 +37,11 @@
 // markerAuthorTrusted accepts, on a comment not hidden, and it must say pass.
 // On a release branch, PRs merged as a batch may have one batch record
 // (markers.mjs newestBatchRecord) in place of a marker at each merged head:
-// their checks ran once, on the combined commit. It counts only when
-// verifyBatch finds the branch as the record says; otherwise it covers no PR
-// and is itself a gap.
+// their checks ran once, on the combined commit. Each PR still needs its own
+// passing markers at the head the record says was reviewed, a head it really
+// had, and no newer marker that is not a pass. The record counts only when
+// verifyBatch finds all this and the branch as it says; otherwise it covers no
+// PR and is itself a gap.
 // Main arrives on a release branch only through a sync PR (a
 // `sync/<minor>-<main sha10>` head, markers.mjs SYNC_BRANCH, whose minor is
 // the branch's; one commit of its own, a merge whose second parent is that
@@ -92,6 +94,7 @@ import {
   markerAtHead,
   newestBatchRecord,
   newestMarker,
+  newestMarkerAnywhere,
   releaseMinor,
   syncBranch,
 } from "./markers.mjs";
@@ -275,14 +278,112 @@ function cleanMerge(io, ours, theirs, commit) {
 }
 
 /**
+ * The paths `git diff <args>` prints, one entry each. Always with -z: without
+ * it git quotes a name holding a non-ASCII character, a quote or a backslash
+ * (`"dir/\303\251.ts"`), and a quoted name matches no security path.
+ */
+function diffPaths(io, args) {
+  return io.git(["diff", "-z", ...args]).split("\0").filter(Boolean);
+}
+
+/** Every head a PR has had, as GitHub's timeline lists them: its commits, and both sides of each force push. */
+const PR_HEADS = `query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      timelineItems(first: 100, after: $endCursor, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          ... on PullRequestCommit { commit { oid } }
+          ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } }
+        }
+      }
+    }
+  }
+}`;
+
+function prHeads(io, fullRepo, n) {
+  const [owner, name] = fullRepo.split("/");
+  return new Set(
+    io
+      .gh([
+        "api",
+        "graphql",
+        "--paginate",
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `repo=${name}`,
+        "-F",
+        `pr=${n}`,
+        "-f",
+        `query=${PR_HEADS}`,
+        "--jq",
+        ".data.repository.pullRequest.timelineItems.nodes[] | (.commit, .beforeCommit, .afterCommit) | .oid // empty",
+      ])
+      .split("\n")
+      .filter(Boolean),
+  );
+}
+
+/**
+ * What a PR's own markers say against its entry in a batch record. The record
+ * stands in for a marker at the merged head only: the reviewed head needs a
+ * real pass, and no marker since may say anything else.
+ */
+function markerProblems({ pr, entry, tested, canWrite, env }) {
+  const { comments } = pr;
+  const problems = [];
+  for (const kind of MARKER_KINDS) {
+    const at = (head) =>
+      newestMarker({ kind, head, comments, canWrite, env })?.verdict;
+    const needed = kind === "review" || entry.security === "pass";
+    if (needed && at(entry.reviewed) !== "pass") {
+      problems.push(
+        `#${pr.number} has no passing ${kind} marker at its reviewed head ${short(entry.reviewed)}`,
+      );
+    }
+    const named = new Set([entry.reviewed, entry.merged, tested]);
+    for (const head of named) {
+      if ((at(head) ?? "pass") !== "pass") {
+        problems.push(
+          `#${pr.number} has a failing ${kind} marker at ${short(head)}`,
+        );
+      }
+    }
+    const newest = newestMarkerAnywhere({ kind, comments, canWrite, env });
+    if (newest && newest.verdict !== "pass" && !named.has(newest.head)) {
+      problems.push(
+        `#${pr.number}'s newest ${kind} marker, at ${short(newest.head)}, is not a pass`,
+      );
+    }
+  }
+  return problems;
+}
+
+/** Why GitHub does not show `entry.reviewed` as a head this PR has had, or null. */
+function headProblem({ pr, entry, io, fullRepo }) {
+  if (entry.reviewed === pr.head) return null;
+  let heads;
+  try {
+    heads = prHeads(io, fullRepo, pr.number);
+  } catch (e) {
+    return `could not read the heads #${pr.number} has had (${e.message})`;
+  }
+  return heads.has(entry.reviewed)
+    ? null
+    : `#${pr.number} never had the reviewed head ${short(entry.reviewed)}`;
+}
+
+/**
  * What is wrong with the batch record on PR `on`, checked against the branch,
  * and the files each of its squashes changed: `{ problems, files }`. Read
  * here, not from the record: that each PR is a squash on the branch at the
  * head it names, one straight after another; that the tested commit has the
  * tested tree, and the branch had that same tree after the last squash; the
- * security paths each squash changed; and the checks the whole batch derives.
- * What the reviews and the check run concluded is the record's word, as a
- * marker's is.
+ * security paths each squash changed; the checks the whole batch derives; and
+ * that each PR had the reviewed head and carries its own passing markers there
+ * (markerProblems). That the merged head is the reviewed change moved onto the
+ * tip, and what the check run concluded, is the record's word.
  */
 function verifyBatch({
   record,
@@ -316,22 +417,11 @@ function verifyBatch({
         `#${pr.number} merged at ${short(pr.head)}, not ${short(entry.merged)}`,
       );
     }
-    for (const kind of MARKER_KINDS) {
-      for (const head of new Set([entry.reviewed, entry.merged])) {
-        const marker = newestMarker({
-          kind,
-          head,
-          comments: pr.comments,
-          canWrite,
-          env,
-        });
-        if (marker && marker.verdict !== "pass") {
-          problems.push(
-            `#${pr.number} has a failing ${kind} marker at ${short(head)}`,
-          );
-        }
-      }
-    }
+    problems.push(
+      ...markerProblems({ pr, entry, tested: record.commit, canWrite, env }),
+    );
+    const unknown = headProblem({ pr, entry, io, fullRepo });
+    if (unknown) problems.push(unknown);
   }
   // The log is newest first, so each squash sits just before the one it follows.
   if (squashes.some((at, i) => i > 0 && at !== squashes[i - 1] - 1)) {
@@ -372,8 +462,7 @@ function verifyBatch({
       );
     }
     // Without renames, so a file moved off a security path still shows there.
-    const diff = (what, a, b) =>
-      io.git(["diff", what, "--no-renames", a, b]).split("\n").filter(Boolean);
+    const diff = (what, a, b) => diffPaths(io, [what, "--no-renames", a, b]);
     record.prs.forEach((entry, i) => {
       const changed = diff(
         "--name-only",
@@ -388,10 +477,15 @@ function verifyBatch({
         );
       }
     });
-    const whole = diff("--name-status", from, to).map((l) => {
-      const [status, file] = l.split("\t");
-      return { file, status: status === "D" ? "removed" : "modified" };
-    });
+    // With -z, a status and its path are two entries.
+    const rows = diff("--name-status", from, to);
+    const whole = [];
+    for (let i = 0; i < rows.length; i += 2) {
+      whole.push({
+        file: rows[i + 1],
+        status: rows[i] === "D" ? "removed" : "modified",
+      });
+    }
     const lacks = deriveChecks(whole, gitRepo(to, io.git)).filter(
       (c) => !Object.hasOwn(record.results, c),
     );
@@ -666,15 +760,16 @@ export function collect(opts, io) {
     }
   }
 
-  const changed = io
-    .git(["diff", "--name-only", base, tip])
-    .split("\n")
-    .filter(Boolean);
+  const changed = diffPaths(io, ["--name-only", base, tip]);
   const added = (prefix) =>
-    io
-      .git(["diff", "--name-only", "--diff-filter=A", base, tip, "--", prefix])
-      .split("\n")
-      .filter(Boolean);
+    diffPaths(io, [
+      "--name-only",
+      "--diff-filter=A",
+      base,
+      tip,
+      "--",
+      prefix,
+    ]);
   const migrations = added(MIGRATIONS_PATH)
     .map((f) => f.split("/").pop())
     .filter((f) => MIGRATION_FILE.test(f))
