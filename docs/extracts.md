@@ -196,7 +196,7 @@ load fails (0.25.1 warned `destination-builds-into-main` instead).
 Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
 
 - another package's extract;
-- a stored table (`#(materialize)`, `#@ persist`, `#(rollup)`);
+- a stored table (`#(materialize)`, `#(rollup)`);
 - any table at a version (`AT (VERSION => n)`) other than the one this package's binding names,
   this package's own generations included.
 
@@ -342,7 +342,7 @@ An extract that reads both another extract and a stored table (below) is refused
 time, `extract-upstream-refused`, naming both: a build reads either the package's own extracts or
 its stored tables, never both. Read the stored table through an extract of its own.
 
-**An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
+**An extract over a stored source.** An extract whose query reads a `#(materialize)`
 source, the base of a `#(rollup)`, a persisted named query, or a persisted view it calls is
 built over that stored table, never from the origin's raw rows: the strict upstream rule
 ([docs/materialization.md](materialization.md#every-build-is-strict)). Its build routes the
@@ -394,7 +394,7 @@ origin's connection, an extract's generation on the managed one.
 ## Stored tables over an extract
 
 A stored table is never built over an extract's copy. A `#(materialize)` source or named query,
-a `#(rollup)`, or a `#@ persist` source or view that builds on, derives from or joins a
+a `#(rollup)`, or a `#(materialize)` source or view that builds on, derives from or joins a
 definition reading an extract's target, by name or through `.table()`, is refused alone when the
 package loads: its mechanism's `*-not-built` warning, reason `extract_reader_stored`
 ([Refused stored sources](#findings)). The package keeps loading. The refusal is decided from
@@ -1485,17 +1485,15 @@ with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1) and t
 Its serve verdict is `extract`, and its materialization summary row says `serves: extract`: it has
 no table of its own, and its queries are answered from the extract's copy, never live.
 Its warning code and route are the stored source's own mechanism's, as any other refusal of it:
-`materialize-not-built` on route `materialize` for a `#(materialize)` source (and a `#@ persist`
-source, its synonym), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a
+`materialize-not-built` on route `materialize` for a `#(materialize)` source (a positive `#@ persist` fails the load as `persist-retired`), `rollup-not-built` on route `rollup` for a `#(rollup)` rollup, and, for a
 persisted view or query, `materialize-view-not-built` or `materialize-query-not-built` on route
-`materialize` when written `#(materialize)`, `persist-view-not-built` or `persist-query-not-built`
-on route `@` when written `#@ persist`. The package gets a load warning line,
+`materialize` when written `#(materialize)` (`persist-view-not-built` and `persist-query-not-built`, on route `@`, are the codes of a view or query written `#@ persist`, which now fails the load first). The package gets a load warning line,
 `<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line). The refused source is not stored: a query on it runs over the
 extract's copy, never the origin.
 
 | Code | Class | v0 / v1 `reason` | Message |
 |---|---|---|---|
-| the mechanism's `*-not-built` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)` or `#@ persist` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. A rollup on a source rewritten from `storage=`: `<q> stores a table over <q>, which reads the extract into <target>: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from <q>` |
+| the mechanism's `*-not-built` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Query <reader> itself, which is answered from the extract, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)` or `#(rollup)` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. |
 
 ### The path report
 
