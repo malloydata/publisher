@@ -271,7 +271,7 @@ paths:
         the `DROP`: one lost by then (its catalog-database connection died)
         answers `503 LOAD_BUSY` (`detail.cause` `lost`). Either way nothing
         was dropped; retry. Data files
-        stay until a snapshot delete reclaims them, as for a dropped table.
+        stay until a snapshot expiration reclaims them, as for a dropped table.
       responses:
         "204":
           description: The schema is dropped, or did not exist
@@ -579,7 +579,7 @@ paths:
         TABLE_NOT_FOUND` for a table no run record names, which this route
         drops on an admin-only listener (`role: admin`), where
         no environment is loaded and nothing refuses it. Its data files
-        stay until a snapshot delete reclaims them, which is also the window
+        stay until a snapshot expiration reclaims them, which is also the window
         in which the table can still be read at an earlier snapshot.
       responses:
         "204":
@@ -956,7 +956,7 @@ paths:
         message `compact <schema>.<table>` (both names in lower case) and no
         record, so `GET …/loads`
         never lists them. The files it replaced stay readable at an earlier
-        snapshot until a snapshot delete reclaims them. `fileCount` and
+        snapshot until a snapshot expiration reclaims them. `fileCount` and
         `deleteFileCount` on the table's summary say when a table needs it.
 
         It is let in as a load of the table is: it waits for a load slot (up to
@@ -1129,10 +1129,11 @@ paths:
 
         `snapshotIds` expires the listed snapshots, except the latest and the
         protected ones, which depend on the listener asked. The admin API of a
-        process that serves environments protects every tagged snapshot, so a
-        kept `EXTRACT_GENERATION` is final there. An admin-only process
-        (`role: admin`) protects only the newest tagged snapshot that changed
-        each live generation table. So a combined-only server in orchestrated
+        process that serves environments protects every tagged snapshot and
+        keeps it as `SERVING_LISTENER`, which is final there: use an admin-only
+        server. An admin-only process (`role: admin`) protects only the newest
+        tagged snapshot that changed each live generation table
+        (`EXTRACT_GENERATION`). So a combined-only server in orchestrated
         mode needs an admin-only process on the catalog to expire extract
         generations; `auto` mode expires its own, except superseded incremental
         deltas, which stay while their chain does. `kept` says what was not
@@ -1406,7 +1407,7 @@ components:
           description: Writes of up to this many rows are kept in the catalog database rather than as files
         fileDeletionGrace:
           type: string
-          description: How long a retired file is kept before a snapshot delete removes it, e.g. `1 day`
+          description: How long a retired file is kept before a snapshot expiration removes it, e.g. `1 day`
         sizeBytes:
           type: integer
           format: int64
@@ -1951,10 +1952,25 @@ components:
           description: The listed ids the catalog has no snapshot for
         filesDeleted:
           type: integer
-          description: |
-            How many retired files this call deleted. 0 can also mean that the
-            file deletion failed after the expiry committed: the server log says
-            so, and a later call retries.
+          description: How many retired files this call deleted
+        fileCleanupError:
+          $ref: "#/components/schemas/FileCleanupError"
+
+    FileCleanupError:
+      type: object
+      description: |
+        The file deletion failed after the expiry committed; absent when it ran.
+        The expiry stands, `filesDeleted` is 0 whatever went before the failure,
+        and a later expiry deletes the files. A failed deletion after nothing
+        was expired is answered as an error instead.
+      required: [reason, message]
+      properties:
+        reason:
+          type: string
+          description: "`FILE_CLEANUP_FAILED`. Reasons may be added."
+        message:
+          type: string
+          description: What went wrong, for a person.
 
     KeptSnapshot:
       type: object
@@ -1968,8 +1984,11 @@ components:
           description: |
             Why this release kept it. Reasons may be added; a client treats one
             it does not know as kept. `LATEST`: the catalog's newest snapshot,
-            which DuckLake never expires. `EXTRACT_GENERATION`: a tagged
-            snapshot this listener protects.
+            which DuckLake never expires. `SERVING_LISTENER`: a tagged snapshot,
+            which the admin API of a process that serves environments never
+            expires by id; use an admin-only server. `EXTRACT_GENERATION`: on an
+            admin-only server, a live generation table's newest tagged snapshot;
+            it can stop applying once that table has a newer generation commit.
 
     WatchMode:
       type: object

@@ -5453,7 +5453,9 @@ paths:
         `TABLE_NOT_FOUND` while it is there. A loaded copy's binding refuses the drop
         in either kind, a database's or a storage destination's. For a DuckLake destination the drop retires the table in
         the catalog; its data files stay until the snapshots that reference
-        them are expired and a file cleanup runs.
+        them are expired and a file cleanup runs, which only the admin API's
+        `POST …/snapshot-expirations` (and its deprecated DELETE) does. A
+        catalog the admin API does not manage gets no file cleanup.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -14758,7 +14760,8 @@ components:
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), an authoring
             mode that makes no materialization write. It refuses a
             materialization create, stop or delete, a materialized table
-            drop, a storage destination's table drop and file cleanup, a
+            drop, a storage destination's table drop, the admin API's
+            snapshot expiration (`POST …/snapshot-expirations`), a
             version delete or archive, the delete of an environment or of a
             package that has versions or run records, a publish of a version whose id a deleted version left run
             records under, a watch-mode change, and a manifest binding

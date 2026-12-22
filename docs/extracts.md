@@ -1200,12 +1200,14 @@ generation table dropped counts once in
 chain whose generations share one table logs each generation and counts one drop. Its snapshots are
 then expired. That alone frees no file while another surviving snapshot falls in the dropped table's
 lifetime (from the commit that created it up to the one that dropped it), whoever committed it; once
-none does, a later storage file cleanup deletes the files, its cut-off protecting a read of a
-just-expired snapshot. If expiry fails after the drop, the server logs
+none does, a later expiry on the admin API (`POST …/snapshot-expirations`, with either selector)
+deletes the files, the catalog's `fileDeletionGrace` protecting a read of a just-expired snapshot.
+Publisher deletes them nowhere else, so a catalog the admin API does not manage gets no file cleanup.
+If expiry fails after the drop, the server logs
 `Could not expire dropped extract generations' snapshots` (with the destination) and the snapshots
 stay until the next reclaim of that serving line, which expires again the snapshots of superseded
-generations whose tables the destination no longer holds (expiry skips any already gone). The file
-cleanup keeps tagged snapshots, so their files stay until those snapshots are expired. Rolling back further than one generation, by deleting more runs,
+generations whose tables the destination no longer holds (expiry skips any already gone). An
+`olderThan` expiry keeps tagged snapshots, so their files stay until those snapshots are expired. Rolling back further than one generation, by deleting more runs,
 names a generation that may be gone: a loaded copy then keeps serving the newer generation it served
 last, while that table exists, and logs that the named one is not in the destination; the next run
 builds a new one. A full rebuild of an incremental extract supersedes its whole chain, so the old

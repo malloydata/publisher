@@ -568,14 +568,25 @@ untracked file under the data path. The body is exactly one of two selectors:
 
 | Admin listener | Tagged snapshots it keeps |
 | --- | --- |
-| of a process that serves environments (`PUBLISHER_ADMIN_PORT` beside `serve`) | every one |
-| admin-only (`role: admin`) | the newest one that changed each live generation table |
+| of a process that serves environments (`PUBLISHER_ADMIN_PORT` beside `serve`) | every one (`SERVING_LISTENER`) |
+| admin-only (`role: admin`) | the newest one that changed each live generation table (`EXTRACT_GENERATION`) |
 
-The answer is `{snapshotsExpired, expired, kept, notFound, filesDeleted}`. `kept` names each snapshot this
-release keeps and why: `LATEST` (the catalog's newest, which DuckLake never expires) or
-`EXTRACT_GENERATION`. Reasons may be added; treat one you do not know as kept. `notFound` names the listed
-ids the catalog has no snapshot for. A `filesDeleted` of 0 can also mean that the file deletion failed
-after the expiry committed: the server log says so, and a later call retries.
+The answer is `{snapshotsExpired, expired, kept, notFound, filesDeleted}`. With `snapshotIds`, `kept` names
+each listed snapshot this release keeps and why. With `olderThan` it names only the latest, when that is older
+than the cut-off, and says nothing of the tagged ones it spares. The reasons:
+
+- `LATEST`: the catalog's newest, which DuckLake never expires.
+- `SERVING_LISTENER`: a tagged snapshot, asked of a process that serves environments. It stays one there, so
+  use an admin-only server.
+- `EXTRACT_GENERATION`: on an admin-only server, a live generation table's newest tagged snapshot. It can stop
+  applying once that table has a newer generation commit.
+
+Reasons may be added; treat one you do not know as kept. `notFound` names the listed ids the catalog has no
+snapshot for.
+
+If deleting the retired files fails after the expiry committed, the answer is still `200`, with
+`filesDeleted: 0` and `fileCleanupError: {reason, message}`, and a later expiry deletes the files. A
+failure after nothing was expired is answered as an error.
 
 So a combined-only server in orchestrated mode needs an admin-only process on that catalog to expire
 extract generations. `auto` mode reclaims its own, with one limit: superseded incremental deltas are not

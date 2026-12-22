@@ -1460,7 +1460,7 @@ and the process holding the admin API's catalog credential sets `"role": "admin"
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `serve` | The main API, MCP and the Console, and the environments they serve. The default.                                                                          |
 | `build` | The main API's host-driven routes only, for a process that builds and serves no query. No MCP, no Console.                                                |
-| `admin` | Only the admin API: it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares any. |
+| `admin` | Only the admin API: it requires `PUBLISHER_ADMIN_PORT`, loads no environments (so watch mode is absent), and refuses to start if the config declares any. Only here can the admin API expire an extract generation's snapshot by id ([ducklake.md](ducklake.md)). |
 
 A `build` process answers the routes a host drives and nothing else. This is the whole list, and the one place
 it is kept (`BUILD_ROUTES` in `routes/role_guard.ts` is the code behind it):
