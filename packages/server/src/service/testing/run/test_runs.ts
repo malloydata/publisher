@@ -52,7 +52,7 @@ import {
    type TestRunProblem,
    type TestStatus,
 } from "../results";
-import { testResults, testsConfigSha } from "../results_store";
+import { testResults } from "../results_store";
 import { freshSeed, runDataTests } from "./runner";
 
 /** A run, as its reader reads it. Fields are absent, never null. */
@@ -202,7 +202,15 @@ export class TestRunService {
       const packageDir = pkg.getPackagePath();
       // The `tests` block the run reads: its givens and overrides change a
       // verdict as a model edit does.
-      const testsConfig = { packageDir, sha: testsConfigSha(packageDir) };
+      const where = {
+         environment: environmentName,
+         package: packageName,
+         ...(versionId !== undefined ? { versionId } : {}),
+      };
+      const testsConfig = {
+         packageDir,
+         sha: await testResults.refreshConfig(where, packageDir),
+      };
       const started = performance.now();
       const held: HeldRun = {
          record,
@@ -253,19 +261,11 @@ export class TestRunService {
                .catch(() => undefined);
             const unchanged =
                current === contentSha &&
-               testsConfigSha(packageDir) === testsConfig.sha;
+               (await testResults.refreshConfig(where, packageDir)) ===
+                  testsConfig.sha;
             record.recorded = shares && unchanged;
             if (record.recorded) {
-               testResults.record(
-                  {
-                     environment: environmentName,
-                     package: packageName,
-                     ...(versionId !== undefined ? { versionId } : {}),
-                  },
-                  contentSha,
-                  held.stored,
-                  testsConfig,
-               );
+               testResults.record(where, contentSha, held.stored, testsConfig);
             }
             Object.assign(record, {
                status: "completed",

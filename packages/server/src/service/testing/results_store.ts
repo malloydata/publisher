@@ -44,13 +44,28 @@ export interface PackageTestResults {
 
 const UNVERSIONED = "_unversioned";
 
+/** A hash of a `publisher.json` `tests` block (givens, overrides, fixtures, joins). */
+export function testsBlockSha(tests: unknown): string {
+   return digest(["publisher-tests-config/1", tests ?? null]);
+}
+
 /**
- * A hash of a package's `publisher.json` `tests` block (givens, overrides,
- * fixtures, joins): what a run reads besides the models. The store keeps the
- * last hash of each file ({@link TestResultsStore.configSha}).
+ * The hash of a package's `publisher.json` `tests` block: what a run reads
+ * besides the models. A file that is missing or does not parse hashes as no
+ * block.
  */
-export function testsConfigSha(packageDir: string): string {
-   return testResults.configSha(packageDir);
+export async function readTestsConfigSha(packageDir: string): Promise<string> {
+   let tests: unknown = null;
+   try {
+      const text = await fs.promises.readFile(
+         path.join(packageDir, "publisher.json"),
+         "utf8",
+      );
+      tests = (JSON.parse(text) as { tests?: unknown })?.tests ?? null;
+   } catch {
+      tests = null;
+   }
+   return testsBlockSha(tests);
 }
 
 function keyOf(env: string, pkg: string, versionId?: string): string {
@@ -64,51 +79,30 @@ function segment(name: string): string {
 
 export class TestResultsStore {
    /**
-    * Each `publisher.json` `tests` block's hash, by file, read again only
-    * when the file changes: its change time moves on every write, a
-    * restored modification time included, so a same-size edit is seen too.
+    * Each package version's `tests` block hash as last read: at a load or
+    * reload, a watched save of its `publisher.json`, and a run. A read
+    * compares against it, so the `/status` poll reads no file.
     */
-   private readonly configShas = new Map<
-      string,
-      { mtimeMs: number; ctimeMs: number; size: number; sha: string }
-   >();
+   private readonly configShas = new Map<string, string>();
 
-   /** {@link testsConfigSha}, from the file's last hash while it is unchanged. */
-   configSha(packageDir: string): string {
-      const file = path.join(packageDir, "publisher.json");
-      let stat: fs.Stats | undefined;
-      try {
-         stat = fs.statSync(file);
-      } catch {
-         stat = undefined;
-      }
-      const cached = this.configShas.get(file);
-      if (
-         stat &&
-         cached &&
-         cached.mtimeMs === stat.mtimeMs &&
-         cached.ctimeMs === stat.ctimeMs &&
-         cached.size === stat.size
-      ) {
-         return cached.sha;
-      }
-      let tests: unknown = null;
-      try {
-         tests =
-            (JSON.parse(fs.readFileSync(file, "utf8")) as { tests?: unknown })
-               ?.tests ?? null;
-      } catch {
-         tests = null;
-      }
-      const sha = digest(["publisher-tests-config/1", tests]);
-      if (stat) {
-         this.configShas.set(file, {
-            mtimeMs: stat.mtimeMs,
-            ctimeMs: stat.ctimeMs,
-            size: stat.size,
-            sha,
-         });
-      } else this.configShas.delete(file);
+   /** The `tests` block hash a package version has now. */
+   noteConfig(
+      where: { environment: string; package: string; versionId?: string },
+      sha: string,
+   ): void {
+      this.configShas.set(
+         keyOf(where.environment, where.package, where.versionId),
+         sha,
+      );
+   }
+
+   /** Read a package version's `tests` block again, note its hash, and answer it. */
+   async refreshConfig(
+      where: { environment: string; package: string; versionId?: string },
+      packageDir: string,
+   ): Promise<string> {
+      const sha = await readTestsConfigSha(packageDir);
+      this.noteConfig(where, sha);
       return sha;
    }
 
@@ -200,7 +194,7 @@ export class TestResultsStore {
 
    /**
     * The latest results, when they ran on `contentSha` and on the
-    * `publisher.json` `tests` block the package has now.
+    * `publisher.json` `tests` block the package has now, as last noted.
     */
    latest(
       environment: string,
@@ -210,9 +204,10 @@ export class TestResultsStore {
    ): readonly StoredTestResult[] {
       const record = this.byKey.get(keyOf(environment, pkg, versionId));
       if (!record || record.contentSha !== contentSha) return [];
+      // A map lookup, never a file read: this runs on every `/status` poll.
       if (
          record.testsConfig &&
-         testsConfigSha(record.testsConfig.packageDir) !==
+         this.configShas.get(keyOf(environment, pkg, versionId)) !==
             record.testsConfig.sha
       ) {
          return [];
@@ -222,8 +217,25 @@ export class TestResultsStore {
       );
    }
 
-   /** Forget a package's results (it was deleted), every version or one. */
+   /**
+    * Forget a package's results and its noted `tests` block hash (it was
+    * deleted, or a version was deleted or archived), every version or one.
+    */
    forget(environment: string, pkg: string, versionId?: string): void {
+      for (const key of [...this.configShas.keys()]) {
+         const [env, name, version] = JSON.parse(key) as [
+            string,
+            string,
+            string,
+         ];
+         if (
+            env === environment &&
+            name === pkg &&
+            (versionId === undefined || version === versionId)
+         ) {
+            this.configShas.delete(key);
+         }
+      }
       for (const [key, record] of [...this.byKey]) {
          if (
             record.environment === environment &&

@@ -20,6 +20,7 @@ import {
    workflowFileServedExactly,
 } from "../service/skills/package_workflows";
 import { refuseUnderSimulation } from "../service/core/simulation";
+import { testResults } from "../service/testing/results_store";
 
 /** The admin API's `WatchMode` (`admin-api-doc.yaml`): empty strings when off. */
 type WatchStatusRes = {
@@ -435,6 +436,16 @@ export class WatchModeController {
             // A watched package deleted since the watcher started: its
             // source directory is still watched, but is no package's now.
             if (liveRoots.has(pkgName) && !environment.isLive(pkgName)) return;
+
+            // A save of the package's publisher.json is no recompile, but its
+            // `tests` block decides whether the last test results still
+            // stand: note it now, so a read compares with no file read.
+            if (at.within.length === 1 && at.within[0] === "publisher.json") {
+               await testResults.refreshConfig(
+                  { environment: watchName, package: pkgName },
+                  at.packageRoot,
+               );
+            }
 
             // Assets need only the live-reload fanout. A model edit signals
             // only once it recompiles, so a transient syntax error doesn't

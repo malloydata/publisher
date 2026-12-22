@@ -2683,6 +2683,7 @@ export class Package implements LoadGatedPackage {
          if (versionId !== undefined) {
             pkg.updateStoredMetadata({ versionId });
          }
+         await pkg.noteTestsConfig();
          // No manifest is bound yet, so this serves live until a bind.
          pkg.mz.wireServingResolvers();
 
@@ -4048,6 +4049,24 @@ export class Package implements LoadGatedPackage {
             }),
          );
    }
+   /**
+    * Note this version's `publisher.json` `tests` block hash, read once per
+    * load or reload, so {@link testResultWarnings} on the `/status` poll
+    * compares against it with no file read.
+    */
+   private async noteTestsConfig(): Promise<void> {
+      if (this.dryRun) return;
+      const versionId = this.getVersionId();
+      await testResults.refreshConfig(
+         {
+            environment: this.environmentName,
+            package: this.packageName,
+            ...(versionId !== undefined ? { versionId } : {}),
+         },
+         this.packagePath,
+      );
+   }
+
    /** {@link classificationWarnings}, memoized: it runs on every `/status` poll. */
    private classificationWarningsMemoized(): ApiPackageWarning[] {
       const memo = this.currentClassificationMemo();
@@ -5720,6 +5739,7 @@ export class Package implements LoadGatedPackage {
       );
       warnInvalidExplores(this);
       this.logEmptyDiscoveryWarnings();
+      await this.noteTestsConfig();
       return true;
    }
 

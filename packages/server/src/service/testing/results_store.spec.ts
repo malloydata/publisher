@@ -1,11 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { TestResultsStore, testsConfigSha } from "./results_store";
+import { readTestsConfigSha, TestResultsStore } from "./results_store";
 import {
    forReader,
    sharedMessage,
@@ -154,34 +154,109 @@ describe("names that are not plain", () => {
 });
 
 describe("the tests block", () => {
-   it("stops serving results once publisher.json's tests block changes", () => {
+   const where = { environment: "e", package: "p" };
+
+   async function withPackageDir(
+      body: (write: (manifest: unknown) => void, dir: string) => Promise<void>,
+   ): Promise<void> {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tests-config-"));
       try {
-         const file = path.join(dir, "publisher.json");
-         const write = (tests: unknown) =>
-            fs.writeFileSync(file, JSON.stringify({ name: "p", tests }));
-         write({ givens: { REGION: "emea" } });
-         const store = new TestResultsStore();
-         store.record({ environment: "e", package: "p" }, "sha", [shared()], {
-            packageDir: dir,
-            sha: testsConfigSha(dir),
-         });
-         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
-         // Another field of the file changes nothing.
-         fs.writeFileSync(
-            file,
-            JSON.stringify({
-               name: "p",
-               description: "edited",
-               tests: { givens: { REGION: "emea" } },
-            }),
+         await body(
+            (manifest) =>
+               fs.writeFileSync(
+                  path.join(dir, "publisher.json"),
+                  JSON.stringify(manifest),
+               ),
+            dir,
          );
-         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
-         write({ givens: { REGION: "amer" } });
-         expect(store.latest("e", "p", undefined, "sha")).toEqual([]);
       } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
+   }
+
+   it("stops serving results once the noted tests block changes", async () => {
+      await withPackageDir(async (write, dir) => {
+         write({ name: "p", tests: { givens: { REGION: "emea" } } });
+         const store = new TestResultsStore();
+         const sha = await store.refreshConfig(where, dir);
+         store.record(where, "sha", [shared()], { packageDir: dir, sha });
+         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
+         // Another field of the file changes nothing.
+         write({
+            name: "p",
+            description: "edited",
+            tests: { givens: { REGION: "emea" } },
+         });
+         await store.refreshConfig(where, dir);
+         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
+         write({ name: "p", tests: { givens: { REGION: "amer" } } });
+         // A read compares with what was noted, so it does not see the
+         // file until a load, a reload, a watched save or a run notes it.
+         expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
+         await store.refreshConfig(where, dir);
+         expect(store.latest("e", "p", undefined, "sha")).toEqual([]);
+      });
+   });
+
+   it("serves no result recorded against a tests block nobody has noted", async () => {
+      await withPackageDir(async (write, dir) => {
+         write({ name: "p", tests: {} });
+         const store = new TestResultsStore();
+         store.record(where, "sha", [shared()], {
+            packageDir: dir,
+            sha: await readTestsConfigSha(dir),
+         });
+         expect(store.latest("e", "p", undefined, "sha")).toEqual([]);
+      });
+   });
+
+   it("reads no file, synchronously or at all, when it serves a result (the /status poll)", async () => {
+      await withPackageDir(async (write, dir) => {
+         write({ name: "p", tests: { givens: { REGION: "emea" } } });
+         const store = new TestResultsStore();
+         const sha = await store.refreshConfig(where, dir);
+         store.record(where, "sha", [shared()], { packageDir: dir, sha });
+         const spies = (
+            [
+               "statSync",
+               "lstatSync",
+               "readFileSync",
+               "existsSync",
+               "readdirSync",
+               "openSync",
+            ] as const
+         ).map((name) => spyOn(fs, name));
+         const asyncRead = spyOn(fs.promises, "readFile");
+         try {
+            for (let i = 0; i < 3; i++) {
+               expect(store.latest("e", "p", undefined, "sha")).toHaveLength(1);
+            }
+            for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+            expect(asyncRead).not.toHaveBeenCalled();
+         } finally {
+            for (const spy of spies) spy.mockRestore();
+            asyncRead.mockRestore();
+         }
+      });
+   });
+
+   it("forgets a version's noted tests block with its results", async () => {
+      await withPackageDir(async (write, dir) => {
+         write({ name: "p", tests: {} });
+         const store = new TestResultsStore();
+         const v1 = { ...where, versionId: "1.0.0" };
+         const v2 = { ...where, versionId: "2.0.0" };
+         const sha = await store.refreshConfig(v1, dir);
+         await store.refreshConfig(v2, dir);
+         store.record(v1, "sha", [shared()], { packageDir: dir, sha });
+         store.record(v2, "sha", [shared()], { packageDir: dir, sha });
+         store.forget("e", "p", "1.0.0");
+         // Recorded again with no new note, version 1 serves nothing: its
+         // noted hash went with it. Version 2 keeps both.
+         store.record(v1, "sha", [shared()], { packageDir: dir, sha });
+         expect(store.latest("e", "p", "1.0.0", "sha")).toEqual([]);
+         expect(store.latest("e", "p", "2.0.0", "sha")).toHaveLength(1);
+      });
    });
 });
 
