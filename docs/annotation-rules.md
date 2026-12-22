@@ -223,8 +223,16 @@ one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-inco
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
 the load too. A `-near-miss` code is one route's, with one outcome: `materialization-near-miss` and
 `test-near-miss` fail the load, and `annotation-near-miss` warns. A `test-*` code a test run
-reports (`test-failed`, `test-not-run`, `test-xpassed`) fails the run, never the load
-([testing.md](testing.md#codes)).
+reports (`test-failed`, `test-not-run`, `test-xpassed`) is a run result, never a load finding; it
+fails the run at `severity="error"` ([testing.md](testing.md#codes)).
+
+**The test-file exception.** A test file (`*.test.malloy`, or a file under a package's `tests/`) is
+never loaded, so a `#(test)` note in one cannot fail the load. Its load-failing codes keep their
+names there (`test-invalid`, `test-unparseable`, `test-unknown-key`, `test-near-miss`), and fail the
+test run instead of the load. This is the one place a code with a load-failing suffix fails something
+other than the load. A test run's own setup problems are spelled `test-fixture-<problem>`
+(`test-fixture-set-invalid`, `test-fixture-set-incomplete` and the others in
+[testing.md](testing.md#codes)): they come only from a run, and fail it, never the load.
 
 **The extract family is the exception.** An `extract-*` code's outcome is set by what the finding is
 about, and for some findings by whether a generation is already bound, not by its suffix
