@@ -540,17 +540,27 @@ async function ballast(connection: MalloyDuckDBConnection): Promise<number> {
    return Number(rows[0].bytes);
 }
 
+/** The lowest of a second's thread counts: the instance that set the lake up frees its own threads a moment after it closes. */
+async function settledThreadCount(): Promise<number | null> {
+   let lowest = threadCount();
+   for (let i = 0; lowest !== undefined && i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      lowest = Math.min(lowest, threadCount() ?? lowest);
+   }
+   return lowest ?? null;
+}
+
 /** Five real deaths of in-memory catalog instances, each closed; the last config reopens, and the process's threads and memory come back once they are collected. */
 async function memoryLakes() {
    const rounds: Record<string, unknown>[] = [];
    let last!: Awaited<ReturnType<typeof memoryLake>>["open"];
-   // With the first instance alive and no other yet: one instance's threads.
+   // The threads with only the first instance alive.
    let oneLive: number | null = null;
    const baseline = { rss: process.memoryUsage().rss, threads: threadCount() };
    for (let death = 1; death <= 5; death++) {
       const { open, first } = await memoryLake();
       const buffer = await ballast(first);
-      if (death === 1) oneLive = threadCount() ?? null;
+      if (death === 1) oneLive = await settledThreadCount();
       const error = await fire(first, triggerSQL("lake"), false, "");
       rounds.push({
          error: error && message(error),
