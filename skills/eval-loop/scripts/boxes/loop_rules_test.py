@@ -14,6 +14,11 @@ class AllRight(unittest.TestCase):
         self.assertFalse(lr.all_right({"a": "steady_right", "b": "some_tries"}))
         self.assertFalse(lr.all_right({"a": "steady_right", "b": None}))
         self.assertFalse(lr.all_right({}))
+
+    def test_a_set_nearly_every_question_of_which_passes_is_said_to_be_too_easy(self):
+        self.assertIn("19 of 20 pass, so this set is too easy to drive improvement", lr.too_easy_words(19, 20))
+        self.assertIn("harder questions", lr.too_easy_words(18, 20))
+        self.assertEqual([lr.too_easy_words(*x) for x in ((17, 20), (9, 9), (0, 0))], ["", "", ""])
         self.assertEqual(lr.STOP_WORDS["all_right"], "every working question was right on every try of the newest check")
 
 

@@ -1879,6 +1879,14 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if promotion_notes and not quiet:
         print(f"\n  {len(promotion_notes)} golden(s) not promoted:")
         print_places(promotion_notes, show_values, indent="    ")
+        # A person says which of two derivations is wrong. A workflow reads this output, so the queries
+        # themselves are printed only by the command it names, or with --show-values.
+        import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+        apart = golden_routes.disagreements(set_dir, [where_only(n) for n in promotion_notes], show_values)
+        for line in (apart if show_values else apart and [
+                f"two derivations disagree for some of these. To show a person both queries and what shape each "
+                f"gave, and ask which is wrong: golden_routes.py disagreements --set {set_dir}"]):
+            print(f"    {line}")
 
     # The receipt is the deliverable. A verdict with no query behind it swaps
     # an unchecked figure for an asserted one, and the mistake this exists to

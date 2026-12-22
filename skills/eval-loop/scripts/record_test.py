@@ -5239,6 +5239,25 @@ class SearchFirstTest(Base):
         self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
         self.assertIn("  q3: never returned; open\n", self.R("show")[1])
 
+    def test_a_question_marked_wrong_is_named_before_the_check_and_beside_the_headline(self):
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases.append({"qid": "bad", "question": "Which?", "split": "dev", "golden": {"status": "invalid", "value": 1}})
+        cases.append({"qid": "hid", "question": "What?", "split": "holdout", "golden": {"status": "invalid", "value": 1}})
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        said = [x for x in self.err.splitlines() if "already marked" in x]
+        self.assertEqual(len(said), 1)
+        self.assertIn("2 questions already marked in the set as wrong or unclear, so not scored: a person found the "
+                      "golden or the question wrong (bad, 1 held out)", said[0])
+        self.R("measure")   # run b of the same check says nothing again
+        self.assertNotIn("already marked", self.err)
+        got = record.headline_lines({"answers": {"start": None, "now": {"check": 1, "right": 18, "of": 19}},
+                                     "not_scored": record.not_scored(argparse.Namespace(set_dir=self.set))})
+        self.assertIn(f"18 of 19 (check 1) (the start of the run, and now); 1 of {len(cases) - 1} not scored: "
+                      f"a person found the golden or the question wrong (bad)", got[0])
+        self.assertIn("too easy to drive improvement", got[1])
+
     def test_the_first_search_count_is_a_headline_beside_answers_right_at_the_start_and_now(self):
         self.baseline()
         self.R("measure", "--search")

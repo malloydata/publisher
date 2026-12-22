@@ -13,6 +13,7 @@ changes a status by itself.
 from __future__ import annotations
 
 import decimal
+import json
 import re
 from typing import Any, Iterable
 
@@ -69,6 +70,51 @@ def scorable(status: str | None) -> bool:
     effective status (set_store.effective_status for a stored one); None is a
     golden with no status, which reads as provisional."""
     return (status or "provisional") in SCORED
+
+
+# Why a question is not scored, by its golden's status, as a headline says it.
+NOT_SCORED_BECAUSE = {
+    "missing": "it has no golden",
+    "provisional": "its golden is not verified",
+    "needs_review": "its golden waits for a person's review",
+    "invalid": "a person found the golden or the question wrong",
+    "ambiguous": "it reads two ways and nobody has settled which",
+    "verified_wrong": "a person found its golden wrong",
+}
+# The statuses that say the question itself may be at fault, not only the golden's value.
+QUESTION_AT_FAULT = ("invalid", "ambiguous")
+
+
+def by_status(left: dict[str, str], hidden: Iterable[str] = ()) -> str:
+    """'its golden is not verified (q7, q8); it has no golden (1 held out)', for {qid: status}. A `hidden`
+    question, a held-out one, is counted and never named."""
+    hidden, out = set(hidden), []
+    for st in dict.fromkeys([*NOT_SCORED_BECAUSE, *left.values()]):
+        qids = sorted(q for q, s in left.items() if s == st)
+        if qids:
+            named = [q for q in qids if q not in hidden]
+            held = len(qids) - len(named)
+            out.append(f"{NOT_SCORED_BECAUSE.get(st, f'its golden has status {st}')} "
+                       f"({', '.join([*named, *([f'{held} held out'] if held else [])])})")
+    return "; ".join(out)
+
+
+def not_scored_words(left: dict[str, str], total: int, hidden: Iterable[str] = ()) -> str:
+    """'1 of 20 not scored: its golden is not verified (q7)', beside every score a person reads; empty with
+    none left out."""
+    return f"{len(left)} of {total} not scored: {by_status(left, hidden)}" if left else ""
+
+
+def question_at_fault_words(cases: list[dict[str, Any]], hidden: Iterable[str] = ()) -> str:
+    """The questions the set already marks as wrong or unclear, said before a run is paid for; empty with
+    none. The question is never reworded here, and never left out unsaid."""
+    marked = {c["qid"]: status_of(c["golden"]) for c in cases
+              if c.get("golden") and status_of(c["golden"]) in QUESTION_AT_FAULT}
+    if not marked:
+        return ""
+    return (f"{len(marked)} question{'' if len(marked) == 1 else 's'} already marked in the set as wrong or unclear, "
+            f"so not scored: {by_status(marked, hidden)}. Do not reword {'it' if len(marked) == 1 else 'them'}: "
+            f"a person settles each one or retires it (R review --retire <qid>)")
 
 
 def unscorable_message(qid: str, status: str | None) -> str | None:
@@ -1283,6 +1329,28 @@ def after_change(authority: str | None, states: list[str], changed_by: str = "lo
 # its reason.
 DISAGREEMENT_SIDES = {"raw": "The raw data is right: the model has a bug, and the golden keeps its value",
                       "model": "The model is right: the raw derivation missed what the model gets right"}
+
+
+def row_shape(rows: Any) -> str:
+    """'12 rows: region, revenue': how many rows a derivation gave and their columns, and no value."""
+    rows = [rows] if isinstance(rows, dict) else rows
+    if not isinstance(rows, list):
+        return "one value" if rows is not None else "no rows kept"
+    cols = list(dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r))
+    return f"{len(rows)} row{'' if len(rows) == 1 else 's'}" + (f": {', '.join(map(str, cols))}" if cols else "")
+
+
+def disagreement_lines(qid: str, first: tuple[str, Any, Any], second: tuple[str, Any, Any], fix: str,
+                       values: bool = False) -> list[str]:
+    """Two derivations of one golden that disagree, for a person: each side is (what it is, its query, its
+    rows). Both queries and the shape of what each gave, then the question to answer. The rows themselves
+    only with `values`, for a person who asked for them."""
+    out = [f"{qid}: two derivations of its golden disagree"]
+    for name, query, rows in (first, second):
+        out += [f"  {name}: {' '.join(str(query or 'no query kept').split())}", f"    gave {row_shape(rows)}"]
+        if values:
+            out += [f"    {json.dumps(r, default=str)}" for r in (rows if isinstance(rows, list) else [rows])[:10]]
+    return out + [f"  Which one is wrong? {fix}"]
 
 
 def mark_disagreed(golden: dict[str, Any], route: dict[str, Any], model_value: Any, at: str) -> dict[str, Any]:

@@ -527,6 +527,28 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
                       "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
                       self.summary(aborted=True))
 
+    def test_the_score_line_names_the_questions_it_does_not_score(self):
+        body = self.summary(attempted=19, decided=19, passed=18, not_scored={"q7": "provisional"})
+        self.assertIn("  score         18 of 19 right; the rate is 18 of 19 (95%); left out of the rate: 0 unsure; "
+                      "1 of 20 not scored: its golden is not verified (q7)\n", body)
+        self.assertIn("18 of 19 pass, so this set is too easy", body)
+        # A held-out question is counted, never named; one answered anyway is not counted twice.
+        body = self.summary(attempted=10, unscorable=2, not_scored={"h1": "invalid", "q2": "missing"}, held_out=["h1"])
+        self.assertIn("2 of 10 not scored: it has no golden (q2); a person found the golden or the question wrong "
+                      "(1 held out)\n", body)
+        self.assertNotIn("h1", body)
+        self.assertNotIn("too easy", body)
+
+    def test_a_question_marked_wrong_is_named_before_the_run_and_not_to_be_reworded(self):
+        g = rb.golden_rules
+        cases = [{"qid": "q1", "golden": {"status": "verified", "value": 1}}, {"qid": "q2"},
+                 {"qid": "q3", "golden": {"status": "invalid"}}, {"qid": "h4", "golden": {"status": "ambiguous"}}]
+        said = g.question_at_fault_words(cases, ["h4"])
+        self.assertIn("2 questions already marked in the set as wrong or unclear, so not scored: a person found the "
+                      "golden or the question wrong (q3); it reads two ways and nobody has settled which "
+                      "(1 held out). Do not reword them", said)
+        self.assertEqual(g.question_at_fault_words(cases[:2]), "")
+
     def test_an_aborted_arm_suppresses_the_pass_rate(self):
         # The four-strikes abort fires, `run.json` says `aborted`, and the
         # headline still printed a percentage. Live: `passed 0 of 4 decided
@@ -1772,6 +1794,20 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
     WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("candidate", "b"),
               ("score", "a"), ("score", "b"), ("score", "c")],
              {"status": "incomplete", "truncated": ["c"], "answererCostUsd": 0.7})
+
+    def test_a_rebuild_still_names_the_question_the_run_left_out(self):
+        with (self.set / "cases.jsonl").open("a") as f:
+            f.write(json.dumps({"qid": "d", "question": "d?", "split": "dev",
+                                "golden": {"kind": "scalar", "value": {"n": 1}, "status": "provisional"}}) + "\n")
+        run = json.loads((self.out / "run.json").read_text())
+        (self.out / "run.json").write_text(json.dumps({**run, "skippedUnscorable": {"d": "golden_provisional"}}))
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--environment", "e",
+                     "--package", "p", "--publisher", CLOSED, "--mcp-url", f"{CLOSED}/mcp", "--rebuild"])
+        self.assertIn("1 of 4 not scored: its golden is not verified (d)", said.getvalue())
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["skippedUnscorable"],
+                         {"d": "golden_provisional"})
 
     def test_only_a_limit_and_a_full_rebuild_each_keep_the_whole_run(self):
         for flags in (("--only", "a"), ("--limit", "1"), ()):

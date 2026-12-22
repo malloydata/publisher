@@ -4989,7 +4989,7 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
         "now": {"found": acc["after"]["found"], "of": acc["after"]["items"], "scorecard": acc["current_scorecard_id"]}}
     if not (start or now or search):
         return None
-    return {"answers": {"start": start, "now": now}, "search": search}
+    return {"answers": {"start": start, "now": now}, "search": search, "not_scored": not_scored(a)}
 
 
 def headline_lines(h: dict | None) -> list[str]:
@@ -5007,7 +5007,13 @@ def headline_lines(h: dict | None) -> list[str]:
     a0, a1 = (h.get("answers") or {}).get("start"), (h.get("answers") or {}).get("now")
     if a0 or a1:
         w = lambda x: x and f"{x['right']} of {x['of']} (check {x['check']})"  # noqa: E731
-        out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}")
+        left = h.get("not_scored")
+        out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}"
+                   + (f"; {left}" if left else ""))
+        from boxes import loop_rules
+        easy = loop_rules.too_easy_words((a1 or a0)["right"], (a1 or a0)["of"])
+        if easy:
+            out.append(easy)
     sr = h.get("search")
     if sr:
         w = lambda x: f"{x['found']} of {x['of']} ({x['scorecard']})"  # noqa: E731
@@ -6870,6 +6876,30 @@ def wait_for_index(a, st: State) -> bool:
 NARROWING_FLAGS = {"--only", "--limit", "--slice", "--tag"}
 
 
+def say_questions_at_fault(a) -> None:
+    """The questions the set already marks as wrong or unclear, before a check is paid for. A held-out one
+    is counted, never named."""
+    import ledger
+    from boxes import golden_rules
+    cases = ledger.read_cases(a.set_dir)
+    said = golden_rules.question_at_fault_words(cases, [c["qid"] for c in cases if ledger.is_held_out(c)])
+    if said:
+        print(f"# {said}.", file=sys.stderr)
+
+
+def not_scored(a) -> str:
+    """The working questions no run scores, and why (golden_rules.not_scored_words), said beside the count of
+    right answers. Empty with none, or when the set cannot be read."""
+    import ledger
+    from boxes import golden_rules, pin_rules
+    try:
+        cases = [c for c in ledger.read_cases(a.set_dir) if not ledger.is_held_out(c)]
+    except (OSError, ValueError):
+        return ""
+    left = pin_rules.items(cases)[1]
+    return golden_rules.not_scored_words({q: w.removeprefix("golden_") for q, w in left.items()}, len(cases))
+
+
 def cmd_measure(a) -> int:
     started = time.monotonic()
     st = State.load(a.out)
@@ -6931,6 +6961,8 @@ def cmd_measure(a) -> int:
         return measure_latency(a, st, role, cand, cid, extra)
     # Run a of a baseline check, in either quality workflow: with no check begun and no baseline yet. An
     # edit's routes are routes_on_edit's.
+    if not p:
+        say_questions_at_fault(a)   # before this check's first paid call
     if not p and role in ("baseline", "") and not st.get("baseline_check") and not a.workload:
         if not routes_before_baseline(a, st, started):
             return 3
@@ -14115,7 +14147,9 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
                  f"shows the field is new" if res["review"] else ". Applied without a person"), file=sys.stderr)
     if by.get("disagreed"):
         print(f"#   disagreed: {named(by['disagreed'])}. The model's route gives another value than the golden, so "
-              f"it needs review and is not scored in this check. Both values are kept. A person settles it: "
+              f"it needs review and is not scored in this check. Both values are kept. Show a person both queries "
+              f"and what shape each gave, and ask which is wrong: golden_routes.py disagreements --set "
+              f"{shlex.quote(str(a.set_dir))}. They settle it: "
               f"golden_routes.py resolve --set {shlex.quote(str(a.set_dir))} --qid <qid> --side raw|model --by "
               f"<who> --why \"<sentence>\"", file=sys.stderr)
     for q in by.get("moved") or []:

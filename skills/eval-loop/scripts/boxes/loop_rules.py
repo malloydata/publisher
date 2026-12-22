@@ -256,6 +256,21 @@ def all_right(readings: dict[str, str | None]) -> bool:
     return bool(readings) and all(compare_rules.right_every_try(r) for r in readings.values())
 
 
+# A set nearly every question of which passes leaves the loop nothing to fix. Chosen by judgement, not
+# measured: at least 9 of 10 right, over at least 10 questions.
+TOO_EASY_SHARE = 0.9
+TOO_EASY_FROM = 10
+
+
+def too_easy_words(right: int, of: int) -> str:
+    """What to say beside a score nearly every question passed; empty for any other."""
+    if of < TOO_EASY_FROM or right < TOO_EASY_SHARE * of:
+        return ""
+    return (f"{right} of {of} pass, so this set is too easy to drive improvement: it can catch a regression, and "
+            f"shows few failures to fix. Add harder questions, or questions people asked, from the logs "
+            f"(the sample-logs workflow)")
+
+
 # ---- What an improve-quality run works for ----
 # Set once, when the run begins, by a person or by the workflow's inputs (R begin --objective, eval.py
 # optimize --objective), and kept on the run's row. A run that stored none reads as the default.

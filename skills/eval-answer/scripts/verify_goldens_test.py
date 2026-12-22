@@ -1025,6 +1025,12 @@ class Promotion(unittest.TestCase):
         self.assertEqual(r["promoted"], [])
         self.assertEqual(stored["golden"]["status"], "provisional")
         self.assertIn("disagree", r["promotionNotes"][0])
+        # A person is shown both queries and the shape of what each gave, to say which is wrong.
+        import golden_routes
+        said = golden_routes.disagreements(self.tmp)
+        self.assertEqual(said[3:5], ["  the second query: run: t -> other_route", "    gave 1 row: x"])
+        self.assertIn("Which one is wrong?", said[5])
+        self.assertNotIn("40", " ".join(said).replace(str(self.tmp), ""))
 
     def test_the_canonical_query_again_is_no_second_derivation(self):
         """A verifyQuery that is the canonical query, comments and spacing aside, agrees with itself by

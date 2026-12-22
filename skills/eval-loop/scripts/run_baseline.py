@@ -169,7 +169,7 @@ from agent_harness import (default_manifest,  # noqa: E402
                            manifest_skills,
                            package_skill_dirs, package_skills_sha,
                            skills_roots)
-from boxes import golden_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
+from boxes import golden_rules, loop_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
 from boxes.measure_answer import (RESOURCE, _strip_v, answer_all, parse_scope,  # noqa: E402
                                   recover_voided, recovery_marker, resource_json, result_text)
 from boxes import score_answer  # noqa: E402
@@ -1147,6 +1147,8 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   queried: dict[str, int] | None = None,
                   by_tag: dict[str, tuple[int, int]] | None = None,
                   split: dict | None = None,
+                  not_scored: dict[str, str] | None = None,
+                  held_out: Iterable[str] = (),
                   conducted: bool = False) -> list[str]:
     """The end-of-run report, in three layers.
 
@@ -1155,6 +1157,10 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     show and must not open the run folder or run diagnose and package by hand,
     so the report leaves those out, and it points a doubted golden at what R
     says of it, which depends on the question's other tries.
+
+    `not_scored`: {qid: golden status} for the questions with no scorable
+    golden, answered or not, named beside the score; `held_out` ones are only
+    counted.
 
     A run produces four different kinds of fact and they used to arrive in one
     flat stream, interleaved: the headline number, two alarms that are about
@@ -1207,6 +1213,11 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # Score's one line, the same words R check and the history app use.
     score = score_rules.score_line(score_rules.score_parts(
         {"passed": passed, "decided": decided, "unsure": human}, attempted), rate)
+    # The questions of the set this run was about: the ones answered, and the ones left out unanswered.
+    not_scored = not_scored or {}
+    total = attempted + max(len(not_scored) - unscorable, 0)
+    left = golden_rules.not_scored_words(not_scored, total, held_out)
+    easy = loop_rules.too_easy_words(passed, decided)
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
     # carries right and wrong counts, so it is withheld with the pass rate.
@@ -1215,7 +1226,8 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines = ["", "=" * 64,
              f"RESULTS  {out.name}  ({attempted} cases)",
              *found,
-             f"  score         {score}{note}",
+             f"  score         {score}{f'; {left}' if left else ''}{note}",
+             *([f"  ! {easy}"] if easy and not incomplete else []),
              # On its own line rather than folded into `neither`: an
              # undecided case is a run result, and a case whose golden
              # nobody has established is a DATASET state that no answerer can
@@ -2520,6 +2532,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cases = ledger.read_cases(a.set_dir)
     total_cases = len(cases)
+    held_out = {c["qid"] for c in cases if ledger.is_held_out(c)}
     if a.only:
         want = {q.strip() for q in a.only.split(",")}
         cases = [c for c in cases if c["qid"] in want]
@@ -2537,6 +2550,14 @@ def main(argv: list[str] | None = None) -> int:
                   f"here; the other {len(missing_t)} were not part of this run")
         cases = [c for c in cases if c["qid"] in have]
     skipped_unscorable: dict[str, str] = {}
+    if a.rebuild and (a.out / "run.json").is_file():
+        # The run left these unanswered, and its score is read beside them whoever re-derives it.
+        skipped_unscorable = json.loads((a.out / "run.json").read_text()).get("skippedUnscorable") or {}
+    if not a.rebuild and not a.conducted:
+        # Before anything is paid for. Inside a workflow R says it, once a check (record.cmd_measure).
+        marked = golden_rules.question_at_fault_words(cases, held_out)
+        if marked:
+            print(f"  ! {marked}.")
     if not a.rebuild and not a.include_unscorable:
         cases, skipped_unscorable = skip_unscorable(cases)
         if skipped_unscorable:
@@ -3163,6 +3184,10 @@ def main(argv: list[str] | None = None) -> int:
             coverage_report=coverage_report, coverage_failed=getattr(a, "coverage_failed", None), cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
+            not_scored={**{q: w.removeprefix("golden_") for q, w in skipped_unscorable.items()},
+                        **{q: v["reason"].removeprefix("golden_") for q, v in verdicts.items()
+                           if (v.get("reason") or "").startswith("golden_")}},
+            held_out=held_out,
             answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted):
         print(line)
 

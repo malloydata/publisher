@@ -9,6 +9,7 @@
   python3 golden_routes.py answers --set <set> --run <run> [--run <run>]    # a right answer's source and fields as a route (free)
   python3 golden_routes.py verify  --set <set>                              # run every stored route again (free)
   python3 golden_routes.py rewrite --set <set> --qid Q [--qid Q ...]        # ask again and keep what reproduces
+  python3 golden_routes.py disagreements --set <set> [--qid Q]
   python3 golden_routes.py resolve --set <set> --qid Q --side raw|model --by <who> --why "<sentence>"
 
 A ROUTE is a query over what the model publishes that answers a question at
@@ -92,7 +93,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 sys.dont_write_bytecode = True
 
@@ -1311,6 +1312,38 @@ def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str,
     return g
 
 
+def disagreements(set_dir: pathlib.Path, qids: Iterable[str] | None = None, values: bool = False,
+                  held: Iterable[str] = ()) -> list[str]:
+    """Each golden whose two derivations disagree, for a person to say which is wrong
+    (golden_rules.disagreement_lines): the raw data against the model's route (`disagreement`), or a golden's
+    query against its second one (its derivation record). A `held` question is counted, and shown only with
+    `values`, which a person asks for."""
+    out, hidden, held = [], 0, set(held)
+    for qid, c in cases_by_qid(set_dir).items():
+        g = c.get("golden") or {}
+        if (qids is not None and qid not in set(qids)) or golden_rules.scorable(g.get("status")):
+            continue
+        d, rec = g.get("disagreement"), ledger.gold_record(set_dir, qid)
+        rec = json.loads(rec.read_text()) if rec.is_file() else {}
+        if isinstance(d, dict) and not d.get("resolved"):
+            sides = (("the golden's query, on the raw data", g.get("canonicalQuery"), d.get("rawValue")),
+                     ("the model's route", d.get("modelRoute"), d.get("modelValue")))
+            fix = (f"Settle it: golden_routes.py resolve --set {set_dir} --qid {qid} --side raw|model --by <who> "
+                   f"--why \"<sentence>\"")
+        elif (rec.get("agreement") or {}).get("agree") is False:
+            sides = (("the golden's query", rec.get("truthQuery"), rec.get("truthRows")),
+                     ("the second query", rec.get("verifyQuery"), rec.get("verifyRows")))
+            fix = "Correct that query in the set, then run verify_goldens.py --promote again"
+        else:
+            continue
+        if qid in held and not values:
+            hidden += 1
+            continue
+        out += golden_rules.disagreement_lines(qid, *sides, fix, values)
+    return out + ([f"{hidden} held-out golden(s) disagree too: a person reads them with "
+                   f"golden_routes.py disagreements --set {set_dir} --show-values"] if hidden else [])
+
+
 # ---------------------------------------------------------------- the command
 
 def print_result(res: dict[str, Any], held: set[str] | frozenset[str] = frozenset()) -> int:
@@ -1343,7 +1376,7 @@ def print_result(res: dict[str, Any], held: set[str] | frozenset[str] = frozense
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("request", "ask", "check", "rerun", "rewrite", "resolve", "copies", "answers", "verify"):
+    for name in ("request", "ask", "check", "rerun", "rewrite", "resolve", "copies", "answers", "verify", "disagreements"):
         p = sub.add_parser(name)
         p.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
         p.add_argument("--publisher", default=None, help="the model server (default: eval.toml's [model])")
@@ -1352,6 +1385,10 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--out", type=pathlib.Path, required=name == "request")
         if name in ("ask", "rewrite"):
             p.add_argument("--model", default="opus")
+        if name == "disagreements":
+            p.add_argument("--qid", action="append", help="only these questions (default: every one)")
+            p.add_argument("--show-values", action="store_true",
+                           help="also print the rows each side gave, held-out questions included: for a person only")
         if name == "copies":
             p.add_argument("--working", action="store_true",
                            help="only the working questions' routes: the held-out questions' file is not written")
@@ -1378,6 +1415,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     server = Server(a.set_dir, a.publisher)
     held = {q for q, c in cases_by_qid(a.set_dir).items() if ledger.is_held_out(c)}
+    if a.cmd == "disagreements":
+        for line in disagreements(a.set_dir, a.qid, a.show_values, held) or ["no golden's two derivations disagree"]:
+            print(line)
+        return 0
     if a.cmd == "request":
         print(request(a.set_dir, server, a.qid, a.out))
         return 0

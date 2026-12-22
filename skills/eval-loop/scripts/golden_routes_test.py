@@ -189,6 +189,27 @@ class Check(Base):
         self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]),
                          ({"revenue": 10.0}, [{"revenue": 12.0}]))
 
+    def test_a_disagreement_shows_a_person_both_queries_and_shapes_and_no_value(self):
+        q = "run: order_items -> { aggregate: revenue is total_sales }"
+        self.answers[q] = answer([{"revenue": 12.75}], measures=["total_sales"])
+        gr.check(self.set, self.reply(rev=[q]), self.server)
+        raw = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"].get("canonicalQuery")
+        said = gr.disagreements(self.set)
+        self.assertEqual(said[:5], [
+            "rev: two derivations of its golden disagree",
+            f"  the golden's query, on the raw data: {raw or 'no query kept'}", "    gave 1 row: revenue",
+            f"  the model's route: {q}", "    gave 1 row: revenue"])
+        self.assertIn("Which one is wrong?", said[5])
+        self.assertIn("resolve --set", said[5])
+        self.assertNotIn("12.75", " ".join(said))
+        self.assertIn('    {"revenue": 12.75}', gr.disagreements(self.set, values=True))
+        # A held-out golden is counted, never shown.
+        self.assertEqual(len(gr.disagreements(self.set, held=["rev"])), 1)
+        self.assertNotIn(q, gr.disagreements(self.set, held=["rev"])[0])
+        # Settled, there is nothing to ask.
+        gr.resolve(self.set, "rev", "model", "ann", "the raw derivation summed only shipped lines")
+        self.assertEqual(gr.disagreements(self.set), [])
+
     def test_a_route_that_does_not_run_beside_one_that_differs_marks_nothing(self):
         q = "run: order_items -> { aggregate: revenue is total_sales }"
         self.answers[q] = answer([{"revenue": 12.0}], measures=["total_sales"])
