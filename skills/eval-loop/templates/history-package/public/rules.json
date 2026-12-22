@@ -751,6 +751,7 @@
   "rerun": "the questions the keep rule asked to rerun"
  },
  "status_words": {
+  "blocked": "blocked",
   "done": "done",
   "dropped": "tried, not kept",
   "kept": "kept",
@@ -771,6 +772,7 @@
   "blocked": "it was blocked and needs a person",
   "budget_reached": "the budget was reached",
   "check_invalid": "the check came out invalid",
+  "crashed": "a command of the loop failed with an error of its own",
   "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens",
   "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
   "logs_unreadable": "the logs could not be read",

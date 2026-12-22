@@ -118,12 +118,13 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     or published
   R pr --url U [--number N]
   R candidate-status --candidate C --merged|--published --version V [--target X]
-  R end [--status done|stopped|skipped] [--reason CODE]
+  R end [--status done|stopped|skipped] [--reason CODE] [--why "..."]
                     CODE says why a step stopped or was skipped, as one short
                     code: logs_unreadable, no_questions, budget_reached,
                     turn_limit, refused, check_invalid, nothing_to_do,
                     blocked, or `exit N`. Another lowercase_code is stored
-                    too; a sentence is not
+                    too; a sentence is not. --why is the sentence: what
+                    blocked it, shown under "Needs a person"
   R exec -- COMMAND ...        a step around a command; a first word EVAL is
                                eval.py with the env file sourced
   R sample-logs pick --rows FILE [--n 20] [--since D --until D]
@@ -293,6 +294,8 @@ EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "u
               "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro",
               "serve_owed": "ow", "owed_served": "os"}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
+                # A step nobody ended, in which an R command crashed and nothing got past it (loop_rules).
+                "blocked": "blocked",
                 # A command that failed and then passed when it was run again
                 # (history_model.py decides it; R never stores it).
                 "retried": "failed once, then passed when it was run again",
@@ -313,6 +316,7 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "check_invalid": "the check came out invalid",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
+                     loop_rules.CRASHED: "a command of the loop failed with an error of its own",
                      "needs_person": "incomplete: a question needs a person",
                      # What the audit can know: a call named the place (paid run 9, item 10: the app said
                      # an agent read a golden when a command had only named the sealed folder). What it found
@@ -4877,12 +4881,15 @@ def cmd_end(a) -> int:
     settle_open_change(a, st)
     status, reason = loop_rules.step_end(a.status, a.reason or "", bool(held), bool(strong), bool(unaudited),
                                          bool(st.get("golden_audit_skipped")))
-    # What the audit found goes on the step, so the app says that and not only "golden_read".
-    write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason,
-               why=(st.get("void") or {}).get("found", "") if strong else "")
+    # What the audit found goes on the step, so the app says that and not only "golden_read"; else what the
+    # conductor said stopped it, or the crash no later command got past.
+    why = ((st.get("void") or {}).get("found", "") if strong else
+           a.why or ((st.get("crashed") or [{}])[-1].get("why", "") if status == "stopped" else ""))
+    write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason, why=why)
+    st.pop("crashed", None)
     st["step"] = None
     st["after_end"] = []
-    st["ended"] = {"status": status, "reason": reason, "why": (st.get("void") or {}).get("found", "") if strong else ""}
+    st["ended"] = {"status": status, "reason": reason, "why": why}
     st.save()
     # The run's facts as it ends (write_facts): before the lock is released, so the next run reads them.
     write_facts(a)
@@ -16741,6 +16748,7 @@ def parser() -> argparse.ArgumentParser:
     e.add_argument("--reason", default="",
                    help="why it stopped or was skipped, as a code: " + ", ".join(STEP_REASON_LABEL)
                         + ", another lowercase_code, or 'exit N'")
+    e.add_argument("--why", default="", help="what stopped it, in a sentence: the app shows it to the person")
 
     x = P("exec", "a step around a command")
     x.add_argument("cmd", nargs=argparse.REMAINDER)
@@ -16912,6 +16920,60 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording, "void": cmd_void}
 
 
+def record_crash(a, exc: Exception) -> None:
+    """An R command ended with a Python error, not a refusal: store it as a command step that stopped
+    (loop_rules.CRASHED), so the run reads blocked, with the error, until a later command gets past it
+    (crash_passed) or `R end` ends the step. Never in the way of the error itself."""
+    try:
+        st = State.load(a.out)
+        if not st.get("step"):
+            return
+        import traceback
+        at = traceback.extract_tb(exc.__traceback__)[-1]
+        label = f"R {a.command}"
+        why = f"{label} failed: {type(exc).__name__}: {str(exc)[:300]} ({pathlib.Path(at.filename).name}, line {at.lineno})"
+        seq, task = st.next_seq(), st.task()
+        st.setdefault("crashed", []).append({"command": a.command, "label": label, "why": why})
+        st.save()
+        write_step(a, st, seq, "started", task, command=True, label=label)
+        write_step(a, st, seq, "ended", task, command=True, status="stopped", reason=loop_rules.CRASHED,
+                   label=label, why=why)
+        print(f"# {why}. The run is stored as blocked by it. If it fails the same way again: R end --status stopped "
+              f"--reason blocked --why '<the error and what you tried>', then store the rows (R flush or R push), so "
+              f"the app shows it to a person.",
+              file=sys.stderr)
+    except Exception as again:  # noqa: BLE001 -- the first error is the one to show
+        print(f"# The error could not be stored ({type(again).__name__}: {again}).", file=sys.stderr)
+
+
+def crash_passed(a, stored: bool) -> None:
+    """After a command that worked: the run got past a crash (record_crash) when the same command worked, or
+    another one stored rows (not `exec`: a command run to look into the crash gets past nothing). A done step
+    of the crash's label says so, and the crash then reads `retried`."""
+    st = State.load(a.out)
+    if not st.get("workflow"):
+        return   # `begin --print-queries` opens no run
+    if a.command == "begin" and a.resume:
+        # The state a resume rebuilt holds no crash: the run's step rows do.
+        rows = list({(r["seq"], r["event"]): r for d in ([st["rows_dir"]] if st.get("rows_dir") else []) + [a.out]
+                     for r in read_rows(pathlib.Path(d), "step", workflow_run_id=st.wf)}.values())
+        read = loop_rules.step_readings(rows)
+        st["crashed"] = [{"command": r["label"].removeprefix("R "), "label": r["label"], "why": r.get("why") or ""}
+                         for r in rows if r.get("reason") == loop_rules.CRASHED and read[int(r["seq"])] == "stopped"]
+        st.save()
+        return
+    was = st.get("crashed")
+    if not was or not st.get("step") or not (a.command in {c["command"] for c in was}
+                                             or stored and a.command != "exec"):
+        return
+    st.pop("crashed")
+    for label in dict.fromkeys(c["label"] for c in was):
+        seq = st.next_seq()
+        for event, status in (("started", ""), ("ended", "done")):
+            write_step(a, st, seq, event, st.task(), command=True, status=status, label=label)
+    st.save()
+
+
 def main(argv: list[str]) -> int:
     a = parser().parse_args(argv)
     a.set_dir = run_set(a)
@@ -16923,11 +16985,19 @@ def main(argv: list[str]) -> int:
     if a.command in AUDIT_FIRST:
         audit_first(a)
     before = written_count(pathlib.Path(a.out))
+    crashed = False
     try:
         rc = VERBS[a.command](a)
+        if a.command not in LOCK_FREE and not rc:
+            crash_passed(a, written_count(pathlib.Path(a.out)) > before)
+    except Exception as exc:
+        crashed = a.command not in LOCK_FREE
+        if crashed:
+            record_crash(a, exc)
+        raise
     finally:
         # A command that stored rows writes the facts they changed (write_facts), even when it then refused.
-        if a.command != "end" and written_count(pathlib.Path(a.out)) > before:
+        if (a.command != "end" or crashed) and written_count(pathlib.Path(a.out)) > before:
             write_facts(a)
     if a.command in LATENCY_NEXT_VERBS:
         print_latency_next(a)

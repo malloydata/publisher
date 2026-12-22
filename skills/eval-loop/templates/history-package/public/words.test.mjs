@@ -220,6 +220,10 @@ test('what a run found is one plain sentence', async () => {
   // A run that ended without doing anything says so, and is one the Runs list folds away.
   const lost = { kinds: kinds(['improve_quality', 'lost']), candidates: [] }
   assert.equal(runOutcome(lost), 'Stopped early: it was cut off before it recorded anything.')
+  // An error of the loop's own that nothing got past: blocked, with the error, and not one of the runs that stopped early.
+  const blocked = { kinds: [{ kind: 'improve_latency', status: 'blocked', reason: 'crashed', reason_why: 'R candidate failed: TypeError: no filter.' }], candidates: [] }
+  assert.equal(runOutcome(blocked), 'Blocked: R candidate failed: TypeError: no filter.')
+  assert.equal(stoppedEarly(blocked), false)
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_right_every: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
@@ -1069,6 +1073,9 @@ test('the Latency cards say two or three numbers and one sentence', async () => 
   const o = optionsCard({ option: 'fastest', p50_before_ms: 709, p50_after_ms: 103.6 }, 21, '709 ms → 26 ms')
   assert.deepEqual(o.numbers, [['Chosen', 'fastest'], ['Forecast, typical query', '709 ms → 104 ms'], ['Measured', '709 ms → 26 ms']])
   assert.match(o.say, /21 sets of tables/)
+  // Scored, and no change has written one yet: the run was blocked or stopped before it.
+  assert.deepEqual(optionsCard(null, 17).numbers, [['Simulated', '17 sets of tables'], ['Chosen', 'none yet']])
+  assert.deepEqual(optionsCard(null, 0).numbers, [])
   // Named by the change that chose it, and said in the number it was chosen on (N-25).
   const o95 = optionsCard({ option: 'fastest', p95_before_ms: 2017, p95_after_ms: 464 }, 15, '2.02 s → 823 ms', 'p95', 'Latency change 3')
   assert.deepEqual(o95.numbers, [['Chosen', 'Latency change 3’s tables'], ['Forecast, slowest 5%', '2.02 s → 464 ms'], ['Measured', '2.02 s → 823 ms']])
