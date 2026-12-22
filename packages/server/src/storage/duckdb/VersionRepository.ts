@@ -160,8 +160,8 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
                         'publish', NULL, false, ?)
                 RETURNING *`,
@@ -701,7 +701,6 @@ function mapRow(row: Row): Version {
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),
       description: text(row.description),
-      gitCommitSha: text(row.git_commit_sha),
       gitRef: text(row.git_ref),
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),

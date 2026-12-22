@@ -180,7 +180,6 @@ describe("VersionRepository", () => {
          archivedAt: null,
          demotedAt: null,
          description: "release 1.0.0",
-         gitCommitSha: null,
          gitRef: null,
       });
       expect(version.promotedAt).toBeInstanceOf(Date);

@@ -11954,10 +11954,6 @@ components:
           x-audience: host
           writeOnly: true
           $ref: "#/components/schemas/ServingState"
-        gitCommitSha:
-          type: string
-          readOnly: true
-          description: The git commit the version was published from. Absent for a source that is not git.
         revision:
           $ref: "#/components/schemas/Revision"
           readOnly: true

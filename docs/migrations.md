@@ -364,7 +364,7 @@ The embedded store's engine sets three limits worth knowing before writing the S
   be named once N+1 has dropped it: N asks the store whether it has the column before each insert
   (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
   a shape difference the release before refuses. `packages.metadata`, `packages.manifest_path`,
-  `version_contracts.contracts_malloy` and `version_contracts.captured_at` are retired in 0.29.0 and
+  `version_contracts.contracts_malloy`, `version_contracts.captured_at` and `versions.git_commit_sha` are retired in 0.29.0 and
   dropped in 0.30.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
