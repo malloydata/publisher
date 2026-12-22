@@ -15,9 +15,8 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
-import { publisherRouteOf } from "../core/annotations/annotation_reader";
 import { affectsReader } from "./affects";
-import { readTestNotes } from "./test_discovery";
+import { readTestNotes, secureGivenNames } from "./test_discovery";
 import type { TestDeclaration } from "./test_note";
 
 export interface ModelTestInventory {
@@ -83,19 +82,7 @@ export function modelTestInventory(
       affectsOf(s),
    ]);
 
-   const secureGivens: string[] = [];
-   for (const given of Object.values(modelDef.givens ?? {})) {
-      const a = given.annotations as
-         | { notes?: { text: string }[]; blockNotes?: { text: string }[] }
-         | undefined;
-      const notes = [...(a?.notes ?? []), ...(a?.blockNotes ?? [])];
-      // The route as the registry reads it, never a match in another note's text.
-      if (
-         notes.some((n) => publisherRouteOf(n.text.trimStart()) === "secure")
-      ) {
-         secureGivens.push(given.name);
-      }
-   }
+   const secureGivens = secureGivenNames(modelDef);
 
    const sources: string[] = [];
    const queries: string[] = [];

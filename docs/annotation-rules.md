@@ -62,7 +62,7 @@ one line in its registry entry.
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
 | A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
-| `#(test)` anywhere but a source, a named query, a dimension or a measure; a key written at a placement that does not take it; two expectations on one note; a bare `skip`; two tests with one name | `test-invalid` | fails the load |
+| `#(test)` anywhere but a source, a named query, a dimension or a measure; a key written at a placement that does not take it; two expectations on one note; a bare `skip`; two tests with one name, in one model file or two; a `#(secure)` given set by a test written `run_as="system"`; an `expect.file=` written outside the package; a note above `primary_key:`, which Malloy drops | `test-invalid` | fails the load |
 | A `#(test)` note that does not parse, or sets a key the route does not read | `test-unparseable`, `test-unknown-key` | fails the load |
 | A `#(test)` note in a test file (`*.test.malloy`, or a file under `tests/`), which the load does not read | none at load. Plain `publisher --check` parses the note, with no compile, and reports `test-near-miss`, `test-unparseable` and `test-unknown-key`; the test run reports every code, as a problem or an `invalid` result | fails the check and the run, not the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
@@ -224,7 +224,10 @@ one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-inco
 the load too. A `-near-miss` code is one route's, with one outcome: `materialization-near-miss` and
 `test-near-miss` fail the load, and `annotation-near-miss` warns. A `test-*` code a test run
 reports (`test-failed`, `test-not-run`, `test-xpassed`) is a run result, never a load finding; it
-fails the run at `severity="error"` ([testing.md](testing.md#codes)).
+fails the run at `severity="error"` ([testing.md](testing.md#codes)) Whatever the model decides about a test note is
+the load's to refuse, so a run never reports `test-invalid` for a model file's note; what only a run
+finds (a golden file that is not a CSV, a fixture set that is missing) is `test-not-run`, with its
+`reason`.
 
 **The test-file exception.** A test file (`*.test.malloy`, or a file under a package's `tests/`) is
 never loaded, so a `#(test)` note in one cannot fail the load. Its load-failing codes keep their

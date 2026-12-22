@@ -23,6 +23,7 @@ import { MODEL_FILE_SUFFIX } from "../../../constants";
 import type { AnnotationFinding } from "../../core/annotations/annotation_reader";
 import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
 import { withoutTestRunFindings } from "../../testing/test_files";
+import { packageTestFindings } from "../../testing/test_discovery";
 import { authorSqlInventory } from "../../model/author_sql_inventory";
 import type { PersistNameProblem } from "../../materialization/domain/package_plan";
 import {
@@ -90,7 +91,20 @@ export function workerLoadRefusal(
       {
          ...buildPlan.packagePlan,
          modelGateLines: {
-            nearMiss: models.flatMap(nearMissLines),
+            nearMiss: [
+               ...models.flatMap(nearMissLines),
+               ...packageTestFindings(
+                  models
+                     .filter((m) => m.modelPath.endsWith(MODEL_FILE_SUFFIX))
+                     .map((m) => ({
+                        modelPath: m.modelPath,
+                        tests: m.testInventory?.written ?? [],
+                        text: m.modelSourceText,
+                     })),
+               ).flatMap(([modelPath, findings]) =>
+                  nearMissGateLines(modelPath, findings),
+               ),
+            ],
             nameProblems,
          },
       },

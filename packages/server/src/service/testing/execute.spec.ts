@@ -829,12 +829,73 @@ describe("goldenPath", () => {
       }
    });
 
-   it("an expect.file outside the package is invalid", async () => {
-      const out = await executeTest(
-         declare('#(test) expect.file="../elsewhere.csv"'),
-         context({ packageDir: os.tmpdir() }),
-         fakePort(rows([{ a: 1 }])),
-      );
-      expect(out.status).toBe("invalid");
+   it("an expect.file written outside the package is the note's test-invalid, so the load refuses it", () => {
+      for (const file of [
+         "../elsewhere.csv",
+         "tests/../../elsewhere.csv",
+         "/etc/x.csv",
+         "C:/x.csv",
+         "..\\\\x.csv",
+      ]) {
+         const { tests, findings } = readTestNote(
+            `#(test) expect.file="${file}"`,
+            "query",
+            "q",
+         );
+         expect([file, tests, findings.map((f) => f.code)]).toEqual([
+            file,
+            [],
+            ["test-invalid"],
+         ]);
+         expect(findings[0].message).toContain("outside the package");
+      }
+      // Inside the package, however it is spelled, is no finding.
+      expect(
+         readTestNote('#(test) expect.file="tests/./x/../a.csv"', "query", "q")
+            .findings,
+      ).toEqual([]);
+   });
+
+   it("a golden a link inside the package leads out of did not run, with no -invalid code", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "golden-"));
+      const pkg = path.join(root, "pkg");
+      const outside = path.join(root, "outside");
+      fs.mkdirSync(path.join(pkg, "tests"), { recursive: true });
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, "x.csv"), "a\n1\n");
+      fs.symlinkSync(outside, path.join(pkg, "tests", "linked"));
+      try {
+         const out = await executeTest(
+            declare('#(test) expect.file="tests/linked/x.csv"'),
+            context({ packageDir: pkg }),
+            fakePort(rows([{ a: 1 }])),
+         );
+         expect([out.status, out.reason]).toEqual([
+            "not_run",
+            "golden_outside_package",
+         ]);
+      } finally {
+         fs.rmSync(root, { recursive: true, force: true });
+      }
+   });
+
+   it("a golden that is not a CSV did not run, with no -invalid code", async () => {
+      const pkg = fs.mkdtempSync(path.join(os.tmpdir(), "golden-"));
+      fs.mkdirSync(path.join(pkg, "tests"));
+      // An unterminated quote does not parse.
+      fs.writeFileSync(path.join(pkg, "tests", "a.csv"), 'a\n"1\n');
+      try {
+         const out = await executeTest(
+            declare('#(test) expect.file="tests/a.csv"'),
+            context({ packageDir: pkg }),
+            fakePort(rows([{ a: 1 }])),
+         );
+         expect([out.status, out.reason]).toEqual([
+            "not_run",
+            "golden_unreadable",
+         ]);
+      } finally {
+         fs.rmSync(pkg, { recursive: true, force: true });
+      }
    });
 });

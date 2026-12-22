@@ -57,6 +57,8 @@ import {
    type MaterializationSummaryInput,
 } from "./materialization_summary";
 import type { Model } from "../package/model";
+import { packageTestFindings } from "../testing/test_discovery";
+import { MODEL_FILE_SUFFIX } from "../../constants";
 import type { PackageModelPolicy } from "../model/model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
@@ -1723,11 +1725,30 @@ export class PackageMaterialization {
          .join("\n");
    }
 
-   /** Each model's misspelled materialization routes, one line each. */
+   /**
+    * Each model's misspelled materialization routes and other invalid
+    * notes, one line each, then the `#(test)` findings decided across the
+    * package's model files (a test name two files declare, a note above
+    * `primary_key:`).
+    */
    nearMissLines(): string[] {
-      return [...this.owner.models()].flatMap(([modelPath, model]) =>
-         nearMissGateLines(modelPath, model.annotationNearMisses?.() ?? []),
-      );
+      const models = [...this.owner.models()];
+      return [
+         ...models.flatMap(([modelPath, model]) =>
+            nearMissGateLines(modelPath, model.annotationNearMisses?.() ?? []),
+         ),
+         ...packageTestFindings(
+            models
+               .filter(([modelPath]) => modelPath.endsWith(MODEL_FILE_SUFFIX))
+               .map(([modelPath, model]) => ({
+                  modelPath,
+                  tests: model.testInventory?.()?.written ?? [],
+                  text: model.getCompiledSourceText?.(),
+               })),
+         ).flatMap(([modelPath, findings]) =>
+            nearMissGateLines(modelPath, findings),
+         ),
+      ];
    }
 
    /**

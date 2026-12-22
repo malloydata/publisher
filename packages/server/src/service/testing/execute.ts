@@ -148,6 +148,8 @@ export async function executeTest(
       };
    }
    if (secure.length > 0 && test.runAs === "system") {
+      // The load refuses this in a model file (secureSystemTestFindings);
+      // a test file, which no load reads, gets it here.
       if (test.runAsWritten) {
          return {
             status: "invalid",
@@ -380,11 +382,14 @@ async function runQueryTest(
    const rel = expect.file;
    ctx.goldensRead.add(rel);
    const file = goldenPath(ctx.packageDir, rel);
+   // A path written outside the package fails the load (test_note.ts); one
+   // a link inside it leads out of is found only here, on disk.
    if (file === undefined) {
       return {
-         status: "invalid",
+         status: "not_run",
          failures: 0,
-         message: `expect.file="${rel}" is outside the package; a golden file lives in the package`,
+         message: `expect.file="${rel}" leads outside the package; a golden file lives in the package`,
+         reason: "golden_outside_package",
          details: [],
       };
    }
@@ -419,9 +424,10 @@ async function runQueryTest(
       golden = parseCsv(fs.readFileSync(file, "utf8"));
    } catch (error) {
       return {
-         status: "invalid",
+         status: "not_run",
          failures: 0,
          message: `${rel} is not a CSV golden: ${error instanceof Error ? error.message : String(error)}`,
+         reason: "golden_unreadable",
          details: [],
       };
    }

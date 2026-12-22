@@ -23,6 +23,7 @@ import {
    authoredNotes,
    gateBeforeRunFindings,
 } from "./annotation_near_miss";
+import { secureGivenNames } from "../testing/test_discovery";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { sha256Hex } from "../address/digest";
 
@@ -54,7 +55,11 @@ export function modelAnnotationFindings(
    let findings = memo.get(modelDef);
    if (findings === undefined) {
       const run = gateBeforeRunFindings(modelDef);
-      findings = findingsOfNotes(authoredNotes(modelDef), notebook);
+      findings = findingsOfNotes(
+         authoredNotes(modelDef),
+         notebook,
+         secureGivenNames(modelDef),
+      );
       // A gate before a `run:` is not a declaration's note, so it is
       // judged off the query list, outside the notes' digest.
       if (run.length > 0) findings = [...findings, ...run];
@@ -66,9 +71,13 @@ export function modelAnnotationFindings(
 function findingsOfNotes(
    notes: ReturnType<typeof authoredNotes>,
    notebook: boolean,
+   /** The model's `#(secure)` givens, which a test's `run_as=` is judged against. */
+   secureGivens: readonly string[],
 ): readonly AnnotationFinding[] {
    // Its own JSON, kept: a per-process memo key.
-   const key = sha256Hex(JSON.stringify([notebook, notes]));
+   const key = sha256Hex(
+      JSON.stringify([notebook, notes, [...secureGivens].sort()]),
+   );
    const cached = byNotes.get(key);
    if (cached !== undefined) {
       annotationFindingsCacheStats.hits++;
@@ -77,7 +86,10 @@ function findingsOfNotes(
       return cached;
    }
    annotationFindingsCacheStats.misses++;
-   const findings = annotationNearMisses(notes, { rollupKeys: notebook });
+   const findings = annotationNearMisses(notes, {
+      rollupKeys: notebook,
+      secureGivens: new Set(secureGivens),
+   });
    byNotes.set(key, findings);
    if (byNotes.size > MAX_CACHED_MODELS) {
       byNotes.delete(byNotes.keys().next().value as string);

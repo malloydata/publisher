@@ -13,6 +13,7 @@
  * (open question 4). Nothing here runs a test.
  */
 
+import path from "path";
 import type { DocumentLocation } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
@@ -159,6 +160,18 @@ export interface TestDeclaration {
 export interface TestNoteReading {
    tests: TestDeclaration[];
    findings: AnnotationFinding[];
+}
+
+/**
+ * Whether a golden path, as written, leaves the package: absolute (a drive
+ * or a leading slash) or climbing above the root. A link inside the package
+ * that leads out is the run's to find, on disk.
+ */
+function leavesPackage(file: string): boolean {
+   const posix = file.replace(/\\/g, "/");
+   if (posix.startsWith("/") || /^[A-Za-z]:/.test(posix)) return true;
+   const normal = path.posix.normalize(posix);
+   return normal === ".." || normal.startsWith("../");
 }
 
 /** A Tag's value as plain data: a list, an object of its properties, a scalar or a flag. */
@@ -867,6 +880,13 @@ function readExpectation(
       if (typeof expect.file !== "string" || !expect.file.endsWith(".csv")) {
          invalid(
             '`expect.file=` names a CSV in the package: `expect.file="tests/expected/by_region.csv"`',
+         );
+         return undefined;
+      }
+      if (leavesPackage(expect.file)) {
+         invalid(
+            `\`expect.file="${expect.file}"\` is outside the package; a golden file lives in the package`,
+            'name it from the package root: `expect.file="tests/expected/by_region.csv"`',
          );
          return undefined;
       }

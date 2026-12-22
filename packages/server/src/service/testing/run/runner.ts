@@ -90,7 +90,7 @@ import { modelDefOf } from "../../model/ir/compiled_model";
 import { TEST_FIXTURE_SET_INCOMPLETE_CODE } from "../../core/annotations/test_keys";
 
 import type { TestDeclaration, TestScalar } from "../test_note";
-import { publisherRouteOf } from "../../core/annotations/annotation_reader";
+import { primaryKeyNoteProblems } from "../test_discovery";
 import {
    confinedPackagePath,
    readPackageURL,
@@ -443,55 +443,6 @@ function modelFiles(dir: string): string[] {
 }
 
 /**
- * Each `#(test)` note written above `primary_key:`, which Malloy drops
- * without a word (testing design, open question 14): a key test there would
- * silently check nothing.
- */
-export function primaryKeyNoteProblems(
-   text: string,
-): { line: number; column: number }[] {
-   const lines = text.split(/\r?\n/);
-   const out: { line: number; column: number }[] = [];
-   for (let i = 0; i < lines.length; i++) {
-      if (!/^\s*primary_key\s*:/.test(lines[i])) continue;
-      // Every note in the group right above it: Malloy drops them all.
-      const group: { line: number; column: number }[] = [];
-      let j = i - 1;
-      while (j >= 0) {
-         const prev = lines[j].trim();
-         if (prev === "" || prev.startsWith("//") || prev.startsWith("--")) {
-            j--;
-            continue;
-         }
-         // A line note, or the opening of a block note that ends here. Its
-         // route is the registry's to read.
-         const opens =
-            prev === "|#"
-               ? lines
-                    .slice(0, j)
-                    .findLastIndex((l) => l.trimStart().startsWith("#|"))
-               : prev.startsWith("#")
-                 ? j
-                 : -1;
-         if (opens < 0) break;
-         const note = lines
-            .slice(opens, j + 1)
-            .join("\n")
-            .trimStart();
-         if (publisherRouteOf(note) === "test") {
-            group.push({
-               line: opens + 1,
-               column: lines[opens].indexOf("#") + 1,
-            });
-         }
-         j = opens - 1;
-      }
-      out.push(...group.reverse());
-   }
-   return out;
-}
-
-/**
  * What a run reads of one model, from its test inventory (model_tests.ts):
  * the package load worker's on a server, read here for a fixture compile.
  */
@@ -585,7 +536,11 @@ async function discoverOnFixtures(
             });
             continue;
          }
-         for (const at of primaryKeyNoteProblems(text)) {
+         // A served model file's is the load's to refuse (test_discovery.ts,
+         // packageTestFindings); a test file is not loaded, so the run says it.
+         for (const at of isTestPath(rel.split(path.sep).join("/"))
+            ? primaryKeyNoteProblems(text)
+            : []) {
             problems.push({
                severity: "error",
                code: "test-invalid",
@@ -1027,7 +982,8 @@ export async function planRun(
                if (missing !== undefined) {
                   plan.results.push(
                      resultOf(test, plan, model.path, "fixtures", {
-                        status: "invalid",
+                        status: "not_run",
+                        reason: "fixture_set_missing",
                         message: `it names fixture set "${missing}", and ${plan.name} has ${plan.sets.size === 0 ? "none" : [...plan.sets.keys()].map((n) => `"${n}"`).join(", ")}`,
                      }),
                   );
@@ -1485,7 +1441,8 @@ export async function runPlanned(
       } else if (loadError !== undefined || ownRows) {
          // The load's own finding says why, once; each test says only that.
          result = resultOf(test, plan, model.path, options.on, {
-            status: ownRows ? "invalid" : "not_run",
+            status: "not_run",
+            ...(ownRows ? { reason: "fixture_rows_unloadable" } : {}),
             message: ownRows
                ? `its fixture rows do not load: ${ownRows.join("; ")}`
                : item.group && !item.group.base

@@ -123,7 +123,10 @@ const KEPT: Record<string, number> = {
    // A `#(test)` note above `primary_key:`, which Malloy drops: only the
    // text shows it (a line note, and a block note's opening), and the
    // registry still decides its route.
-   "service/testing/run/runner.ts": 2,
+   "service/testing/test_discovery.ts": 1,
+   // A test file a server holds that writes a `#(test)` note at all, which
+   // a server run reports as not run (test-file-not-run).
+   "service/testing/run/runner.ts": 1,
    // Plain check mode's parse of a test file, which nothing compiles: a
    // `#` line and a block note's opening and close mark where each note's
    // text runs, and the registry still decides its route.

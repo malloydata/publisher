@@ -119,7 +119,10 @@ import {
 } from "../core/annotations/old_key_forms";
 import { indexNoteFindings } from "../core/annotations/index_note";
 import { rollupNoteFindings } from "../core/annotations/rollup_note";
-import { readTestNotes } from "../testing/test_discovery";
+import {
+   readTestNotes,
+   secureSystemTestFindings,
+} from "../testing/test_discovery";
 import {
    TEST_INVALID_CODE,
    TEST_NEAR_MISS_CODE,
@@ -478,6 +481,11 @@ export function annotationNearMisses(
        * question 4).
        */
       testFiles?: boolean;
+      /**
+       * The model's `#(secure)` givens: a test that sets one while writing
+       * `run_as="system"` is `test-invalid` (D6).
+       */
+      secureGivens?: ReadonlySet<string>;
    } = {},
 ): AnnotationFinding[] {
    const notes = [...scanned];
@@ -709,7 +717,10 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
-      ...testNoteFindings(declared.filter((note) => !leftToTestRun(note))),
+      ...testNoteFindings(
+         declared.filter((note) => !leftToTestRun(note)),
+         options.secureGivens,
+      ),
       ...outputTestNoteFindings(
          read.filter((note) => note.output && !leftToTestRun(note)),
       ),
@@ -879,12 +890,17 @@ function deletedKeyResetFindings(
 
 /**
  * The `#(test)` reader's findings on each authored note on that route
- * (testing/test_note.ts), and one for each test name used twice in the
- * model (D4). A note where the route does not attach is the placement
- * check's.
+ * (testing/test_note.ts), one for each test name used twice in the model
+ * (D4), and one for each note whose test sets a `#(secure)` given while
+ * writing `run_as="system"` (D6). A note where the route does not attach is
+ * the placement check's.
  */
-function testNoteFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
-   return readTestNotes(notes).findings;
+function testNoteFindings(
+   notes: readonly ScannedNote[],
+   secureGivens: ReadonlySet<string> = new Set(),
+): AnnotationFinding[] {
+   const { tests, findings } = readTestNotes(notes);
+   return [...findings, ...secureSystemTestFindings(tests, secureGivens)];
 }
 
 /**

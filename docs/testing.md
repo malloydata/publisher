@@ -90,7 +90,8 @@ Every test may also take:
 A test's name is stable, for overrides and history: `orders.order_id.unique`
 on a field, `orders.recency` on a source, `orders.negative_totals` for a
 `use=` test, the query's name for a named query, and `regions_by_role[no_role]`
-for a case. Two tests with one name are `test-invalid`.
+for a case. Two tests with one name, in one model file or two, are
+`test-invalid`, and fail the load.
 
 ### Named queries: unit and access tests
 
@@ -132,7 +133,8 @@ How rows compare:
 
 A refusal is named as the [access record](access-record.md) names it:
 `denied_lock` (an `#(authorize)` lock), `denied_filter` or `refused_surface`.
-A test that writes `#(secure)` givens must run as a caller, and on a server
+A test that writes `#(secure)` givens must run as a caller: one that writes
+`run_as="system"` beside them is `test-invalid`, and fails the load. On a server
 it needs the data-management bypass ([Who a test runs as](#on-a-server)), so
 an access test like `regions_by_role` runs in CI, from the CLI or over REST
 with the bypass header, never over MCP.
@@ -498,7 +500,12 @@ result. A field with nothing to say is absent, never null:
   refusal an access test expects.
 - `reason`, on a test that did not run, says why in lower_snake: `no_bypass`,
   `clock`, `row_cap` (the answer reached the server's default row cap, so
-  rows past it were not compared), `error`, `fixture_set_incomplete`, or a
+  rows past it were not compared), `error`, `fixture_set_incomplete`,
+  `fixture_set_missing` (it names a fixture set the package does not have),
+  `fixture_rows_unloadable` (its `fixture_rows=` do not load),
+  `golden_unreadable` (its `expect.file=` is not a CSV),
+  `golden_outside_package` (a link inside the package leads its
+  `expect.file=` out of it), or a
   refused query's access outcome (`denied_lock`, `refused_surface`, …), with Publisher's own reason
   in `reasonCode` (`EXTRACT_NOT_BUILT`).
 - `caseName` names the case of a `cases=` test.
@@ -520,12 +527,12 @@ The check format's `--check-format json|junit` would replace
 
 | Code | When |
 |---|---|
-| `test-invalid` | a note placed where it cannot test, a key at the wrong placement, two expectations, a bare `skip`, a duplicate name. Fails the load on a model file, and the run on a test file |
+| `test-invalid` | a note placed where it cannot test, a key at the wrong placement, two expectations, a bare `skip`, a duplicate name (in one model file or two), a `#(secure)` given set by a test written `run_as="system"`, an `expect.file=` written outside the package, a note above `primary_key:` (which Malloy drops). Fails the load on a model file, and the run on a test file |
 | `test-unknown-key` | a key the route does not read, with the nearest one |
 | `test-unparseable` | a note that does not parse; for `cases=`, a reminder that list elements need commas |
 | `test-near-miss` | a misspelling of the route (`#(tests)`, `#(Test)`), which would check nothing. Fails the load |
 | `test-failed` | more failing rows than `max_failures`, or rows that differ from the expectation |
-| `test-not-run` | refused, timed out, did not compile, read an unpinned clock, or needs a bypass the run did not carry; `reason` says which |
+| `test-not-run` | refused, timed out, did not compile, read an unpinned clock, needs a bypass the run did not carry, or its fixtures or golden file could not be read; `reason` says which |
 | `test-skipped`, `test-xfailed` | not run; failed as expected |
 | `test-xpassed` | passed while marked `xfail`: remove the marker. Fails the run |
 | `test-not-applicable` | the object is outside the package's published set |
@@ -624,6 +631,3 @@ Not built yet:
 - Inline rewrite of `expect.rows` by `--check-tests-update`.
 - The managed offering's pieces: scheduled runs, history, alerts and UI (T9),
   and anomaly tests on that history (T10).
-
-A `#(test)` note above `primary_key:`, which Malloy drops, is caught by a
-fixture run as `test-invalid`, not yet by the load.

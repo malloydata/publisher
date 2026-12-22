@@ -2,12 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import {
-   globMatches,
-   primaryKeyNoteProblems,
-   selects,
-   shuffle,
-} from "./runner";
+import { globMatches, selects, shuffle } from "./runner";
+import { primaryKeyNoteProblems } from "../test_discovery";
 import type { TestPlacement } from "../../core/annotations/test_keys";
 import { readTestNote, type TestDeclaration } from "../test_note";
 

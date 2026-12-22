@@ -78,6 +78,7 @@ import {
    authoredNotes,
    gateBeforeRunFindings,
 } from "../model/annotation_near_miss";
+import { secureGivenNames } from "../testing/test_discovery";
 import {
    findingSeverity,
    routeOfNote,
@@ -2267,7 +2268,9 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.
    const warnings = [
-      ...annotationNearMisses(notes),
+      ...annotationNearMisses(notes, {
+         secureGivens: new Set(secureGivenNames(modelDef)),
+      }),
       ...gateBeforeRunFindings(modelDef),
    ]
       .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
