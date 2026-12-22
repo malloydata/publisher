@@ -213,7 +213,7 @@ for (const target of targets) {
                   });
                   cases.push({ shape: shape.name, variant, tag, run });
                   shape.queries.forEach((q, i) => {
-                     const want = expectedTier(q, variant);
+                     const want = expectedTier(q, variant, dialect);
                      const verdict: Verdict = run!.loadError
                         ? {
                              failure: `load: ${run!.loadError}`,
@@ -253,7 +253,7 @@ for (const target of targets) {
                }, CASE_MS);
 
                shape.queries.forEach((q, i) => {
-                  const want = expectedTier(q, variant);
+                  const want = expectedTier(q, variant, dialect);
                   const title = `${q.name}: ${want}, equal to live`;
                   const gap = warehouseGapFor(shape, q, variant, dialect);
                   const test = () => {
