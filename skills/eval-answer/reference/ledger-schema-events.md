@@ -156,7 +156,7 @@ Run-level metrics fall out by counting:
 | `severity` / `confidence` | string | |
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
 | `standing` | string or absent | `primary` / `contributing` / `unfalsified` (eval-diagnose Step 5). Only a `primary` issue, or one with none, is acted on (`propose_rules.open_findings`). |
-| `passing` | true or absent | Every question it names was answered right on every try. eval-improve starts no agent on it unless `--only` names it (`diagnose_rules.to_improve`). |
+| `passing` | true or absent | Every question it names was answered right on every try. eval-improve starts no agent on such an `UNDEFINED-TERM` issue unless `--only` names it; any other is worked on (`diagnose_rules.to_improve`). |
 | `sameAs` | string or absent | The issue that covers this one: the same owner, a field or source both name, and all its questions. One agent works on that one. |
 | `traceIds` | list | |
 | `diagnosis` | string | Written before any edit exists. |

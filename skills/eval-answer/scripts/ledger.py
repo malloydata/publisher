@@ -209,7 +209,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "sufficiency", "traceIds", "evidence", "diagnosedBy",
                      "clusteredBy", "subject", "standing", "at",
                      # `passing`: every question it names was answered right. `sameAs`: the issue that
-                     # covers it. eval-improve leaves both out (diagnose_rules.to_improve).
+                     # covers it. What eval-improve leaves out for them: diagnose_rules.to_improve.
                      "passing", "sameAs"},
     },
     "issue_status": {

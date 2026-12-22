@@ -986,16 +986,17 @@ def fold_issues(issues: list[dict[str, Any]]) -> None:
 
 def to_improve(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Of the open findings an edit may act on (propose_rules.open_findings), the ones an improve agent is
-    paid for unasked: not one whose questions were all answered right, and one issue where several cover the
-    same cause. The count diagnose prints and the issues eval-improve takes both come from here."""
-    left = [e for e in found if not e.get("passing")]
+    paid for unasked: not a term the judge alone called undefined on questions all answered right, and one
+    issue where several cover the same cause. A right answer whose first search missed a field, or that took
+    far more effort, is work: the first_search objective is about it. The count diagnose prints and the issues eval-improve takes both come from here."""
+    left = [e for e in found if not (e.get("passing") and e.get("primary_code") == "UNDEFINED-TERM")]
     ids = {e.get("issue_id") for e in left}
     return [e for e in left if e.get("sameAs") not in ids]
 
 
 def left_out_line(n: int) -> str:
-    return (f"{n} more open issue(s) left out: every question they name was answered right, or another issue "
-            f"covers them. To work on one anyway: eval.py improve --only <issue_id>")
+    return (f"{n} more open issue(s) left out: a term the judge called undefined on right answers only, or "
+            f"another issue covers them. To work on one anyway: eval.py improve --only <issue_id>")
 
 
 def finding_key(target: str, code: str | None, component: str | None, subject: str | None) -> str:
