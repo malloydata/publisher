@@ -4,14 +4,17 @@
 // The `materialization_targets` table (migration 0032) through the repository,
 // on DuckDB always and on Postgres when PUBLISHER_TEST_POSTGRES_URL names a
 // superuser URL (the spec creates a database of its own and drops it): a
-// run's targets, each phase written over the row before it, and the rows
-// going with their run's record.
+// run's targets, each phase written over the row before it, the rows
+// going with their run's record, a target's start written once, and a lease
+// renewal advancing the targets in flight. The store's clock is the spec's,
+// so nothing sleeps.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { Client } from "pg";
+import { createRunLeasePolicy } from "./duckdb/run_lease";
 import { toApiTarget } from "./mappers/run";
 import { StorageManager } from "./StorageManager";
 import type {
@@ -21,8 +24,26 @@ import type {
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
-/** The behaviour both stores share, against a fresh store from `open`. */
-function targetsBehave(open: () => Promise<ResourceRepository>): void {
+/** A clock the spec moves, in epoch millis. */
+type Clock = { ms: number };
+
+/** The run lease a store opened on `clock` holds, with no sweep timer. */
+function leasesOn(clock: Clock) {
+   return {
+      policy: createRunLeasePolicy({
+         hostname: "host-a",
+         pid: 100,
+         bootId: "boot-1",
+         now: () => clock.ms,
+      }),
+      every: () => () => {},
+   };
+}
+
+/** The behaviour both stores share, against a fresh store from `open`, on `clock`. */
+function targetsBehave(
+   open: (clock?: Clock) => Promise<ResourceRepository>,
+): void {
    async function runOf(repo: ResourceRepository) {
       const env = await repo.createEnvironment({
          name: `env-${Math.random().toString(36).slice(2, 8)}`,
@@ -160,6 +181,149 @@ function targetsBehave(open: () => Promise<ResourceRepository>): void {
       expect([cleared.phase, cleared.owes]).toEqual(["planned", []]);
    });
 
+   it("writes a target's startedAt on its first building and never again", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const repo = await open(clock);
+      const { env, run } = await runOf(repo);
+      await repo.writeMaterializationTargets([planned(run.id, env.id, "a")]);
+      const key = {
+         materializationId: run.id,
+         environmentId: env.id,
+         sourceEntityId: "a",
+         physicalTableName: "t_a",
+      };
+      const read = async () =>
+         (await repo.listMaterializationTargets(run.id))[0];
+      expect((await read()).startedAt).toBeNull();
+      expect(toApiTarget(await read())).not.toHaveProperty("startedAt");
+
+      clock.ms += 1_000;
+      const started = clock.ms;
+      await repo.writeMaterializationTarget({ ...key, phase: "building" });
+      for (const phase of [
+         "built",
+         "building",
+         "swapping",
+         "swapped",
+      ] as const) {
+         clock.ms += 1_000;
+         await repo.writeMaterializationTarget({ ...key, phase });
+      }
+      // A first write that is already `building` (an upsert of the row) keeps
+      // the start too.
+      clock.ms += 1_000;
+      await repo.writeMaterializationTargets([
+         { ...planned(run.id, env.id, "a"), phase: "building" },
+      ]);
+      await repo.writeMaterializationTargetHandles(key, {
+         connectionName: "warehouse",
+      });
+
+      const target = await read();
+      expect(target.startedAt?.getTime()).toBe(started);
+      expect(target.updatedAt.getTime()).toBe(clock.ms);
+      expect(toApiTarget(target)).toMatchObject({
+         startedAt: new Date(started).toISOString(),
+         updatedAt: new Date(clock.ms).toISOString(),
+      });
+   });
+
+   it("starts a target first written as building at that write", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const repo = await open(clock);
+      const { env, run } = await runOf(repo);
+      await repo.writeMaterializationTarget({
+         ...planned(run.id, env.id, "a"),
+         phase: "building",
+      });
+      const [target] = await repo.listMaterializationTargets(run.id);
+      expect(target.startedAt?.getTime()).toBe(clock.ms);
+   });
+
+   it("advances updatedAt of the run's targets in flight on each lease renewal, and leaves settled ones alone", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const repo = await open(clock);
+      const { env, run } = await runOf(repo);
+      const other = await repo.createMaterialization(env.id, "pkg-2");
+      const phases = [
+         "planned",
+         "building",
+         "built",
+         "swapping",
+         "parked",
+         "swapped",
+         "failed",
+      ] as const;
+      await repo.writeMaterializationTargets([
+         ...phases.map((phase) => planned(run.id, env.id, phase)),
+         planned(other.id, env.id, "elsewhere"),
+      ]);
+      for (const phase of phases) {
+         await repo.writeMaterializationTarget({
+            materializationId: run.id,
+            environmentId: env.id,
+            sourceEntityId: phase,
+            physicalTableName: `t_${phase}`,
+            phase,
+         });
+      }
+      await repo.writeMaterializationTarget({
+         materializationId: other.id,
+         environmentId: env.id,
+         sourceEntityId: "elsewhere",
+         physicalTableName: "t_elsewhere",
+         phase: "building",
+      });
+      const written = clock.ms;
+      const updatedAt = async (id: string) =>
+         Object.fromEntries(
+            (await repo.listMaterializationTargets(id)).map((t) => [
+               t.sourceEntityId,
+               t.updatedAt.getTime(),
+            ]),
+         );
+
+      for (const tick of [1, 2, 3]) {
+         clock.ms = written + tick * 30_000;
+         expect(await repo.renewMaterializationLease(run.id)).toBe(true);
+         expect(await updatedAt(run.id)).toEqual({
+            planned: written,
+            building: clock.ms,
+            built: clock.ms,
+            swapping: clock.ms,
+            parked: clock.ms,
+            swapped: written,
+            failed: written,
+         });
+      }
+      // Another run's target moves only with that run's own renewal.
+      expect(await updatedAt(other.id)).toEqual({ elsewhere: written });
+      const [building] = (await repo.listMaterializationTargets(run.id)).filter(
+         (t) => t.phase === "building",
+      );
+      expect(building.startedAt?.getTime()).toBe(written);
+      expect(toApiTarget(building)).toMatchObject({
+         startedAt: new Date(written).toISOString(),
+         updatedAt: new Date(clock.ms).toISOString(),
+      });
+   });
+
+   it("touches no target when the renewal finds the run no longer holds its lease", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const repo = await open(clock);
+      const { env, run } = await runOf(repo);
+      await repo.writeMaterializationTargets([
+         { ...planned(run.id, env.id, "a"), phase: "building" },
+      ]);
+      const written = clock.ms;
+      await repo.updateMaterialization(run.id, { status: "CANCELLED" });
+
+      clock.ms += 30_000;
+      expect(await repo.renewMaterializationLease(run.id)).toBe(false);
+      const [target] = await repo.listMaterializationTargets(run.id);
+      expect(target.updatedAt.getTime()).toBe(written);
+   });
+
    it("refuses a phase for a target the run never planned, writing nothing", async () => {
       const repo = await open();
       const { env, run } = await runOf(repo);
@@ -197,11 +361,14 @@ describe("materialization targets (DuckDB)", () => {
    afterEach(async () => {
       for (const m of managers.splice(0)) await m.close();
    });
-   targetsBehave(async () => {
-      const sm = new StorageManager({
-         type: "duckdb",
-         duckdb: { path: ":memory:" },
-      });
+   targetsBehave(async (clock) => {
+      const sm = new StorageManager(
+         {
+            type: "duckdb",
+            duckdb: { path: ":memory:" },
+         },
+         clock ? leasesOn(clock) : {},
+      );
       managers.push(sm);
       await sm.initialize();
       return sm.getRepository();
@@ -240,14 +407,17 @@ describe.skipIf(!PG_URL)("materialization targets (Postgres)", () => {
       for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
    });
 
-   targetsBehave(async () => {
+   targetsBehave(async (clock) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "targets-pg-"));
       dirs.push(dir);
-      const sm = new StorageManager({
-         type: "duckdb",
-         duckdb: { path: path.join(dir, "publisher.db") },
-         postgresUrl,
-      });
+      const sm = new StorageManager(
+         {
+            type: "duckdb",
+            duckdb: { path: path.join(dir, "publisher.db") },
+            postgresUrl,
+         },
+         clock ? leasesOn(clock) : {},
+      );
       managers.push(sm);
       await sm.initialize();
       return sm.getRepository();

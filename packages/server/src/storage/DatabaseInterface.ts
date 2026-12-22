@@ -734,7 +734,18 @@ export interface MaterializationTarget {
     * must settle; empty or null when it owes none.
     */
    owes: string[] | null;
+   /**
+    * When the row last changed: a phase or a statement handle written, or a
+    * renewal of the run's lease while the target is `building`, `built`,
+    * `swapping` or `parked`. That renewal shows the process running the
+    * build is alive and holds the run, not that its statement is advancing.
+    */
    updatedAt: Date;
+   /**
+    * When the target first entered `building`, never overwritten; null
+    * before then, and on a row a release without the column wrote.
+    */
+   startedAt: Date | null;
 }
 
 /**
