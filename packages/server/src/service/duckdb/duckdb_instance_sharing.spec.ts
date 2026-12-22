@@ -1656,6 +1656,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
             threads: number | null;
          }[];
          baseline: { rss: number; threads: number | null };
+         oneLive: number | null;
          after: { rss: number; threads: number | null };
          refusal: string | null;
          rows: number[];
@@ -1681,6 +1682,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
          JSON.stringify({
             baselineRssMiB: mib(result.baseline.rss),
             baselineThreads: result.baseline.threads,
+            oneLiveThreads: result.oneLive,
             afterRssMiB: mib(result.after.rss),
             afterThreads: result.after.threads,
             rounds: result.rounds.map((round) => ({
@@ -1690,15 +1692,14 @@ describe("a real DuckDB invalidation, in a child process", () => {
             })),
          }),
       );
-      // Five dead instances leave less than two instances' pools behind once closed and collected, measured against the largest round's count (measured on 2.0.1: 47 threads before, 62 after, about 89 for one live lake instance); five abandoned ones would keep five pools for good.
+      // Five dead instances leave less than two instances' pools behind once closed and collected, measured against the first instance while it was the only one (measured on 2.0.1: 47 threads before, 62 after, about 89 for one live lake instance); five abandoned ones would keep five pools for good.
       const baseline = result.baseline.threads;
       const after = result.after.threads;
-      if (baseline !== null && after !== null) {
-         // A round's count holds at most an instance or two still alive (a host may already have freed one), so the largest is at most two pools.
-         const pools = Math.max(
-            ...result.rounds.map((round) => (round.threads ?? 0) - baseline),
-         );
-         if (pools > 0) expect(after - baseline).toBeLessThan(2 * pools);
+      const oneLive = result.oneLive;
+      if (baseline !== null && after !== null && oneLive !== null) {
+         const pool = oneLive - baseline;
+         expect(pool).toBeGreaterThan(0);
+         expect(after - baseline).toBeLessThan(2 * pool);
       }
       if (process.platform !== "linux") return;
       for (const round of result.rounds)

@@ -544,10 +544,13 @@ async function ballast(connection: MalloyDuckDBConnection): Promise<number> {
 async function memoryLakes() {
    const rounds: Record<string, unknown>[] = [];
    let last!: Awaited<ReturnType<typeof memoryLake>>["open"];
+   // With the first instance alive and no other yet: one instance's threads.
+   let oneLive: number | null = null;
    const baseline = { rss: process.memoryUsage().rss, threads: threadCount() };
    for (let death = 1; death <= 5; death++) {
       const { open, first } = await memoryLake();
       const buffer = await ballast(first);
+      if (death === 1) oneLive = threadCount() ?? null;
       const error = await fire(first, triggerSQL("lake"), false, "");
       rounds.push({
          error: error && message(error),
@@ -577,6 +580,7 @@ async function memoryLakes() {
    return {
       rounds,
       baseline,
+      oneLive,
       after: { rss: process.memoryUsage().rss, threads: threadCount() },
       refusal,
       rows,

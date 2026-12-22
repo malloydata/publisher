@@ -5317,7 +5317,8 @@ describe("attached database ATTACH and SECRET SQL quotes the name", () => {
       ).toBe("/opt/ca.pem");
       expect(
          bigQueryCaBundlePath(
-            undefined,
+            // Not undefined, which reads the host's own SSL_CERT_FILE.
+            "",
             readable(["/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"]),
          ),
       ).toBe("/etc/pki/tls/certs/ca-bundle.crt");

@@ -311,11 +311,12 @@ costs its connection, never the process:
 - A connection whose own setup step crashed DuckDB (an `ATTACH` in `attachedDatabases`, a `setupSQL` statement,
   a DuckLake attach, a package sandbox's session setup) is not in this list: its configuration is the fault, so a
   restart usually reruns the crash. It answers `424` with `reason: CONNECTION_SETUP_CRASHED` instead, and is latched under
-  that connection's own config so no request builds another instance to crash (each would be abandoned). Only an
+  that connection's own config so no request builds another instance to crash. Only an
   edit of that connection or a restart clears it, not an unrelated edit. A restart helps only when the cause was outside the
   configuration (a file the setup reads, say): restart Publisher once that is fixed. It is never in `/status` `unrecoverable` and never
-  fails the strict probe. A file connection whose `ATTACH` crashed also keeps its file refused until a restart, as
-  the first item says, and a lookup of the edited connection that meets that file is listed like any refused file.
+  fails the strict probe. A file connection whose `ATTACH` crashed gets its file back
+  once the dead instance closes. Only if that instance was abandoned does the file stay refused until a restart, as
+  the first item says, and then a lookup of the edited connection that meets that file is listed like any refused file.
 - An in-memory connection (`ducklake`, MotherDuck) whose instance was abandoned is replaced on the next lookup,
   while the process holds no more than four abandoned instances. Past that cap, one whose instance dies is held
   down. Editing its config so it opens under new settings makes it a different connection, which opens fresh.

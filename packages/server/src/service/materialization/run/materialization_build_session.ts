@@ -367,7 +367,11 @@ export class IsolatedSessionConnection extends DuckDBConnection {
       const commit = isCommit(sql);
       return withStatementGate(this, async () => {
          if (this.cancelled && !rollback) throw new BuildCancelledError();
-         if (commit) await this.refuseCommitOfAbortedTransaction();
+         if (commit) {
+            await this.refuseCommitOfAbortedTransaction();
+            // A cancel that arrived during that check still stops the COMMIT.
+            if (this.cancelled) throw new BuildCancelledError();
+         }
          return super.runDuckDBQuery(sql);
       });
    }
