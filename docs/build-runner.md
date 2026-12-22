@@ -261,10 +261,12 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
   storage of the tenant the build belongs to (a host's narrowest unit may hold several
-  environments), and the catalog's own role; narrowing the lake credential toward the destination
-  is the next step. A build resolves its origins by name when its plan runs, so a host
-  cannot mint credentials scoped to its origins before the run, and it cannot narrow a warehouse
-  credential at all. A runner holds no cloud identity of its own.
+  environments), and the catalog login of the build's own destination, which an ingest's commit
+  uses too ([ingest Appendix D](ingest-design.md#appendix-d-contract-fields)). That login does not
+  narrow the storage key; narrowing the key toward the destination is the next step. A build
+  resolves its origins by name when its plan runs, so a host cannot mint credentials scoped to its
+  origins before the run, and it cannot narrow a warehouse credential at all. A runner holds no
+  cloud identity of its own.
 - **Network.** Origins are warehouses at public hosts whose addresses move, so the runner reaches
   public addresses plus the private destinations the host names; an egress host allowlist is the
   path to narrowing it to its origins and destinations.
