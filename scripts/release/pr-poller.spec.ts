@@ -364,8 +364,13 @@ function entry(bucket: "pass" | "pending" | "fail", head = HEAD) {
   };
 }
 
-async function watch(dir: string | null, fx: Fx, onSleep: (round: number) => void = () => {}) {
-  const { gh, calls, merges } = directGh(fx);
+async function watch(dir: string | null, fx: Fx, onSleep: (round: number) => void = () => {}, onMerge: () => void = () => {}) {
+  const { gh: direct, calls, merges } = directGh(fx);
+  const gh = (args: string[]) => {
+    const r = direct(args);
+    if (args[0] === "pr" && args[1] === "merge") onMerge();
+    return r;
+  };
   const lines: string[] = [];
   let clock = T0;
   let rounds = 0;
@@ -478,6 +483,27 @@ describe("merge-when-green --poller", () => {
     expect(r.result.merged).toEqual([7]);
     expect(r.lines).toMatch(/7: poller state unavailable \(poller state refused: \/ is owned by uid \d+, not \d+\); reading GitHub/);
     expect(existsSync("/watch")).toBe(false);
+  });
+  it.if(posix && process.getuid?.() !== 0)("unregisters only what it registered, and logs an unregister that fails", async () => {
+    // A directory it must not use, whose watch directory cannot be searched: removing a file there fails with EACCES.
+    const dir = tmp();
+    mkdirSync(join(dir, "watch"));
+    chmodSync(join(dir, "watch"), 0o000);
+    chmodSync(dir, 0o777);
+    try {
+      const r = await watch(dir, { checks: passing });
+      expect(r.result.merged).toEqual([7]);
+      expect(r.lines).not.toContain("could not unregister");
+    } finally {
+      chmodSync(dir, 0o700);
+      chmodSync(join(dir, "watch"), 0o700);
+    }
+    // A registration whose removal fails is logged, and the run goes on.
+    const dir2 = tmp();
+    const r2 = await watch(dir2, { checks: passing }, () => {}, () => chmodSync(join(dir2, "watch"), 0o000));
+    chmodSync(join(dir2, "watch"), 0o700);
+    expect(r2.result.merged).toEqual([7]);
+    expect(r2.lines).toMatch(/7: could not unregister from the poller \(.*EACCES/);
   });
   it("is chosen by --poller or --poller-dir", () => {
     expect(mwgArgs(["7"]).poller).toBeNull();

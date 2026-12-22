@@ -1282,11 +1282,25 @@ export async function mergeWhenGreen({
     pinned.set(pr, await untilReachable(() => view(gh, pr, "headRefOid").headRefOid, { ...retry, what: `${pr} pin` }));
   }
   log(`pinned: ${prs.map((p) => `${p}=${pinned.get(p).slice(0, 10)}`).join(" ")}`);
-  if (poller) for (const pr of prs) registerWatch(poller.dir, { pr, head: pinned.get(pr), base });
+  // Only an accepted registration is removed: a directory the poller refuses
+  // (another user's, say) registers nothing, and removing from it can fail.
+  const registered = new Set();
+  if (poller) {
+    for (const pr of prs) if (registerWatch(poller.dir, { pr, head: pinned.get(pr), base })) registered.add(pr);
+  }
+  /** Remove `pr`'s registration; a failure is logged, never thrown past a merge. */
+  const settle = (pr) => {
+    if (!registered.delete(pr)) return;
+    try {
+      unregisterWatch(poller.dir, { pr });
+    } catch (e) {
+      log(`${pr}: could not unregister from the poller (${e.message})`);
+    }
+  };
   try {
     return await rounds();
   } finally {
-    if (poller) for (const pr of prs) unregisterWatch(poller.dir, { pr });
+    for (const pr of prs) settle(pr);
   }
 
   async function rounds() {
@@ -1458,7 +1472,7 @@ export async function mergeWhenGreen({
           }
         }
       }
-      if (poller) for (const pr of pending) if (!next.includes(pr)) unregisterWatch(poller.dir, { pr });
+      for (const pr of pending) if (!next.includes(pr)) settle(pr);
       pending = next;
       outages = unreachable ? outages + 1 : 0;
       if (pending.length) await sleep(backoff(interval, outages) * 1000);
