@@ -7586,7 +7586,11 @@ components:
             with its
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
-            it was captured. Opaque to a host, which stores it as returned.
+            it was captured. From 0.30.0 also `upstreamSchemas`, the native
+            column types of the tables its build plan reads, by table; absent
+            for a version that stores nothing, and from an older contract,
+            whose types are read when it loads. Opaque to a host, which stores
+            it whole, as returned.
     StoredVersionContract:
       description: >-
         The input contract this server holds for a published version, in both

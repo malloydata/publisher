@@ -63,8 +63,7 @@ The other outside imports below are ratchet entries in
 - [`check_file.ts`](./check_file.ts): `checkFileOf`, used by
   `package/package.ts`.
 - [`contract_config.ts`](./contract_config.ts): `contractConfig`, a package's
-  Malloy config whose compiles read their schemas from the version's contract
-  and open no connection. Used by `package/` for the main thread's compiles
+  Malloy config whose compiles read their schemas from the version's contract. Used by `package/` for the main thread's compiles
   (a served copy's, a run's plan).
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and

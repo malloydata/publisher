@@ -254,18 +254,32 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
-/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
-const configsByName = new WeakMap<
-   object,
-   (connectionName: string) => object | undefined
->();
+/** What a config's connections are read from by name, without a lookup. */
+interface ByName {
+   /** {@link connectionConfigNamed}. */
+   config?: (connectionName: string) => object | undefined;
+   /** {@link connectionAsConfigured}. */
+   asConfigured?: AsConfiguredReader;
+}
+type AsConfiguredReader = (
+   connectionName: string,
+) => Promise<Connection | undefined>;
+
+const configsByName = new WeakMap<object, ByName>();
+
+function recordByName(malloyConfig: object, readers: ByName): void {
+   configsByName.set(malloyConfig, {
+      ...configsByName.get(malloyConfig),
+      ...readers,
+   });
+}
 
 /** Record the configuration of each of `malloyConfig`'s connections, by name. */
 export function recordConnectionConfigs(
    malloyConfig: object,
    configOf: (connectionName: string) => object | undefined,
 ): void {
-   configsByName.set(malloyConfig, configOf);
+   recordByName(malloyConfig, { config: configOf });
 }
 
 /** `child` (a package's config) answers as `parent` (its environment's). */
@@ -273,7 +287,9 @@ export function inheritConnectionConfigs(
    child: object,
    parent: () => object,
 ): void {
-   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+   recordByName(child, {
+      config: (name) => connectionConfigNamed(parent(), name),
+   });
 }
 
 /**
@@ -287,24 +303,18 @@ export function connectionConfigNamed(
 ): object | undefined {
    if (!malloyConfig) return undefined;
    try {
-      return configsByName.get(malloyConfig)?.(connectionName);
+      return configsByName.get(malloyConfig)?.config?.(connectionName);
    } catch {
       return undefined;
    }
 }
-
-/** Each config's connections as configured, by name ({@link connectionAsConfigured}). */
-const asConfigured = new WeakMap<object, AsConfiguredReader>();
-type AsConfiguredReader = (
-   connectionName: string,
-) => Promise<Connection | undefined>;
 
 /** Record how each of `malloyConfig`'s connections is read as configured. */
 export function recordConnectionsAsConfigured(
    malloyConfig: object,
    read: AsConfiguredReader,
 ): void {
-   asConfigured.set(malloyConfig, read);
+   recordByName(malloyConfig, { asConfigured: read });
 }
 
 /**
@@ -319,7 +329,7 @@ export async function connectionAsConfigured(
    malloyConfig: object,
    connectionName: string,
 ): Promise<Connection | undefined> {
-   return asConfigured.get(malloyConfig)?.(connectionName);
+   return configsByName.get(malloyConfig)?.asConfigured?.(connectionName);
 }
 
 /**

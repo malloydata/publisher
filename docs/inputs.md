@@ -158,6 +158,19 @@ Publisher compiles and checks against. When #3216 and #3330 land, the Malloy fil
 everything and the machine form goes. Authors' files are never edited. The publish and its dry run
 return the contracts as `inferredContracts` (handle, columns, types, kinds), never as findings.
 
+**It also holds the build plan's column types** (0.30.0). The machine form's optional
+`upstreamSchemas` is what the catalog said of each table the version's build plan reads: the native
+types the stored tables' addresses are made from. Every plan of the version takes them from there: a
+load's, one derived again after a connection edit or a bind, and a run's own. So a column widened
+after the publish moves no address, and a run builds the table the server reads. An incremental
+table over a retyped column is rebuilt in full ([materialization](materialization.md)). A read that
+failed is never stored. A contract with no `upstreamSchemas`, or with a column whose native type its
+capture could not read, is completed once: the next load on 0.30.0 reads what is missing, and
+standalone, Publisher stores it. What a contract holds is never changed, and a table the load found
+drifted lends it no type. A host's contract is completed only by its host: until it names one with
+`upstreamSchemas`, each load reads the build plan's types live. Releases before 0.30.0 ignore the
+field, and two contracts are compared on `inputs` alone.
+
 **Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
 `contracts.malloy` text and the machine form. Publisher never writes either into the package format.
 
@@ -1047,12 +1060,23 @@ answer decides which connection runs the query. A rebind to another connection i
 inside a join; a re-path on the same connection through a join works. Malloy does not validate the
 answered path, so Publisher validates it before answering ([§9](#9-decided-and-open), item 22).
 Authoring paths (`compile_model`, a
-newly written `table()`) keep fetching live. For a literal `conn.virtual()` handle, the output is
+newly written `table()`) keep fetching live.
+For a literal `conn.virtual()` handle, the output is
 still the `virtualMap` Malloy compiles with, built from the binding record for each compile. On a
 new replica's first compile, before any record has reached it, the map comes from steps 2 to 4 of
 the resolution order (a replica runs no fixtures): the package's own providers from its text, the
 environment targets its placement carries (I16; environment bindings on `virtual()` handles wait on
 [Malloy ask 5](#appendix-d-publisher-work-and-malloy-asks)), and the runtime default for the rest.
+
+**A version's load compiles without opening a connection** (0.30.0). Beside the schemas, a compile needs each
+connection's dialect, type and digest, which come from its settings, so a database that is down does
+not fail a load whose contract holds what it reads. That covers the served copy, and an extract's
+readers, which compile against the target's schema in the contract. Still opened: a `publisher`
+connection, whose dialect is its remote's; the package's own `duckdb` sandbox; a connection the
+package extracts into, which the extract binder reads; the binding check, which reads the live
+tables and reports what it finds ([§4](#4-the-binding-check)); a run, which builds; and a compile on
+the main thread, which looks its connections up though it reads no schema from them. The schema a
+stored table is written to is checked at publish, as a warning, and by the build, not at a load.
 
 **Column reads.** Malloy's `expandedFieldUsage` gives the columns a version reads. It is transitive,
 and covers views, named queries, builds and the `on` and `where` of joins, but it is internal: it
