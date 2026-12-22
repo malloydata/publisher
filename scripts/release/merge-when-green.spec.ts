@@ -188,6 +188,8 @@ type Fixture = {
   /** Each file's unified diff, for the review tier. */
   patches?: Record<string, string>;
   removed?: string[];
+  /** Files GitHub lists with no status. */
+  noStatus?: string[];
   /** Files whose diff GitHub omits (large or binary). */
   noPatch?: string[];
   /** The branch watcher's state of the base branch (default green). */
@@ -202,7 +204,7 @@ type Fixture = {
   mergeExtra?: { file: string; status: string; patch: string | null; previous?: string }[];
   /** How many of the base's commits the head lacks (the compare API's behind_by); default 0. */
   behindBy?: number;
-  /** The files the base's commits the head lacks touch (compare head...base); null: the read fails. */
+  /** The files the base's commits the head lacks touch (compare head...base), "new<-old" a rename; null: the read fails. */
   lackedFiles?: string[] | null;
   /** GitHub's merge state of the PR (default MERGEABLE). */
   mergeable?: string;
@@ -235,6 +237,12 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       fx.decisionOutage--;
       return { status: 1, stdout: "", stderr: "error connecting to api.github.com: dial tcp: lookup api.github.com: ENOTFOUND" };
     }
+    // As production's jq prints a listed file: name, old name, status.
+    const fileRow = (f: string) => {
+      const [file, previous = ""] = f.split("<-");
+      const status = fx.noStatus?.includes(file) ? "" : fx.removed?.includes(file) ? "removed" : previous ? "renamed" : "modified";
+      return [file, previous, status].join("\t");
+    };
     const tsv = (rows: string[][]) => ({ status: 0, stdout: rows.map((r) => r.join("\t")).join("\n"), stderr: "" });
     if (args[0] === "pr" && args[1] === "merge") {
       merges.push(args);
@@ -279,7 +287,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.some((a) => a.startsWith("(.files"))) {
       if (fx.lackedFiles === null) return { status: 1, stdout: "", stderr: "HTTP 404: Not Found" };
       const lacked = fx.lackedFiles ?? [];
-      return { status: 0, stdout: [String(lacked.length), ...lacked].join("\n") + "\n", stderr: "" };
+      return { status: 0, stdout: [String(lacked.length), ...lacked.map(fileRow)].join("\n") + "\n", stderr: "" };
     }
     if (args[0] === "api" && (args[1] ?? "").includes("/compare/") && args.includes(".behind_by")) {
       return { status: 0, stdout: `${fx.behindBy ?? 0}\n`, stderr: "" };
@@ -318,7 +326,7 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
     if (args[0] === "api") {
       return fx.filesStatus
         ? { status: fx.filesStatus, stdout: "", stderr: "406" }
-        : { status: 0, stdout: (fx.files ?? []).map((f) => (f.includes("<-") ? f.split("<-").join("\t") : `${f}\t`)).join("\n"), stderr: "" };
+        : { status: 0, stdout: (fx.files ?? []).map(fileRow).join("\n"), stderr: "" };
     }
     if (sub === "checks" && !args.includes("--required")) {
       return { status: 8, stdout: JSON.stringify(fx.allChecks ?? [...(fx.checks ?? []), ...scansPass]), stderr: "" };
@@ -1550,6 +1558,25 @@ describe("a PR into release/* behind its branch", () => {
   it("refuses a shared docs file that is a security path, though GitHub reports the PR mergeable", async () => {
     const docs = ["docs/security-posture.md"];
     await held({ files: docs, lackedFiles: docs }, "touch a security path (docs/security-posture.md)");
+  });
+  it("refuses a shared docs file that a commit it lacks renames, though GitHub reports the PR mergeable", async () => {
+    await held({ files: ["docs/x.md"], lackedFiles: ["skills/x/SKILL.md<-docs/x.md"] }, "touch files it touches (docs/x.md)");
+  });
+  it("refuses a shared docs file that the PR renames, though GitHub reports the PR mergeable", async () => {
+    await held({ files: ["skills/x/SKILL.md<-docs/x.md"], lackedFiles: ["docs/x.md"] }, "touch files it touches (docs/x.md)");
+  });
+  it("refuses a shared docs file when either side's rename information is missing", async () => {
+    const docs = ["docs/x.md"];
+    // No status, on either side's listing alone.
+    await held({ files: [...docs, "docs/mine.md"], lackedFiles: docs, noStatus: ["docs/mine.md"] }, "touch files it touches (docs/x.md)");
+    await held({ files: docs, lackedFiles: [...docs, "docs/theirs.md"], noStatus: ["docs/theirs.md"] }, "touch files it touches (docs/x.md)");
+    // A removal may be a rename GitHub did not pair.
+    await held({ files: docs, lackedFiles: docs, removed: docs }, "touch files it touches (docs/x.md)");
+  });
+  it("refuses a shared file that is not Markdown under docs/, though GitHub reports the PR mergeable", async () => {
+    for (const file of ["README.md", "docs/a.json"]) {
+      await held({ files: [file], lackedFiles: [file] }, `touch files it touches (${file})`);
+    }
   });
   it("refuses when the compare lists GitHub's maximum of 300 files", async () => {
     await held({ lackedFiles: Array.from({ length: 300 }, (_, i) => `README${i}.md`) }, "the files it lacks could not all be read");

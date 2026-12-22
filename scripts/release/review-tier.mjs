@@ -474,7 +474,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(
       `warning: ${parsed.head} does not contain the tip of ${parsed.base}: the tier and checks read its own changes since their merge base, ` +
         `and run on a tree other than the one that lands. merge-when-green.mjs refuses it into a release branch when the commits it lacks ` +
-        "touch a file it touches, a lockfile or a security path, or cannot all be read; rebase it onto " +
+        "touch a file it touches (except a docs/**/*.md page neither side renames, when GitHub reports the PR MERGEABLE), " +
+        "a lockfile or a security path, or cannot all be read; rebase it onto " +
         `${parsed.base} and run again if so.`,
     );
   }
