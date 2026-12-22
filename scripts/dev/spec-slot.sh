@@ -47,15 +47,21 @@
 # needed all slots waited 94 minutes while plain runs kept refilling them.
 # Serialize only what actually conflicts: here, the one local Postgres.
 #
-# The slots live in $SPEC_SLOT_DIR (default ${TMPDIR:-/tmp}/publisher-spec-slots),
-# which every agent on the machine must share. $SPEC_SLOT_LABEL, if set, is
-# written beside the owner's pid so `status` says whose run holds a slot.
+# The slots live in $SPEC_SLOT_DIR, by default publisher-spec-slots-<user id> in
+# ${TMPDIR:-/tmp}, which every agent on the machine must share. It is created with
+# mode 700; one that is a symlink, belongs to someone else, or that others can
+# write to is refused, since files written there could be redirected. A slot is a
+# folder holding only an `owner` file this script wrote and a `child` file; it
+# removes nothing else, and refuses to run when something else has a slot's name.
+# $SPEC_SLOT_LABEL, if set, is written beside the owner's pid so `status` says
+# whose run holds a slot.
 # Needs perl and ps.
 
 set -euo pipefail
 
 tmp="${TMPDIR:-/tmp}"
-DIR="${SPEC_SLOT_DIR:-${tmp%/}/publisher-spec-slots}"
+DIR="${SPEC_SLOT_DIR:-${tmp%/}/publisher-spec-slots-$(id -u)}"
+DIR="${DIR%/}" # a trailing slash would hide a symlink
 
 total_mib() { # the machine's memory; empty if unknown
   local bytes
@@ -127,10 +133,17 @@ case "$GRACE" in '' | *[!0-9]*)
   exit 2
   ;;
 esac
-if ! mkdir -p "$DIR" || ! [ -w "$DIR" ]; then
-  echo "spec-slot.sh: cannot write to $DIR" >&2
+refuse() {
+  echo "spec-slot.sh: $1" >&2
   exit 2
+}
+mkdir -p -m 700 "$DIR" || refuse "cannot create $DIR"
+if [ -L "$DIR" ]; then refuse "$DIR is a symlink; set SPEC_SLOT_DIR to a folder of your own"; fi
+if ! [ -O "$DIR" ]; then refuse "$DIR is not owned by you; set SPEC_SLOT_DIR to a folder of your own"; fi
+if [ -n "$(find "$DIR" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]; then
+  refuse "others can write to $DIR; chmod go-w it if it is yours alone"
 fi
+if ! [ -w "$DIR" ]; then refuse "cannot write to $DIR"; fi
 held=()
 
 alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
@@ -138,51 +151,80 @@ owner_pid() { awk '{print $1}' "$1/owner" 2>/dev/null || true; }
 older_than_a_minute() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
 
 # Is anything left of the run whose command had pid $1, which is also its process
-# group? Zombies hold no memory and do not count. If ps fails, assume so.
+# group? The pid itself counts only while it is our child, before it has its
+# group: later the system may give it to another process. Zombies hold no memory
+# and do not count. If ps fails, assume so.
 run_alive() {
   local list
   [ -n "${1:-}" ] || return 1
-  list=$(ps -axo pgid=,pid=,stat= 2>/dev/null) || return 0
-  awk -v g="$1" '($1 == g || $2 == g) && $3 !~ /^Z/ { found = 1 } END { exit !found }' <<<"$list"
+  list=$(ps -axo pgid=,pid=,stat=,ppid= 2>/dev/null) || return 0
+  awk -v g="$1" -v me="$$" '($1 == g || ($2 == g && $4 == me)) && $3 !~ /^Z/ { found = 1 } END { exit !found }' <<<"$list"
 }
 
-# A slot is stale when its owner and the owner's whole run are both gone. One
-# with no owner file is a take in progress, stale only after a minute (a take
-# killed between its mkdir and its owner write).
+# Is $1 a slot this script made: a real folder of ours, holding nothing but the
+# owner file we write and perhaps a child file?
+ours() {
+  local d="$1" entry
+  if [ -L "$d" ] || ! [ -d "$d" ] || ! [ -O "$d" ]; then return 1; fi
+  for entry in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+    if ! [ -e "$entry" ] && ! [ -L "$entry" ]; then continue; fi # an unmatched glob
+    case "${entry##*/}" in owner | child) ;; *) return 1 ;; esac
+    if [ -L "$entry" ] || ! [ -f "$entry" ]; then return 1; fi
+  done
+  grep -Eq '^[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z( |$)' "$d/owner" 2>/dev/null
+}
+
+# A slot is stale when its owner and the owner's whole run are both gone.
 stale() {
-  local d="$1" pid
-  pid=$(owner_pid "$d")
-  if [ -z "$pid" ]; then
-    older_than_a_minute "$d"
-    return
-  fi
-  ! alive "$pid" && ! run_alive "$(cat "$d/child" 2>/dev/null || true)"
+  local d="$1"
+  ours "$d" && ! alive "$(owner_pid "$d")" && ! run_alive "$(cat "$d/child" 2>/dev/null || true)"
 }
 
-# Remove $1 if it is stale, under a short-lived lock so two waiters that both
-# saw it stale cannot remove a slot the other has just taken.
-reclaim() {
-  local d="$1"
-  if ! mkdir "$d.reclaim" 2>/dev/null; then
-    # A reclaimer killed mid-reclaim leaves its lock; it takes milliseconds.
-    if older_than_a_minute "$d.reclaim"; then rmdir "$d.reclaim" 2>/dev/null || true; fi
-    return 1
+# Remove slot $1, which must be ours. It is moved aside whole, so nobody sees half
+# a slot, and then only our two files go: rmdir fails on anything else.
+discard() {
+  local t
+  t=$(mktemp -d "$DIR/gone.XXXXXX") || return 1
+  if mv "$1" "$t/slot"; then rm -f "$t/slot/child" "$t/slot/owner" && rmdir "$t/slot"; fi
+  rmdir "$t"
+}
+
+# Remove $1 if it is stale, under a lock so two waiters that both saw it stale
+# cannot remove a slot the other has just taken. The system drops the lock when
+# this subshell ends, however it ends.
+reclaim() (
+  exec 9>>"$DIR/reclaim.lock" || exit 1
+  perl -e 'open(LOCK, ">&=9") && flock(LOCK, 6) or exit 1' || exit 1
+  stale "$1" && discard "$1"
+)
+
+# Put a complete slot at $1, in one step so that it never exists without its
+# owner file. The rename fails if someone else's slot got there first.
+place() {
+  local t rc=1
+  if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
+  t=$(mktemp -d "$DIR/take.XXXXXX") || return 1
+  if mkdir "$t/slot" && echo "$$ $(date -u +%FT%TZ) ${SPEC_SLOT_LABEL:-}" >"$t/slot/owner" &&
+    perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$t/slot" "$1"; then
+    rc=0
+  else
+    rm -f "$t/slot/owner"
+    rmdir "$t/slot"
   fi
-  if stale "$d"; then rm -rf "$d"; fi
-  rmdir "$d.reclaim"
+  rmdir "$t"
+  return "$rc"
 }
 
 try_take() { # $1 = slot dir; succeeds if we now own it
   local d="$1"
-  if mkdir "$d" 2>/dev/null; then
-    echo "$$ $(date -u +%FT%TZ) ${SPEC_SLOT_LABEL:-}" >"$d/owner"
+  if place "$d" || { stale "$d" && reclaim "$d" && place "$d"; }; then
     held+=("$d")
     return 0
   fi
-  if stale "$d" && reclaim "$d" && mkdir "$d" 2>/dev/null; then
-    echo "$$ $(date -u +%FT%TZ) ${SPEC_SLOT_LABEL:-}" >"$d/owner"
-    held+=("$d")
-    return 0
+  # A slot released or taken while we looked can seem not to be ours, but it is
+  # then gone or new.
+  if ! ours "$d" && older_than_a_minute "$d"; then
+    refuse "$d is not a slot this script made, so it is left alone; move it, or set SPEC_SLOT_DIR to another folder"
   fi
   return 1
 }
@@ -191,7 +233,11 @@ release() {
   local d
   for d in "${held[@]:-}"; do
     [ -n "$d" ] || continue
-    if [ "$(owner_pid "$d")" = "$$" ]; then rm -rf "$d"; fi
+    if ! ours "$d"; then
+      echo "spec-slot: $d holds something this script did not write; left in place" >&2
+    elif [ "$(owner_pid "$d")" = "$$" ]; then
+      discard "$d" || true
+    fi
   done
 }
 
@@ -236,7 +282,9 @@ done
 if [ -t 0 ]; then exec </dev/null; fi # another process group cannot read the terminal
 
 signal_run() { # $1 = signal, $2 = the run; the pid alone if it has no group yet
-  kill "-$1" -- "-$2" 2>/dev/null || kill "-$1" "$2" 2>/dev/null || true
+  if kill "-$1" -- "-$2" 2>/dev/null; then return; fi
+  # Alive now means it is still our child, so the pid cannot be another process.
+  if run_alive "$2"; then kill "-$1" "$2" 2>/dev/null || true; fi
 }
 
 wait_gone() { # $1 = the run; fails if it is still there after $GRACE seconds
@@ -255,10 +303,13 @@ end_run() { # $1 = the run; fails if some of it will not die
   wait_gone "$1"
 }
 
-# Every way out goes through here. $! is the command, set as soon as it exists.
+# Every way out goes through here. $! is the command, set as soon as it exists;
+# before that bash 3.2 calls it unbound.
 finish() {
   trap '' INT TERM
-  local run="${!:-}"
+  set +u
+  local run="$!"
+  set -u
   if [ -n "$run" ] && ! end_run "$run"; then
     echo "spec-slot: process group $run survived KILL; ${held[*]} stays taken until it is gone" >&2
     return

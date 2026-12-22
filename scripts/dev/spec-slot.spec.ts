@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +11,9 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +38,7 @@ beforeEach(() => {
   slots = path.join(root, "slots");
   out = path.join(root, "out");
   mkdirSync(out);
+  mkdirSync(slots, { mode: 0o700 });
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -69,6 +74,16 @@ const seen = (id: string) =>
 const status = (n: number) =>
   spawnSync("bash", [SCRIPT, "status"], { env: env(n), encoding: "utf8" })
     .stdout;
+
+const STAMP = "2026-01-02T03:04:05Z";
+
+// Put `file` in `dir` and make the folder look two minutes old.
+function plant(dir: string, file: string, text: string) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, file), text);
+  const then = new Date(Date.now() - 120_000);
+  utimesSync(dir, then, then);
+}
 
 // A pid that existed and has exited.
 function deadPid(): number {
@@ -118,10 +133,13 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
     const dead = deadPid();
     for (const name of ["slot2", "pg"]) {
       mkdirSync(path.join(slots, name), { recursive: true });
-      writeFileSync(path.join(slots, name, "owner"), `${dead} then gone\n`);
+      writeFileSync(path.join(slots, name, "owner"), `${dead} ${STAMP} gone\n`);
     }
     mkdirSync(path.join(slots, "slot1"), { recursive: true });
-    writeFileSync(path.join(slots, "slot1", "owner"), `${process.pid} live\n`);
+    writeFileSync(
+      path.join(slots, "slot1", "owner"),
+      `${process.pid} ${STAMP} live\n`,
+    );
 
     const r = spawnSync("bash", [SCRIPT, "run", "--exclusive", "--", "true"], {
       env: env(2),
@@ -131,7 +149,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
     expect(r.status).toBe(0);
     expect(r.stderr).toContain(`${path.join(slots, "slot2")}`);
     expect(status(2)).toBe(
-      `slot 1: ${process.pid} live\nslot 2: free\npostgres lock: free\n`,
+      `slot 1: ${process.pid} ${STAMP} live\nslot 2: free\npostgres lock: free\n`,
     );
   });
 
@@ -145,12 +163,149 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
     expect(readdirSync(slots)).toEqual([]);
   });
 
+  it("refuses a pg or slot folder it did not make, and leaves it alone", () => {
+    for (const [name, args] of [
+      ["pg", ["--exclusive"]],
+      ["slot1", []],
+    ] as const) {
+      const dir = path.join(slots, name);
+      plant(dir, "data", "keep");
+      const r = spawnSync("bash", [SCRIPT, "run", ...args, "--", "true"], {
+        env: env(1),
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(`${dir} is not a slot this script made`);
+      expect(readFileSync(path.join(dir, "data"), "utf8")).toBe("keep");
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it("refuses a dead owner's folder that holds anything else", () => {
+    const dir = path.join(slots, "slot1");
+    plant(dir, "owner", `${deadPid()} ${STAMP} gone\n`);
+    plant(dir, "data", "keep");
+    const r = spawnSync("bash", [SCRIPT, "run", "--", "true"], {
+      env: env(1),
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(r.status).toBe(2);
+    expect(readFileSync(path.join(dir, "data"), "utf8")).toBe("keep");
+  });
+
+  it("does not remove a file the command left in its slot", () => {
+    const data = path.join(slots, "slot1", "data");
+    const r = spawnSync("bash", [SCRIPT, "run", "--", "touch", data], {
+      env: env(1),
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("left in place");
+    expect(existsSync(data)).toBe(true);
+  });
+
+  it("defaults to a folder of the user's own, with mode 700", () => {
+    const e: Record<string, string | undefined> = { ...env(1), TMPDIR: root };
+    delete e.SPEC_SLOT_DIR;
+    const r = spawnSync("bash", ["-c", 'umask 0; bash "$0" status', SCRIPT], {
+      env: e,
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(0);
+    const dir = path.join(root, `publisher-spec-slots-${process.getuid?.()}`);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  describe("refuses a slot folder", () => {
+    const refusal = (dir: string) => {
+      const r = spawnSync("bash", [SCRIPT, "status"], {
+        env: { ...env(1), SPEC_SLOT_DIR: dir },
+        encoding: "utf8",
+      });
+      expect(r.status).toBe(2);
+      return r.stderr;
+    };
+
+    it("that is a symlink, with or without a trailing slash", () => {
+      const link = path.join(root, "link");
+      symlinkSync(slots, link);
+      expect(refusal(link)).toContain("is a symlink");
+      expect(refusal(`${link}/`)).toContain("is a symlink");
+    });
+
+    it("that others can write to", () => {
+      for (const mode of [0o720, 0o702]) {
+        chmodSync(slots, mode);
+        expect(refusal(slots)).toContain("others can write to");
+      }
+    });
+
+    // /tmp belongs to root.
+    it.skipIf(process.getuid?.() === 0)("that someone else owns", () => {
+      expect(refusal(realpathSync("/tmp"))).toContain("is not owned by you");
+    });
+  });
+
+  // The owner of the only slot is this test, so the run waits, and holds the
+  // Postgres lock meanwhile if it is exclusive.
+  for (const exclusive of [false, true]) {
+    for (const [signal, code] of [
+      ["SIGTERM", 143],
+      ["SIGINT", 130],
+    ] as const) {
+      it(`frees what ${exclusive ? "an exclusive" : "a plain"} run holds on ${signal} while it waits for a slot`, async () => {
+        const live = `${process.pid} ${STAMP} live\n`;
+        plant(path.join(slots, "slot1"), "owner", live);
+        const run = queue(1, "a", 0, exclusive);
+        let err = "";
+        for await (const chunk of run.stderr) {
+          err += new TextDecoder().decode(chunk);
+          if (err.includes("waits for one of 1 slots")) break;
+        }
+        expect(status(1).includes(`postgres lock: ${run.pid} `)).toBe(
+          exclusive,
+        );
+        run.kill(signal);
+        expect(await run.exited).toBe(code);
+        expect(status(1)).toBe(`slot 1: ${live}postgres lock: free\n`);
+        expect(existsSync(path.join(out, "started-a"))).toBe(false);
+      }, 20_000);
+    }
+  }
+
+  it("does not take another process that got the command's pid for the run", () => {
+    // This ps shows the command's pid in another group, with another parent.
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "ps"),
+      '#!/bin/sh\necho "1 $(cat "$SPEC_SLOT_DIR/slot1/child") S 1"\n',
+      { mode: 0o755 },
+    );
+    const r = spawnSync("bash", [SCRIPT, "run", "--", "true"], {
+      env: {
+        ...env(1),
+        PATH: `${bin}:${process.env.PATH}`,
+        SPEC_SLOT_GRACE: "0",
+      },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(0);
+    expect(r.stderr).not.toContain("survived KILL");
+    expect(readdirSync(slots)).toEqual([]);
+  });
+
   // A grandchild that records its pid and, on TERM, stays until the test makes
-  // `go`. Its parent dies on TERM at once, so it outlives it.
-  const STAYS =
-    'trap \'touch "$0/term"; while [ ! -e "$0/go" ]; do sleep 0.05; done; touch "$0/done-gc"; exit 0\' TERM; echo $$ > "$0/gc.tmp"; mv "$0/gc.tmp" "$0/started-gc"; while :; do sleep 0.05; done';
-  const STUBBORN =
-    'trap "" TERM; echo $$ > "$0/gc.tmp"; mv "$0/gc.tmp" "$0/started-gc"; while :; do sleep 0.05; done';
+  // `go`. Its parent dies on TERM at once, so it outlives it. Every loop here
+  // ends by itself, within about 30 s or when the test's folder goes, so a
+  // failed test leaves nothing running.
+  const loop = (test: string) =>
+    `i=0; while [ $i -lt 600 ] && [ -d "$0" ] && ${test}; do i=$((i + 1)); sleep 0.05; done`;
+  const ANNOUNCE = 'echo $$ > "$0/gc.tmp"; mv "$0/gc.tmp" "$0/started-gc"';
+  const STAYS = `trap 'touch "$0/term"; ${loop('[ ! -e "$0/go" ]')}; touch "$0/done-gc"; exit 0' TERM; ${ANNOUNCE}; ${loop(":")}`;
+  const STUBBORN = `trap "" TERM; ${ANNOUNCE}; ${loop(":")}`;
 
   // A run of `sh`, whose child is the grandchild `script`, then `then`.
   const tree = (script: string, grace: number, then = "wait") =>
@@ -158,7 +313,7 @@ describe.skipIf(process.platform === "win32")("spec-slot.sh", () => {
       [
         "bash",
         ...[SCRIPT, "run", "--", "sh", "-c"],
-        `sh -c "$1" "$0" & while [ ! -e "$0/started-gc" ]; do sleep 0.05; done; ${then}`,
+        `sh -c "$1" "$0" & ${loop('[ ! -e "$0/started-gc" ]')}; ${then}`,
         ...[out, script],
       ],
       {
