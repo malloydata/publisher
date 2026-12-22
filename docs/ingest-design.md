@@ -420,6 +420,30 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
 | The relay, the supervisor and the host's expiry list | run the child in its own container behind a host; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
 
+### How this grows
+
+**Hundreds of sources come from a connector catalog, not from code in Publisher** (proposed; no step above builds it).
+A connector is a data file: the settings, streams, keys and cursors its source's manifest already holds, the requests in
+[`rest_api`](#appendix-l-the-rest_api-source)'s terms, and a starter `type:` per stream. The catalog has its own
+versions, so a new or fixed connector needs no Publisher release. It holds no code, so a host, an author or an agent can
+write one without Publisher running their Python; a skill helps write and test it.
+
+- **The model text stays the same.** `dlt="hubspot"` names a source whether it is code or a file. A connector replaces
+  a source of the same name only if it keeps its streams, settings, keys and cursors.
+- **The final `type:` stays in the model.** Accounts add custom fields, so a shared type is only a start; `check` prints
+  the type of the account it reads.
+- **A connector fix is not a settings change.** It moves no digest (§4), so a change to what a stream's rows mean, its
+  key or its cursor is a new stream name.
+- **The engine grows by pattern, not by vendor:** parent-child resources, more auth, a report requested and collected
+  later. A source stays Python only when no pattern fits it.
+- **Sign-in belongs to the host.** Where a user signs in and the token expires, the host refreshes it and puts a
+  short-lived one in the same named credential, so neither the tag nor the child changes.
+
+Two rules in the first release keep this open: the source names are data the server reads, never an enum in the API or
+in code, and a stream is found by its name in the manifest, never by which module serves it. What is left for the
+catalog's own design: where it is published, how a server picks its version, who may add a connector to an environment,
+and a pull that outlives its token.
+
 ## 10. Open questions, for the maintainers' review
 
 1. **E2: the base from the lake.** For a table that cannot be rebuilt, the instruction states intent and Publisher
@@ -471,7 +495,7 @@ The table, the commit, the row guard and pinning are §3 and §4, decided as wri
 | D17 | One owning package per schema | Standalone, recorded at its first pull (§3); behind a host the host decides, and may record it at its first plan. No author input or release event either way. Rejected: at the publish, since a host decides its own; per table, by its mark, which leaves two packages able to share a schema and no single owner to name before the pull; and a hand-edited owner field. A second package hears at publish, as a warning (§3) |
 | D19 | What inputs needs (proposed) | The handle goes through the package-provider step, new code since main binds runtime-only (`binding_record.ts`), as §2 says; its binding reason is `provider`, and it is pinned through the existing extract-bound rename. Main's inputs check, which resolves a `virtual()` handle at head and reports a missing table as `load-table-missing`, changes to take that step |
 | D20 | Flat settings beside reserved keys | A closed reserved list the registry enforces (§2); a prefix (`with.owner=`) would cost every author, forever, to avoid a collision the registry can refuse once |
-| D23 | Custom sources | `rest_api` config (Appendix L). Publisher runs no Python source but its own |
+| D23 | Custom sources | `rest_api` config (Appendix L), and later a catalog of connectors as data files ([§9](#how-this-grows), proposed). Publisher runs no Python source but its own |
 | D24 | The settings digest guards reads (proposed) | §4. Rejected: a publish warning, which leaves a version serving rows its settings never asked for |
 | D25 | Whose login commits | The landing's storage destination's own, as every build's write does (Appendix D). Rejected: the admin API's in a build process, since it reaches every catalog. That the destination's rights are enough is not yet run (§9) |
 
