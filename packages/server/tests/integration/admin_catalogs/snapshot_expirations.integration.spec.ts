@@ -67,11 +67,14 @@ describe.skipIf(!SUPERUSER)(
          await superuser(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
       });
 
-      /** Run `sql` on `catalog` as generation `generation`'s commit, as a build does. */
+      /**
+       * Run each of `sqls` on `catalog` as a generation's commit, as a build
+       * does, numbering the generations from `generation`.
+       */
       async function commit(
          catalog: string,
          generation: number,
-         sql: string,
+         ...sqls: string[]
       ): Promise<void> {
          const { session, dispose } = createIsolatedBuildSession("expiry_spec");
          try {
@@ -81,12 +84,12 @@ describe.skipIf(!SUPERUSER)(
                   metadataSchema: catalog,
                },
             } as Parameters<typeof attachDuckLakeReadWrite>[2]);
-            for (const statement of [
+            for (const statement of sqls.flatMap((sql, i) => [
                "BEGIN TRANSACTION",
                sql,
-               tagCommitSql(catalog, ADDRESS, generation),
+               tagCommitSql(catalog, ADDRESS, generation + i),
                "COMMIT",
-            ]) {
+            ])) {
                await session.runSQL(statement);
             }
          } finally {
@@ -183,6 +186,62 @@ describe.skipIf(!SUPERUSER)(
          expect(files(`${ADDRESS}__g1`)).toEqual([]);
          expect(files(`${ADDRESS}__g2`)).toEqual(live);
       });
+
+      it("pages back with `before` past the newest 1000, and expires what only a later page shows", async () => {
+         const name = "ds_paged";
+         const data = join(root, "paged");
+         mkdirSync(data);
+         await admin.createCatalog({
+            name,
+            dataPath: data,
+            schemas: ["materialized"],
+            encrypted: false,
+         });
+         const api = `/api/v0/catalogs/${name}`;
+         type Listed = {
+            id: number;
+            extractGeneration?: { address: string; generation: number };
+         };
+         const page = async (query = ""): Promise<Listed[]> => {
+            const res = await request(serving).get(`${api}/snapshots${query}`);
+            expect(res.status).toBe(200);
+            return res.body;
+         };
+         const idsOf = (listed: Listed[]) => listed.map((s) => s.id);
+         const old = idsOf(await page());
+         await commit(
+            name,
+            1,
+            `CREATE TABLE ${table(name, 1)} (id BIGINT)`,
+            ...Array.from(
+               { length: 1001 },
+               (_, i) => `INSERT INTO ${table(name, 1)} VALUES (${i})`,
+            ),
+         );
+
+         const first = await page("?limit=1000");
+         expect(first).toHaveLength(1000);
+         expect(first[0].extractGeneration).toEqual({
+            address: ADDRESS,
+            generation: 1002,
+         });
+         // Committed between two pages: in neither a second time, and it
+         // hides nothing below the first.
+         await commit(name, 1003, `INSERT INTO ${table(name, 1)} VALUES (0)`);
+         const rest = await page(`?limit=1000&before=${first.at(-1)!.id}`);
+         expect([...idsOf(first), ...idsOf(rest)]).toEqual(
+            Array.from({ length: first[0].id + 1 }, (_, i) => first[0].id - i),
+         );
+         expect(idsOf(rest).slice(-old.length)).toEqual(old);
+         expect(rest.at(-1)!.extractGeneration).toBeUndefined();
+
+         const done = await request(serving)
+            .post(`${api}/snapshot-expirations`)
+            .send({ snapshotIds: [old[0]] });
+         expect([done.status, done.body.expired]).toEqual([200, [old[0]]]);
+         // An expired id is still a position.
+         expect(idsOf(await page(`?before=${old[0]}`))).toEqual(old.slice(1));
+      }, 300_000);
 
       it("keeps, on a booted server, what a version published during the expiry binds", async () => {
          const name = "ds_wired";

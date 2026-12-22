@@ -592,6 +592,45 @@ describe("the admin listener", () => {
       expect(res.body.reason).toBe("INVALID_REQUEST");
    });
 
+   it("passes a snapshot list's limit and `before`, and refuses anything but one id", async () => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            listSnapshots: async (...args) => {
+               seen.push(args);
+               return [];
+            },
+         }),
+         watch,
+      );
+      const SNAPSHOTS = "/api/v0/catalogs/ds_x/snapshots";
+      await request(app).get(SNAPSHOTS);
+      await request(app).get(`${SNAPSHOTS}?before=7&limit=2`);
+      await request(app).get(`${SNAPSHOTS}?before=0`);
+      expect(seen).toEqual([
+         ["ds_x", 100, undefined],
+         ["ds_x", 2, 7],
+         ["ds_x", 100, 0],
+      ]);
+      for (const bad of [
+         "before=",
+         "before=-1",
+         "before=1.5",
+         "before=abc",
+         "before=1&before=2",
+         "before[id]=1",
+         `before=${2 ** 53}`,
+      ]) {
+         const res = await request(app).get(`${SNAPSHOTS}?${bad}`);
+         expect([bad, res.status, res.body.reason]).toEqual([
+            bad,
+            400,
+            "INVALID_REQUEST",
+         ]);
+      }
+      expect(seen).toHaveLength(3);
+   });
+
    it("serves watch mode as one resource: read, set, turn off", async () => {
       const app = createAdminApp(null, watch);
       const off = await request(app).get("/api/v0/watch-mode");

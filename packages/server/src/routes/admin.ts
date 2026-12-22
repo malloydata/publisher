@@ -33,7 +33,7 @@ import {
 import { ISO_TIMESTAMP } from "../service/materialization/domain/extract_resolution";
 import { markDeprecated } from "../deprecations/deprecation_notes";
 import { BadRequestError } from "../errors";
-import { parseLimitParam } from "../query_param_utils";
+import { parseIntegerParam, parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
@@ -160,6 +160,20 @@ function listLimit(req: express.Request): number {
       );
    }
    return parsed.value ?? 100;
+}
+
+/** The snapshot list's `before`: one snapshot id, or none. */
+function listBefore(req: express.Request): number | undefined {
+   const raw = req.query.before;
+   const parsed = parseIntegerParam(raw);
+   if (!parsed.ok) {
+      throw new CatalogAdminError(
+         400,
+         "INVALID_REQUEST",
+         `'before' must be one snapshot id, in base-10 digits; got ${JSON.stringify(raw)}.`,
+      );
+   }
+   return parsed.value;
 }
 
 /** A list's `after`: one cursor, or none. */
@@ -323,7 +337,11 @@ function registerAdminRoutes(
    app.get(
       `${catalog}/snapshots`,
       adminRoute(catalogs, (c, req) =>
-         c.listSnapshots(req.params.catalogName, listLimit(req)),
+         c.listSnapshots(
+            req.params.catalogName,
+            listLimit(req),
+            listBefore(req),
+         ),
       ),
    );
    // The expiration below by cutoff only: register entry catalog-snapshots-delete.

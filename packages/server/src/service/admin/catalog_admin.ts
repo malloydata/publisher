@@ -69,6 +69,11 @@ import {
    type AdminListener,
    type KeptSnapshot,
 } from "../materialization/run/storage_admin";
+import {
+   readSnapshotTag,
+   SNAPSHOT_AUTHOR,
+   type SnapshotTag,
+} from "../materialization/domain/extract_snapshots";
 import { parseS3Endpoint } from "../connections/gcs_s3_utils";
 import { canonicalSha } from "../core/package_revision";
 import { errorCodeOf } from "../../error_code";
@@ -473,6 +478,8 @@ export interface CatalogSnapshot {
    /** Who committed it, as DuckLake records it; null when none was set. */
    author: string | null;
    commitMessage: string | null;
+   /** The extract generation this snapshot committed; absent on any other. */
+   extractGeneration?: Pick<SnapshotTag, "address" | "generation">;
 }
 
 /** A load that changed nothing: its counts and mode. It commits no snapshot, so it has no id. */
@@ -1371,15 +1378,20 @@ export class CatalogAdmin {
       }
    }
 
+   /** The newest first; with `before`, only those with a lower id. */
    async listSnapshots(
       name: string,
       limit: number,
+      before?: number,
    ): Promise<CatalogSnapshot[]> {
       return this.withAttached(name, "read", async (s) =>
          (
             (await rows(
                s,
-               `SELECT snapshot_id, snapshot_time, changes, author, commit_message FROM ${q(name)}.snapshots() ` +
+               `SELECT snapshot_id, snapshot_time, changes, author, commit_message, commit_extra_info FROM ${q(name)}.snapshots() ` +
+                  (before === undefined
+                     ? ""
+                     : `WHERE snapshot_id < ${before} `) +
                   `ORDER BY snapshot_id DESC LIMIT ${Math.max(1, Math.min(limit, 1000))}`,
             )) as {
                snapshot_id: unknown;
@@ -1387,15 +1399,32 @@ export class CatalogAdmin {
                changes: unknown;
                author: unknown;
                commit_message: unknown;
+               commit_extra_info: unknown;
             }[]
-         ).map((r) => ({
-            id: Number(r.snapshot_id),
-            time: new Date(String(r.snapshot_time)).toISOString(),
-            changes: (r.changes ?? {}) as Record<string, unknown>,
-            author: r.author == null ? null : String(r.author),
-            commitMessage:
-               r.commit_message == null ? null : String(r.commit_message),
-         })),
+         ).map((r) => {
+            const author = r.author == null ? null : String(r.author);
+            // A build's commit only, as an expiry reads the tag.
+            const tag =
+               author === SNAPSHOT_AUTHOR
+                  ? readSnapshotTag(r.commit_extra_info)
+                  : undefined;
+            return {
+               id: Number(r.snapshot_id),
+               time: new Date(String(r.snapshot_time)).toISOString(),
+               changes: (r.changes ?? {}) as Record<string, unknown>,
+               author,
+               commitMessage:
+                  r.commit_message == null ? null : String(r.commit_message),
+               ...(tag
+                  ? {
+                       extractGeneration: {
+                          address: tag.address,
+                          generation: tag.generation,
+                       },
+                    }
+                  : {}),
+            };
+         }),
       );
    }
 
