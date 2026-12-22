@@ -410,6 +410,15 @@ describe("with simulation on, the other materialization writes refuse", () => {
             filesOlderThan: new Date(),
          }),
       );
+      await expectRefused(() =>
+         cleanupStorageFiles({
+            destinationName: "lake",
+            destinationConnection: destination,
+            snapshots: [1],
+            listener: "admin-only",
+            filesOlderThan: new Date(),
+         }),
+      );
    });
 
    describe("the admin catalog API", () => {
@@ -435,6 +444,9 @@ describe("with simulation on, the other materialization writes refuse", () => {
          );
          await expectRefused(() => admin.deleteTable("lake", "raw", "t"));
          await expectRefused(() => admin.deleteSnapshots("lake", new Date()));
+         await expectRefused(() =>
+            admin.deleteSnapshots("lake", { snapshotIds: [1] }),
+         );
          await expectRefused(() => admin.loadTable("lake", "raw", "t", {}));
       });
 

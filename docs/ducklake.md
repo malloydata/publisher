@@ -586,7 +586,8 @@ snapshot for.
 
 If deleting the retired files fails after the expiry committed, the answer is still `200`, with
 `filesDeleted: 0` and `fileCleanupError: {reason, message}`, and a later expiry deletes the files. A
-failure after nothing was expired is answered as an error.
+failure after nothing was expired is answered as an error. Repeating a call is safe: a listed id that is
+already expired comes back in `notFound`.
 
 So a combined-only server in orchestrated mode needs an admin-only process on that catalog to expire
 extract generations. `auto` mode reclaims its own, with one limit: superseded incremental deltas are not
@@ -599,6 +600,8 @@ so a snapshot a server still reads is protected only by not being listed. Before
   and one hour. Keep the previous generation if you want to roll back to it.
 - Take the list from the snapshots older than any running build, which has committed one no manifest names
   yet.
+- Never list a snapshot a running build's instructions name (`extract.base.entry`, `extract.upstreams`): the
+  build reads it, even once no other manifest names it.
 - On a catalog others write, a list of every snapshot your manifests do not name includes theirs, so own
   that catalog's retention.
 - A snapshot may carry a load's record and idempotency key, so expiring it ends `GET …/loads/{id}` and the
@@ -612,7 +615,9 @@ answers the first page again, so also stop when a page brings no lower `id`.
 A dropped table's files go once no surviving snapshot falls in that table's lifetime, from the commit that
 created it up to the one that dropped it, whoever committed that snapshot. Deleting the newest
 materialization rolls a package back to the one before it, which reads nothing once its snapshot is
-expired. `DELETE …/snapshots?olderThan=` is the deprecated spelling of the first selector.
+expired. `DELETE …/snapshots?olderThan=` is the deprecated spelling of the first selector. It answers `500`
+(`FILE_CLEANUP_FAILED`) where the `POST` answers `200` with `fileCleanupError`, and it also reads a date
+with no time or zone, which the `POST` refuses.
 
 **Compaction.** Many small loads leave many small files, and deletes leave files that are mostly dead rows.
 `POST …/tables/{table}/compactions` repairs that layout and changes no row. It takes no body and no query

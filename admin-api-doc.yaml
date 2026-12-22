@@ -1071,7 +1071,12 @@ paths:
       deprecated: true
       description: |
         Deprecated: send `{"olderThan": …}` to `POST …/snapshot-expirations`,
-        which this does, with the same answer. A request body is not read here.
+        which this does, with the same answer but for two things. When the
+        expiry committed but deleting the retired files failed, this answers
+        `500` (`FILE_CLEANUP_FAILED`), where the `POST` answers `200` with
+        `fileCleanupError`. And the `POST` is stricter about `olderThan`: it
+        needs a real date, a time and a zone, where this also reads a date alone
+        or a time with no zone. A request body is not read here.
       parameters:
         - name: olderThan
           in: query
@@ -1156,12 +1161,17 @@ paths:
         the newest materialization rolls a package back to the one before it,
         which reads nothing once its snapshot is expired.
 
-        Two warnings. On a catalog others write, a list of every snapshot your
+        Three warnings. On a catalog others write, a list of every snapshot your
         manifests do not name holds theirs, so own that catalog's retention.
         And a build in flight has committed a snapshot no manifest names yet, so
-        take the list from the snapshots older than any running build. A listed
-        snapshot may carry a load's record and idempotency key, which end with
-        it.
+        take the list from the snapshots older than any running build. That
+        build also reads snapshots, which can be older: never list one its
+        instructions name (`extract.base.entry`, `extract.upstreams`), even once
+        no other manifest does. A listed snapshot may carry a load's record and
+        idempotency key, which end with it.
+
+        Repeating a call is safe: a listed id that is already expired comes back
+        in `notFound`.
       requestBody:
         required: true
         content:
@@ -1961,8 +1971,9 @@ components:
       description: |
         The file deletion failed after the expiry committed; absent when it ran.
         The expiry stands, `filesDeleted` is 0 whatever went before the failure,
-        and a later expiry deletes the files. A failed deletion after nothing
-        was expired is answered as an error instead.
+        and a later expiry deletes the files. A deletion that failed after
+        nothing was expired, or on the deprecated `DELETE …/snapshots`, is
+        answered as an error instead.
       required: [reason, message]
       properties:
         reason:
@@ -2027,7 +2038,7 @@ components:
           description: |
             Machine-readable: CATALOG_NOT_FOUND, CATALOG_EXISTS,
             CATALOG_DATABASE_NOT_CONFIGURED, CATALOG_OWNER_UNSUPPORTED,
-            CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
+            CATALOG_SETTING_UNREADABLE, FILE_CLEANUP_FAILED, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
             TABLE_EXISTS, TABLE_NAME_CASE_CONFLICT, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,

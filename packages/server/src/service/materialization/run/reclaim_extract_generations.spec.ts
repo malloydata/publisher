@@ -217,6 +217,32 @@ describe("a version's reclaim of its extract generations", () => {
       expect(await snapshots()).toContain(g1);
    });
 
+   it("keeps the snapshot of a generation it drops while another run names it for its own table", async () => {
+      const shared = await commitGeneration(
+         OLD,
+         1,
+         `CREATE TABLE lake.main.${OLD}__g1 AS SELECT 1::BIGINT AS id; ` +
+            `CREATE TABLE lake.main.${KEPT}__g1 AS SELECT 1::BIGINT AS id`,
+      );
+      const own = await commitGeneration(
+         OLD,
+         2,
+         `INSERT INTO lake.main.${OLD}__g1 VALUES (2)`,
+      );
+      await reclaim(
+         [
+            run("r1", "1.0.0", [entry(OLD, 1, shared)]),
+            run("r2", "1.0.0", [entry(OLD, 2, own)]),
+            run("r3", "2.0.0", [entry(KEPT, 1, shared)]),
+         ],
+         "1.0.0",
+      );
+      expect(await tables()).toEqual([`${KEPT}__g1`]);
+      const left = await snapshots();
+      expect(left).not.toContain(own);
+      expect(left).toContain(shared);
+   });
+
    for (const [who, owner, dropped] of [
       ["this package", "e1/pkg", true],
       ["another package", "e1/other", false],

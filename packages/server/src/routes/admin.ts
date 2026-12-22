@@ -364,12 +364,21 @@ function registerAdminRoutes(
    app.delete(
       `${catalog}/snapshots`,
       markDeprecated("catalog_snapshots_delete"),
-      adminRoute(catalogs, async (c, req) =>
-         c.deleteSnapshots(
+      adminRoute(catalogs, async (c, req) => {
+         const done = await c.deleteSnapshots(
             req.params.catalogName,
             snapshotCutoff(req.query.olderThan),
-         ),
-      ),
+         );
+         // Its released callers read only the counts, so a 200 would pass for success.
+         if (done.fileCleanupError) {
+            throw new CatalogAdminError(
+               500,
+               "FILE_CLEANUP_FAILED",
+               done.fileCleanupError.message,
+            );
+         }
+         return done;
+      }),
    );
    app.post(
       `${catalog}/snapshot-expirations`,

@@ -493,7 +493,10 @@ describe("the admin listener", () => {
    });
 
    type Expiry = Awaited<ReturnType<CatalogAdmin["deleteSnapshots"]>>;
-   const expiry = (kept: Expiry["kept"]) => {
+   const expiry = (
+      kept: Expiry["kept"],
+      fileCleanupError?: Expiry["fileCleanupError"],
+   ) => {
       const seen: unknown[] = [];
       const app = createAdminApp(
          catalogs({
@@ -505,6 +508,7 @@ describe("the admin listener", () => {
                   kept,
                   notFound: [4],
                   filesDeleted: 0,
+                  fileCleanupError,
                };
             },
          }),
@@ -623,6 +627,31 @@ describe("the admin listener", () => {
          ["ds_x", new Date(at)],
          ["ds_x", new Date(at)],
       ]);
+   });
+
+   it("answers a failed file cleanup in a 200 by POST, and as an error by the DELETE alias, whose callers read only the counts", async () => {
+      const failed = {
+         reason: "FILE_CLEANUP_FAILED" as const,
+         message: "The snapshots were expired, but the files were not deleted.",
+      };
+      const { app } = expiry([], failed);
+      const at = "2026-01-01T00:00:00Z";
+      for (const body of [{ olderThan: at }, { snapshotIds: [2] }]) {
+         const post = await request(app).post(EXPIRATIONS).send(body);
+         expect([
+            post.status,
+            post.body.expired,
+            post.body.fileCleanupError,
+         ]).toEqual([200, [2], failed]);
+      }
+      const alias = await request(app).delete(
+         `/api/v0/catalogs/ds_x/snapshots?olderThan=${at}`,
+      );
+      expect([alias.status, alias.body]).toEqual([
+         500,
+         { code: 500, ...failed },
+      ]);
+      expect(alias.headers.deprecation).toBe("true");
    });
 
    it("refuses a snapshot delete without a valid olderThan", async () => {

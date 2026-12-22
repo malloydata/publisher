@@ -40,6 +40,7 @@ import {
    objectUnreadable,
 } from "./storage_table_load";
 import { LoadRefusalError, loadLayout } from "./storage_table_sql";
+import { snapshotTag } from "../materialization/domain/extract_snapshots";
 import { ownedTableComment } from "../materialization/run/table_ownership";
 import { DUCKDB_STATEMENT_SEPARATOR } from "../duckdb/single_select";
 
@@ -107,6 +108,47 @@ describe("a catalog's dataInliningRowLimit", () => {
          );
          expect(error).toBeInstanceOf(CatalogAdminError);
          expect([error.status, error.reason]).toEqual([400, "INVALID_REQUEST"]);
+      }
+   });
+});
+
+describe("a snapshot list's extractGeneration", () => {
+   it("is given only to a snapshot a build committed, whatever tag another writer's commit carries", async () => {
+      const address = "orders__x0123456789abcdef";
+      const listed = (id: number, author: string | null) => ({
+         snapshot_id: id,
+         snapshot_time: new Date(0),
+         changes: {},
+         author,
+         commit_message: null,
+         commit_extra_info: snapshotTag(address, 2),
+      });
+      const attached = spyOn(
+         admin as unknown as Record<string, unknown>,
+         "withAttached" as never,
+      ).mockImplementation(((
+         _name: string,
+         _mode: string,
+         fn: (session: unknown) => unknown,
+      ) =>
+         fn({
+            runSQL: async () => ({
+               rows: [
+                  listed(3, "malloy-publisher"),
+                  listed(2, "publisher-admin"),
+                  listed(1, null),
+               ],
+            }),
+         })) as never);
+      try {
+         const snapshots = await admin.listSnapshots("c", 10);
+         expect(snapshots.map((s) => [s.id, s.extractGeneration])).toEqual([
+            [3, { address, generation: 2 }],
+            [2, undefined],
+            [1, undefined],
+         ]);
+      } finally {
+         attached.mockRestore();
       }
    });
 });
