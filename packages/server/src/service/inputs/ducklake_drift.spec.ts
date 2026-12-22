@@ -339,7 +339,7 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       connection = lakeConnection;
    });
 
-   it("never reads its extract's target in the binding check, which the extract binder holds", async () => {
+   it("compiles its extract's target from the contract, and leaves its state to the extract binder", async () => {
       setInputCheckModeForTests("enforce");
       const target = contract.inputs.find((i) =>
          /^lake\.extracts\.orders_x__x[0-9a-f]+$/.test(i.handle),
@@ -359,10 +359,18 @@ describe("a package that extracts into a managed DuckLake connection with a stor
          checked.push(...Object.values(tables));
          return original.call(this, tables);
       });
+      // What the compile reads through it: nothing, the target included.
+      const compiled = spyOn(
+         ExtractBoundConnection.prototype,
+         "fetchSchemaForTables",
+      );
       const pkg = await load({ contract }).finally(() => read.mockRestore());
-      // The check read the ordinary tables again, and never the target.
+      expect(compiled.mock.calls).toEqual([]);
+      compiled.mockRestore();
+      // The check read the ordinary tables again; the target was asked for
+      // once, on its own, so the binder knows whether its origin refuses it.
       expect(checked).toContain("orders");
-      expect(checked).not.toContain("orders_x");
+      expect(checked.filter((t) => t === "orders_x")).toHaveLength(1);
       // The target is awaiting its build: the check leaves it alone, so no
       // finding names it and its verdict stays the one it had.
       expect(

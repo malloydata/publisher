@@ -177,10 +177,7 @@ import type {
    WorkerUnhandledRejectionMessage,
    WorkflowsRead,
 } from "./protocol";
-import {
-   type DestinationMove,
-   destinationTablePath,
-} from "../../materialization/domain/destination_table_path";
+import { type DestinationMove } from "../../materialization/domain/destination_table_path";
 import { answeredElsewhere } from "./answered_elsewhere";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import {
@@ -407,6 +404,8 @@ class JobInputs {
     * (F-58), but the binding check does not read them.
     */
    private readonly extractTargets = new Set<string>();
+   /** The extract targets the contract answered, as asked, by connection. */
+   readonly heldTargets = new Map<string, Set<string>>();
 
    /**
     * The path the compile asked for, by {@link inputKey} of a table answered
@@ -464,9 +463,18 @@ class JobInputs {
    }
 
    /** Note that the contract answered the compile's read of `asked` with the table it holds at `handle`. */
-   noteAnsweredAt(connectionName: string, handle: string, asked: string): void {
-      if (handle !== asked)
-         this.asked.set(inputKey(connectionName, handle), asked);
+   noteAnsweredAt(
+      connectionName: string,
+      handle: string,
+      asked: string,
+      extractTarget = false,
+   ): void {
+      const k = inputKey(connectionName, handle);
+      if (handle !== asked) this.asked.set(k, asked);
+      if (!extractTarget) return;
+      this.extractTargets.add(k);
+      const held = this.heldTargets.get(connectionName) ?? new Set();
+      this.heldTargets.set(connectionName, held.add(asked));
    }
 
    /** The path the compile asked for of the table `tablePath` answered, or `tablePath` itself. */
@@ -510,11 +518,11 @@ class ProxyConnection {
    /** Every read is the binding check's: never the load's refusal. */
    private readonly diagnostic: boolean;
    /** See {@link ConnectionMetadata.extractAddresses}. */
-   private readonly extractAddresses: ReadonlySet<string>;
+   public readonly extractAddresses: ReadonlySet<string>;
    /** See {@link ConnectionMetadata.connectionType}. */
-   private readonly connectionType: string | undefined;
+   public readonly connectionType: string | undefined;
    /** See {@link ConnectionMetadata.movesTo}. */
-   private readonly movesTo: DestinationMove | undefined;
+   public readonly movesTo: DestinationMove | undefined;
    /** See {@link ConnectionMetadata.storedIdentity}. */
    public readonly storedIdentity: string | undefined;
 
@@ -581,10 +589,10 @@ class ProxyConnection {
       // A read the version's contract holds is answered from it and never
       // fetched, whether or not drift refuses (D44): the binding check reads
       // the table itself.
-      // [key, the path asked, the contract's handle for it]
+      // [key, the path asked, where the contract holds it]
       const held = Object.entries(tables).flatMap(([key, path]) => {
-         const handle = this.heldHandle(contract, path);
-         return handle === undefined ? [] : [[key, path, handle] as const];
+         const at = contract.heldTable(this, path);
+         return at ? [[key, path, at] as const] : [];
       });
       const heldKeys = new Set(held.map(([key]) => key));
       const toFetch = Object.fromEntries(
@@ -602,8 +610,8 @@ class ProxyConnection {
       );
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
-      for (const [key, path, handle] of held) {
-         this.inputs?.noteAnsweredAt(this.name, handle, path);
+      for (const [key, path, { handle, extractTarget }] of held) {
+         this.inputs?.noteAnsweredAt(this.name, handle, path, extractTarget);
          const stored = contract.answerTable(
             this.name,
             this.dialectName,
@@ -615,37 +623,6 @@ class ProxyConnection {
          else schemas[key] = stored.schema;
       }
       return { schemas, errors };
-   }
-
-   /**
-    * The handle under which the version's contract holds the compile's read
-    * of `path`: `path` itself, or the path the connection reads `path` at,
-    * derived from the connection, never from the contract: on a connection
-    * bound to its package's extracts with a storage destination, where it
-    * moves the table to (`destinationTablePath`); on any other DuckLake
-    * connection, under its own catalog (`<connection>.<path>`). Only when
-    * the contract holds that table as read for `path` and it is not an
-    * extract's target. Undefined when the contract does not hold it.
-    */
-   private heldHandle(
-      schemas: ContractSchemas,
-      path: string,
-   ): string | undefined {
-      if (schemas.holdsTable(this.name, path)) return path;
-      const readAt = this.movesTo
-         ? destinationTablePath(path, this.movesTo)
-         : this.connectionType === "ducklake"
-           ? `${this.name}.${path}`
-           : undefined;
-      if (
-         readAt === undefined ||
-         this.extractAddresses.has(readAt.toLowerCase())
-      ) {
-         return undefined;
-      }
-      return schemas.holdsTableReadAs(this.name, readAt, path)
-         ? readAt
-         : undefined;
    }
 
    /**
@@ -2193,17 +2170,20 @@ async function loadPackage(
       job.extractReaderStored ?? [],
       job,
    );
-   const inputs =
+   const [inputs] =
       jobInputs && job.inputs?.contract
-         ? await checkInputs(
-              job,
-              malloyConfig,
-              job.inputs.contract,
-              jobInputs,
-              models,
-              load.softDeadline,
-           )
-         : captured;
+         ? await Promise.all([
+              checkInputs(
+                 job,
+                 malloyConfig,
+                 job.inputs.contract,
+                 jobInputs,
+                 models,
+                 load.softDeadline,
+              ),
+              readHeldTargets(malloyConfig, jobInputs, load.softDeadline),
+           ])
+         : [captured];
    const timings = {
       // Clamped: rounding can nudge it slightly negative.
       compileDurationMs: Math.max(
@@ -2665,6 +2645,36 @@ async function checkInputs(
          }),
       };
    }
+}
+
+/**
+ * Ask the extract binder for each target the contract answered, by the
+ * load's deadline: what it reads of an extract's origin decides whether the
+ * extract is refused, which its readers and the package's findings report.
+ * The compile takes nothing from it, so a failed read changes no model.
+ */
+async function readHeldTargets(
+   malloyConfig: MalloyConfig,
+   jobInputs: JobInputs,
+   softDeadline: number,
+): Promise<void> {
+   await Promise.all(
+      [...jobInputs.heldTargets].map(async ([connectionName, paths]) => {
+         const read = async () => {
+            const connection =
+               await malloyConfig.connections.lookupConnection(connectionName);
+            await (connection as unknown as ProxyConnection).fetchLiveTables(
+               Object.fromEntries([...paths].map((p) => [p, p])),
+            );
+         };
+         await beforeDeadline(read, softDeadline).catch((error: unknown) =>
+            logger.warn("An extract's origin could not be read at a load", {
+               connectionName,
+               code: errorCodeOf(error),
+            }),
+         );
+      }),
+   );
 }
 
 /** `handle` as a canonical table path in `dialectName`; undefined when it is not one. */
