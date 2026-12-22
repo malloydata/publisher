@@ -124,6 +124,10 @@
     "s3CredentialChain": "any",
     "azureCredentialChain": "any"
   },
+  "auth": {
+    "bearerTokens": null,
+    "metricsOpen": false
+  },
   "authorize": {
     "bypassSecret": null,
     "bypassSecretPrevious": null

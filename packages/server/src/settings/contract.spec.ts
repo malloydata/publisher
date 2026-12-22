@@ -2824,6 +2824,66 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN"),
       },
    ],
+   "auth.bearerTokens": [
+      { name: "unset asks for no token", expect: value([]) },
+      {
+         name: "PUBLISHER_AUTH_BEARER_TOKENS, one token",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: "tok_0123456789abcdef" },
+         expect: value(["tok_0123456789abcdef"]),
+      },
+      {
+         name: "several, separated by commas",
+         env: {
+            PUBLISHER_AUTH_BEARER_TOKENS:
+               "tok_0123456789abcdef , other-0123456789abcd==",
+         },
+         expect: value(["tok_0123456789abcdef", "other-0123456789abcd=="]),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: " " },
+         expect: value([]),
+      },
+      {
+         name: "a token under 16 characters",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: "short" },
+         expect: fails("PUBLISHER_AUTH_BEARER_TOKENS"),
+      },
+      {
+         name: "a character outside the token alphabet",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: "tok_0123456789abcdef!" },
+         expect: fails("PUBLISHER_AUTH_BEARER_TOKENS"),
+      },
+      {
+         name: "the file refuses the token itself: a secret there is a ${VAR} reference",
+         file: { auth: { bearerTokens: "tok_0123456789abcdef" } },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: { MY_TOKENS: "tok_0123456789abcdef" },
+         file: { auth: { bearerTokens: "${MY_TOKENS}" } },
+         expect: value(["tok_0123456789abcdef"]),
+      },
+   ],
+   "auth.metricsOpen": [
+      { name: "unset: /metrics needs the token", expect: value(false) },
+      {
+         name: "PUBLISHER_AUTH_METRICS_OPEN",
+         env: { PUBLISHER_AUTH_METRICS_OPEN: "true" },
+         expect: value(true),
+      },
+      {
+         name: "the file",
+         file: { auth: { metricsOpen: true } },
+         expect: value(true),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_AUTH_METRICS_OPEN: "sometimes" },
+         expect: fails("PUBLISHER_AUTH_METRICS_OPEN"),
+      },
+   ],
    "authorize.bypassSecret": [
       { name: "unset turns the bypass off", expect: value(false) },
       {

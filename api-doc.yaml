@@ -131,6 +131,11 @@ paths:
         Returns the current status of the Malloy Publisher server, including initialization state,
         available environments, and server timestamp. This endpoint is useful for health checks and
         monitoring server availability.
+
+        With the opt-in `auth.bearerTokens` setting on, a request that sends neither
+        `Authorization` nor `X-Publisher-Auth` gets only `operationalState` and `redacted: true`,
+        every other field omitted; one that sends either gets the whole body when a token matches
+        and 401 `UNAUTHENTICATED` when none does.
       parameters:
         - name: includeLoading
           in: query
@@ -153,6 +158,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ServerStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
   /theme:
@@ -5767,7 +5774,9 @@ components:
         `{"status":"DOWN","reason":"MEMORY_STUCK",...}` while the memory
         governor is stuck on native memory it cannot release (the process
         then exits for a restart after `memory.stuckExitAfterMs`), and a
-        `loadErrors` list under `?strict=true`. The API's reasons are:
+        `loadErrors` list under `?strict=true`, or, with `auth.bearerTokens` set
+        and no valid token sent, `redacted: true` in place of the list. The
+        API's reasons are:
         `ADMISSION_REFUSED` (with
         `Retry-After: 5`) for the back-pressure cases above and the
         initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
@@ -6228,6 +6237,14 @@ components:
         initialized:
           type: boolean
           description: Whether the server is fully initialized and ready to serve requests
+        redacted:
+          type: boolean
+          readOnly: true
+          description: >-
+            Present, and true, only on the reduced body: with `auth.bearerTokens`
+            set, a request that sent no token gets `operationalState` and this
+            field, and every other field is omitted, so the body never reads as
+            a server with no environments. Absent from the whole body.
         operationalState:
           type: string
           enum: ["initializing", "serving", "draining", "throttled"]

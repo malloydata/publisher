@@ -46,9 +46,11 @@ export interface SettingWarning {
    /**
     * `deprecated`: a deprecated name in use, an old variable, flag or file
     * key. `retired`: a removed setting's name still set, which is ignored and
-    * never fails startup. Every other warning would be a refusal.
+    * never fails startup. `blank`: a variable or file key present but blank, of a
+    * setting that says what being unset turns off (`blankWarning`). Every other
+    * warning would be a refusal.
     */
-   kind?: "deprecated" | "retired";
+   kind?: "deprecated" | "retired" | "blank";
    message: string;
 }
 
@@ -1089,10 +1091,15 @@ class Loader {
    private candidates(entry: RegisteredSetting): Candidate[] {
       const flags = this.flags.get(entry.key) ?? [];
       const env: Candidate[] = [];
+      const blank: string[] = [];
       for (const { name, old, today } of this.envNames(entry)) {
          const raw = this.env[name];
          // Blank is unset, so `-e NAME=` undoes a value an image sets.
-         if (raw === undefined || raw.trim() === "") continue;
+         if (raw === undefined) continue;
+         if (raw.trim() === "") {
+            blank.push(name);
+            continue;
+         }
          env.push({ kind: "env", name, raw, old, today });
       }
       const file: Candidate[] = [];
@@ -1100,7 +1107,10 @@ class Loader {
          const { value: raw, notObject } = valueAt(this.file, key);
          if (notObject !== undefined) this.notAnObject(notObject);
          if (raw === undefined || raw === null) continue;
-         if (typeof raw === "string" && raw.trim() === "") continue;
+         if (typeof raw === "string" && raw.trim() === "") {
+            blank.push(`${key} in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`);
+            continue;
+         }
          file.push({
             kind: "file",
             name: this.configPath ?? PUBLISHER_CONFIG_NAME,
@@ -1111,12 +1121,23 @@ class Loader {
             today: (entry.aliases.file ?? []).includes(key),
          });
       }
-      return [
+      const given = [
          ...flags,
          ...env,
          ...file,
          ...(this.becoming.get(entry.key) ?? []),
       ];
+      // Only when nothing else gives a value: otherwise it is not unset.
+      if (entry.blankWarning !== undefined && given.length === 0) {
+         for (const name of blank) {
+            this.warnings.push({
+               key: entry.key,
+               kind: "blank",
+               message: `${name} is set but blank, which reads as unset: ${entry.blankWarning}`,
+            });
+         }
+      }
+      return given;
    }
 
    /** Read one source's value; a name read as it always was keeps that reading. */

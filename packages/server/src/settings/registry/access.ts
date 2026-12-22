@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { BEARER_TOKENS_PATTERN } from "../../constants";
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
@@ -54,6 +55,28 @@ export const access = [
       description:
          "Where an Azure DuckLake storage connection may use the host's identity: any, destinations-only or off.",
       notes: "Where a DuckLake catalog's Azure storage (`storage.azureConnection`) may use `provider: credential_chain`, which makes DuckDB sign as the **host's own** Azure identity (an AKS pod's workload identity, a managed identity, an `AZURE_*` service principal in the environment) instead of a configured service principal. The same three values as `allow.s3CredentialChain`: `any`, allowed everywhere; `destinations-only`, allowed on a [storage destination](connections.md#storage-destinations) and on an admin-API catalog, and refused on an environment connection, which an author may supply; `off`, refused everywhere. A refused config fails at load, on create and update, and by the connection test, with an error naming the policy. Any other value fails startup.",
+   }),
+   setting({
+      key: "auth.bearerTokens",
+      type: string({
+         pattern: BEARER_TOKENS_PATTERN,
+         expected:
+            "one or more bearer tokens, each at least 16 characters of letters, digits and - . _ ~ + / (optionally ending in =), separated by commas",
+      }),
+      secret: true,
+      blankWarning:
+         "token authentication is OFF, and every listener answers without a token. Give it a value, or remove it.",
+      description:
+         "Bearer tokens every request to the REST, MCP and admin listeners must carry; unset, no token is asked for.",
+      notes: "Opt-in authentication on every listener. Set, each request to the REST API (the Console, data apps and `/metrics` included), the MCP endpoint and the admin API must carry the token, as `Authorization: Bearer <token>` or as `X-Publisher-Auth: <token>` (for a gateway that already puts the end user's own credential in `Authorization`; either header with a valid token passes), compared in constant time, or it is answered `401` with `reason: UNAUTHENTICATED` and a `WWW-Authenticate: Bearer` header. Exempt: `GET /health`, `/health/liveness`, `/health/readiness` on each listener, CORS preflights on the REST and MCP ports, and `/metrics` when `auth.metricsOpen` is on. `GET /api/v0/status` on the REST port answers a request that sends neither header with only `operationalState` and `redacted: true`, and one that sends either header the whole body if a token matches, `401` if not. `GET /health/readiness?strict=true` names what failed to load only to a request with a valid token. The normal state is one token, set on every caller before it is set here; a second, separated by a comma, is only for while one rotates: add the new one, move callers to it, then remove the old. Each token is at least 16 characters of letters, digits and `-._~+/`, optionally ending in `=`; anything else fails startup. Unset, the default, nothing changes. It authenticates the caller in front of Publisher (a gateway, a control plane, an agent's MCP client), not end users. A browser cannot add the header itself, so the Console and data apps work only through a proxy or gateway that adds it. A secret, so it has no flag, and in the file it must be a whole `${VAR}` reference. See [security-posture.md](security-posture.md#bearer-token-authentication).",
+   }),
+   setting({
+      key: "auth.metricsOpen",
+      type: boolean(),
+      default: false,
+      description:
+         "Leave /metrics open to requests without a token while auth.bearerTokens is set.",
+      notes: "With `auth.bearerTokens` set, `/metrics` (on the REST port, and on the admin port where it serves one) needs a token like every other route. Set this to `true` to leave it open, for a scraper that cannot send a header; the metrics carry counts and timings, and route and environment names as labels. Ignored while `auth.bearerTokens` is unset.",
    }),
    setting({
       key: "authorize.bypassSecret",
