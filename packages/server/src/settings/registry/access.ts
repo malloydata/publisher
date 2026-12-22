@@ -4,7 +4,7 @@
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
-/** The configuration design's `allow`, `authorize`, `logging`, `shutdown` table. */
+/** The configuration design's `allow`, `authorize`, `logging`, `shutdown` table, and `tracing`. */
 export const access = [
    setting({
       key: "allow.proxyConnections",
@@ -91,6 +91,14 @@ export const access = [
          negated: true,
          today: { reads: "true-or-1" },
       },
+   }),
+   setting({
+      key: "tracing.sqlStatementsEnabled",
+      type: boolean(),
+      default: false,
+      description:
+         "Keep the SQL statement text on database client trace spans.",
+      notes: "Whether the spans OpenTelemetry's database client instrumentations make (`pg`, `mysql2`, `tedious` and the others in the auto set) keep the statement they ran, as `db.query.text` (or `db.statement`). Off by default: spans carry no SQL statement text unless this is on. Off, a database span's error text is reduced to the error's code, since a driver's message can quote the statement's values, and its name to the SQL operation. On, the statement and the driver's error text are kept, masked as a log line's are. Either way, spans carry no query parameter values. Only matters with `OTEL_EXPORTER_OTLP_ENDPOINT` set. See [Core operation metrics, logs and traces](configuration.md#core-operation-metrics-logs-and-traces).",
    }),
    setting({
       key: "shutdown.drainDurationSeconds",

@@ -160,6 +160,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
    "logging.level": "PUBLISHER_LOGGING_LEVEL",
    "logging.responseBodiesEnabled": "PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED",
+   "tracing.sqlStatementsEnabled": "PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED",
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
    "shutdown.gracefulCloseTimeoutSeconds":
       "PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS",

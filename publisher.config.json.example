@@ -132,6 +132,9 @@
     "level": "debug",
     "responseBodiesEnabled": true
   },
+  "tracing": {
+    "sqlStatementsEnabled": false
+  },
   "shutdown": {
     "drainDurationSeconds": 0,
     "runDrainSeconds": 0,
