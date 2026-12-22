@@ -320,6 +320,18 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
     return case
 
 
+def reads_back(table: str, row: dict, reviews: list[dict], split: str | None) -> list[dict]:
+    """A stored case or golden row as it is once a pull has written it to a set directory and it is read from
+    there: the row a set folder nobody edited gives. A golden has one for its stored status and one for what
+    each review made of it, since the folder may have been written before or after a review."""
+    target = str(row.get("target") or "")
+    if table == "case":
+        return [case_row(to_case(row, None, [], split), target, "", "")]
+    out = [golden_row(to_case({"qid": row["qid"]}, row, rs, None), record_of(row), target, "", "")
+           for rs in ([], *([r] for r in reviews if r.get("qid") == row["qid"]))]
+    return [r for r in out if r]
+
+
 def record_of(g: dict) -> dict | None:
     if g.get("record_json") in (None, ""):
         return None

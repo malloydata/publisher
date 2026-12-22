@@ -38,8 +38,11 @@ win a tie.
 
 `--base` names a set folder to start from. A row of it that storage has never
 held is an edit a person made there, so it is the newest and is named in the
-output; any other gives way to the newest stored row. Its set.json is used when
-none is stored.
+output (`edited_in_base`); any other gives way to the newest stored row. Its
+slices.json and its routes come too. Its set.json is used when none is stored.
+What the folder has differently and the pull does not apply (a question or a
+golden it lacks, a split, set.json) is named in `not_applied_from_base`, with
+what to do instead.
 
 The stored routes come too (`routes.jsonl`, a held-out question's in the sealed
 folder), each model version's newest, when they were checked against the golden
@@ -59,6 +62,7 @@ import csv
 import json
 import pathlib
 import re
+import shutil
 import sys
 from typing import Any, Callable
 
@@ -70,6 +74,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import set_store  # noqa: E402
 import record  # noqa: E402
+from boxes.collect_rules import may_move  # noqa: E402
 from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
 # Each stored table the set is made from, with its own source in the history model (rows as stored) and the
@@ -133,50 +138,106 @@ def from_model(run: Callable[[str], list[dict]], target: str) -> dict[str, list[
     return out
 
 
-def on_base(base: pathlib.Path, target: str, stored: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], list[str]]:
-    """The stored rows with a set folder's own under them: (the rows, the questions edited in the folder).
+def on_base(base: pathlib.Path, target: str, stored: dict[str, list[dict]]
+            ) -> tuple[dict[str, list[dict]], list[str], list[str]]:
+    """The stored rows with a set folder's own under them: (the rows, the questions edited in the folder, a line for
+    each difference in the folder that is not applied).
     A case or golden of the folder that storage holds at any revision adds nothing. One it has never held is
-    an edit made in the folder, so it is numbered above every stored one."""
+    an edit made in the folder, so it is numbered above every stored one. A pulled folder holds a reviewed golden's
+    status (`verified`) where storage keeps `needs_review`, so a row whose stamp names a stored row is also
+    compared with what that row reads back as (set_store.reads_back)."""
     rows = set_store.rows_from_set(base, target, "", "")
     out, edited = {t: list(rs) for t, rs in stored.items()}, set()
+    mine = {t: [r for r in stored.get(t) or [] if str(r.get("target") or "") == target]
+            for t in ("case", "golden", "review", "set_meta")}
+    splits = set_store.first_split(mine["case"])
+    stamps = {c["qid"]: {"case": c.get("caseSha"), "golden": c.get("goldenSha")} for c in set_store.read_cases(base)}
+    not_moved = []
     for t in ("case", "golden"):
         have: dict[str, list[dict]] = {}
-        for s in stored.get(t) or []:
-            if str(s.get("target") or "") == target:
-                have.setdefault(str(s.get("qid")), []).append(s)
+        for s in mine[t]:
+            have.setdefault(str(s.get("qid")), []).append(s)
         for r in rows[t]:
-            mine = have.get(r["qid"], [])
-            if any(set_store.same_row(r, s) for s in mine):
+            q, held, stamp = r["qid"], have.get(r["qid"], []), stamps[r["qid"]][t]
+            if any(set_store.same_row(r, s) for s in held):
                 continue
-            if mine:
-                edited.add(r["qid"])
-                r = {**r, "revision": max(set_store.revision(r), 1 + max(map(set_store.revision, mine)))}
+            split = splits.get((target, q))
+            if t == "case" and split and r.get("split") and not may_move(split, r["split"]):
+                not_moved.append(q)
+                r = {**r, "split": split}
+            if any(set_store.same_row(r, s) or stamp and stamp == s.get("content_sha")
+                   and any(set_store.same_row(r, x) for x in set_store.reads_back(t, s, mine["review"], split))
+                   for s in held):
+                continue
+            if held:
+                edited.add(q)
+                r = {**r, "revision": max(set_store.revision(r), 1 + max(map(set_store.revision, held)))}
             out.setdefault(t, []).append(r)
-    if not any(str(m.get("target") or "") == target for m in stored.get("set_meta") or []):
+    if not mine["set_meta"]:
         out["set_meta"] = rows["set_meta"]
-    return out, sorted(edited)
+    return out, sorted(edited), not_applied(base, rows, mine, not_moved)
 
 
-def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -> int:
-    """The stored routes as the set's routes files, the oldest first: a question's newest for each model
-    version, left out when its golden's fixed part has changed since. Returns how many questions have one."""
+def not_applied(base: pathlib.Path, rows: dict[str, list[dict]], mine: dict[str, list[dict]],
+                not_moved: list[str]) -> list[str]:
+    """What the folder has that the pulled set does not, one line a kind, with what to do instead. Question ids
+    only: no golden's content. A question the folder lacks may have been deleted there or stored since the
+    folder was written; the rows do not say which, so the line says both."""
+    in_base = {r["qid"] for r in rows["case"]}
+    known = in_base | {c.get("qid") for c in set_store.read_jsonl(base / set_store.NOT_SELECTED)}
+    measured = {q for (_, q), c in set_store.latest(mine["case"]).items() if (c.get("state") or "selected") == "selected"}
+    no_golden = {str(g.get("qid")) for g in mine["golden"]} & measured & in_base - {r["qid"] for r in rows["golden"]}
+    out = [f"{', '.join(sorted(qids))}: {what}" for qids, what in (
+        (measured - known, "in storage and not in the folder, so kept. If it was deleted there to stop measuring it: "
+                           "R review --retire <qid>"),
+        (no_golden, "storage has a golden and the folder has none, so the stored one is kept. To stop scoring it: "
+                    "R review --reject <qid> when it waits for a review, else R review --retire <qid>"),
+        (not_moved, "the folder has another split than storage, and the stored split is kept: a question moves only "
+                    "from holdout or test to dev. To grow a held-out split, add new questions (workflows/sample-logs.md)"),
+    ) if qids]
+    meta = next(iter(set_store.latest(mine["set_meta"], ("target",)).values()), None)
+    if meta and rows["set_meta"] and set_store.loads(meta["set_json"]) != set_store.loads(rows["set_meta"][0]["set_json"]):
+        out.append("set.json: the folder's differs from the stored one, and the stored one is used. To change it: "
+                   "edit set.json in the pulled set, then R set-rows --from <the pulled set>")
+    return out
+
+
+def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path,
+                 base: pathlib.Path | None = None) -> int:
+    """The set's routes files: the `base` folder's lines, then the stored routes over them, the oldest first, so a
+    question has its newest for each model version. A line is left out when its golden's fixed part has changed
+    since. A held-out question's go to the sealed file. Returns how many questions have one."""
     import golden_routes
     from boxes import store
     cases = golden_routes.cases_by_qid(set_dir)
-    by_id: dict[str, list[dict]] = {}
-    for r in rows.get("route") or []:
-        by_id.setdefault(str(r["routes_id"]), []).append(r)
+    sha = {q: golden_routes.golden_sha(c) for q, c in cases.items()}
     done = set()
+    # A line the set folder already has for this golden may be newer than the base's.
+    here = {(x["qid"], x.get("model"), x.get("goldenSha")) for x in golden_routes.read_routes(set_dir)}
+    for line in golden_routes.read_routes(base) if base else []:
+        q = line["qid"]
+        if sha.get(q) and line.get("goldenSha") == sha[q]:
+            if (q, line.get("model"), sha[q]) not in here:
+                golden_routes.write_line(set_dir, cases[q], line)
+            done.add(q)
+    # The same row can come from storage and from --local. A CSV holds its numbers as text.
+    by_id: dict[str, dict[tuple, dict]] = {}
+    number = lambda v: None if v in (None, "") else int(v)  # noqa: E731
+    for r in rows.get("route") or []:
+        seq = number(r.get("seq")) or 0
+        by_id.setdefault(str(r["routes_id"]), {})[(str(r["qid"]), seq)] = {
+            **r, "seq": seq, "reading": number(r.get("reading"))}
     heads = [h for h in rows.get("routes") or [] if str(h.get("target") or "") == target]
-    for h in sorted(heads, key=lambda h: str(h.get("at") or "")):
-        for it in store.route_items(by_id.get(str(h["routes_id"]), [])):
-            case = cases.get(it["qid"])
-            if case and it["golden_sha"] and it["golden_sha"] == golden_routes.golden_sha(case):
-                golden_routes.write_line(set_dir, case, {
-                    "qid": it["qid"], "model": h["content_hash"], "goldenSha": it["golden_sha"],
+    # A time is written with a space or a "T" before the hour, by where the row was read from.
+    for h in sorted(heads, key=lambda h: str(h.get("at") or "").replace(" ", "T")):
+        for it in store.route_items(list(by_id.get(str(h["routes_id"]), {}).values())):
+            q = it["qid"]
+            if sha.get(q) and it["golden_sha"] == sha[q]:
+                golden_routes.write_line(set_dir, cases[q], {
+                    "qid": q, "model": h["content_hash"], "goldenSha": it["golden_sha"],
                     "checkedAt": str(h.get("at") or ""), "by": f"the stored record, run {h.get('workflow_run_id') or '?'}",
                     "routes": it["routes"], "missing": it["missing"], "state": it["state"]})
-                done.add(it["qid"])
+                done.add(q)
     return len(done)
 
 
@@ -312,13 +373,17 @@ def main(argv: list[str]) -> int:
     every = {**SOURCES, **ROUTE_SOURCES}
     stored = from_model(run, a.target) if run else from_csv(a.csv, every)
     local = from_csv([a.local], every) if a.local and a.local.is_dir() else {}
-    rows, edited = merge(stored, local), []
+    rows, edited, left = merge(stored, local), [], []
     if a.base:
-        rows, edited = on_base(a.base, a.target, rows)
+        rows, edited, left = on_base(a.base, a.target, rows)
+        # Before write_set, which makes slices.json only for a set that has none.
+        if (a.base / "slices.json").is_file() and not (a.out / "slices.json").exists():
+            a.out.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(a.base / "slices.json", a.out / "slices.json")
     counts = set_store.write_set(a.target, rows, a.out)
-    counts["routes"] = write_routes(a.target, rows, a.out)
+    counts["routes"] = write_routes(a.target, rows, a.out, a.base)
     if a.base:
-        counts["edited_in_base"] = edited
+        counts["edited_in_base"], counts["not_applied_from_base"] = edited, left
     counts["local_rows"] = sum(len(v) for v in local.values())
     if a.publisher:
         counts["version"] = version or "latest"

@@ -344,7 +344,13 @@ The stored `routes` and `route` rows come with it, as the set's routes files,
 so the golden agent is not paid for them again. When a package ships the set as
 a folder, `--base <folder>` starts from it and puts the stored rows on top. A
 question or golden edited in that folder since, which storage has never held,
-counts as the newest and is named in the output.
+counts as the newest and is named in the output (`edited_in_base`). The
+folder's `slices.json` and the routes of its current goldens come too. Some
+differences are not applied, and `not_applied_from_base` names each with what
+to do instead: a question or a golden the folder lacks (deleted there, or
+stored since), a split other than the stored one, and a `set.json` other than
+the stored one. The one split change that is applied is from holdout or test
+to dev.
 
 ## Who sees a golden
 

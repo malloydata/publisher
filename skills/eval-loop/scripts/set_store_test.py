@@ -142,6 +142,22 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(led.seal_set(d), 0)
         self.assertEqual(led.dataset_sha(d), before)
 
+    def test_an_empty_field_does_not_change_the_version(self):
+        def sha(golden=None, **case):
+            (self.tmp / "cases.jsonl").write_text(json.dumps({
+                "qid": "q", "question": "?", "split": "dev", **case,
+                "golden": {"kind": "scalar", "status": "verified", **(golden or {})}}))
+            return set_store.ledger.dataset_sha(self.tmp)
+        plain = sha()
+        for case in ({"tags": []}, {"patterns": []}, {"source": ""}, {"golden": {"verification": {}}},
+                     {"golden": {"verification": {"verifyQuery": ""}}}, {"golden": {"value": None}},
+                     {"golden": {"mustState": ""}}):
+            self.assertEqual(sha(**case), plain, case)
+        # 0, false and "no rows" are values.
+        for case in ({"weight": 0}, {"weight": False}, {"golden": {"value": 0}}, {"golden": {"value": []}},
+                     {"golden": {"strict": False}}):
+            self.assertNotEqual(sha(**case), plain, case)
+
     def test_a_held_out_question_moved_to_dev_gets_its_key_back(self):
         make_set(self.tmp / "a")
         (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))

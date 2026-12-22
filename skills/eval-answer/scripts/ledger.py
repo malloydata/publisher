@@ -392,13 +392,20 @@ STAMP_FIELDS = ("caseSha", "goldenSha")
 DEFAULTS = {"state": "selected", "caseRevision": 1, "goldenRevision": 1}
 
 
+def filled(fields: dict[str, Any]) -> dict[str, Any]:
+    """`fields` without the empty ones, which storage does not keep apart from a field left out. 0 and false are values."""
+    return {k: v for k, v in fields.items() if v not in (None, "", [], {})}
+
+
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
     held-out goldens read back in.
 
     Of the content, not the file: the order of the lines and fields, and the
-    stamps a set read back from storage carries (STAMP_FIELDS), and a default
-    written out (DEFAULTS), are left out. A set written again by another script or on
+    stamps a set read back from storage carries (STAMP_FIELDS), a default
+    written out (DEFAULTS), and an empty field of a case, its golden or its
+    verification, are left out. A golden's `value` is dropped only when null:
+    an empty list is the answer "no rows". A set written again by another script or on
     another machine is the same set, and a run resumed there must not record a
     second version of it.
 
@@ -415,9 +422,14 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     meta = json.loads(f.read_text()) if f.exists() else None
     cases = []
     for c in read_cases(set_dir):
-        case = {k: v for k, v in c.items() if k not in STAMP_FIELDS and v is not None and v != DEFAULTS.get(k)}
-        if isinstance(case.get("golden"), dict) and case["golden"].get("status") == "provisional":
-            case["golden"] = {k: v for k, v in case["golden"].items() if k != "status"}
+        case = filled({k: v for k, v in c.items() if k not in STAMP_FIELDS and v != DEFAULTS.get(k)})
+        if isinstance(case.get("golden"), dict):
+            g = dict(case["golden"])
+            if isinstance(g.get("verification"), dict):
+                g["verification"] = filled(g["verification"])
+            if g.get("status") == "provisional":
+                del g["status"]
+            case["golden"] = {**filled(g), **({"value": g["value"]} if g.get("value") is not None else {})}
         cases.append(case)
     cases.sort(key=lambda c: str(c.get("qid")))
     text = json.dumps([meta, cases], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
