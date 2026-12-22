@@ -14,6 +14,7 @@ import {
 import { getPrometheusMetricsHandler, shutdownSDK } from "./instrumentation";
 import { logger } from "../logger";
 import { logListening, longTimeouts } from "./listen";
+import { configuredBearerTokens, logListenerAuthState } from "../listener_auth";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
 import {
    CatalogAdmin,
@@ -36,6 +37,8 @@ const CATALOG_CONFIG = catalogAdminConfig();
 const catalogs = CATALOG_CONFIG ? new CatalogAdmin(CATALOG_CONFIG) : null;
 
 removeStaleBuildDirs();
+
+logListenerAuthState(configuredBearerTokens(), "the admin listener");
 
 // The only listener, so the only place the process's metrics can be scraped.
 const adminApp = createAdminApp(catalogs, null, {

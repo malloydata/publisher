@@ -3371,17 +3371,25 @@ export class EnvironmentStore
       return status;
    }
 
-   /** The fields of a `/status` body that do not describe an environment. */
-   private statusHeader(): ServerStatusBody {
+   /**
+    * The `/status` body's `operationalState`, on its own: what the reduced
+    * body an unauthenticated caller gets carries (`auth.bearerTokens`).
+    */
+   public operationalState(): ServerStatusBody["operationalState"] {
       // Back-pressure reads as "throttled" so the control plane can stop
       // routing to this worker; "draining" takes precedence.
       const baseState = getOperationalState();
-      const operationalState = (
+      return (
          baseState !== "draining" &&
          (this.memoryGovernor?.isBackpressured() ?? false)
             ? "throttled"
             : baseState
       ) as ServerStatusBody["operationalState"];
+   }
+
+   /** The fields of a `/status` body that do not describe an environment. */
+   private statusHeader(): ServerStatusBody {
+      const operationalState = this.operationalState();
 
       const status: ServerStatusBody = {
          timestamp: Date.now(),

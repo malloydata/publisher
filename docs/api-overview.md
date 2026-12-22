@@ -151,8 +151,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   the memory limit once its environment resolves, before its package or model is looked up, and takes its
   concurrency slot only once its model resolves (0.27.0): at the cap, a malformed request still answers its 400
   and an unknown environment, package or model its 404, and only a request whose model resolves gets this 503. Every 503 carries a `reason`, the drain's below included,
-  except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
-  `?strict=true`) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
+  except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (under `?strict=true` with `loadErrors`, or, when
+  [listener tokens](security-posture.md#bearer-token-authentication) are set and the request carries no valid one,
+  `redacted: true` instead of the names) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
   store's Postgres database (`store.postgresUrl`) cannot be reached, and `MEMORY_STUCK` while the memory
   governor is stuck on memory it cannot release. `/health/liveness` names its `reason`.
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
@@ -167,6 +168,13 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: SERVER_DRAINING` and no `Retry-After`:** this server received SIGTERM and its drain
   window has passed, so it answers only `/health*` and `/metrics` until it exits. The request is fine; send it to
   another replica. Before 0.26.0 this body carried no `reason`.
+- **401 with `reason: UNAUTHENTICATED` and `WWW-Authenticate: Bearer`:** the opt-in `auth.bearerTokens`
+  setting is on and the request sent none of its tokens, in `Authorization: Bearer <token>` or in
+  `X-Publisher-Auth: <token>`. Every
+  listener answers it (REST, MCP, admin), except on the probes (`/health*`) and CORS preflights.
+  `GET /api/v0/status` answers a request that sends neither header with only `operationalState` and
+  `redacted: true`, and `401` to one whose token does not match; with tokens set, both forms carry
+  `Cache-Control: no-store`. Send the token; retrying without it never succeeds.
 - **429 with `reason: RATE_LIMITED`:** this client passed the opt-in per-client rate limit (the `rateLimit`
   setting). The `RateLimit` header's `reset` parameter is the seconds until this client's one-minute window
   ends; `RateLimit-Policy` is the limit and the window. `/health*`, `/metrics` and `/api/v0/status` are never
