@@ -2,7 +2,7 @@
 "@malloy-publisher/server": patch
 ---
 
-Four unused `publisher.db` columns are retired, ahead of their drop in 0.30.0
+Four unused `publisher.db` columns are retired, ahead of their drop in 0.31.0
 
 **[storage] Retired columns.** `packages.metadata`, `packages.manifest_path`,
 `version_contracts.contracts_malloy` and `version_contracts.captured_at` held nothing any release
@@ -16,5 +16,5 @@ it. No API field changes.
 
 **Rollback.** The columns stay in `publisher.db`, so 0.28.x opens the store and reads what it read
 before. 0.29.0's schema check accepts a store without them (`RETIRED_COLUMNS`), and a package
-insert leaves out `manifest_path` once it is gone, so 0.29.x is a rollback target once 0.30.0 drops
+insert leaves out `manifest_path` once it is gone. 0.31.0 drops
 them ([#2851](https://github.com/malloydata/publisher/issues/2851)).
