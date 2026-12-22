@@ -141,7 +141,8 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 22: `SerializedError.isBadRequest`.
  *
  * 23: a version's compile answers from its contract in every mode:
- * `LoadInputsRequest.mode` is gone.
+ * `LoadInputsRequest.mode` is gone, and a served copy's job carries the
+ * contract ({@link CompileServedCopyRequest.contract}).
  */
 export const PACKAGE_LOAD_PROTOCOL_VERSION = 23;
 
@@ -753,6 +754,11 @@ export interface CompileServedCopyRequest {
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.
     */
    virtualMap?: [string, [string, string][]][];
+   /**
+    * The version's stored input contract (docs/inputs.md, §8): the copy
+    * compiles every read it holds from it, as the version's load does.
+    */
+   contract?: VersionContract;
 }
 
 /**

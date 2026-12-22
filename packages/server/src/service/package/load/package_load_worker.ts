@@ -3227,7 +3227,12 @@ async function compileServedCopy(
       });
       const runtime = new Runtime({
          urlReader,
-         config: buildWorkerMalloyConfig(job),
+         config: buildWorkerMalloyConfig(
+            job,
+            undefined,
+            undefined,
+            job.contract ? new ContractSchemas(job.contract) : undefined,
+         ),
       });
       // Not a `file://` template, which parses host=`D:` on Windows.
       const modelURL = pathToFileURL(path.join(job.packagePath, job.modelPath));

@@ -2960,6 +2960,12 @@ export function extractBinderOf(
    return extractRerooterOf(config) as ExtractBinder | undefined;
 }
 
+/** Read package files under `to` as under `from`: by the same extract binder, if any. */
+export function carryExtractBinder(from: MalloyConfig, to: MalloyConfig): void {
+   const rerooter = extractRerooterOf(from);
+   if (rerooter) registerExtractRerooter(to, rerooter);
+}
+
 /**
  * A package's extract bindings: which targets it declares, read at each
  * compile, and the bound connection each set of targets compiles against.

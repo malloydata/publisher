@@ -49,7 +49,7 @@ export const MODULE_PUBLIC = {
       "query_request_timeout",
    ],
    "service/extracts": ["extract_types", "extract_binding", "extract_scan"],
-   "service/inputs": ["contract", "binding_check"],
+   "service/inputs": ["contract", "contract_config", "binding_check"],
    "service/entities": ["plan", "extract", "to_api"],
    "service/versions": ["version_service"],
    // skill_sets joins when skills/package_workflows.ts is split (plan §4.2).

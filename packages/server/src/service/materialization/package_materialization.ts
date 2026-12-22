@@ -56,6 +56,7 @@ import {
    type MaterializationSummary,
    type MaterializationSummaryInput,
 } from "./materialization_summary";
+import type { VersionContract } from "../inputs/contract";
 import type { Model } from "../package/model";
 import type { PackageModelPolicy } from "../model/model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -148,6 +149,8 @@ export interface PackageMaterializationOwner {
    /** The environment that holds the package, for the logs. */
    environmentName?(): string | undefined;
    versionId(): string | undefined;
+   /** The published version's input contract, which its compiles answer from. */
+   inputContract?(): VersionContract | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
    models(): Map<string, Model>;
@@ -583,6 +586,7 @@ export class PackageMaterialization {
          materializedTables: () => this.verdicts.tableCatalog(),
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
          versionId: () => this.owner.versionId(),
+         inputContract: () => this.owner.inputContract?.(),
       });
    }
 

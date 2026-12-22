@@ -915,6 +915,7 @@ export class Package implements LoadGatedPackage {
       packageName: () => this.packageName,
       environmentName: () => this.environmentName,
       versionId: () => this.getVersionId(),
+      inputContract: () => this.getInputContract(),
       metadata: () => this.packageMetadata,
       models: () => this.models,
       modelPolicy: () => this.modelPolicy,
