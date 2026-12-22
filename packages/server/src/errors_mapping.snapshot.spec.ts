@@ -1183,7 +1183,7 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
-      "AuthorizeGrammarError (service/authorize_grammar.ts)",
+      "AuthorizeGrammarError (service/governance/authorize_grammar.ts)",
       () => new AuthorizeGrammarError("compound_boolean", "authorize: or"),
    ],
    [

@@ -7537,7 +7537,7 @@
       ]
     }
   },
-  "AuthorizeGrammarError (service/authorize_grammar.ts)": {
+  "AuthorizeGrammarError (service/governance/authorize_grammar.ts)": {
     "class": "AuthorizeGrammarError",
     "http": {
       "status": 424,

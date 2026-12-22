@@ -71,7 +71,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 freshness key on a rollup or index whose source has a stored table as `freshness-key-on-follower`.
 Each key's value type, and which keys a later check refuses, are listed under its route below.
 
-<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
+<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/core/annotations/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
 
 | Route | Attaches to | Payload | Keys |
 | --- | --- | --- | --- |
