@@ -273,6 +273,8 @@ function spillFiles(dir: string): { files: number; bytes: number } {
    if (!existsSync(dir)) return out;
    for (const e of readdirSync(dir, { withFileTypes: true, recursive: true })) {
       if (!e.isFile() || !e.name.startsWith("duckdb_temp")) continue;
+      // DuckDB 2.0 keeps an empty marker for each open instance.
+      if (e.name.endsWith("_owner")) continue;
       try {
          out.bytes += statSync(path.join(e.parentPath, e.name)).size;
          out.files++;
