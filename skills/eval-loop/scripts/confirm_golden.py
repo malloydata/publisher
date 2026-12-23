@@ -193,17 +193,21 @@ def gives_value(case: dict[str, Any], set_dir: pathlib.Path, got: dict[str, Any]
 
 def model_query(case: dict[str, Any], set_dir: pathlib.Path, server: Any,
                 send: Callable[[str], dict[str, Any]]) -> tuple[str | None, str]:
-    """(the golden's query that gives its value on the model served, ""), or (None, a CONFIRM_OUTCOMES word)."""
+    """(the golden's query that gives its value on the model served, ""), or (None, a CONFIRM_OUTCOMES word). A
+    route stored on an older model version counts: it is run now, on this one."""
     g = case["golden"]
-    line = golden_routes.routes_for(set_dir, server.pinned).get(case["qid"]) or {}
+    line = golden_routes.latest_routes(set_dir).get(case["qid"]) or {}
     queries = [g.get("modelQuery"), *(r.get("query") for r in line.get("routes") or [] if r.get("state") == "reproduces"),
                g.get("canonicalQuery")]
     said = []
     for q in dict.fromkeys(str(q) for q in queries if str(q or "").strip()):
-        said.append(gives_value(case, set_dir, send(q)))
-        if said[-1]:
+        got = send(q)
+        if gives_value(case, set_dir, got):
             return q, ""
-    return None, "unknown" if None in said else "not_its_value"
+        what = publisher_rest.outcome(got)
+        said.append("not_its_value" if what in USABLE else
+                    "no_model_query" if what in (publisher_rest.REFUSED, publisher_rest.NOT_FOUND) else "unknown")
+    return None, next((w for w in ("unknown", "not_its_value") if w in said), "no_model_query")
 
 
 def raw_says(case: dict[str, Any], set_dir: pathlib.Path) -> bool | None:
@@ -311,8 +315,10 @@ def confirm(set_dir: pathlib.Path, server: Any, qids: list[str] | None = None, p
     if not chosen:
         return {}
     golden_routes.pin_server(server)
-    files = {p: t for p, t in publisher_rest.package_models(server.publisher, server.environment, server.package,
-                                                            hidden=True).items() if t}
+    files, partial = publisher_rest.served_model_files(server.publisher, server.environment, server.package)
+    if partial:
+        raise SystemExit(f"Refused: {partial}, and an agent shown part of a model cannot check what a golden is built "
+                         f"on. Fix: start the model server with --rest-include-hidden-files-and-sources")
     conventions = json.loads((set_dir / "set.json").read_text()).get("conventions") or []
     approved, done = approval(set_dir, server), {}
     with concurrent.futures.ThreadPoolExecutor(parallel) as pool:

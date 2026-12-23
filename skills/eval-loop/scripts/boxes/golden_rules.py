@@ -837,6 +837,8 @@ CONFIRM_OUTCOMES = {
     "unreadable": "the agent's reply does not say what it found: ask again",
     "not_settled": "its authority or a definition is not settled, which no check on the data settles: a person does",
     "not_its_value": "its query does not give its value on the model served, so no agent was asked",
+    "no_model_query": "it has no query the model served can run (one written on raw tables cannot). Fix: "
+                      "golden_routes.py ask, then check, stores one",
     "disagreed": "a raw data query gives another value than the model's: a person decides",
 }
 # Those that leave the golden for a person (needs_review). Any other but `verified` leaves it as it was.

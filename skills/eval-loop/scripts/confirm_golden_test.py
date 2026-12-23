@@ -6,7 +6,10 @@ import io
 import json
 import pathlib
 import re
+import shlex
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -16,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import agent_harness  # noqa: E402
 import confirm_golden as cg  # noqa: E402
 import golden_routes as gr  # noqa: E402
+import history_server  # noqa: E402
 import ledger  # noqa: E402
 from boxes import golden_rules, propose_rules  # noqa: E402
 from golden_routes_test import Base  # noqa: E402
@@ -59,13 +63,13 @@ class Confirm(Base):
         self.answers = {Q: ok([{"revenue": 10.0}]), LINES: ok([{"lines": 7, "ids": 7}]),
                         MONTHS: ok([{"m": 1, "revenue": 4.0}, {"m": 2, "revenue": 6.0}])}
         self.said = {"verdict": "confirmed", "why": "nothing is counted twice", "checks": [{"n": 1, "shows": "one line an id"}]}
-        self.runs, self.prompts, self.calls = [LINES], [], []
+        self.runs, self.prompts, self.calls, self.partial = [LINES], [], [], None
         self.after = lambda: None
         for patch in (mock.patch.object(cg, "SPAWN", self.agent),
                       mock.patch.object(gr, "SEND", lambda *a: self.answers[cg.bare_query(a[4])]),
                       mock.patch.object(cg.publisher_rest, "timed_query", lambda *a, **kw: self.answers[a[4]]),
-                      mock.patch.object(cg.publisher_rest, "package_models",
-                                        lambda *a, **kw: {"m.malloy": "source: order_items", "hidden.malloy": ""})):
+                      mock.patch.object(cg.publisher_rest, "served_model_files",
+                                        lambda *a: ({"m.malloy": "source: order_items"}, self.partial))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -178,6 +182,8 @@ class Confirm(Base):
         for qid, q, got, outcome in (("rev", Q, ok([{"revenue": 11.0}]), "not_its_value"),
                                      ("rev", Q, ok([{"revenue": 10.0}] * 2), "not_its_value"),
                                      ("rev", Q, {"rows": None, "error": "timed out"}, "unknown"),
+                                     ("rev", Q, {"rows": None, "error": "HTTP 400: undefined", "httpStatus": 400},
+                                      "no_model_query"),
                                      ("months", MONTHS, ok([{"m": 1}, {"m": 2}]), "not_its_value"),
                                      ("months", MONTHS, ok([*two, {"m": 3, "revenue": 1.0}]), "not_its_value")):
             with self.subTest(got=got):
@@ -202,7 +208,7 @@ class Confirm(Base):
         route = "run: order_items -> total"
         self.answers[route] = ok([{"revenue": 10.0}])
         case = gr.cases_by_qid(self.set)["rev"]
-        gr.write_line(self.set, case, {"qid": "rev", "model": "hash-1", "state": "reproduces",
+        gr.write_line(self.set, case, {"qid": "rev", "model": "an older version", "state": "reproduces",
                                        "goldenSha": gr.golden_sha(self.set, case),
                                        "routes": [{"query": route, "state": "reproduces"}]})
         self.assertEqual(self.confirm()["rev"]["query"], route)
@@ -218,6 +224,12 @@ class Confirm(Base):
     def test_a_model_nobody_let_in_is_refused_before_any_call(self):
         gr.note_version(self.set, "hash-1", madeBy="loop")
         with self.assertRaisesRegex(SystemExit, "person let"):
+            self.confirm()
+        self.assertEqual(self.prompts, [])
+
+    def test_an_agent_is_never_shown_part_of_the_model(self):
+        self.partial = "1 of the package's files could not be read"
+        with self.assertRaisesRegex(SystemExit, "part of a model.*Fix: "):
             self.confirm()
         self.assertEqual(self.prompts, [])
 
@@ -260,6 +272,50 @@ class Confirm(Base):
                                           model="opus", max_usd=usd)
         self.assertEqual(cmds[0][cmds[0].index("--max-budget-usd") + 1], "0.75")
         self.assertNotIn("--max-budget-usd", cmds[1])
+
+
+class OnAServer(unittest.TestCase):
+    """The whole path on a real Publisher, with a stand-in agent that runs the real query command."""
+
+    def test_a_golden_is_verified_and_one_on_a_double_loaded_table_is_not(self):
+        history_server.need_server(self)
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        root = pathlib.Path(t.name).resolve()
+        package, set_dir = root / "shop", root / "set"
+        (package / "data").mkdir(parents=True)
+        (package / "data" / "payments.csv").write_text("id,paid\n1,10\n2,20\n2,20\n")
+        (package / "publisher.json").write_text('{"name": "shop", "version": "1.0.0"}')
+        (package / "shop.malloy").write_text("source: payments is duckdb.table('data/payments.csv') extend {\n"
+                                             "  measure: total is paid.sum()\n}\n")
+        set_dir.mkdir()
+        (set_dir / "set.json").write_text('{"name": "s", "targetModelPath": "shop.malloy"}')
+        (set_dir / "eval.toml").write_text('[model]\nenvironment = "default"\npackage = "shop"\nrepo = "../shop"\n')
+        (set_dir / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": q, "split": "dev", "golden": {
+                "authority": "data", "kind": "scalar", "value": value, "status": "provisional",
+                "canonicalQuery": f"run: payments -> {{ aggregate: {what} }}"}}) + "\n" for q, value, what in (
+                    ("largest", {"top": 20}, "top is max(paid)"), ("total", {"total": 50}, "total"),
+                    ("raw", {"n": 1}, "n is count(no_such_column)"))))
+        served = history_server.Served(root / "server", package=package)
+        self.addCleanup(served.stop)
+
+        def agent(prompt, tools=(), cwd=None, **kw):
+            item = json.loads(prompt[prompt.rindex('\n{\n "question"'):])
+            self.assertIn("payments", (cwd / "model" / "shop.malloy").read_text())
+            command = shlex.split(tools[-1][len("Bash("):-len(":*)")])
+            shown = subprocess.run([sys.executable, *command[1:], "run: payments -> { aggregate: n is count(), ids is count(id) }"],
+                                   cwd=cwd, capture_output=True, text=True)
+            self.assertIn('check 1: 1 row(s)\n[{"n": 3, "ids": 2}]', shown.stdout, shown.stderr)
+            return mock.Mock(cost_usd=0.1, wall_seconds=1, error=None, text=json.dumps({
+                "verdict": "wrong" if item["question"] == "total" else "confirmed", "why": "payment 2 is there twice",
+                "checks": [{"n": 1, "shows": "3 rows, 2 payments"}]}))
+        with mock.patch.object(cg, "SPAWN", agent):
+            done = cg.confirm(set_dir, gr.Server(set_dir, f"http://127.0.0.1:{served.port}"))
+        self.assertEqual({q: d["outcome"] for q, d in done.items()},
+                         {"largest": "verified", "total": "wrong", "raw": "no_model_query"})
+        self.assertEqual({q: c["golden"]["status"] for q, c in gr.cases_by_qid(set_dir).items()},
+                         {"largest": "verified", "total": "needs_review", "raw": "provisional"})
 
 
 if __name__ == "__main__":
