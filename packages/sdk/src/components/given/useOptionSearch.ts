@@ -82,19 +82,26 @@ export function useOptionSearch(
          // Offline, a paused search would ignore its cancellation and run on
          // reconnecting; this one is sent, and fails, like any request.
          networkMode: "always",
+         // Set here so a host client's narrower default cannot hide a failure.
+         notifyOnChangeProps: "all",
          refetchOnWindowFocus: false,
          refetchOnReconnect: false,
       });
       const show = ({
          data,
          isError,
+         isFetching,
       }: {
          data?: OptionPage;
          isError: boolean;
+         isFetching: boolean;
       }) => {
-         if (data) setAnswer({ key: keyText!, text: asked, page: data });
-         else if (isError)
-            setAnswer({ key: keyText!, text: asked, failed: true });
+         // Before `data`: a failed refresh keeps the answer it could not
+         // replace, and stays an error until its retry settles.
+         if (isError) {
+            if (!isFetching)
+               setAnswer({ key: keyText!, text: asked, failed: true });
+         } else if (data) setAnswer({ key: keyText!, text: asked, page: data });
       };
       // Unsubscribing the last observer of a query aborts its signal, which
       // `run` hands to the request.

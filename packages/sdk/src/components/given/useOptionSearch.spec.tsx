@@ -244,6 +244,56 @@ describe("a search the reader has typed past", () => {
       }
    });
 
+   it("reports a failure to a host whose client only announces new data", async () => {
+      const client = new QueryClient({
+         defaultOptions: { queries: { notifyOnChangeProps: ["data"] } },
+      });
+      const run = async () => {
+         throw new Error("down");
+      };
+      const { result } = renderHook(
+         () => useOptionSearch({ key: ["k"], run }, "gen"),
+         {
+            wrapper: ({ children }: { children: ReactNode }) => (
+               <QueryClientProvider client={client}>
+                  {children}
+               </QueryClientProvider>
+            ),
+         },
+      );
+      await waitFor(() => expect(result.current.failed).toBe(true));
+   });
+
+   it("reports a failed refresh of an old answer, and recovers when one succeeds", async () => {
+      const client = new QueryClient();
+      const old = { values: ["Old"], truncated: false };
+      const key = ["k"];
+      client.setQueryData([...key, "gen"], old, { updatedAt: 1 });
+      let fails = true;
+      const run = mock(async (text: string) => {
+         if (fails) throw new Error("down");
+         return { values: [text], truncated: false };
+      });
+      const { result, rerender } = renderHook(
+         ({ typed }) => useOptionSearch({ key, run }, typed),
+         {
+            initialProps: { typed: "gen" },
+            wrapper: ({ children }: { children: ReactNode }) => (
+               <QueryClientProvider client={client}>
+                  {children}
+               </QueryClientProvider>
+            ),
+         },
+      );
+      await waitFor(() => expect(result.current.failed).toBe(true));
+      expect(result.current.page).toBeUndefined();
+      fails = false;
+      rerender({ typed: "" });
+      rerender({ typed: "gen" });
+      await waitFor(() => expect(result.current.page?.values).toEqual(["gen"]));
+      expect(result.current.failed).toBe(false);
+   });
+
    it("keeps running while another picker still waits on the same search", async () => {
       const { search, run, answer, running } = controlledSearch();
       const Wrapper = withClient();
@@ -330,6 +380,32 @@ describe("GivenInput over a cut-off list", () => {
       expect(onChange).toHaveBeenCalledWith(
          encodeFilterList(["General Motors, LLC"]),
       );
+   });
+
+   it("cancels the search when the list is closed, and searches again when it is reopened", async () => {
+      const { search, run, running } = controlledSearch();
+      const Wrapper = withClient();
+      render(
+         <Wrapper>
+            <GivenInput
+               given={MAKER}
+               value={undefined}
+               onChange={() => {}}
+               options={firstThousand}
+               optionsTruncated
+               optionSearch={search}
+            />
+         </Wrapper>,
+      );
+      const box = screen.getByRole("combobox", { name: "Manufacturer" });
+      fireEvent.focus(box);
+      fireEvent.change(box, { target: { value: "General" } });
+      await waitFor(() => expect([...running]).toEqual(["General"]));
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect([...running]).toEqual([]);
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      await waitFor(() => expect([...running]).toEqual(["General"]));
+      expect(run).toHaveBeenCalledTimes(2);
    });
 
    it("says the list is partial before anything is typed", async () => {

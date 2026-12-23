@@ -5,4 +5,4 @@
 
 A filter dropdown's search is cancelled when you type on
 
-Searching a long filter list sent a query each time typing paused, and left the earlier ones running. On a slow database, one name could hold every session of the connection. The earlier search is now cancelled as soon as the text changes, the box is cleared or the page is closed, so each dropdown has at most one search running.
+Searching a long filter list sent a query each time typing paused, and left the earlier ones running. On a slow database, one name could hold every session of the connection. The earlier search is now cancelled as soon as the text changes, the box is cleared or the list is closed, so each dropdown has at most one search running.
