@@ -204,7 +204,7 @@ describe("#2831: a standalone run's generation after its newest run is deleted",
          "ev_full",
       );
       // origin/main: 2, older than the generation the table was stamped
-      // with, which the 0.30.0 unconditional fence (#2891) would refuse.
+      // with, which the 0.31.0 unconditional fence (#2891) would refuse.
       expect(next.generation).toBe(4);
    }, 120_000);
 

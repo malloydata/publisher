@@ -439,7 +439,7 @@ describe("the extracts contract", () => {
                      ?.description,
                ),
             ).toContain(
-               "an echoed entry without one is accepted through 0.28.x",
+               "an echoed entry without one is accepted through 0.30.x",
             );
          }
          expect(fields.properties?.base?.required).toEqual(["generation"]);

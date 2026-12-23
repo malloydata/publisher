@@ -9648,10 +9648,10 @@ components:
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn` in 0.29.x,
-            failing the load in 0.30.0). Its 0.29.0 code is
+            no effect and is ignored (one per mark; `warn` through 0.30.x,
+            failing the load in 0.31.0). Its 0.29.0 code is
             `agent-hidden-deprecated`, which follows it in `codes`; through
-            0.29.x `code` stays `deprecated-agent-hidden`.
+            0.30.x `code` stays `deprecated-agent-hidden`.
             `index.malloy` curation keeps a source from agents, and also
             makes it unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
@@ -18465,7 +18465,7 @@ components:
             A stored entry written before 0.28.0 names none: it is still
             read, as a build of its own, counted and logged
             (`deprecated-stored-entry-without-generation`); refusing it is
-            planned for 0.30.0. A host stores and echoes
+            planned for 0.31.0. A host stores and echoes
             whichever it was given. An extract's entry that names its
             generation only as `extract.generation`, a name no longer read, is
             refused: a bind serves nothing from it, and an echoed entry on a
@@ -19360,7 +19360,7 @@ components:
             names one, which every entry a 0.28.0 build writes does; a stored
             build instruction requires its generation from 0.28.0. Optional
             in the schema: an echoed entry without one is accepted through
-            0.28.x, for a stored entry written before 0.28.0 (deprecated,
+            0.30.x, for a stored entry written before 0.28.0 (deprecated,
             `stored-entry-without-generation`), which is named by its
             `builtAt` alone; the build of an extract over a stored entry that
             names neither is refused.

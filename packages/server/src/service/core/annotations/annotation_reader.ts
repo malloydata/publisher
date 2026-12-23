@@ -1595,17 +1595,17 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // Deprecated, and read by nothing: a marked source is served to agents
    // and retrieval like any other. Every spelling `marksAgentHidden` lists
    // warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`) in
-   // 0.29.x, and fails the load from 0.30.0 (annotation decision D1).
+   // 0.30.x, and fails the load from 0.31.0 (annotation decision D1).
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.30.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
+         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
       ignored: true,
-      failsIn: "0.30.0",
+      failsIn: "0.31.0",
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one
