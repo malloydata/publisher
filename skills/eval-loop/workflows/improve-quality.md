@@ -10,11 +10,10 @@ only for judgement: which targets and what edit (step 2), and the written
 explanation the keep rule sometimes asks for. It stops by the loop's stop
 rules, or early when the budget would run out, a held-out golden was read, or
 another conductor holds the lock. An edit that is not kept never stays in the
-model's files: whichever way its candidate ends (dropped, undecided, the
-budget, a refusal, a failed agent, an error, an interrupt), the files go back
-to the last kept model and the server serves it. The same holds for edits
-kept at search whose answer check does not confirm them, an undecided check
-included. The rest of this file is the same workflow step by step.
+model's files: however its candidate ends, an error or an interrupt included,
+the files go back to the last kept model and the server serves it. The same
+holds for edits kept at search that the answer check does not confirm.
+The rest of this file is the same workflow step by step.
 
 **The objective** says what the run works for. A person, or the workflow's
 inputs, chooses it once, when the run begins: `--objective <name>` on `R
@@ -166,19 +165,15 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    "top hits only (no model picked the fields)", `serve.py` and
    `R measure --search` say so in one line when no model picks, and a
    check measured one way is never compared with a check measured the
-   other. An answer where a pick call of the server's model did not
-   answer (a dead key, a time-out) has fields served as top hits. It
-   is one try measured the other way, not a run measured the other
-   way. The run keeps its mode, that try's search is not judged, its
-   question is set aside from the comparison with its own reason, and
-   the rest is compared. An answer run answers such a question once
-   more by itself. R says how many there were after each measurement,
-   and refuses a run where they pass 5% of its tries and 2 tries:
-   check the model's key, then measure again. Two answers look like
-   that one and are not. Where only the model's call that orders the
-   sources did not answer, the fields are still the model's picks: the
-   try is judged like any other, and R says how many. A search that
-   returned no field had nothing to pick from. `serve.py` passes the model's settings to the model server
+   other. When the
+   server's model did not answer a pick call (a dead key, a time-out), that
+   try was measured the other way: its search is not judged, its question is
+   set aside from the comparison with its own reason, and the rest is
+   compared. An answer run answers such a question once more by itself. R
+   says how many there were, and refuses a run where they pass 5% of its
+   tries and 2 tries: check the model's key, then measure again. A try where
+   only the call that orders the sources failed, or whose search returned no
+   field, is judged like any other. `serve.py` passes the model's settings to the model server
    whenever they are exported and prints the mode the server ended up
    in (`reference/setting-up-a-set.md`). `R begin` pins the mode,
    and R refuses a measurement on a server in another mode before it
@@ -210,10 +205,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       "The cause of a search miss"), and each has one generic fix and kind
       of edit (eval-improve, "The fix for each cause of a search miss").
       `R show` names the next cause to aim at and its questions, as one
-      whole command. A question that needed a listing is the plainest sign
-      of a search failure worth fixing: the agent read a source's whole
-      field list because no search returned the field, and that does not
-      scale to a large package. Each change is checked by `R measure
+      whole command. A question that needed a listing comes first: no search
+      returned the field, and reading a whole field list does not scale to a
+      large package. Each change is checked by `R measure
       --search`: kept when a question's search outcome got better and no
       question's got worse, whether or not the questions it aimed at
       changed: if it helps, it is kept. A try's search outcome is how it
@@ -224,12 +218,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       answer when the same query gives the golden's value there: a field
       found on it is found. When it gives another value, the field is a
       hazard and has its own cause. When it finds no rows there, that source
-      holds nothing for the question: no hazard, no finding. A query the
-      server could not be asked there is "not judged", never a miss. No
-      copy changes a golden's status or stops a run. Before telling a
-      person that a model disagrees with itself, read the copy's note:
-      both values and both sources' filters. Two filters that ask
-      different things are two questions, not a disagreement. A question whose change was
+      holds nothing for the question: no finding. A query the server could
+      not be asked there is "not judged", never a miss. Before saying that a
+      model disagrees with itself, read both values and both sources' filters
+      in the copy's note: filters that differ ask two different questions.
+      A question whose change was
       dropped stays open, and may be tried again in another way with no
       `--why`. The phase ends when the first search finds every working
       question that has a route, or when it is stalled: two changes in a
