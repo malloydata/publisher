@@ -7,7 +7,8 @@
  * standalone run mints that number again while the warehouse table still
  * carries the deleted run's build stamp. The first two cases fail before
  * the fix; the next two prove each half alone (the generation marks with the
- * table dropped, the table's stamp with the marks emptied). The last (an
+ * table dropped, the table's stamp with the marks emptied), and the next
+ * that a table moved to the build late has its stamp read too. The last (an
  * incremental table over an incremental parent whose build was deleted and
  * re-minted) is a guard that passes either way: the record of what the
  * downstream read and the record of the parent's build are in one manifest,
@@ -65,6 +66,12 @@ source: up is ev
 
 #(materialize) name="sg_down" refresh="incremental" watermark="d"
 source: down is up extend { dimension: big is amt > 150 }
+
+#(materialize) name="sg_base"
+source: base is ev extend { where: amt > 0 }
+
+#(materialize) name="sg_reader"
+source: reader is base extend { dimension: twice is amt * 2 }
 `;
 
 describe("#2831: a standalone run's generation after its newest run is deleted", () => {
@@ -236,6 +243,30 @@ describe("#2831: a standalone run's generation after its newest run is deleted",
          "ev_full",
       );
       expect(next.generation).toBe(4);
+   }, 120_000);
+
+   it("mints past the stamp of a carried table its upstream's rebuild moves back to the build", async () => {
+      await standalone("reader");
+      const second = await standalone("reader", { forceRefresh: true });
+      const third = await standalone("reader", { forceRefresh: true });
+      expect(entryOf(third, "reader").generation).toBe(3);
+      await service.deleteMaterialization(ENV, "pa", third.id);
+      await service.deleteMaterialization(ENV, "pa", second.id);
+      // As a store written by a release without marks.
+      await db.run("DELETE FROM stored_generation_marks");
+      expect(await stampOf("sg_reader")).toEqual(
+         expect.objectContaining({ generation: 3 }),
+      );
+      // The run derives both as carried. The upstream has lost its mark, so
+      // the ownership check, after that, moves it and its reader to the build.
+      const warehouse = await env.getMalloyConnection("warehouse");
+      await warehouse.runSQL("COMMENT ON TABLE sg_base IS NULL");
+
+      const next = await standalone("reader");
+      expect(entryOf(next, "reader").generation).toBe(4);
+      expect(await stampOf("sg_reader")).toEqual(
+         expect.objectContaining({ generation: 4 }),
+      );
    }, 120_000);
 
    it("an incremental table over a parent whose deleted build was re-minted holds the parent's rows", async () => {

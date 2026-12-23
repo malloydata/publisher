@@ -136,7 +136,8 @@ import {
    withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
-import { derivedPastStamps } from "./stamped_generations";
+import { mintPastStamps } from "./stamped_generations";
+import { statementRunOptions } from "./build_query_tag";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -526,17 +527,6 @@ function runQueryContext(run: RunScope): QueryContext {
       trigger: opts.runContext?.trigger ?? opts.trigger,
       // Always set, so a run's statements group in query history.
       runId: opts.runContext?.runId ?? id,
-   };
-}
-
-/** The query metadata a run's builds, and the probes it makes, carry. */
-function runBuildMetadata(run: RunScope, pkg: RunTarget["pkg"]) {
-   return {
-      // Optional: a lighter package surface resolves without a
-      // package-level layer.
-      packageMaterialization: pkg.getMaterializationConfig(),
-      context: runQueryContext(run),
-      publisherRunId: run.id,
    };
 }
 
@@ -2256,60 +2246,6 @@ export class MaterializationService {
             ? (kept: Readonly<Record<string, ManifestEntry>>) =>
                  pkg.holdCarriedToContracts!(kept, { signal: run.signal })
             : undefined;
-         const deriveWith = (
-            known: readonly { address: string; generation: number }[],
-         ) =>
-            deriveHoldingCarried(
-               (incompatible) =>
-                  this.collaborators.deriveSelfInstructions(
-                     compiled,
-                     opts.sourceNames,
-                     priorEntries,
-                     incremental,
-                     {
-                        environmentName,
-                        packageName,
-                        packagePath: pkg.getPackagePath(),
-                        ...(owned !== undefined ? { ownedVersion: owned } : {}),
-                     },
-                     {
-                        forceRefresh: opts.forceRefresh ?? false,
-                        // A stored table whose entry has no anchor (built
-                        // before tables were stamped) is rebuilt too, window
-                        // or none: every stored entry carries its dataAsOf.
-                        pastWindow: (sourceEntityId, prior) =>
-                           (prior.extract === undefined &&
-                              prior.dataAsOf === undefined) ||
-                           pastDeclaredWindow(
-                              prior,
-                              freshness.factsAt(sourceEntityId),
-                              new Date(run.startedAt),
-                           ),
-                        upstreams: {
-                           windowSecondsAt: (address) =>
-                              freshness.factsAt(address)
-                                 ?.freshnessWindowSeconds,
-                           upstreamsOf: (address) =>
-                              freshness.upstreamsOf(address),
-                           at: new Date(run.startedAt),
-                        },
-                        incompatible,
-                        incrementalPriors,
-                        writtenGenerations: known,
-                        resumedGenerations,
-                     },
-                  ),
-               () => incompatibleTablesOf(pkg, priorEntries),
-               hold,
-               packageName,
-            );
-         // Its probes carry the run's query metadata, as its builds do.
-         const siteContext = () =>
-            tableSiteContext({
-               compiled,
-               environment,
-               buildMetadata: runBuildMetadata(run, pkg),
-            });
          ({
             instructions,
             carried,
@@ -2321,11 +2257,48 @@ export class MaterializationService {
             rebuiltToVerify,
             skipped = {},
             resettleSkips,
-         } = await derivedPastStamps(
-            deriveWith,
-            writtenGenerations,
-            compiled,
-            siteContext,
+         } = await deriveHoldingCarried(
+            (incompatible) =>
+               this.collaborators.deriveSelfInstructions(
+                  compiled,
+                  opts.sourceNames,
+                  priorEntries,
+                  incremental,
+                  {
+                     environmentName,
+                     packageName,
+                     packagePath: pkg.getPackagePath(),
+                     ...(owned !== undefined ? { ownedVersion: owned } : {}),
+                  },
+                  {
+                     forceRefresh: opts.forceRefresh ?? false,
+                     // A stored table whose entry has no anchor (built
+                     // before tables were stamped) is rebuilt too, window
+                     // or none: every stored entry carries its dataAsOf.
+                     pastWindow: (sourceEntityId, prior) =>
+                        (prior.extract === undefined &&
+                           prior.dataAsOf === undefined) ||
+                        pastDeclaredWindow(
+                           prior,
+                           freshness.factsAt(sourceEntityId),
+                           new Date(run.startedAt),
+                        ),
+                     upstreams: {
+                        windowSecondsAt: (address) =>
+                           freshness.factsAt(address)?.freshnessWindowSeconds,
+                        upstreamsOf: (address) =>
+                           freshness.upstreamsOf(address),
+                        at: new Date(run.startedAt),
+                     },
+                     incompatible,
+                     incrementalPriors,
+                     writtenGenerations,
+                     resumedGenerations,
+                  },
+               ),
+            () => incompatibleTablesOf(pkg, priorEntries),
+            hold,
+            packageName,
          ));
          skipped = await recheckCarried({
             recheck,
@@ -2335,8 +2308,24 @@ export class MaterializationService {
             skipped,
             resettleSkips,
             owner: packageOwner(environmentName, packageName),
-            siteContext,
+            siteContext: () =>
+               tableSiteContext({
+                  compiled,
+                  environment,
+                  buildMetadata: {
+                     packageMaterialization: pkg.getMaterializationConfig(),
+                     context: runQueryContext(run),
+                     publisherRunId: run.id,
+                  },
+               }),
          });
+         // Last, so a table moved back to the build has its stamp read too.
+         await mintPastStamps(
+            instructions,
+            compiled,
+            resumedGenerations,
+            (at) => statementRunOptions(environment, at, runQueryContext(run)),
+         );
       }
       const stood = skipsThatStood(skipped, carried, run);
       return {
@@ -2739,7 +2728,13 @@ export class MaterializationService {
          seedEntries: carried,
          signal,
          owner: orchestrated ? { environmentId, packageName } : undefined,
-         buildMetadata: runBuildMetadata(run, pkg),
+         buildMetadata: {
+            // Optional: a lighter package surface resolves without a
+            // package-level layer.
+            packageMaterialization: pkg.getMaterializationConfig(),
+            context: runQueryContext(run),
+            publisherRunId: run.id,
+         },
          incremental,
          priorRefusals: Object.values(derivedRefused),
          clearedTiers,

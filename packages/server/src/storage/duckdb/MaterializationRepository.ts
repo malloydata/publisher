@@ -543,16 +543,23 @@ async function raiseGenerationMarks(
       }
    }
    const now = new Date().toISOString();
-   for (const [address, generation] of highest) {
-      await tx.run(
-         `INSERT INTO stored_generation_marks (environment_id, package_name, address, generation, updated_at)
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT (environment_id, package_name, address) DO UPDATE SET
-             generation = greatest(stored_generation_marks.generation, excluded.generation),
-             updated_at = excluded.updated_at`,
-         [environmentId, packageName, address, generation, now],
-      );
-   }
+   if (highest.size === 0) return;
+   // One statement for them all: it runs with the store's queue held.
+   await tx.run(
+      `INSERT INTO stored_generation_marks (environment_id, package_name, address, generation, updated_at)
+       VALUES ${[...highest].map(() => "(?, ?, ?, ?, ?)").join(", ")}
+       ON CONFLICT (environment_id, package_name, address) DO UPDATE SET
+          generation = excluded.generation,
+          updated_at = excluded.updated_at
+        WHERE stored_generation_marks.generation < excluded.generation`,
+      [...highest].flatMap(([address, generation]) => [
+         environmentId,
+         packageName,
+         address,
+         generation,
+         now,
+      ]),
+   );
 }
 
 /**

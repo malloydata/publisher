@@ -7,7 +7,7 @@ import {
    DuplicateActiveMaterializationError,
    MaterializationRepository,
 } from "./MaterializationRepository";
-import type { CatalogDriver } from "../catalog_driver";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { Client } from "pg";
 import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 
@@ -242,6 +242,74 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
       expect(await repo.generationMarks(ENV_ID, "other")).toEqual([]);
       await repo.deleteByEnvironmentId(ENV_ID);
       expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([]);
+   });
+
+   it("raises every mark a record names in one statement, inside the record's transaction", async () => {
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const { db } = catalog;
+      const inTransaction: string[] = [];
+      const counting = new Proxy(db, {
+         get(target, key) {
+            if (key === "transaction") {
+               return <T>(fn: (tx: CatalogQueries) => Promise<T>) =>
+                  target.transaction((tx) =>
+                     fn({
+                        run: (sql, params) => {
+                           inTransaction.push(sql);
+                           return tx.run(sql, params);
+                        },
+                        all: (sql, params) => tx.all(sql, params),
+                        get: (sql, params) => tx.get(sql, params),
+                     }),
+                  );
+            }
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+         },
+      });
+      await db.run(
+         `INSERT INTO environments (id, name, path, created_at, updated_at)
+          VALUES (?, 'v-env', '/tmp/v-env', now(), now())`,
+         [ENV_ID],
+      );
+      const repo = new MaterializationRepository(counting);
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      const record = (generationOf: (i: number) => number) => ({
+         metadata: {
+            writes: Array.from({ length: 200 }, (_, i) => ({
+               sourceEntityId: `addr-${i}`,
+               physicalTableName: `t${i}`,
+               connectionName: "wh",
+               generation: generationOf(i),
+            })),
+         },
+      });
+      await repo.update(
+         run.id,
+         record(() => 5),
+      );
+      // One mark lower, one higher, the rest as they were.
+      inTransaction.length = 0;
+      await repo.update(
+         run.id,
+         record((i) => (i === 0 ? 3 : i === 1 ? 9 : 5)),
+      );
+      expect(
+         inTransaction.filter((sql) => sql.includes("stored_generation_marks")),
+      ).toHaveLength(1);
+      const marks = new Map(
+         (await repo.generationMarks(ENV_ID, PKG)).map((m) => [
+            m.address,
+            m.generation,
+         ]),
+      );
+      expect(marks.size).toBe(200);
+      expect([
+         marks.get("addr-0"),
+         marks.get("addr-1"),
+         marks.get("addr-2"),
+      ]).toEqual([5, 9, 5]);
    });
 
    it("records the version a run built, and null for a package with none", async () => {
