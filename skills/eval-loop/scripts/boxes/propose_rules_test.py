@@ -298,12 +298,12 @@ class ProposedDefinitions(unittest.TestCase):
             self.assertNotIn("edit", got)
 
     def test_a_definition_only_adds_a_documented_field(self):
-        files = {"m.malloy": "source: s\nend\n", "guide.md": "end\n"}
-        edit = lambda new, old="end\n", file="m.malloy": pr.definition_edit(  # noqa: E731
+        files = {"m.malloy": "source: s\n}\n", "guide.md": "}\n"}
+        edit = lambda new, old="}\n", file="m.malloy": pr.definition_edit(  # noqa: E731
             [{"file": file, "old": old, "new": new}], files)
-        good = "#(doc) seen in 90 days\ndimension: a\nend\n"
+        good = "#(doc) seen in 90 days\ndimension: a is 1\n}\n"
         self.assertEqual(edit(good), ({"m.malloy": "source: s\n" + good}, None))
-        for got, why in ((edit("#(doc) x\n"), "only adds"), (edit("dimension: a\nend\n"), "no #(doc)"),
+        for got, why in ((edit("#(doc) x\n"), "only adds"), (edit("dimension: a\n}\n"), "no #(doc)"),
                          (edit(good, old="gone"), "exactly once"), (edit(good, file="guide.md"), "no model file"),
                          (pr.definition_edit([], files), "no edit")):
             self.assertEqual(got[0], {})
@@ -313,6 +313,37 @@ class ProposedDefinitions(unittest.TestCase):
         for before, after, why in (([a], [a, b, v], "adds a view"), ([a], [b], "took a field away"),
                                    ([a], [a], "no dimension or measure"), ([a], None, "could not be read")):
             self.assertIn(why, pr.new_definition_fields(before, after)[1])
+
+    def test_a_definition_cannot_change_what_the_model_already_answers(self):
+        """An added source-level `where:` kept every line and every field, and changed every measure's rows."""
+        body = ("source: s is d.table('t') extend {\n  where: ok\n  #(doc) all\n  measure: n is count()\n"
+                "  dimension: a is x\n    b is y\n}\n")
+        doc, add = "\n  #(doc) paid: seen in 90 days", "\n  measure: paid is count() { where: status = 'paid' }"
+
+        def edit(after, text):
+            return pr.definition_edit([{"file": "m.malloy", "old": after, "new": after + text}], {"m.malloy": body})
+        for after, text in (("extend {", doc + add), ("  measure: n is count()", doc + add),
+                            ("extend {", doc + "\n  public dimension: is_paid is status = 'where: } {'  // where: no"),
+                            ("extend {", doc + add + "\n  # percent\n  dimension: `r` is 1")):
+            self.assertIsNone(edit(after, text)[1], text)
+        for after, text, why in (
+                ("extend {", doc + "\n  where: status = 'paid'" + add, "`where:`"),
+                ("extend {", doc + add + "\n  where: status = 'paid'", "`where:`"),
+                ("extend {", doc + add + "\n  join_one: u with id", "`join_one:`"),
+                ("extend {", doc + add + "\n  except: x", "`except:`"),
+                ("extend {", doc + add + "\n}\nsource: z is s extend {", "bracket"),
+                ("extend {", doc + "\n  is_paid is true", "dimension:"),
+                ("measure: n is count()", " { where: x = 1 }" + doc + add, "dimension:"),
+                ("measure: n is count(", ")" + doc + "\n  measure: p is count(", "bracket"),
+                ("extend {", doc + add + "\n  #(doc) left over", "description"),
+                ("extend {", "\n  ##! experimental" + doc + add, "`##`"),
+                ("  #(doc) all\n", doc.lstrip("\n") + add + "\n", "description"),
+                ("dimension: a is x\n", "  #(doc) p\n  measure: p is count()\n", "middle"),
+                ("measure: n is count", doc + add, "middle")):
+            with self.subTest(text=text, after=after):
+                got, said = edit(after, text)
+                self.assertEqual(got, {})
+                self.assertIn(why, said)
 
 
 DIFF_GUIDE = "diff --git a/skills/guide/SKILL.md b/skills/guide/SKILL.md\n@@ -1 +1,2 @@\n+Sales means net sales.\n"

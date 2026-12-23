@@ -803,10 +803,67 @@ def proposal(said: dict[str, Any], term: dict[str, Any], *, docs: dict[str, str]
             "question": one_line(said.get("question")) or f"What does \"{term['term']}\" mean here?"}
 
 
+# Malloy's comments, strings, quoted names and annotations, whichever opens first: what a reading of the code
+# must not take a word or a bracket from.
+_NOT_CODE = re.compile(r"""/\*.*?\*/|//[^\n]*|--[^\n]*|(?:^|(?<=\s))\#[^\n]*"""
+                       r"""|\"{3}.*?\"{3}|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`[^`\n]*`""", re.S | re.M)
+_FIELD_STATEMENT = re.compile(r"\s*(?:(?:public|internal|private)\s+)?(?:dimension|measure)\s*:(?!:)")
+_STATEMENT = re.compile(r"\s*(?:\}|$|(?:(?:public|internal|private)\s+)?\w+\s*:(?!:))")
+
+
+def _code(text: str) -> str:
+    """Malloy text with each string and quoted name as `x`, and no comment or annotation."""
+    return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`" else " ", text)
+
+
+def _outside_brackets(code: str) -> str | None:
+    """The code that is in no bracket, or None when its brackets do not pair up."""
+    out, opened = [], []
+    for c in code:
+        if c in "([{":
+            opened.append({"(": ")", "[": "]", "{": "}"}[c])
+        elif c in ")]}":
+            if not opened or opened.pop() != c:
+                return None
+        elif not opened:
+            out.append(c)
+    return None if opened else "".join(out)
+
+
+def _last_line(text: str) -> str:
+    return next((x.strip() for x in reversed(text.splitlines()) if x.strip()), "")
+
+
+def changes_answers(before: str, added: str, after: str) -> str | None:
+    """Why `added`, put between `before` and `after` in a model file, may be more than new fields, or None. A
+    definition is not measured, so it may hold only whole `dimension:` and `measure:` statements, between
+    statements: a `where:` of a source, or a filter put after a field, keeps every line and every field and
+    changes what they answer."""
+    code = _code(added)
+    if not code.strip():
+        return None if not added.strip() else "it adds a description to a field the model has, and no field"
+    if re.search(r"^\s*##", added, re.M):
+        return "it adds a `##` line, which is about the whole file"
+    outside = _outside_brackets(code)
+    if outside is None:
+        return "what it adds does not close each bracket it opens"
+    other = [w for w in re.findall(r"(\w+)\s*:(?!:)", outside) if w not in DEFINITION_FIELDS]
+    if other:
+        return (f"it adds `{other[0]}:`, which can change what the model already answers, and nobody measures a "
+                f"definition. It may add only `dimension:` and `measure:`")
+    if not _FIELD_STATEMENT.match(code):
+        return "what it adds must start with `dimension:` or `measure:`"
+    if _last_line(before).startswith("#") or _last_line(added).startswith("#"):
+        return "it comes between a field and its description"
+    if not _STATEMENT.match(_code(after)):
+        return "it is put in the middle of a statement of the model"
+    return None
+
+
 def definition_edit(edit: list[dict[str, Any]], files: dict[str, str]) -> tuple[dict[str, str], str | None]:
     """(the changed files, None), or ({}, why not): a proposed definition only
-    adds lines to a model file the package has, and says its rule in a
-    `#(doc)`."""
+    adds fields to a model file the package has (changes_answers), and says
+    its rule in a `#(doc)`."""
     out: dict[str, str] = {}
     for e in edit:
         path, old, new = str(e.get("file") or ""), str(e.get("old") or ""), str(e.get("new") or "")
@@ -819,6 +876,12 @@ def definition_edit(edit: list[dict[str, Any]], files: dict[str, str]) -> tuple[
             return {}, f"it changes or removes what {path} says, and a definition only adds to it"
         if "#(doc)" not in new.replace(old, "", 1):
             return {}, "it adds no #(doc), so nothing in the model states its rule"
+        head, tail = text.split(old)
+        first, last = new.split(old, 1)
+        for before, added, after in ((head, first, old + tail), (head + first + old, last, tail)):
+            why = changes_answers(before, added, after)
+            if why:
+                return {}, why
         out[path] = text.replace(old, new)
     return (out, None) if out else ({}, "it holds no edit")
 

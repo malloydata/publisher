@@ -311,7 +311,13 @@ its commit. For each term in the request:
    `edit` adds a dimension, a measure or a yes/no dimension to filter by,
    with a `#(doc)` that states the rule and uses the term's words. Only add
    to a model file: `old` is text the file has exactly once, and `new` is
-   that text with your lines added. Never add a view for one question.
+   that text with your lines added. Add whole `dimension:` or `measure:`
+   statements, between two statements of a source and never between a field
+   and its description. Nothing else: a `where:`, a join or a filter on a
+   field that exists changes numbers nobody will measure, and the script
+   leaves the entry out. A filter inside your own measure is fine. When the
+   term needs more than new fields, say so in `question` instead. Never add
+   a view for one question.
    Compile the change first (`compile_model`).
 4. **With none, ask.** Give `question`, what to ask a person, and the
    `readings` you see, with no `edit`. A question costs a person a minute;
