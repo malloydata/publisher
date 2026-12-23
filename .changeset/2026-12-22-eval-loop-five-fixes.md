@@ -13,3 +13,9 @@ Eval skills: a measurement started right after an edit is no longer paid for and
 **[fix] A run's queries are run again when the set names a model file that `index.malloy` hides,** on a server set to show hidden files. On any other server the run says why they are not, and how to fix it.
 
 **[fix] `R measure` after a check has both its runs is refused.** It used to run the second one again, and `R check` then failed with a message about slices.
+
+**[fix] A question whose golden was corrected is no longer scored by the old golden's fields.** The search score read the stored routes by model version alone. It now reads only the routes checked against the golden the question holds, and says the question could not be judged until its routes are checked again.
+
+**[fix] `R definitions` refuses files that changed after the newest confirmed edit.** Such a change went onto the branch of measured edits.
+
+**[fix] A proposed definition may add only `dimension:` and `measure:` statements.** One that also added a `where:` or a join could change what existing measures return, and nothing measured it.
