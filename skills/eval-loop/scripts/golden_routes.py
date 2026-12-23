@@ -244,6 +244,19 @@ def compiled(server: Server) -> dict[str, set[str]]:
     return ENTITIES(server.publisher, server.environment, server.package) or {}
 
 
+def conventions_told(set_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """The set's conventions, for an agent that is told them by id. Refuses when one is plain text, or has no id or
+    meaning: left out, the agent would work without it, and nobody would know."""
+    f = set_dir / "set.json"
+    said = (json.loads(f.read_text()).get("conventions") if f.is_file() else None) or []
+    wrong = [f"conventions[{i}]{why}" for i, c in enumerate(said) for why in golden_rules.convention_entry_findings(c)
+             if not isinstance(c, dict) or not c.get("id") or not str(c.get("means") or "").strip()] \
+        if isinstance(said, list) else [f"conventions is {type(said).__name__}, expected a list. Fix: make it one"]
+    if wrong:
+        raise SystemExit(f"Refused before any call: in {f}, " + "\n".join(wrong))
+    return said
+
+
 def cases_by_qid(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
     """Every case with its golden in place, the sealed ones included."""
     return {c["qid"]: c for c in ledger.read_cases(set_dir) if c.get("qid")}
@@ -1224,21 +1237,13 @@ def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]], rev
     and no longer the stored row its goldenSha names: with that stamp left on, the record would take the
     golden as it was for the one this set holds. Not `revised`: only its status changed, not what it says, so
     earlier scores stay comparable (as verify_goldens.py --promote)."""
-    f = set_dir / "cases.jsonl"
-    sealed = ledger.sealed_keys(set_dir)
-    lines = []
-    for line in f.read_text().splitlines(keepends=True):
-        c = json.loads(line) if line.strip() else None
-        if isinstance(c, dict) and c.get("qid") in changed:
-            full = ledger.unseal(c, sealed)
-            full["golden"] = changed[c["qid"]]
-            if revised:
-                full["goldenRevision"] = int(full.get("goldenRevision") or 1) + 1
-                full.pop("goldenSha", None)
-            line = json.dumps(full, ensure_ascii=False) + "\n"
-        lines.append(line)
-    f.write_text("".join(lines))
-    ledger.seal_set(set_dir)
+    now_ = {q: c for q, c in cases_by_qid(set_dir).items() if q in changed}
+    for q, c in now_.items():
+        c["golden"] = changed[q]
+        if revised:
+            c["goldenRevision"] = int(c.get("goldenRevision") or 1) + 1
+            c.pop("goldenSha", None)
+    ledger.rewrite_goldens(set_dir, now_)
 
 
 def mark_disagreed_in_set(set_dir: pathlib.Path, routes: dict[str, dict[str, Any]]) -> None:

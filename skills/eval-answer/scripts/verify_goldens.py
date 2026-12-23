@@ -88,9 +88,9 @@ definitions and model (`confirm_golden.told_sha`). Name a question with
 `--qid` to have it asked about again. `--minutes` stops starting calls.
 
 The rest cost nothing. A `criteria` golden is settled by its rubric. So is an
-`unanswerable` one, once the queries it carries ran on the truth server, or
-with none on the served model, and gave usable answers over sources that hold
-rows (`refusal_check`). An attested value takes `--attest`, which a person
+`unanswerable` one, once the queries it carries ran on the truth server, or on
+the served model when there is none or it has no such source, and gave usable
+answers over sources that hold rows (`refusal_check`). An attested value takes `--attest`, which a person
 gives and the golden records as `verifiedBy: attested: ...`. `invalid` and
 `ambiguous` never promote: they go through the golden side door. Every golden
 left alone is reported with the reason.
@@ -259,6 +259,10 @@ def ask_truth(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[d
 
 SAID_EMPTY = re.compile(r"\b(?:no|0|zero) (?:\w+ )?(?:rows?|results?|records?|matches)\b|"
                         r"^\W*(?:no|0|zero|null|none|empty|nothing)?\W*$", re.I)
+SAID_FOUND = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|many|[1-9][\d,]*) "
+                        r"(?:\w+ )?(?:rows?|results?|records?|match(?:es)?)\b", re.I)
+# What a compiler says of a source or a field the model it reads does not have.
+NO_SUCH_NAME = re.compile(r"undefined object|is not defined", re.I)
 
 
 def found_nothing(value: Any) -> bool:
@@ -278,7 +282,10 @@ def expects_nothing(result: Any) -> bool:
     try:
         return found_nothing(json.loads(text))
     except ValueError:
-        return bool(SAID_EMPTY.search(text))
+        # Its first words are what it returned: "0 rows; the source has 3 records" found nothing, and "one row: A has
+        # 12; no rows for B" found something.
+        empty, found = SAID_EMPTY.search(text), SAID_FOUND.search(text)
+        return bool(empty) and not (found and found.start() < empty.start())
 
 
 Ask = Callable[[str], tuple[list[dict[str, Any]], str | None]]
@@ -317,6 +324,19 @@ def model_asker(set_dir: pathlib.Path, givens: Any = None) -> tuple[Ask | None, 
         got = golden_routes.send(server, golden_routes.route_path(server), q, givens)
         return got.get("rows") or [], got.get("error") or (capped_said(got["rowsCapped"]) if got.get("rowsCapped") else None)
     return ask, ""
+
+
+def raw_or_model(a: argparse.Namespace, set_dir: pathlib.Path, givens: Any = None) -> Ask:
+    """How a set with a truth package runs a refusal's queries: there, and one that names a source or a field the
+    truth package does not have on the model, where its deriver ran it. Any other failure there stands."""
+    def ask(q: str) -> tuple[list[dict[str, Any]], str | None]:
+        rows, err = truth_rows(a, q, givens)
+        if err and outcome({"error": err}) == REFUSED and NO_SUCH_NAME.search(err) \
+                and (on_model := model_asker(set_dir, givens)[0]):
+            rows, failed = on_model(q)
+            err = err if failed else None
+        return rows, err
+    return ask
 
 
 def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> tuple[str | None, str]:
@@ -1591,8 +1611,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 ran = ""
                 if g["kind"] == "unanswerable":
-                    ask, unasked = (lambda q: truth_rows(a, q, c.get("givens")), "") if not server_absent \
-                        else model_asker(set_dir, c.get("givens"))
+                    ask, unasked = model_asker(set_dir, c.get("givens")) if server_absent else \
+                        (raw_or_model(a, set_dir, c.get("givens")), "")
                     why, ran = refusal_check(g, ask, unasked)
                     if why:
                         promotion_notes.append(f"{c['qid']}: not promoted, {why}")

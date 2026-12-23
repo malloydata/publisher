@@ -742,10 +742,41 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         self.assertEqual(sent, ["run: y2019 -> { aggregate: n }", "run: y2019 -> { aggregate: rows__ is count() }"])
         self.assertIn("the eval loop made the model served", r["promotionNotes"][0])
 
+    def test_a_refusal_s_query_written_on_the_model_runs_there_when_the_raw_data_has_no_such_source(self):
+        """A golden written again on the model carries queries the truth package cannot run (2026-12-23)."""
+        undefined = {"run: y2019 -> n": ([], "HTTP 400: Reference to undefined object 'y2019'")}
+        for model, promoted, why in (((lambda q: ([{"n": 0 if "rows__" not in q else 5}], None)), ["q0"], "none contradicts it"),
+                                     ((lambda q: ([{"n": 162}], None)), [], "should find nothing"),
+                                     ((lambda q: ([], "HTTP 400: model")), [], "undefined object 'y2019'"),
+                                     (None, [], "undefined object 'y2019'")):
+            with self.subTest(why=why), \
+                    unittest.mock.patch.object(verify_goldens, "model_asker", return_value=(model, "not merged")):
+                got, _, said = self.refuse(undefined, evidence=[self.GAP])
+                self.assertEqual(got, promoted)
+                self.assertIn(why, said)
+
+    def test_a_refusal_s_query_that_fails_on_the_raw_data_for_another_reason_does_not_run_on_the_model(self):
+        for why in ("HTTP 404: no package 'truth'", "HTTP 400: a given is required", "HTTP 503: starting", "HTTP 403: denied",
+                    "HTTP 400: missing '}' at '<EOF>'"):
+            with self.subTest(why=why), unittest.mock.patch.object(
+                    verify_goldens, "model_asker", side_effect=AssertionError("asked the model")):
+                got, _, said = self.refuse({"run: y2019 -> n": ([], why)}, evidence=[self.GAP])
+                self.assertEqual(got, [])
+                self.assertIn(why, said)
+
+    def test_a_refusal_s_query_that_found_nothing_and_now_finds_rows_is_refused(self):
+        why, _ = verify_goldens.refusal_check({"evidence": [{"query": "run: a -> n", "result": "0 rows; the source has 3 "
+                                               "records"}]}, lambda q: ([{"n": 12}], None))
+        self.assertIn("should find nothing and returned 1 row(s)", why)
+
     def test_what_a_recorded_result_says_was_found(self):
         for said, nothing in (("no rows", True), ("0 rows", True), ("[]", True), ('[{"n": 0}]', True),
                               ("null", True), ("0", True), ("No matching rows.", True), ("", False),
-                              ("1950 to 2017", False), ('[{"last": 2017}]', False), ("10 rows", False)):
+                              ("1950 to 2017", False), ('[{"last": 2017}]', False), ("10 rows", False),
+                              ("One row: A has 12; no rows for B", False), ("Returned no rows", True),
+                              ("0 rows; the source has 3 records", True), ("No matching rows in 5 records", True),
+                              ("No rows for the family column (1 record checked)", True),
+                              ("six rows; no rows for B", False), ("12 matches, no records missing", False)):
             self.assertEqual(verify_goldens.expects_nothing(said), nothing, said)
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):

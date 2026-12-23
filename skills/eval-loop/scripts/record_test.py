@@ -6666,7 +6666,8 @@ class StepsTest(Base):
                 self.fake.after_run = None
                 self.goldens()
                 self.R("check")
-                ck = self.rows("opt_check__")[-1]
+                wf = self.state()["workflow"]   # both runs may begin in one second, so the last row can be either's
+                (ck,) = [r for r in self.rows("opt_check__") if r["workflow_run_id"] == wf]
                 self.assertEqual((ck["no_golden"], ck["passed_a"], ck["passed_b"]), (str(len(sent)), total, total))
                 self.R("end")
 
@@ -6702,7 +6703,8 @@ class StepsTest(Base):
                 if words[0] == "check":
                     self.R("measure")
                 self.R(*words)
-                ck = self.rows("opt_check__")[-1]
+                wf = self.state()["workflow"]
+                (ck,) = [r for r in self.rows("opt_check__") if r["workflow_run_id"] == wf]
                 self.assertEqual((ck["cases"], ck["no_golden"], ck["passed_a"]), ("10", "1", "9"))
                 self.R("end")
 

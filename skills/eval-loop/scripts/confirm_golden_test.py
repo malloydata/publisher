@@ -85,6 +85,15 @@ class Confirm(Base):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def test_a_convention_written_as_plain_text_is_refused_before_any_call(self):
+        meta = json.loads((self.set / "set.json").read_text())
+        (self.set / "set.json").write_text(json.dumps({**meta, "conventions": ["revenue is the price paid"]}))
+        with self.assertRaises(SystemExit) as e:
+            cg.confirm(self.set)
+        self.assertIn("conventions[0] is str, expected an object", str(e.exception))
+        self.assertIn("Fix: ", str(e.exception))
+        self.assertEqual(self.calls, [])
+
     def agent(self, prompt, **kw):
         self.prompts.append(prompt)
         self.calls.append(kw)
@@ -125,6 +134,11 @@ class Confirm(Base):
 
     def golden(self, qid="rev"):
         return gr.cases_by_qid(self.set)[qid]["golden"]
+
+    def test_the_agent_is_told_that_a_tie_at_a_limit_loses_its_check(self):
+        """3 of 52 confirmed goldens stayed unverified: a check's `limit` cut between tied rows (2026-12-23)."""
+        self.confirm()
+        self.assertIn("order by enough fields that no two rows tie at the cut", self.prompts[0])
 
     def test_a_confirmed_golden_with_a_check_that_holds_is_verified(self):
         done = self.confirm()["rev"]

@@ -80,7 +80,8 @@ Then reply with one JSON object and nothing after it:
     "checks": [{{"n": <the check number>, "shows": "<one sentence: what its rows show>"}}],
     "modelFinding": {{"field": "<source.field>", "what": "<what is wrong with it>"}}}}
 
-- confirmed and wrong each need at least one check. List only checks your verdict rests on. Each is run again.
+- confirmed and wrong each need at least one check. List only checks your verdict rests on. Each is run again,
+  and must give the same rows: with a limit, order by enough fields that no two rows tie at the cut.
 - wrong is for an answer the data shows to be wrong. If the question has two fair readings and this answer takes one
   of them, or a word's meaning is not written down, that is cannot_tell.
 - A definition the model or the list below states is settled, even if you would define it another way.
@@ -443,17 +444,8 @@ def keep(set_dir: pathlib.Path, qid: str, c: dict[str, Any]) -> None:
     """Keep a confirmation in the question's derivation record. `n` counts what was kept, so that a reader can tell a
     new one from the one it saw before: one read back has its `n`, and keeps it. A kill while it writes leaves the
     record as it was."""
-    f = ledger.gold_record(set_dir, qid)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    had = ledger.read_gold_record(set_dir, qid) or {}
-    n = c.get("n") or int((had.get("confirmation") or {}).get("n") or 0) + 1
-    tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps({**had, "confirmation": {**c, "n": n}}, indent=1, ensure_ascii=False,
-                                  default=str) + "\n")
-        os.replace(tmp, f)
-    finally:
-        tmp.unlink(missing_ok=True)
+    n = c.get("n") or int(confirmation(set_dir, qid).get("n") or 0) + 1
+    ledger.write_gold_record(set_dir, qid, confirmation={**c, "n": n})
 
 
 def store(set_dir: pathlib.Path, cases: dict[str, dict[str, Any]], done: dict[str, dict[str, Any]]) -> None:
@@ -543,8 +535,8 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
         return {}
     for q in chosen:   # a damaged record is refused before a call is paid for
         confirmation(set_dir, q)
+    conventions = golden_routes.conventions_told(set_dir)
     sides = sides_of(set_dir, server, raw or raw_args(set_dir))
-    conventions = json.loads((set_dir / "set.json").read_text()).get("conventions") or []
     approved = approval(set_dir, sides.model) if sides.model else None
     started, done = time.monotonic(), {}
     usd = call.get("max_usd", golden_rules.CONFIRM_USD)
