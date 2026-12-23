@@ -5,12 +5,39 @@ import contextlib
 import io
 import pathlib
 import sys
+import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import derive_keys  # noqa: E402
 
 C = {"question": "who has the most wins?", "asks": 2}
+
+
+class Conventions(unittest.TestCase):
+    def test_the_deriver_is_told_what_the_business_said_a_word_means(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = pathlib.Path(t)
+            (d / "set.json").write_text(json.dumps({"conventions": [
+                {"id": "summer", "term": "summer", "means": "25 May to 15 September", "questions": ["q-summer"]}]}))
+            (d / "candidates.jsonl").write_text(json.dumps({"question": "what were summer sales?"}) + "\n")
+            asked = []
+
+            def spawn(prompt, **kw):
+                asked.append(prompt)
+                return types.SimpleNamespace(text="{}", cost_usd=0.1, cost_estimated_usd=0)
+            with mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                derive_keys.main(["--candidates", str(d / "candidates.jsonl"), "--set", t, "--source", "s"])
+        self.assertIn("25 May to 15 September", asked[0])
+        self.assertIn('"convention": "<id>"', asked[0])
+        self.assertNotIn("q-summer", asked[0])
+
+    def test_a_set_with_no_convention_adds_nothing(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertEqual(derive_keys.conventions_text(pathlib.Path(t)), "")
 
 
 class ToCase(unittest.TestCase):

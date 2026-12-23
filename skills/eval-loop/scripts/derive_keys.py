@@ -135,6 +135,20 @@ you say about them, so:
 Never write a value you did not get from a query you ran."""
 
 
+def conventions_text(set_dir: pathlib.Path) -> str:
+    """The set's conventions, for the prompt: what the business said a word means, which neither the question nor
+    the model holds. The question ids a convention lists are left out: the deriver decides which one applies."""
+    f = set_dir / "set.json"
+    said = json.loads(f.read_text()).get("conventions") if f.is_file() else None
+    kept = [{k: c[k] for k in ("id", "term", "means") if c.get(k)} for c in said or [] if isinstance(c, dict)]
+    if not kept:
+        return ""
+    return ("\n\nThe business said what these words mean, and it is settled where one applies to the question. A "
+            "golden that uses one has the authority `business_definition`, and names it in `definitions` as "
+            '{"term": "<word>", "source": "attested", "convention": "<id>"}:\n\n'
+            + json.dumps(kept, indent=1, ensure_ascii=False))
+
+
 def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
     """The golden for a question the data cannot answer, when two different
     queries confirmed it lacks what was asked: the pass is a refusal that names
@@ -350,11 +364,13 @@ def main(argv: list[str]) -> int:
         print(f"# no truth model: deriving through {a.mcp_url}; each golden will rest on the model only",
               file=sys.stderr)
 
+    conventions = conventions_text(a.set_dir)
+
     def derive(c: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
         if time.monotonic() > deadline:
             return None
         r = agent_harness.spawn_agent(
-            PROMPT.format(question=c["question"]) + ("\n\n" + how if how else ""),
+            PROMPT.format(question=c["question"]) + conventions + ("\n\n" + how if how else ""),
             skills=[], files=agent_harness.role_files("deriver"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=None if truth else a.mcp_url,
