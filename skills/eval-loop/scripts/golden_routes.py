@@ -488,8 +488,10 @@ def value_of(ran: dict[str, Any]) -> Any:
 
 def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
               entities: dict[str, set[str]], data_holds: str | None = None, rows_kept: int = 20,
-              givens: Any = None) -> dict[str, Any]:
+              givens: Any = None, every_column: bool = False) -> dict[str, Any]:
     """One route run on the served model, with the question's `givens`: what it reads and its state.
+    A route verifies a golden that rests on the model's definition, so it must return every column that golden
+    states; `every_column` asks the same of another query that can verify one (derivation_run).
     `data_holds` is the line's note for a question the data does not cover in
     full (golden_rules.DATA_HOLDS): its route has no value to reproduce."""
     q = str(route.get("query") or "").strip()
@@ -506,8 +508,9 @@ def run_route(route: dict[str, Any], golden: dict[str, Any], server: Server,
     got = send(server, route_path(server), q, givens)
     shape = measure_rules.query_shape(got.get("path"))
     # A route taken from an answer names its columns its own way: its rows must hold the value.
-    judge = golden_rules.answer_route_state if origin == "answer" else golden_rules.route_state
-    state, note = judge(golden_rules.reading_value(golden, reading), got.get("rows"), got.get("error"), data_holds)
+    ran = (golden_rules.reading_value(golden, reading), got.get("rows"), got.get("error"), data_holds)
+    state, note = golden_rules.answer_route_state(*ran) if origin == "answer" else golden_rules.route_state(
+        *ran, every_column=every_column or golden_rules.authority_of(golden) == "model_definition")
     if BUILT_IN_QUERY in f" {q} ":
         note = (note + "; " if note else "") + ("it builds a join or a field inside the query, which the model "
                                                 "does not publish")
@@ -906,7 +909,8 @@ def derivation_run(route: dict[str, Any], golden: dict[str, Any], server: Server
     served model: its text, the reading it gives, its state and why. It is
     run as a route is, and kept without what a route is read for: no source,
     no fields and no needs, so nothing can take it for a route."""
-    ran = run_route(route, golden, server, entities, givens=givens)
+    ran = run_route(route, golden, server, entities, givens=givens,
+                    every_column=golden_rules.authority_of(golden) == "business_definition")
     return {k: ran[k] for k in ("query", "reading", "why", "state", "note", "rows") if k in ran}
 
 

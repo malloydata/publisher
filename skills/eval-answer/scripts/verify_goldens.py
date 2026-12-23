@@ -92,7 +92,8 @@ whitespace are set aside. Whether two different queries are shaped differently
 enough is not checked here: that stays a person's call.
 A golden that rests on the model's own definition needs no second raw
 derivation: a stored route (routes.jsonl) gives its value, and so does the raw
-data. A route counts only when it was run against this golden, on the model
+data. Both must return every column the golden states, with its value.
+A route counts only when it was run against this golden, on the model
 version served now (`served_lines`). With no answer from the model server, no
 route counts and the golden stays as it was. This holds with `--definitions`
 too, which also needs its two stored derivations.
@@ -786,10 +787,11 @@ def model_evidence(line: dict[str, Any] | None) -> dict[str, Any]:
     the best state of its routes, None with no line, what the golden agent said
     its words mean, and its derivation's state. Only of the queries checked
     against the golden's own value: one of another reading of the rubric
-    (`reading` 1 and up) gives that reading's value."""
+    (`reading` 1 and up) gives that reading's value, and one taken from a
+    right answer is never held to the golden's column names."""
     line = line or {}
     best = lambda k: golden_rules.best_route_state(  # noqa: E731
-        [r.get("state") for r in line.get(k) or [] if not r.get("reading")])
+        [r.get("state") for r in golden_rules.own_routes(line.get(k)) if not r.get("reading")])
     return {"route": best("routes"), "settled": line.get(golden_rules.SETTLED),
             "derivation": best(golden_rules.DERIVATION)}
 
@@ -1860,6 +1862,13 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 # the model's definition, attested definitions and two
                 # derivations for a business definition, a person for an
                 # attested value.
+                if golden_rules.authority_of(g) == "model_definition" \
+                        and value_against(c, rows, set_dir, every_column=True)[0] != "ok":
+                    # No stored record is read for this one (evidence_blocker), so its live rows are held to the
+                    # same rule: rows that say nothing of a column are no evidence of it.
+                    promotion_notes.append(f"{c['qid']}: not promoted, its canonicalQuery does not return every column "
+                                           f"the golden states. Fix: name each column in the query as the golden does")
+                    continue
                 second = second_derivation(c, a, rows, set_dir)
                 base = promotion_blocker(c, set_dir)
                 if base and not base.startswith(("no second derivation", "gold/")):

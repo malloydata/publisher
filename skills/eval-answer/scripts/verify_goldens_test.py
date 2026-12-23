@@ -891,6 +891,53 @@ class FromTheModel(unittest.TestCase):
                 r = self.promote({}, publisher="http://truth", canonicalQuery="run: t -> n")
             self.assertEqual((r["promoted"], r["onModelAlone"]), (promoted, []))
 
+    def checked(self, row, live, route=None, **golden):
+        """What is promoted when the golden holds `row`, the raw query returns `live` (None: no truth server) and
+        the model's query, run by golden_routes.check, returns `route` (`live` when left out)."""
+        import golden_routes
+        g = {"status": "provisional", "kind": "rows", "value": [row], "authority": "model_definition",
+             "canonicalQuery": "run: t -> n", **golden}
+        (self.tmp / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "x", "golden": g}) + "\n")
+        (self.tmp / "routes.jsonl").unlink(missing_ok=True)
+        said = {"routes": [{"query": "run: s -> n"}], "settled": [{"term": "n", "field": "measure:s:n", "alsoFits": []}]}
+        if golden:
+            said = {"missing": [{"term": "n", "why": "the model lacks it"}], "derivation": [{"query": "run: s -> n"}]}
+        ran = {"rows": [route or live], "error": None, "path": None}
+        with unittest.mock.patch.object(golden_routes, "SEND", lambda *a: ran), \
+                unittest.mock.patch.object(golden_routes, "ENTITIES", lambda *a: {"s": {"measure:n"}}), \
+                unittest.mock.patch.object(golden_routes, "MODEL_PATHS", lambda *a: ["m.malloy"]), \
+                unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+                unittest.mock.patch.object(verify_goldens, "try_query", return_value=([live], None)):
+            golden_routes.check(self.tmp, {"questions": [{"qid": "q1", **said}]}, golden_routes.Server(self.tmp),
+                                mark=False)
+            return verify(self.tmp, "http://truth" if live else None, "samples", quiet=True, promote=True)
+
+    def test_every_column_the_golden_states_must_be_in_the_live_rows_and_the_route_s(self):
+        ohio, texas = {"state": "Ohio", "n": 7}, {"region": "Texas", "n": 7}
+        business = {"authority": "business_definition", "canonicalQuery": None, "definitions": [
+            {"term": "n", "source": "attested", "convention": "n"}]}
+        for name, live, route, golden, promoted in (
+                ("neither has it", texas, texas, {}, []),
+                ("the live rows lack it", texas, ohio, {}, []),
+                ("the route lacks it", ohio, texas, {}, []),
+                ("the route gives another", ohio, {**texas, "state": "Texas"}, {}, []),
+                ("both have it", ohio, {**texas, **ohio}, {}, ["q1"]),
+                ("the model alone lacks it", None, texas, {}, []),
+                ("the model alone has it", None, ohio, {}, ["q1"]),
+                ("a derivation alone lacks it", None, texas, business, []),
+                ("a derivation alone has it", None, ohio, business, ["q1"])):
+            with self.subTest(name):
+                truth = {"truthPackage": "truth"} if live else {}
+                (self.tmp / "set.json").write_text(json.dumps({"name": "s", **truth, "conventions": [
+                    {"id": "n", "means": "n is counted", "source": {"by": "ops", "when": "2026-12-01"}}]}))
+                r = self.checked(ohio, live, route, **golden)
+                self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+                self.assertNotIn("Texas", " ".join(r["promotionNotes"]))
+
+    def test_a_route_taken_from_an_answer_is_no_evidence_of_the_golden(self):
+        """Its rows are searched for the golden's figures, and its labels are not compared."""
+        self.assertEqual(self.promote({"routes": [{"state": "reproduces", "origin": "answer"}]})["promoted"], [])
+
 
 class Promotion(unittest.TestCase):
     """`--promote` is the ONLY thing that writes `golden.status`.
