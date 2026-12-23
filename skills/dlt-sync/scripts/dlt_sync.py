@@ -576,12 +576,39 @@ def number_of_decimal(value: Decimal) -> float:
     return support.exact_fraction(float(value), value)
 
 
-def convert_value(value: Any, kind: str) -> Any:
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Past six places of a second a datetime cuts, so only zeros may follow.
+_ISO_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,6}0*)?)?(Z|[+-]\d{2}(:?\d{2})?)?")
+
+
+def iso_value(text: str, kind: str) -> date | datetime | str:
+    """ISO 8601 text as the date or time it names, under a type that takes one; any other text as it is."""
+    try:
+        if kind == "date" and _ISO_DATE.fullmatch(text):
+            return date.fromisoformat(text)
+        if _ISO_INSTANT.fullmatch(text):
+            return datetime.fromisoformat(text)
+    except ValueError:
+        pass  # the shape of one, and no such day
+    return text
+
+
+def check_zone(zoned: bool, kind: str, name: str) -> None:
+    """A built-in's time has an offset under `timestamptz` and none under `timestamp`, so no zone is guessed or dropped."""
+    if zoned != (kind == "timestamptz"):
+        said, declare = ("an", "timestamptz") if zoned else ("no", "timestamp")
+        raise mismatch(f"{name} holds a time with {said} offset, which is not a {kind}: declare it `{declare}`")
+
+
+def convert_value(value: Any, kind: str, builtin: bool = False, name: str = "a value") -> Any:
     """One value as its declared Malloy type, or a type mismatch: the single rule for dict items and Arrow columns.
 
-    Narrower than dlt's own coercion, which turns 5 into True, a timestamp into a date and 2**53+1 into a rounded double."""
+    Narrower than dlt's own coercion, which turns 5 into True, a timestamp into a date and 2**53+1 into a rounded double.
+    With `builtin`, ISO 8601 text is read under a date or time type and a time keeps to its type's zone; an author's source is converted to UTC."""
     if value is None:
         return None
+    if builtin and isinstance(value, str) and kind in ("date", "timestamp", "timestamptz"):
+        value = iso_value(value, kind)
     if kind == "string":
         return text_of(value)
     if kind == "number":
@@ -604,6 +631,8 @@ def convert_value(value: Any, kind: str) -> Any:
         if value != value:  # pandas' NaT
             raise mismatch(f"a NaT is not a {kind}")
         aware = value.tzinfo is not None and value.utcoffset() is not None
+        if builtin and kind != "date":
+            check_zone(aware, kind, name)
         if kind == "timestamptz":
             return value.astimezone(UTC) if aware else value.replace(tzinfo=UTC)
         utc_wall = value.astimezone(UTC).replace(tzinfo=None) if aware else value
@@ -1418,7 +1447,7 @@ def failed_job_reason(info: Any) -> str:
     return ""
 
 
-def convert_column(column: Any, kind: str, name: str) -> Any:
+def convert_column(column: Any, kind: str, name: str, builtin: bool = False) -> Any:
     """An Arrow column as its declared type under `convert_value`'s rule: exact conversions in Arrow, any other value by value."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -1446,13 +1475,15 @@ def convert_column(column: Any, kind: str, name: str) -> Any:
                 raise mismatch(f"column {name!r} has a time of day, which a date cannot hold")
             return wall.cast(target)
         if kind in ("timestamp", "timestamptz") and pa.types.is_timestamp(arrow_type):
+            if builtin and column.null_count < len(column):
+                check_zone(arrow_type.tz is not None, kind, name)
             return column.cast(target, safe=True)
-        return pa.array([convert_value(v, kind) for v in column.to_pylist()], target)
+        return pa.array([convert_value(v, kind, builtin, name) for v in column.to_pylist()], target)
     except (pa.ArrowInvalid, pa.ArrowNotImplementedError, OverflowError):
         raise mismatch(f"column {name!r} holds a {arrow_type} that is not a {kind}") from None
 
 
-def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[str], str], partial: bool = False) -> Any:
+def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[str], str], partial: bool = False, builtin: bool = False) -> Any:
     """The item cut to the declared fields (matched after snake_case) and each value converted to its declared type, so an undeclared field never reaches dlt.
 
     With `partial` an undeclared field stays, as it would with no declaration at all: only the declared ones are converted."""
@@ -1461,7 +1492,7 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
     if isinstance(item, dict):
         if partial:
             return {key: convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
-        return {key: convert_value(value, declared[normalize(key)]) for key, value in item.items() if normalize(key) in declared}
+        return {key: convert_value(value, declared[normalize(key)], builtin, key) for key, value in item.items() if normalize(key) in declared}
     if isinstance(item, (pa.Table, pa.RecordBatch)):
         item = support.dense(item)
         if partial:
@@ -1469,17 +1500,17 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
             columns = [convert_column(item.column(name), declared[normalize(name)], name) if normalize(name) in declared else item.column(name) for name in names]
             return json_hinted(type(item).from_arrays(columns, names=names))
         names = [name for name in item.schema.names if normalize(name) in declared]
-        columns = [convert_column(item.column(name), declared[normalize(name)], name) for name in names]
+        columns = [convert_column(item.column(name), declared[normalize(name)], name, builtin) for name in names]
         return type(item).from_arrays(columns, names=names)
     if isinstance(item, list):
-        return [declared_item(entry, declared, normalize, partial) for entry in item]
+        return [declared_item(entry, declared, normalize, partial, builtin) for entry in item]
     if item is None:  # dlt skips it
         return item
     kind = type(item)
     if hasattr(item, "model_dump") and any(base.__module__.startswith("pydantic") and base.__name__ == "BaseModel" for base in kind.__mro__):
-        return declared_item(item.model_dump(), declared, normalize, partial)
+        return declared_item(item.model_dump(), declared, normalize, partial, builtin)
     if kind.__module__.startswith("pandas") and kind.__name__ == "DataFrame":
-        return declared_item(pa.Table.from_pandas(item, preserve_index=False), declared, normalize, partial)
+        return declared_item(pa.Table.from_pandas(item, preserve_index=False), declared, normalize, partial, builtin)
     raise mismatch(f"an item of type {kind.__name__} is not one this child converts to its declared types")
 
 
@@ -1494,11 +1525,12 @@ def extract_stream(
     partial: bool = False,
     hold: Callable[[Any], Any] | None = None,
     secrets: Collection[str] = (),
+    builtin: bool = False,
 ) -> tuple[list[Staged], set[str]]:
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen.
 
     With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed. `hold` drops rows from each typed item.
-    A staged value that holds one of `secrets` fails the pull."""
+    A staged value that holds one of `secrets` fails the pull. `builtin` is `convert_value`'s."""
     import dlt
     import pyarrow as pa
 
@@ -1520,7 +1552,7 @@ def extract_stream(
                 if isinstance(item, (pa.Table, pa.RecordBatch)) or items >= BUDGET_CHECK_ITEMS:
                     items = 0
                     budget.check()
-            typed = json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial)
+            typed = json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial, builtin)
             yield typed if hold is None else hold(typed)
 
     pipeline = dlt.pipeline(
@@ -1742,7 +1774,7 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
         if stream.name != declared["name"]:
             continue
         if plan.cursor and not plan.key:  # only the keyed merge absorbs the lag's overlap
-            opened[stream.name] = Refusal(f"the stream {stream.name} has a cursor and no key", None, "type-mismatch")
+            opened[stream.name] = Refusal(f"the stream {stream.name} has a cursor and no primary_key", None, "type-mismatch")
             continue
         pull = functools.partial(built_in_rows, module, settings, stream.columns, session)
         held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor else None
@@ -1759,8 +1791,8 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
 
     def pull(found: Pullable, window: tuple[Any, Any] | None, label: str) -> list[Staged]:
         stream = declared[found.spec.stream]
-        rows, hold = found.resource, None
-        if found.facts is None:
+        rows, hold, builtin = found.resource, None, found.facts is None
+        if builtin:
             rows = found.resource(window)
             if found.held and window:
                 hold = functools.partial(found.held.hold, window=window)
@@ -1768,7 +1800,7 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
             apply_window(found.resource, found.facts.cursor_path, *window)
         # dlt's own directories stay in the workdir (`<staging.dir>/dlt` hosted), no deeper than the host removes.
         try:
-            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial, hold, run.forms)
+            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial, hold, run.forms, builtin)
         finally:
             shutil.rmtree(workdir / label, ignore_errors=True)  # dlt's intermediate files: scratch holds at most one range's
         return files

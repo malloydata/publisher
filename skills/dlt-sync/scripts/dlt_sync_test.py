@@ -1371,7 +1371,7 @@ class MakePullTests(unittest.TestCase):
             found = dlt_sync.Pullable(None, Spec("orders", "replace", ("id",), None), dlt_sync.Facts({}, None, None))
             pull = dlt_sync.make_pull(run, scratch, dlt_sync.Budget(10**9))
             for outcome in ("returns", "fails"):
-                def extract(resource, stream, out_dir, workdir, budget, prefix, declared, partial, hold, secrets):
+                def extract(resource, stream, out_dir, workdir, budget, prefix, declared, partial, hold, secrets, builtin):
                     (workdir / "pipelines").mkdir(parents=True)
                     (workdir / "pipelines" / "load.jsonl").write_bytes(b"rows")
                     if outcome == "fails":
@@ -1464,6 +1464,32 @@ class ConvertValueTests(unittest.TestCase):
         for kind in ("timestamp", "timestamptz"):
             for value in (date(2000, 1, 2), "2000-01-02T05:00:00", 5, 1.5):
                 self.refused(value, kind)
+
+    def test_a_built_ins_text_is_read_as_iso_8601_under_a_date_or_time_type(self):
+        for kind, sent, found in (
+            ("timestamptz", "2000-01-02T03:04:05Z", datetime(2000, 1, 2, 3, 4, 5, tzinfo=UTC)),
+            ("timestamptz", "2000-01-02T03:04:05.123456000-02:00", datetime(2000, 1, 2, 5, 4, 5, 123456, tzinfo=UTC)),
+            ("timestamptz", "2000-01-02 03:04+0000", datetime(2000, 1, 2, 3, 4, tzinfo=UTC)),
+            ("timestamp", "2000-01-02T03:04:05.5", datetime(2000, 1, 2, 3, 4, 5, 500000)),
+            ("date", "2000-01-02", date(2000, 1, 2)),
+            ("date", "2000-01-02T00:00:00", date(2000, 1, 2)),
+            ("date", "2000-01-02T00:00:00Z", date(2000, 1, 2)),
+            ("string", "2000-01-02", "2000-01-02"),
+        ):
+            self.assertEqual(self.convert(sent, kind, True), found, f"{sent} as {kind}")
+        for kind, sent in (("timestamptz", "2000-01-02T03:04:05.1234567Z"), ("timestamptz", "2000-01-02"), ("timestamptz", "2000-13-02T00:00:00Z"), ("date", "20000102"), ("date", "2000-01-02T00:00:00+02:00")):
+            with self.assertRaises(Refusal, msg=sent) as raised:
+                self.convert(sent, kind, True)
+            self.assertEqual(raised.exception.code, "type-mismatch")
+
+    def test_a_built_ins_time_has_an_offset_exactly_where_its_type_says(self):
+        naive, aware = datetime(2000, 1, 2, 5), datetime(2000, 1, 2, 5, tzinfo=UTC)
+        self.assertEqual(self.convert(naive, "timestamp", True), naive)
+        self.assertEqual(self.convert(aware, "timestamptz", True), aware)
+        for value, kind, declare in ((naive, "timestamptz", "timestamp"), ("2000-01-02T05:00:00", "timestamptz", "timestamp"), (aware, "timestamp", "timestamptz"), ("2000-01-02T05:00:00Z", "timestamp", "timestamptz")):
+            with self.assertRaisesRegex(Refusal, f"at .*declare it `{declare}`") as raised:
+                self.convert(value, kind, True, "at")
+            self.assertEqual(raised.exception.code, "type-mismatch")
 
     def test_a_nested_value_fits_only_a_string_column(self):
         for kind in ("number", "boolean", "date", "timestamp", "timestamptz"):
