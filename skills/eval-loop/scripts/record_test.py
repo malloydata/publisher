@@ -1608,26 +1608,90 @@ class DamagedStateTest(Base):
         with self.assertRaises(ValueError):
             self.state()
 
-    def test_two_saves_at_once_leave_a_whole_state(self):
-        # Two commands of one run (R push beside R measure) shared one temp file: the second renamed the
-        # file the first was still writing, so state.json held a mix of both.
+    def test_a_save_that_is_killed_leaves_the_old_state_whole(self):
         self.out.mkdir()
-        first, second = record.State(workflow="w", pad="x" * 9000), record.State(workflow="w", pad="y")
-        first.path = second.path = self.out / "state.json"
-        real = pathlib.Path.write_text
+        st = record.State(workflow="w", pad="x" * 9000)
+        st.path = self.out / "state.json"
+        st.save()
 
         def halfway(path, text, *args, **kw):
             with path.open("w") as f:
                 f.write(text[:4000])
-                f.flush()
-                with mock.patch.object(pathlib.Path, "write_text", real), mock.patch("os.getpid", lambda: 999999):
-                    second.save()
-                f.write(text[4000:8000])
-            raise KeyboardInterrupt  # and the first is killed before it ends
+            raise KeyboardInterrupt
+        st["pad"] = "y" * 9000
         with mock.patch.object(pathlib.Path, "write_text", halfway), self.assertRaises(KeyboardInterrupt):
-            first.save()
-        self.assertEqual(self.state(), second)
-        self.assertEqual([f.name for f in self.out.iterdir()], ["state.json"])
+            st.save()
+        self.assertEqual(self.state()["pad"], "x" * 9000)
+        self.assertEqual(sorted(f.name for f in self.out.iterdir()), [".state.lock", "state.json"])
+
+
+class TwoCommandsAtOnceTest(Base):
+    """Two commands of one run, each with the state it read: what each saves is what it changed (State.save)."""
+
+    def two(self, **state):
+        self.out.mkdir(exist_ok=True)
+        (self.out / "state.json").write_text(json.dumps({"workflow": "w", **state}))
+        return record.State.load(self.out), record.State.load(self.out)
+
+    def test_each_keeps_what_the_other_changed(self):
+        one, two = self.two(extra_usd=1.0, repairs=[{"qid": "a"}], candidates={"1": {"last": "opened", "x": 1}},
+                            owed={"id": "w_c1"})
+        cand = one["candidates"]["1"]
+        one["extra_usd"], cand["last"] = 1.5, "kept"
+        one["repairs"].append({"qid": "b"})
+        two["extra_usd"], two["candidates"]["1"]["reruns"] = 1.25, ["r"]
+        two["repairs"].append({"qid": "c"})
+        del two["owed"]
+        two.save(), one.save()
+        self.assertEqual(self.state(), {
+            "workflow": "w", "extra_usd": 1.75, "repairs": [{"qid": "a"}, {"qid": "c"}, {"qid": "b"}],
+            "candidates": {"1": {"last": "kept", "x": 1, "reruns": ["r"]}}})
+        self.assertEqual(dict(one), self.state())  # and the command goes on with both
+        cand["x"] = 2  # through the part it held before the save
+        one.save()
+        self.assertEqual(self.state()["candidates"]["1"], {"last": "kept", "x": 2, "reruns": ["r"]})
+        two.reread()  # what it takes from the file is not its own change: saved again, the total counts once
+        two.save()
+        self.assertEqual(self.state()["extra_usd"], 1.75)
+
+    def test_one_thing_both_changed_is_said_and_the_rest_is_kept(self):
+        one, two = self.two(base="a", order=["x", "y"], gone={"k": 1})
+        one.update(base="b", mine=1, order=["y"], gone={"k": 2})
+        two.update(base="c", yours=2, order=["x"])
+        del two["gone"]
+        two.save()
+        with self.assertRaises(record.Refused) as e:
+            one.save()
+        self.assertIn('base: it is "c" now, and this command had "b"', str(e.exception))
+        self.assertIn('gone: it is not set now, and this command had {"k": 2}', str(e.exception))
+        self.assertIn("order:", str(e.exception))
+        self.assertEqual(self.state(), {"workflow": "w", "base": "c", "yours": 2, "mine": 1, "order": ["x"]})
+
+    def test_numbers_that_name_a_batch_are_never_given_twice(self):
+        one, two = self.two(spend_n=4)
+        self.assertEqual([one.take("spend_n"), two.take("spend_n"), one.take("spend_n"), two.next_seq(), one.next_seq()],
+                         [5, 6, 7, 1, 2])
+        one.save(), two.save()
+        self.assertEqual(self.state(), {"workflow": "w", "spend_n": 7, "seq": 3})
+
+    def test_the_newest_row_of_the_run_has_what_both_changed(self):
+        one, two = self.two(target=TARGET, workflow_row={"workflow_run_id": "w", "target": TARGET, "caveat": None})
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write_workflow_row(a, one, {"caveat": "cut short"})
+            record.write_workflow_row(a, two, {"search_mode": "lexical"})
+        row = record_io.read_rows(self.out, "workflow", workflow_run_id="w")[-1]
+        self.assertEqual((row["caveat"], row["search_mode"]), ("cut short", "lexical"))
+
+    def test_a_run_begun_meanwhile_is_not_written_over(self):
+        one, two = self.two(x=1)
+        two.update(workflow="w2", x=2)
+        two.save()
+        one["x"] = 3
+        for write in (one.save, one.next_seq):
+            with self.assertRaisesRegex(record.Refused, "another command began workflow run w2"):
+                write()
+        self.assertEqual(self.state(), {"workflow": "w2", "x": 2})
 
 
 class ModelRepoBase(Base):
@@ -3545,6 +3609,37 @@ class RerunTest(Base):
         self.fake.accept_rules = {"score rises": {"ok": True}}
         self.R("decide")
         self.assertIn(str(self.work / "runs" / f"q-{wf}-1b-cl1"), self.accepts()[-1])
+
+    def test_a_repair_that_runs_during_the_judge_check_is_kept(self):
+        # Two processes. Each read the state, worked, and wrote the whole file back: the later one lost the repair.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.doubted = {f"q-{wf}-1a": ["q1"]}
+        self.R("measure"), self.R("measure"), self.R("check")
+        spent, rows = self.state().get("extra_usd") or 0, len(self.rows("opt_spend__"))
+        reason = "The judge doubted the window; the rubric, golden and question are right and agree with the data."
+
+        def judging(words, env_file, capture=False):
+            if words[:2] != ["SCRIPT", "check_judge.py"]:
+                return self.fake(words, env_file, capture)
+            pid = os.fork()
+            if pid == 0:
+                rc = 1
+                try:
+                    rc = self.R("repair", "--qid", "q1", "--clear", "--reason", reason)[0]
+                finally:
+                    os._exit(rc)
+            self.assertEqual(os.waitpid(pid, 0)[1], 0)
+            pathlib.Path(words[words.index("--out") + 1]).write_text(json.dumps(
+                {"costUsd": 0.6, "judgeModel": "sonnet", "repeat": 2, "sampled": 4, "sure": 4, "sureChanged": 0,
+                 "changed": 0, "unstable": 0}))
+            return 0, ""
+        record.call = judging
+        self.assertEqual(self.R("judge-check", "--run", f"q-{wf}-1b")[0], 0, self.err)
+        st = self.state()
+        self.assertEqual(st.get("rejudged"), {f"q-{wf}-1a": f"q-{wf}-1a-cl1"})
+        self.assertAlmostEqual(st["extra_usd"], spent + 0.6)
+        self.assertEqual(len(self.rows("opt_spend__")), rows + 1)
 
     def test_a_question_doubted_in_the_baseline_is_no_target(self):
         class Every(dict):

@@ -279,8 +279,7 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
             for x in (ask(R, a, st, asked, files) if asked else [])}
     known = known_text(R, a)
     # The call's cost was added to the state on disk: go on from that one.
-    st.clear()
-    st.update(R.State.load(a.out))
+    st.reread()
     out: dict[str, Any] = {"proposed": [], "failed": [], "open": [], "branch": None, "kept_commit": None}
     base, parent = kept, head
     R.owe_model(a, st, side, who, kept, "the model with the kept edits, from before a definition was checked",

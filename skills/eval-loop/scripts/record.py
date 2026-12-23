@@ -408,7 +408,10 @@ def workflow_id(at: datetime.datetime) -> str:
 # ---------------------------------------------------------------- state
 
 class State(dict):
-    path: pathlib.Path
+    """The run's state as this command has it. `path` and `base` (the file as this command last read or wrote it)
+    are what save() tells this command's own changes by."""
+    path: pathlib.Path | None = None
+    base: dict = {}
 
     @classmethod
     def load(cls, out: pathlib.Path) -> "State":
@@ -418,18 +421,89 @@ class State(dict):
         except run_state.StateUnreadable as exc:
             raise Refused(exc.why, exc.fix) from None
         s.path = pathlib.Path(out) / run_state.NAME
+        s.base = s.plain()
         return s
 
-    def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        # A temp file of this process's own: two commands of one run may save at once, and with one name for
-        # both, one renamed into place the file the other was still writing.
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+    @classmethod
+    def replacing(cls, old: "State") -> "State":
+        """An empty state for a run that takes the place of `old` in its out folder."""
+        s = cls()
+        s.path, s.base = old.path, old.base
+        return s
+
+    def reread(self) -> None:
+        """Take the file as it is now, with nothing of this command's own unsaved."""
+        now = State.load(self.path.parent)
+        self.clear()
+        self.update(now)
+        self.base = now.base
+
+    def plain(self) -> dict:
+        return json.loads(json.dumps(self))
+
+    def join(self) -> tuple[dict | None, list]:
+        """Read the file again and take in what other commands changed in it since this one read it. Returns the
+        file's own state, None when this state replaces it whole (no file, or a run this command begins), and what
+        both changed (run_state.merge). Called under the lock."""
         try:
-            tmp.write_text(json.dumps(self, indent=1))
+            disk = run_state.read(self.path.parent)
+        except run_state.StateUnreadable as exc:
+            raise Refused(exc.why, exc.fix) from None
+        begins = self.get("workflow") != self.base.get("workflow")
+        if disk and disk.get("workflow") not in (self.base.get("workflow"), self.get("workflow") if begins else None):
+            raise Refused(f"another command began workflow run {disk.get('workflow')} in {self.path.parent} while this "
+                          f"one worked on {self.get('workflow') or 'no run'}. The state file is left as that command "
+                          f"wrote it; the rows this command stored are here.",
+                          "give each run its own folder (--out <dir>), or go on with the run that is here (R show)")
+        if not disk or begins:
+            return None, []
+        mine, clash = self.plain(), []
+        run_state.adopt(self, mine, run_state.merge(self.base, mine, disk, clash))
+        return disk, clash
+
+    def write(self, state: dict) -> None:
+        """Replace the file with `state`, whole: a command killed here leaves the old one."""
+        tmp, text = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp"), json.dumps(state, indent=1)
+        try:
+            tmp.write_text(text)
             tmp.replace(self.path)
         finally:
             tmp.unlink(missing_ok=True)
+        self.base = json.loads(text)
+
+    def save(self) -> None:
+        """Write what this command changed, and take in what other commands of the run did. What both changed is
+        refused by name, with the rest saved: neither is dropped without a word."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with run_state.locked(self.path.parent):
+            _, clash = self.join()
+            self.write(self)
+        self.refuse_clash(clash)
+
+    def take(self, key: str, start: int = 0) -> int:
+        """The next number of a count that names rows or files, kept in the file at once: two commands that each
+        counted for themselves gave two batches one name, and the second replaced the first."""
+        n, clash = int(self.get(key) or start) + 1, []
+        if self.path and self.path.is_file():
+            with run_state.locked(self.path.parent):
+                disk, clash = self.join()
+                n = int(self.get(key) or start) + 1
+                if disk is not None:
+                    self.write({**disk, key: n})
+        self[key] = n
+        self.refuse_clash(clash)
+        return n
+
+    def refuse_clash(self, clash: list) -> None:
+        if not clash:
+            return
+        words = lambda v: "not set" if v is run_state.GONE else json.dumps(v)[:200]  # noqa: E731
+        raise Refused("another command of this run changed the same thing while this one worked, so its value stands "
+                      "and this command's is not saved. " + "; ".join(
+                          f"{at}: it is {words(theirs)} now, and this "
+                          f"command had {words(mine)}" for at, theirs, mine in clash)
+                      + ". Everything else this command changed is saved.",
+                      "R show says where the run stands; run this command again if what it did is still missing")
 
     @property
     def wf(self) -> str:
@@ -439,9 +513,7 @@ class State(dict):
         return self["workflow"]
 
     def next_seq(self) -> int:
-        n = int(self.get("seq", 1))
-        self["seq"] = n + 1
-        return n
+        return self.take("seq", start=1) - 1
 
     def task(self) -> str:
         st = self.get("step")
@@ -1906,8 +1978,7 @@ def begin(a) -> int:
     wf = workflow_id(record_io.utcnow())
     known = {**st.get("known", {}), **{c["id"]: candidate_pin(c, st.get("target"))
                                        for c in st.get("candidates", {}).values()}}
-    st = State()
-    st.path = a.out / "state.json"
+    st = State.replacing(st)
     st.update(workflow=wf, target=a.target, base_version=a.base_version, seq=1, last_task=a.task,
               started_at=now(),
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
@@ -2534,8 +2605,7 @@ def resume(a) -> int:
     # (write_workflow_row) starts from the whole row and sorts after every rewrite before it.
     row_n = max((int(m.group(1)) for d in {pathlib.Path(a.out), rows_dir} if d.is_dir() for f in d.iterdir()
                  for m in [re.match(rf"{PREFIX}workflow__{re.escape(wf)}_row(\d+)", f.name)] if m), default=0)
-    st = State()
-    st.path = a.out / "state.json"
+    st = State.replacing(State.load(a.out))
     st.update(workflow=wf, target=target, base_version=wfrow.get("base_version") or "", checks={}, candidates={},
               workflow_row={k: (v if v != "" else None) for k, v in wfrow.items() if k != "key"}, workflow_n=row_n,
               check_n=0, replay_n=0, option_n=0, resumed=True, tag=random_hex()[:4],
@@ -5002,11 +5072,12 @@ def write_workflow_row(a, st: State, cols: dict) -> dict:
         got = record_io.read_rows(a.out, "workflow", workflow_run_id=st.wf)
         row = {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else \
             {"workflow_run_id": st.wf, "target": st.get("target")}
-    row = {**row, **cols}
-    n = int(st.get("workflow_n") or 0) + 1
-    record_io.write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [row])
-    st["workflow_row"], st["workflow_n"] = row, n
-    return row
+    st["workflow_row"] = {**row, **cols}
+    # Saved, then numbered: a command that saved its columns before this one took its number is in this row.
+    st.save()
+    n = st.take("workflow_n")
+    record_io.write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [st["workflow_row"]])
+    return st["workflow_row"]
 
 
 def pin_search_mode(a, st: State, mode: str) -> None:
@@ -5783,8 +5854,7 @@ def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     if estimated:
         st["estimated_usd"] = round(float(st.get("estimated_usd") or 0) + estimated, 4)
     if st.get("workflow"):
-        n = int(st.get("spend_n") or 0) + 1
-        st["spend_n"] = n
+        n = st.take("spend_n")
         record_io.write(a.out, "spend", f"{st.wf}_sp{n}{resumed_tag(st)}", [{
             **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4),
             "estimated_usd": round(estimated, 4), "at": now()}])
@@ -5912,8 +5982,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         if a.slice and sel["selection"] == "focus":
             raise Refused("a focus run answers only its chosen questions; it is not cut into slices.",
                           "R measure --select focus without --slice")
-        st["check_n"] = int(st.get("check_n", 0)) + 1
-        p = st["pending"] = {"n": st["check_n"], "role": role, "cand": cand, "cid": cid, "a": [], "b": [], **sel}
+        p = st["pending"] = {"n": st.take("check_n"), "role": role, "cand": cand, "cid": cid, "a": [], "b": [], **sel}
         say_selection(p)
     if a.slice and p.get("selection") == "focus":
         raise Refused("a focus run answers only its chosen questions; it is not cut into slices.",
@@ -6288,7 +6357,7 @@ def loop_phase(a, st: State) -> dict:
     from boxes import loop_rules
     sr = st.get("search") or {}
     # No search check yet, or one to be measured again (a run taken over: take_over).
-    if not sr.get("base") and (not st.get("search_n") or st.get("search_again")):
+    if not sr.get("base") and (not st.get("search_closed") or st.get("search_again")):
         return {"phase": "", "why": "", "open": [], "not_found": [], "waiting": [], "reconfirm": [], "account": None}
     acc = search_account(a, st) if sr.get("base") else None
     due = set(confirm_due(st))
@@ -7048,7 +7117,7 @@ def measure_search(a, st: State) -> int:
         if probe and (probing or differs):
             runs = [probe["label"]]
         w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
-        st["search_n"] = int(st.get("search_n") or 0) + 1
+        st.take("search_n")
         who, cid = f"base{st['search_n']}", ""
         n = {x: sum(1 for v in where.values() if v == x) for x in (chain.FROM_RUN, chain.FROM_SET, chain.FROM_NONE)}
         if runs == [(probe or {}).get("label")]:
@@ -7220,7 +7289,7 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
         ran = json.loads((run_dir(a, base_run) / "run.json").read_text()) if base_run else {}
     except (OSError, ValueError):
         ran = {}
-    n = int(st.get("probe_n") or 0) + 1
+    n = st.take("probe_n")
     label = f"p-{st.wf}-{n}"
     print(f"# search probe {label}: {len(items)} question(s), one agent call each with get_context only, about "
           f"${est:.2f}", file=sys.stderr)
@@ -7234,7 +7303,6 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
         raise Refused(f"the search probe {label} made no search for any question, so it gives the search check "
                       f"no try to send.", "see its transcripts in the run folder, then R measure --search --probe "
                       "again, or R measure --search on the stored tries")
-    st["probe_n"] = n
     st["search_probe"] = {"label": label, "content": s.content_hash, "mode": s.search_mode}
     st.save()
     return st["search_probe"]
@@ -8224,8 +8292,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                       '--workload <file>')
     if role == "baseline" and st.task() == "improve-latency":
         kept_model_guard(a, st)
-    st["replay_n"] = int(st.get("replay_n", 0)) + 1
-    label = latency_label(st.wf, st["replay_n"])
+    label = latency_label(st.wf, st.take("replay_n"))
     base = None
     if role == "confirm":
         if mine and mine.get("option"):
@@ -9105,17 +9172,17 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
     except ValueError:
         params = None
     sel = first.get("selection") or "all"
-    st["check_n"] = n + 1
-    out = {"n": n + 1, "role": role, "cand": cand, "cid": cid, "a": [], "b": [], "selection": sel,
+    again = st.take("check_n")
+    out = {"n": again, "role": role, "cand": cand, "cid": cid, "a": [], "b": [], "selection": sel,
            "params": params, "requested": (params or {}).get("requested") or "all", "recovered_from_check": n}
     if sel == "focus":
         out["members"] = answered_in(run_dir(a, sides["a"][0]))
     for side in ("a", "b"):
-        out[side] = [rerecord(a, st, label, role, cand, cid, n + 1, side, meas.get(label), sel, params)
+        out[side] = [rerecord(a, st, label, role, cand, cid, again, side, meas.get(label), sel, params)
                      for label in sides[side]]
     st["pending"] = out
     st.save()
-    print(f"# check {n + 1}: check {n}'s runs, taken again after recovery", file=sys.stderr)
+    print(f"# check {again}: check {n}'s runs, taken again after recovery", file=sys.stderr)
     return out
 
 
@@ -11859,8 +11926,7 @@ def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None
         return None
     d = a.out / AGENT_DIR
     d.mkdir(parents=True, exist_ok=True)
-    k = int(st.get("agent_n") or 0) + 1
-    st["agent_n"] = k
+    k = st.take("agent_n")
     st.save()
     stem = d / f"{role}-{k:03d}-{slug(name)[:40]}"
     req, resp, tr = (stem.with_suffix(".request.json"), stem.with_suffix(".response.json"),
@@ -13185,8 +13251,7 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
                for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
                                    meta=False, because=because)
-    n = int(st.get("set_rows_n", 0)) + 1
-    st["set_rows_n"] = n
+    n = st.take("set_rows_n")
     st.save()
     record_io.write(a.out, "case", f"{st.wf}_k{n}{resumed_tag(st)}", rows["case"])
     record_io.write(a.out, "golden", f"{st.wf}_k{n}{resumed_tag(st)}", rows["golden"])
@@ -13397,8 +13462,7 @@ def cmd_review(a) -> int:
         raise Refused("; ".join(wrong) + ".", "pull the set again (pull_set.py) and name questions it lists; "
                       "the app's Keys to review page lists the goldens that wait")
     wf, at = st.wf, now()
-    n = int(st.get("review_n", 0)) + 1
-    st["review_n"] = n
+    n = st.take("review_n")
     st.save()
     batch = f"{wf}_rv{n}{resumed_tag(st)}"
     # A review names the revision storage gave the content the person saw;
@@ -13579,8 +13643,7 @@ def cmd_override(a) -> int:
                       "override an answer of a run this workflow measured ("
                       + (", ".join(mine) if mine else "none yet") + "). An earlier run of a hosted record "
                       "cannot be corrected from a later run")
-    n = int(st.get("override_n", 0)) + 1
-    st["override_n"] = n
+    n = st.take("override_n")
     st.save()
     record_io.write(a.out, "answer_override", f"{st.wf}_ov{n}{resumed_tag(st)}", [{
         **base_row(st), "run_id": a.run, "qid": a.qid, "attempt": a.attempt, "at": now(),
@@ -13618,7 +13681,7 @@ def cmd_redact(a) -> int:
         raise Refused("redact reads the stored rows to blank, and none are here.",
                       "--rows <a folder of the stored answer rows> (local storage is read by itself)")
     where = {"target": a.target, **({"qid": a.qid} if a.qid else {}), **({"run_id": a.run} if a.run else {})}
-    n = int(st.get("redact_n", 0)) + 1
+    n = st.take("redact_n")
     told = []
     for table, cols in REDACTED:
         rows = [{**{k: v for k, v in r.items() if k not in ("key", "content_sha")}, **{c: "" for c in cols}}
@@ -13650,7 +13713,6 @@ def cmd_redact(a) -> int:
         record_io.write(a.out, "verdict", f"{sc}_rd{n}",
               [{k: x for k, x in v.items() if k != "key"} for v in verdicts if v["scorecard_id"] == sc])
     told.append(f"{len(verdicts)} verdict")
-    st["redact_n"] = n
     st.save()
     print(f"# redacted: {', '.join(told)} row(s); load them to replace the stored text", file=sys.stderr)
     return 0
@@ -13685,7 +13747,7 @@ def cmd_backfill(a) -> int:
     for r in record_io.read_rows(rows_dir, "measurement", target=a.target):
         if r.get("instrument") == "replay" and r.get("measurement_id") not in (None, "", r["run_id"]):
             stored[r["run_id"]] = r
-    n = int(st.get("backfill_n", 0)) + 1
+    n = st.take("backfill_n")
     done, missing, calls, hosted = [], [], 0, 0
     answered: dict[str, dict] = {}
     # An answer `R redact` blanked: its pair's text stays blank here, or the
@@ -13735,7 +13797,6 @@ def cmd_backfill(a) -> int:
                                             "target": a.target}, rid, run, meta, f"{rid}_bf{n}")
         done.append(rid)
         calls += sum(len(it["event"].get("call_log") or []) for it in m.items)
-    st["backfill_n"] = n
     st.save()
     print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s) "
           f"and {hosted} host build row(s); "
@@ -14189,8 +14250,7 @@ def cmd_repair(a) -> int:
         st["held"] = sorted({*(st.get("held") or []), a.qid})
     elif a.decide:
         st["held"] = sorted(set(st.get("held") or []) - {a.qid})
-    k = int(st.get("repair_rows", 0)) + 1
-    st["repair_rows"] = k
+    k = st.take("repair_rows")
     st.save()
     if rows_golden:
         record_io.write(a.out, "golden", f"{wf}_rp{k}{resumed_tag(st)}", rows_golden)
@@ -14284,10 +14344,9 @@ def repin(a, st: State, qid: str) -> None:
         return
     if qid in now_ and now_[qid] != st["first_pin"].get(qid):
         n = int((st.get("pin_n") or {}).get(qid) or 1) + 1
-        k = int(st.get("repin_n") or 0) + 1
+        k = st.take("repin_n")
         st["first_pin"][qid] = now_[qid]
         st.setdefault("pin_n", {})[qid] = n
-        st["repin_n"] = k
         st.save()
         record_io.write(a.out, "golden_pin", f"{st.wf}_p{k}{resumed_tag(st)}",
               [{**base_row(st), "qid": qid, "pin": n, "golden_sha": now_[qid] or "", "why": "rename", "at": now()}])
@@ -14352,7 +14411,7 @@ def clear_doubt(a, st: State, reason: str) -> int:
             return 0
         raise Refused(f"the judge doubted no golden of {qid} in the base's runs, so there is no doubt to clear.",
                       "nothing to do; a doubt raised with a candidate is decided by the keep rule")
-    k = int(st.get("repair_rows", 0)) + 1
+    k = st.take("repair_rows")
     m = dict(st.get("rejudged") or {})
     copied = []
     for lab in dict.fromkeys(base):
@@ -14382,7 +14441,6 @@ def clear_doubt(a, st: State, reason: str) -> int:
         m[lab] = new
         copied.append(new)
     map_copies(a, st, m, [qid])
-    st["repair_rows"] = k
     st.setdefault("repairs", []).append({"qid": qid, "changed": "cleared", "reason": reason, "at": now(),
                                          "base_runs": len(copied)})
     st.save()
@@ -14510,8 +14568,7 @@ def map_copies(a, st: State, m: dict[str, str], qids: list[str]) -> None:
     st["rejudged"] = m
     if not fresh:
         return
-    k = int(st.get("copy_n") or 0) + 1
-    st["copy_n"] = k
+    k = st.take("copy_n")
     record_io.write(a.out, "run_copy", f"{st.wf}_cp{k}{resumed_tag(st)}", [{
         **base_row(st), "run_id": src, "copy_run_id": new, "qids": ",".join(qids), "at": now(),
         "why": COPY_WHY.get((re.search(r"-(cl|rp|ro|rq)\d+$", new) or ["", ""])[1], "rejudged")}
@@ -14795,7 +14852,7 @@ def cmd_options(a) -> int:
     if not rows:
         raise Refused(f"no options in {src}: the simulation wrote none.",
                       "R exec -- EVAL simulate --from <replay> again and read its report")
-    st["option_n"] = int(st.get("option_n", 0)) + 1
+    st.take("option_n")
     st["simulation_id"] = a.simulation.name
     # The base replay these options were chosen beside (latency_steps).
     st["options_at"] = int(st.get("replay_n") or 0)
@@ -15061,14 +15118,13 @@ def cmd_flush(a) -> int:
         print("# nothing written since the last flush", file=sys.stderr)
         # A loader R runs itself failed again on a table: not done.
         return 1 if auto and retry else 0
-    n = int(st.get("flush_n", 0)) + 1
+    n = st.take("flush_n")
     load = a.out / "load"
     load.mkdir(parents=True, exist_ok=True)
     groups = batches_by_table([a.out / f for f in pending])
     jobs = [(t, files, None, load / f"{table_name(t, flush_batch(st, n, t), stored=True)}.parquet") for t, files in groups.items()]
     write_parquet(jobs)
     lines = [load_line(dst, t, merged_rows(t, files)) for t, files, _, dst in jobs]
-    st["flush_n"] = n
     st.save()
     with printed_path.open("a") as fh:
         fh.write("".join(line + "\n" for line in lines))
