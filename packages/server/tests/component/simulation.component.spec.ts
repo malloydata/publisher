@@ -944,7 +944,9 @@ source: base is orders extend {
                expect(item.nextDueAt).toBeUndefined();
                expect(
                   item.facts?.find((f) => f.fact === "freshness")?.value,
-               ).toStartWith("fresh locally, since a simulated table is built now;");
+               ).toStartWith(
+                  "fresh locally, since a simulated table is built now;",
+               );
             }
             // The declared windows are still reported, and where from.
             expect(
