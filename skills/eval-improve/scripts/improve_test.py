@@ -471,7 +471,8 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True):
+    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True,
+                unattended=False):
         def agent(prompt, **kw):
             self.prompt = prompt
             self.helper = (self.model / improve.SYNC_HELPER).read_text()
@@ -483,7 +484,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             rest_url="http://x", environment="e", package="p", watch_mode=watch, server_root=None,
             model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
             mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
-            prior=list(prior), experiment=experiment, run=run)
+            prior=list(prior), experiment=experiment, run=run, unattended=unattended)
         a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
         with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
                 mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
@@ -622,6 +623,13 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
                          reply={"editKind": "define", "attestedBy": "the question list, 2026-09-21"})
         self.assertEqual((r["attestedBy"], r["kindStops"]), ("the question list, 2026-09-21", []))
 
+    def test_unattended_a_new_field_for_a_cause_that_is_a_missing_definition_is_stopped(self):
+        for code, stops in (("MISSING", ["source_missing"]), ("WRONG-FIELD", [])):
+            r = self.improve("  measure: net is count()", reply={"editKind": "structure"}, unattended=True, issue={
+                "issue_id": "r:c1", "qids": ["q1"], "primary_code": code, "subject": "net sales"})
+            self.assertEqual([x["check"] for x in r["kindStops"]], stops)
+            shutil.rmtree(self.root / "run")
+
     def test_a_curate_edit_is_checked_on_the_served_model(self):
         import edit_checks
         ok = {"queries": 2, "failed": [], "missing": None}
@@ -691,6 +699,37 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             improve.record_overrides(r, argparse.Namespace(leak_ok=set(), repeat_ok={"r:c1"}, why=why),
                                      self.root / "run" / "artifacts")
         self.assertEqual((improve.blocking([r]), r["repeatOk"]), ([], why))
+
+    def test_a_result_s_event_passes_the_real_ledger_and_fills_every_field_of_it(self):
+        # The event was refused by the ledger after the agents were paid for: a field only one side has fails here.
+        event = improve.candidate_event(self.improve("  #(doc) Net sales."), "opus")
+        path = self.root / "events.jsonl"
+        improve.ledger.append_events(path, [event])
+        self.assertEqual(improve.ledger.read_jsonl(path)[0]["editKind"], "describe")
+        schema = improve.ledger.EVENTS["candidate"]
+        self.assertEqual(set(event) - {"kind"}, schema["required"] | schema["optional"])
+
+    def test_a_proxied_server_is_refused_before_any_agent_unless_asked_for(self):
+        run = self.root / "r"
+        run.mkdir()
+        (run / "findings.jsonl").write_text("")
+        subprocess.run(["git", "init", "-q", str(self.model)], check=True)
+        subprocess.run(["git", "-C", str(self.model), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.model), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
+                        "x", "--allow-empty"], check=True)
+        argv = ["--run", str(run), "--set", str(self.set), "--model-dir", str(self.model), "--environment", "e",
+                "--package", "p", "--rest-url", "http://x", "--mcp-url", "http://x/mcp", "--experiment", "x1"]
+        import experiment
+        import publish
+        with mock.patch.object(publish, "proxy_connections", return_value=["wh"]), \
+                mock.patch.object(publish, "warm"), \
+                mock.patch.object(experiment, "sync") as sync, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as e:
+                improve.run(argv, {})
+            sync.assert_not_called()
+            self.assertIn("No agent was started. Here --allow-proxy-connections means", str(e.exception))
+            self.assertEqual(improve.run([*argv, "--allow-proxy-connections"], {}), 0)
+            sync.assert_called_once()
 
     def test_an_override_needs_a_reason(self):
         for flag in ("--leak-ok", "--repeat-ok"):

@@ -17,8 +17,10 @@ the history package (`optimization`), over REST. The model's text is fetched int
 agent's working directory, and its only shell command is `truth_query.py`,
 which runs one query there. Never on the package being optimized: a golden
 derived through a model with a flaw would carry the flaw. Without them (a
-set with no truth model), through the model server's MCP (`--mcp-url`), and
-every golden it writes then needs a person's review.
+set with no truth model), through the model server's MCP (`--mcp-url`): a
+golden that rests on the model's definition can still be verified from the
+model (verify_goldens.py --promote), and any other with a value needs a
+person's review.
 
 You, the conductor, never read the goldens. This script prints only each
 question's id and outcome (`key`, `refusal_key`, `two_readings`, `not_answerable`,
@@ -31,10 +33,12 @@ ends inside one turn; run it again in the next turn and it skips every
 question already written. A question the data cannot answer, confirmed by two
 different queries, becomes a case whose golden is a refusal (`kind:
 unanswerable`): naming the gap passes, a figure fails. A question with two
-defensible readings, or an unconfirmed "cannot answer", still becomes a case
-with no golden. A run does not answer it until it has a verified golden (it is
-counted as not scorable); it is kept so the set holds what people asked, and
-a person can key it.
+defensible readings gets the golden of a term nobody defines
+(golden_rules.undefined_golden): each reading in words, judged by the set's
+policy for an unclear question. An unconfirmed "cannot answer", or readings
+that name no term, still becomes a case with no golden. A run does not answer
+it until it has a verified golden (it is counted as not scorable); it is kept
+so the set holds what people asked, and a person can write its golden.
 
 Each case's id is collect_rules.question_id (the one question id), and its
 group is collect_rules.split_for: by a hash of the id against the bands of
@@ -61,6 +65,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import agent_harness  # noqa: E402
+import ledger  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 from boxes.collect_rules import GROUPS, LOG_TAG, question_id, split_for  # noqa: E402
 
 TOOLS = ("mcp__publisher__get_context", "mcp__publisher__execute_query",
@@ -97,8 +103,11 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
   {{"verifyQuery": "<a second Malloy query reaching the same answer by another
   route>", "primaryAxis": "...", "variesAxis": "..."}}}}, "expectedEntities":
   {{"required": ["kind:source:name", ...]}}}}
-- Two defensible readings the model does not settle: {{"two_readings": ["<reading
-  one, in words>", "<reading two>"]}}
+- Two or more defensible readings, because neither the question nor the model
+  defines a term: {{"two_readings": {{"term": "<the undefined word>", "readings":
+  [{{"reading": "<one reading, in words>", "value": <as for a golden, where you
+  have it>, "query": "<the Malloy that gave it>"}}, ...]}}}}. The question is
+  scored: the set's policy for an unclear question decides. Never pick one.
 - Not answerable from this model: {{"not_answerable": "<why, one sentence>",
   "missing": "<what the data lacks that the question needs, e.g. the 2019
   season>", "covered": "<what the data does hold instead, e.g. seasons 1950 to
@@ -112,6 +121,10 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
 A script re-runs both queries later and promotes the golden only when they
 return the same rows, so:
 
+- `authority` is `model_definition` for a golden that uses any term, filter or
+  measure the model defines, and `definitions` names each one with its field.
+  `data` is only for a question with no defined term or filter behind it (how
+  many rows, the latest date).
 - `value` is exactly what `canonicalQuery` returns. For `scalar`, one row:
   an object mapping its column name to the value, `{{"wins": 91}}`, never a
   bare number. For `rows`, the list of row objects as returned.
@@ -120,8 +133,9 @@ return the same rows, so:
   reads the rows in any order. Return nothing else: no extra rows.
 - Return only what the question asks for: for "who has the most X", one row
   with the name and the figure, not a top ten. If the answer ties at the
-  cut-off, or the two routes cannot agree on one set of rows, answer
-  `two_readings` instead of a golden.
+  cut-off, answer `two_readings` with how a tie is broken as the term. If the
+  two routes cannot agree on one set of rows, one is wrong: with no way to
+  tell which, answer {{}}.
 
 Never write a value you did not get from a query you ran."""
 
@@ -143,6 +157,17 @@ def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
                        f"taken from outside this data, or computed from something else and presented "
                        f"as the answer.")},
             "evidence": [{"query": str(e["query"]), "result": str(e.get("result", ""))} for e in ev[:2]]}
+
+
+def two_readings_golden(said: Any) -> dict[str, Any] | None:
+    """The golden for a question whose term nobody defines: every reading the
+    deriver named, none picked. None without a term and two readings."""
+    said = said if isinstance(said, dict) else {}
+    readings = [r for r in said.get("readings") or [] if isinstance(r, dict) and str(r.get("reading") or "").strip()]
+    term = str(said.get("term") or "").strip()
+    if not term or len(readings) < 2:
+        return None
+    return golden_rules.undefined_golden([{"term": term, "source": "nobody"}], readings)
 
 
 def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
@@ -171,7 +196,11 @@ def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
             case["expectedEntities"] = got["expectedEntities"]
         return case, "key"
     if got.get("two_readings"):
-        case["sourceNote"] = "Two readings: " + " | ".join(map(str, got["two_readings"]))
+        golden = two_readings_golden(got["two_readings"])
+        if not golden:
+            case["sourceNote"] = "The golden deriver gave two readings, and no term or fewer than two in words"
+            return case, "failed"
+        case["golden"] = golden
         return case, "two_readings"
     if got.get("not_answerable"):
         case["sourceNote"] = "Not answerable from the model: " + str(got["not_answerable"])
@@ -211,7 +240,9 @@ def fetch_truth(a, into: pathlib.Path) -> list[str]:
                            f"({which}) at {a.truth_url}: HTTP {exc.code} {body}. Its model list names "
                            f"{', '.join(served) or 'nothing'}. {pin}")
     if not models.get(a.truth_model, "").strip():
-        raise TruthMissing(f"{a.truth_package} ({which}) has no text for {a.truth_model}. {pin}")
+        raise TruthMissing(f"{a.truth_package} ({which}) has no text for {a.truth_model}. A server leaves "
+                           f"out the text of an unlisted file that imports another: write the truth model as one "
+                           f"file. {pin}")
     for path, text in models.items():
         dest = into / path
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -312,7 +343,8 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
     else:
         cwd, how = a.target_dir, ""
-        print(f"# no truth model: deriving through {a.mcp_url}; every golden will need a person's review",
+        print(f"# no truth model: deriving through {a.mcp_url}; a golden that rests on data alone will need "
+              f"a person's review",
               file=sys.stderr)
 
     def derive(c: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
@@ -329,11 +361,13 @@ def main(argv: list[str]) -> int:
         # What deriving it cost, kept with the case as provenance.
         cost = getattr(r, "cost_usd", None)
         case["deriveCostUsd"] = round(cost, 4) if isinstance(cost, (int, float)) else None
+        if getattr(r, "cost_estimated_usd", 0):
+            case["deriveCostEstimatedUsd"] = round(r.cost_estimated_usd, 4)
         return case, outcome
 
     counts: dict[str, int] = {}
     spent: list[float] = []
-    unknown = 0
+    unknown = held_n = 0
     with futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool, out.open("a") as f:
         for res in pool.map(derive, todo):
             if res is None:
@@ -348,7 +382,12 @@ def main(argv: list[str]) -> int:
                 unknown += 1
             else:
                 spent.append(cost)
-            print(f"{case['qid']}  {case['split']:<8} {outcome:<14} {money(cost)}")
+            if ledger.is_held_out(case):
+                held_n += 1   # counted below: what a held-out question came to is never beside its id
+            else:
+                print(f"{case['qid']}  {case['split']:<8} {outcome:<14} {money(cost)}")
+    if held_n:
+        print(f"{held_n} held out: their goldens are sealed when they join the set")
     total = round(sum(spent), 4) if spent else None
     print(f"# derived {sum(counts.values())} question(s): {money(total)} in all"
           + (f" ({unknown} with no cost reported)" if unknown else ""), file=sys.stderr)

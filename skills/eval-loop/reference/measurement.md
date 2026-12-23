@@ -73,7 +73,8 @@ You, the conductor. `R` does the first pass:
    population, measure, grain and others). `run_failed` is read from the run's
    own record, never from the triage agent.
 2. `R judge-check` judges every answer 3 times, then prints one line per
-   unstable question, naming its case and the next step.
+   unstable working question, naming its case and the next step, and one
+   line that counts the held-out ones.
 
 The order `R` applies, first match wins:
 
@@ -102,11 +103,14 @@ fail (`R repair --still-wrong`, `repair-agent.md`). Never reword the question.
 
 A holdout or test question that changes result is never diagnosed: the loop
 must not read its answer, golden or failure. Its coverage is checked from tags
-only. After every check, `R check` prints for each held-out question that
-failed on either run the working questions that share its patterns, and each
-pair of its patterns no working question has, with the fix "add a working
-question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
-surface"). The set audit refuses a set with such a pair before the next run.
+only, before a run and whatever passed: the set audit lists each held-out
+pattern and pair of patterns no working question has, with the fix "add a
+working question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
+surface"), and refuses the set until it is fixed. After every check, `R check`
+prints how many held-out questions failed on either run and nothing else: a
+failed question's patterns can say which it is. Flip triage, `flip_table.py`,
+`R judge-check`, `R decide` and diagnose count them too, and name none. Which
+held-out question failed, passed or changed is for a person to look up.
 
 ## Voided answers
 
@@ -136,12 +140,19 @@ answers are answered again, never written off:
 4. A run with more than `VOID_SHARE_LIMIT` of its answers voided is refused,
    and not recovered. That is a broken harness, not a measurement.
 
+An **unfinished** answer is not voided. The agent wrote nothing but promises to
+answer, with nothing outside it to blame. An answer with any other sentence in
+it, before the promise too, goes to the judge. It gets the same one
+second attempt, on every run, and unfinished again it counts as not right, under
+its own tag and apart from the model's failures.
+
 **The run's status** (`measure_rules.run_status`, written to `run.json`):
 
 - `aborted`: the runner stopped before trying every answer: four answers in a
   row failed, ran out of turns or found the server dead
   (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the cost cap was reached
-  (`max_cost`), or a sign-in was refused.
+  (`max_cost`), the served model changed (`model_moved`), or a sign-in was
+  refused.
 - `incomplete`: every answer was tried and the result still cannot be used:
   the package version moved during the run, more than `VOID_SHARE_LIMIT` (half)
   of the answers are void (an answer the judge could not judge counts as void

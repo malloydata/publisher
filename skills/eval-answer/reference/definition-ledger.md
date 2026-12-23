@@ -166,8 +166,9 @@ EVIDENCE
 | `unchecked` | at least one tested definition is unvalidated, stale, or absent from the ledger |
 | `disagrees` | a definition the case depends on contradicts its own expression |
 
-- Independence is read from `golden.verification` (or `gold/<qid>.json`)
-  through `verify_goldens.has_second_derivation`, never from the free-text
+- Independence is read from `gold/<qid>.json` through
+  `verify_goldens.evidence_blocker` (two derivations of the value the golden
+  holds now, by its current `canonicalQuery`), never from the free-text
   `verifiedBy`.
 - Which definitions a case tests comes from its `expectedEntities`.
 - Without `--definitions` there is no EVIDENCE block at all.

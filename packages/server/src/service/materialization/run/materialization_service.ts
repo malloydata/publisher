@@ -761,6 +761,8 @@ export class MaterializationService {
       // A run a store sweep settled ends here, as a run that settles itself
       // does in its own telemetry.
       host.storageManager.onRunsSwept?.(recordSweptRuns);
+      // The process that took the store fails and may resume this one's runs.
+      host.storageManager.onStoreTakenOver?.(() => this.lifecycle.abortAll());
       this.claims = new TableClaims(repository);
       this.committer = new ManifestCommitter({
          repository,

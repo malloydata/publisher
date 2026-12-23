@@ -24,7 +24,8 @@ person publishes.
 ## The words
 
 - **history package**: one package per environment, named `optimization`.
-  It holds the history model over the stored tables (`history.malloy`), its
+  It holds the history model over the stored tables (`history.malloy` and the
+  files beside it), `index.malloy`, which publishes the sources to query, its
   data app, and each quality target's frozen truth model in
   `truth/<target>/`. It holds every golden, so only modelers read it; it is
   never a target and never served to an answerer. A run only adds rows; a
@@ -133,8 +134,9 @@ app's page of a holdout or test question. Never pass `--show-values`. The
 judge's reasons reach you through diagnose and the repair agent.
 
 The app's other pages hold to the same rule, so you can read a run's page
-and a change's. They name a held-out question "Held-out question <qid>",
-with no text. They count the held-out questions of a finding and of the
+and a change's as text, with the command below. The app names a held-out
+question "Held-out question <qid>", with no text, for a person; the command
+leaves the id out, so never open those pages another way. They count the held-out questions of a finding and of the
 routes written for a change, and list none of their routes, the reasons a
 route is stale, or the query of an answer. A finding stores none of that
 for a held-out question either.
@@ -169,7 +171,7 @@ check on its own edits (`--leak-ok <qid> --why "..."`).
 begin` (`scripts/golden_audit.py`), found by the mark `R begin` prints last,
 so never send its output to `/dev/null`. It is free and runs at `R begin`,
 before every step that costs money, at `R show`, and at `R candidate`, `R
-decide` and `R end`. A shell command, a file read or a search that names one
+decide` and `R end`; a latency run that judged no answer is not audited. A shell command, a file read or a search that names one
 of the places above voids the run, whether or not it opened the place: the
 audit cannot tell, so it counts the call as a read. Write your notes with a
 file tool, never with a shell command, and never type the sealed folder's
@@ -362,7 +364,9 @@ an attended improve run stops at `MAX_CANDIDATES` candidates that cost an
 answer check (`R candidate` refuses one more without `--max-tries` and
 `--why`); edits decided at the search check count only against the
 search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
-cap (`eval.py optimize --budget-usd`), or when no open finding owned by
+cap (`eval.py optimize --budget-usd`), when every working question is right
+on every try (with the objective `first_search`, only once the search phase
+has ended: `improve-quality.md`, "The objective"), or when no open finding owned by
 `model` or `package-skill` is left. The nightly routine tries 1 edit and
 stops after 3 dropped in a row. A kept candidate resets the count of drops in
 a row; an undecided one counts as tried, never as a drop. Stopping for any
@@ -392,7 +396,8 @@ ways; a person retires one.
 | The model does not define a term answers depend on | an `UNDEFINED-TERM` issue from the judge's `model_gap` | A candidate that defines it (a dimension, a filter, or a doc naming the default) | never |
 | A model doc says something the data contradicts | diagnose quotes the line; a query shows otherwise | A candidate that corrects the line | never |
 | A rule lives only in views, so a measure used alone counts the wrong rows | the wrong answer used the measure directly | State the rule on the measure, or put it in the measure | never |
-| The harness failed but looks like a result (0 workers, a refused replay, every query erroring) | a check is INVALID, a replay aborted or undecided, or nearly every answer failed alike | Find the cause (host status, server log), fix what is yours, measure again. Never record it as the model's number | the same failure twice in a row: `R end --status stopped --reason blocked`, and report the cause |
+| The harness failed but looks like a result (0 workers, a refused replay, every query erroring) | a check is INVALID, a replay aborted or undecided, or nearly every answer failed alike | Find the cause (host status, server log), fix what is yours, measure again. Never record it as the model's number | the same failure twice in a row: `R end --status stopped --reason blocked --why "<the cause>"`, and report it |
+| An `R` command fails with an error of its own | it ends with a Python error, not a refusal that says what to fix. `R` stored a row for it, and the app shows the run as blocked until the command works or the run goes on | Run it once more. If it fails again, look for the cause (`python3 --version` is 3.11 or newer; the folder and files the error names are there). Never edit the script to get past it | it fails the same way: `R end --status stopped --reason blocked --why "<the error and what you tried>"`, then load the rows (`R flush`) so the app shows it, and report it |
 | The budget runs out | `R` or the host says so | Finish the step in hand, `R end --status stopped --reason budget_reached` | always: say how far you got |
 
 A blocker you cannot clear is a finding, not a stop: name it, what you saw,

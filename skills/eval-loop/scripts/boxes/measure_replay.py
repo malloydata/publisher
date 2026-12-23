@@ -366,6 +366,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
             row["timing"] = "not cold (no cache-buster compiled): " + row["timing"]
         row.update(result_cache(calls[0], timed, row))
     row["rows"] = calls[-1]["rows"][:ROWS_KEPT]
+    row.update(empty_result(row, all(not c["rows"] for c in calls)))
     row.update(sql_identity(compiled_sql(a.publisher, a.environment, a.package, q["modelPath"],
                                          q.get("sent") or q["query"], givens=q.get("givens"),
                                          version=version)))
@@ -413,6 +414,22 @@ def cold_source(text: str, nonce: str) -> str:
 # The cache-busters, in the order tried: refine the query, else filter the
 # source it runs on.
 COLD_FORMS = (cold_query, cold_source)
+
+
+def empty_result(row: dict[str, Any], none: bool) -> dict[str, Any]:
+    """What to change in a row whose query found no data here.
+
+    `none`: every call returned no rows. How long nothing takes is not how long the query takes for the people
+    who run it, so the row keeps its rows' hash (an answer that turns empty is still a changed answer) and has
+    no time: `empty_ms` is what the call took. An aggregate over nothing returns one row, of zeros and nulls.
+    That row is also a true answer sometimes ("0 refunds"), so it is only marked (`maybe_empty`) and stays
+    timed. A null or a zero beside a real value, or an empty nest, is not seen at all."""
+    if none:
+        return {"empty": True, "empty_ms": row["median_ms"], "median_ms": None, "max_ms": None, "min_ms": None}
+    rows = row.get("rows") or []
+    if row.get("n_rows") == 1 and all(v in (None, 0, "0", []) for v in rows[0].values()):
+        return {"maybe_empty": True}
+    return {}
 
 
 def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],

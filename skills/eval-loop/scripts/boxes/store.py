@@ -124,7 +124,8 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
     rows = []
     for it in items:
         base = {**own, "qid": it["qid"], "golden_sha": it.get("golden_sha") or "",
-                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or [])}
+                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or []),
+                "checked_at": it.get("checked_at") or ""}
         routes = it.get("routes") or []
         if not routes:
             rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
@@ -142,6 +143,29 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
                          "sent_to": x.get("model_path") or "", "built": x.get("built") or "",
                          "attested_by": x.get("attested_by") or ""})
     return rows
+
+
+def route_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`route_rows` read back: one Routes value's `route` rows as its items, by question. A CSV holds its
+    numbers as text."""
+    items: dict[str, dict[str, Any]] = {}
+    for x in sorted(rows, key=lambda x: (x["qid"], int(x.get("seq") or 0))):
+        it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
+                                         "state": x["question_state"], "routes": [],
+                                         "missing": json.loads(x["missing_json"] or "[]"),
+                                         **({"checked_at": x["checked_at"]} if x.get("checked_at") else {})})
+        if x.get("query"):
+            it["routes"].append({"query": x["query"], "reading": int(x["reading"]) if x["reading"] not in (None, "")
+                                 else None, "source": x["source"],
+                                 "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
+                                 "fields": json.loads(x["fields_json"] or "[]"),
+                                 "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
+                                 "note": x["why_state"],
+                                 **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
+                                                         ("model_path", "sent_to"), ("built", "built"),
+                                                         ("attested_by", "attested_by"))
+                                    if x.get(c)}})
+    return list(items.values())
 
 
 def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -313,24 +337,8 @@ class Store:
     def routes(self, rid: str) -> values.Routes:
         head = self.one("routes", "routes", routes_id=rid)
         got = self.rows("route", routes_id=rid)
-        items: dict[str, dict[str, Any]] = {}
-        for x in sorted(got, key=lambda x: (x["qid"], x.get("seq") or 0)):
-            it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
-                                             "state": x["question_state"], "routes": [],
-                                             "missing": json.loads(x["missing_json"] or "[]")})
-            if x.get("query"):
-                it["routes"].append({"query": x["query"], "reading": x["reading"], "source": x["source"],
-                                     "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
-                                     "fields": json.loads(x["fields_json"] or "[]"),
-                                     "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
-                                     "note": x["why_state"],
-                                     **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
-                                                             ("model_path", "sent_to"), ("built", "built"),
-                                                             ("attested_by", "attested_by"))
-                                        if x.get(c)}})
-        order = [it["qid"] for it in items.values()]
         return values.read_as(values.Routes(workload_id=head["workload_id"], subject_id=head["subject_id"],
-                                            content_hash=head["content_hash"], items=[items[q] for q in order]), rid)
+                                            content_hash=head["content_hash"], items=route_items(got)), rid)
 
     # The tables that hold what a run measured under the run's label: the rows the run made again writes over,
     # so the first run's are copied under its new name. The label's other rows stay. A candidate_run, check_try_run

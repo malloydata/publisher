@@ -145,6 +145,9 @@ Use `--model <file-or-dir>` for a local package or `--publisher <url>
 - `--compare-labels` prints where the verdict and the authored labels differ.
 - Undecided cases are left out of the percentage and reported on their own
   line. Read it.
+- A model over 400,000 characters is read in parts, the sources each question
+  could use first, and a gap is reported only once the whole model was read.
+  Each case's `read` says what was.
 
 **Read `reference/coverage-limits.md` before quoting a coverage number.** It
 is a rough signal over many cases, not a verdict on one. Do not narrow

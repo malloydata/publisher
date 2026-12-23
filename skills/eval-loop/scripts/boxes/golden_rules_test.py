@@ -171,6 +171,40 @@ class RepairActs(unittest.TestCase):
         self.assertTrue(set(k.WAITS_FOR_A_PERSON) <= set(k.REVIEW_AGENT_MAY_NOT))
         self.assertEqual(set(k.REPAIR_ACTS), {*k.SIGNED_BY_NOBODY, *k.REVIEW_AGENT_MAY, *k.WAITS_FOR_A_PERSON})
 
+    UNDEFINED = k.undefined_golden([{"term": "best", "source": "nobody"}],
+                                   [{"reading": "by spend", "value": {"id": 1}, "query": "run: a"}, {"reading": "by orders"}])
+
+    def test_a_term_nobody_defines_is_a_golden_the_policy_decides(self):
+        g = self.UNDEFINED
+        self.assertEqual((k.shape_findings(g, []), k.policy_applies(g, "answer_and_state"), "value" in g), ([], True, False))
+        self.assertIn("- by spend: id 1\n- by orders", k.rubric_text(g))
+
+    def test_only_a_field_a_script_found_and_that_is_new_moves_an_undefined_term(self):
+        settled = [{"term": "Best", "field": "measure:o:best", "alsoFits": []}]
+        self.assertIsNone(k.defined_blocker(self.UNDEFINED, settled, ["measure:o:other"]))
+        self.assertIsNone(k.defined_blocker(self.UNDEFINED, settled))
+        self.assertIn("measure:o:best was published already when the model was said to lack 'best'",
+                      k.defined_blocker(self.UNDEFINED, settled, ["measure:o:best"]))
+        self.assertIn("names no published field for 'best'", k.defined_blocker(self.UNDEFINED, []))
+        self.assertIn("equally well", k.defined_blocker(
+            self.UNDEFINED, [{**settled[0], "alsoFits": [{"field": "measure:o:top"}]}]))
+        self.assertIn("a person changes it", k.defined_blocker({**self.UNDEFINED, "authority": "attested_value"},
+                                                               settled))
+        # New for sure: the fields of the version said to lack it are known, or no version was ever asked.
+        scored = {**self.UNDEFINED, "status": "verified"}
+        self.assertEqual([k.surely_new(*x) for x in ((scored, True, []), (scored, True, None), (scored, False, None),
+                                                     (self.UNDEFINED, False, None))], [True, False, False, True])
+        doubted = k.defined_golden(scored, settled, {"id": 7}, "run: o -> best", sure=False)
+        self.assertEqual((doubted["status"], doubted["needsReviewBecause"], doubted["repair"]["signs"], doubted["value"]),
+                         ("needs_review", "unchecked", "person", {"id": 7}))
+        new = k.defined_golden(self.UNDEFINED, settled, {"id": 7}, "run: o -> best")
+        self.assertEqual((new["authority"], new["value"], new["definitions"], k.policy_applies(new, "ask"), "rubric" in new),
+                         ("model_definition", {"id": 7},
+                          [{"term": "best", "source": "model", "field": "measure:o:best"}], False, False))
+        self.assertEqual(k.signs(k.repair_act(self.UNDEFINED, new, defined=True), None), "nobody")
+        # The same change by hand (R repair) is an attestation, which waits for a person.
+        self.assertEqual(k.repair_act(self.UNDEFINED, new), "attest_definition")
+
     def test_a_review_signs_the_act_its_repair_recorded(self):
         self.assertEqual(k.review_act({"status": "repaired", "repair": {"act": "value_repair"}}), "value_repair")
         self.assertEqual(k.review_act({"status": "needs_review", "needsReviewBecause": "disagreed"}), "value_repair")
@@ -233,8 +267,16 @@ class VerifiedByAuthority(unittest.TestCase):
         self.assertIsNone(self.blocker("data"))
         self.assertIn("no second derivation", self.blocker("data", derivations_agree=False))
 
-    def test_the_models_definition_needs_a_route_that_reproduces_and_no_second_raw_derivation(self):
-        self.assertIsNone(self.blocker("model_definition", derivations_agree=False, route="reproduces"))
+    SETTLED = [{"term": "sales", "field": "measure:o:sales", "alsoFits": []}]
+
+    def test_the_models_definition_needs_a_route_and_settled_words_where_no_raw_data_agrees(self):
+        alone = {"rederived": None, "derivations_agree": False, "route": "reproduces"}
+        self.assertIsNone(self.blocker("model_definition", **alone, settled=self.SETTLED))
+        self.assertIn("has not said which field", self.blocker("model_definition", **alone))
+        rival = [{**self.SETTLED[0], "alsoFits": [{"field": "measure:o:net"}]}]
+        self.assertIn("fit its words equally well: sales", self.blocker("model_definition", **alone, settled=rival))
+        # A raw derivation that was run and agrees needs the route alone.
+        self.assertIsNone(self.blocker("model_definition", route="reproduces", rederived=True, derivations_agree=False))
         self.assertIn("no stored route", self.blocker("model_definition", route=None))
         self.assertIn("needs review (disagreed)", self.blocker("model_definition", route="differs"))
         self.assertIn("did not give its value", self.blocker("model_definition", rederived=False,
@@ -243,6 +285,15 @@ class VerifiedByAuthority(unittest.TestCase):
     def test_a_business_definition_needs_its_definitions_attested_and_two_derivations(self):
         self.assertIsNone(self.blocker("business_definition"))
         self.assertIn("not settled", self.blocker("business_definition", definition_problems=["no source"]))
+
+    def test_with_no_truth_package_only_an_attested_definition_may_rest_on_the_models_fields(self):
+        g = {"authority": "business_definition", "definitions": [{"term": "summer", "source": "attested"}]}
+        ev = {"rederived": None, "derivations_agree": False, "route": None, "attestation": None,
+              "definition_problems": [], "derivation": "reproduces"}
+        self.assertIsNone(k.verified_blocker(g, **ev))
+        for bad in ({**g, "authority": "data"}, {**g, "definitions": [*g["definitions"], {"term": "best", "source": "nobody"}]}):
+            self.assertIn("no truth package", k.verified_blocker(bad, **ev))
+        self.assertIn("no truth package", k.verified_blocker(g, **{**ev, "derivation": "differs"}))
 
     def test_an_attested_value_needs_a_person_and_nothing_else(self):
         self.assertIsNone(self.blocker("attested_value", rederived=False, derivations_agree=False,

@@ -150,6 +150,8 @@ describe("the slow steps' scope", () => {
     for (const f of [
       "skills/eval-loop/scripts/history_model.py",
       "skills/eval-answer/scripts/ledger.py",
+      "examples/storefront/storefront.malloy",
+      "examples/storefront-evals/storefront-tour/cases.jsonl",
       "packages/server/src/service/query/query_execution.ts",
       "packages/server/package.json",
       "packages/sdk/package.json",

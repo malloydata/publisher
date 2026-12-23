@@ -293,6 +293,20 @@ def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK,
     return _restore(text, held)
 
 
+def stated(text: str, cases: list[tuple[Any, str]], known: str = "") -> bool:
+    """Whether `text` states a golden value of `cases` by `redact`'s rules, in a
+    figure or a word that `known` does not hold as it is written. `known` is what
+    the writer and the reader have already: a number or a word from there says
+    nothing of an answer."""
+    gap = "\ue001"
+    parts = redact(text, cases, gap).split(gap)
+    if len(parts) < 2:
+        return False
+    found = re.fullmatch("(.+?)".join(map(re.escape, parts)), text, re.S)
+    return not found or not all(re.search(rf"(?<![\w.,]){re.escape(x)}(?![\w%]|[.,]\d)", known, re.I)
+                                for x in found.groups())
+
+
 def redact_obj(obj: Any, cases: list[tuple[Any, str]], mark: str = MARK,
                keep: Iterable[str] = ()) -> Any:
     """`redact` over every string in a JSON value, keys left alone."""

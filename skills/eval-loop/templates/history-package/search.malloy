@@ -244,12 +244,23 @@ source: search_tries is search_try extend {
   measure: model_gap is count() { where: search_outcome = 'no_route' and lacks = 'definition' }
   #(doc) Questions that could not be judged.
   measure: not_judged is count() { where: search_outcome = 'undecided' }
+  #(doc) Questions whose first get_context call was a search that put everything a right answer reads on one source (`first_call_complete`). Stricter than `by_first_search`, which reads the first search even when a listing came before it. Over `first_call_judged`; nothing is kept or dropped on it.
+  measure: first_call_passed is count() { where: first_call_complete = 'passed' }
+  #(doc) Questions whose first get_context call could be read: what `first_call_passed` is over.
+  measure: first_call_judged is count() { where: first_call_complete = 'passed' | 'failed' }
+  #(doc) Questions with a route whose first get_context call could not be read. A question with none, and a try stored before this reading, is null and in none of the three.
+  measure: first_call_unknown is count() { where: first_call_complete = 'unknown' }
+  #(doc) Stored values the right answers filter on (`team_code = 'GB'`), over the tries whose values are known: what `values_found` is over. Nothing is kept or dropped on it.
+  measure: values_wanted is values_needed.sum()
+  #(doc) Of `values_wanted`, the ones search returned on the field that holds them. A try can find every field (`first_search`) and none of its values.
+  measure: values_found is values_returned.sum()
   #(doc) The numbers of the one sentence a search number is said in, per Scorecard and try, over the working questions: "The first search put everything a right answer reads on one source for `by_first_search` of `questions` questions (`on_first_source` on the first source returned). `by_later_search` more needed a second search, `by_listing_only` a listing, `never_returned` never got it. `no_route` questions have no field to search for." with how the searches were ranked.
   view: sentence is {
     where: working
     group_by: scorecard_id, instrument, check_run, workflow_run_id, try_n, run, model_version, started_at
     aggregate: questions, by_first_search, on_first_source, by_later_search, by_listing_only, never_returned,
       named_in_description, no_route, model_gap, not_judged, converted_tries,
+      first_call_passed, first_call_judged, first_call_unknown, values_wanted, values_found,
       ranked is string_agg_distinct(ranked_by, ','),
       picked is string_agg_distinct(picked_by, ',')
     order_by: started_at, check_run, try_n
@@ -265,7 +276,7 @@ source: search_tries is search_try extend {
   }
   #(doc) Every try of one question (filter by qid), oldest check first.
   view: of_question is {
-    select: check_run, instrument, run, calls_run_id, try_n, qid, search_outcome, lacks, `source`, source_rank, missing, first_missing,
+    select: check_run, instrument, run, calls_run_id, try_n, qid, search_outcome, first_call_complete, lacks, `source`, source_rank, missing, first_missing,
       by_listing, first_search, fell_short, fell_short_scope, fell_short_returned, ranked_by, searches, listings,
       model_version, started_at, working
     order_by: started_at, check_run, try_n
@@ -374,7 +385,7 @@ source: search_calls is call extend {
   }
 }
 
-#(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails, or unchecked for a copy), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
+#(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails; a copy's may also be holds_nothing, when its source has no rows for the question, or unchecked), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
 source: question_routes is route_rows extend {
   primary_key: `key`
   where: (query ?? '') != ''

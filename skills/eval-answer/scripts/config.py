@@ -303,16 +303,27 @@ def table_storage(cfg: Any) -> str:
     return v
 
 
+# Folders of a package that hold no model file, beside any whose name starts with ".".
+NOT_MODEL_FOLDERS = ("node_modules", "evals", "publisher_data")
+
+
+def is_model_file(root: pathlib.Path, path: str) -> bool:
+    """Whether the file at `path`, under the package folder `root`, is one of the model's own: the one rule for
+    it. What tests the model is not, nor is a copy of it: a file in an `evals` folder, an eval set
+    (`cases.jsonl`), another package's folder (`publisher.json`: a truth package), `node_modules`,
+    `publisher_data`, or a dot folder (a host's dev command keeps its server root, with a copy of every package,
+    in `.<host>/`)."""
+    p = pathlib.PurePath(path)
+    if any(x in NOT_MODEL_FOLDERS or x.startswith(".") for x in p.parts):
+        return False
+    folders = [root / d for d in p.parents if d.parts]
+    return not any((d / f).is_file() for d in folders for f in ("publisher.json", "cases.jsonl"))
+
+
 def malloy_files(root: pathlib.Path, recursive: bool = True) -> list[pathlib.Path]:
-    """The model files of a package folder, never a copy of them. A folder
-    whose name starts with "." (a host's dev command writes its server root,
-    with its own copy of every package, into `.<host>/` in the folder it
-    serves) and `node_modules` are skipped, as are AGENTS.md, CLAUDE.md and
-    .mcp.json, which are not models."""
+    """The model files of a package folder (is_model_file)."""
     found = root.rglob("*.malloy") if recursive else root.glob("*.malloy")
-    return sorted(f for f in found
-                  if not any(p.startswith(".") or p == "node_modules"
-                             for p in f.relative_to(root).parts))
+    return sorted(f for f in found if is_model_file(root, f.relative_to(root).as_posix()))
 
 
 def within(path: pathlib.Path, directory: pathlib.Path) -> bool:

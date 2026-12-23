@@ -4,17 +4,33 @@ Read `concepts.md` first.
 
 **One command.** `python3 eval.py optimize --set <set> --budget-usd <N>` runs
 this whole workflow unattended: the model reading, the baseline, the judge check, diagnose, each
-candidate with its reruns and repairs, the confirm check, `R end`, `R push`,
+candidate with its reruns and repairs, the confirm check, `R definitions`, `R end`, `R push`,
 and the history app when `--package` names one. It calls the conductor agent
 only for judgement: which targets and what edit (step 2), and the written
 explanation the keep rule sometimes asks for. It stops by the loop's stop
 rules, or early when the budget would run out, a held-out golden was read, or
 another conductor holds the lock. An edit that is not kept never stays in the
-model's files: whichever way its candidate ends (dropped, undecided, the
-budget, a refusal, a failed agent, an error, an interrupt), the files go back
-to the last kept model and the server serves it. The same holds for edits
-kept at search whose answer check does not confirm them, an undecided check
-included. The rest of this file is the same workflow step by step.
+model's files: however its candidate ends, an error or an interrupt included,
+the files go back to the last kept model and the server serves it. The same
+holds for edits kept at search that the answer check does not confirm.
+The rest of this file is the same workflow step by step.
+
+**The objective** says what the run works for. A person, or the workflow's
+inputs, chooses it once, when the run begins: `--objective <name>` on `R
+begin` or `eval.py optimize`. You never choose it yourself, and nothing
+changes it later: a resume or a take-over keeps it, and naming another one
+there is refused. `R show` and `R end` print it.
+
+- `answer_quality` (the default): the run may stop once every working
+  question is right on every try, even when an agent found its fields only
+  by listing a source.
+- `first_search`: right answers alone do not stop the run while the search
+  phase is open. It goes on until that phase ends for one of its own reasons
+  (step 2, "The order"), or the budget is reached. When every question left
+  has a cause no search change can act on (the server's, the agent's or the
+  set's to fix), the run stops and names each working question with its cause
+  and owner; held-out ones are counted. An edit kept at search still needs
+  its answer check, which must lose no answer.
 
 **Read the run through `R show`**: each check's scores per group, each
 working question's verdicts, where each question stands over its tries (its
@@ -35,7 +51,7 @@ names them: `../reference/framework.md`.
   of it and awaits sign-off (`R show` lists it with who signs). A rename the
   model made is the exception: `R repair` applies it and nobody waits.
 - Each edit states its kind (step 2.2).
-- `R end` closes with the overfit note for each kept edit (step 5).
+- `R end` closes with the overfit note for each kept edit (step 6).
 - No change ends a run open. `R end` stores the diff of a change that is
   still open, records it undecided (`run_ended`: the run ended before it
   was decided), and puts its edit back when the files still hold it.
@@ -75,7 +91,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    counts it in the run's spend, and keeps the transcript in
    `<out>/model-reader/`; `R show` lists what it found
    (`../reference/roles.md`, "Model reader"). Then check the published model:
-   `R measure`, `R measure`, `R check` (no `--select`). If the check is
+   `R measure`, `R measure`, `R check` (no `--select`). The first `R measure`
+   has the routes of scored goldens that have none written before anything is
+   answered (`measure-quality.md`, step 3): without one, the search check
+   reads a question undecided. If the check is
    INVALID only because answers were voided, run `R check --recover`
    (`../reference/measurement.md`, "Voided answers"). If an answer run stops
    after its answers were paid for, `R measure` prints the rebuild that
@@ -86,7 +105,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    clear the cause (`concepts.md`, "When something is stuck") and measure
    again. Whether to stop after a second INVALID is your judgement (no
    script stops it): when you do not know the cause, `R end --status stopped
-   --reason check_invalid`, rebuild the app (step 6) and report the failed
+   --reason check_invalid`, rebuild the app (step 7) and report the failed
    test.
    Flips and doubted goldens do not stop you. What a doubt means is said by
    `R check`, `R decide` and `R show`, never by a run's own report
@@ -146,19 +165,15 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    "top hits only (no model picked the fields)", `serve.py` and
    `R measure --search` say so in one line when no model picks, and a
    check measured one way is never compared with a check measured the
-   other. An answer where a pick call of the server's model did not
-   answer (a dead key, a time-out) has fields served as top hits. It
-   is one try measured the other way, not a run measured the other
-   way. The run keeps its mode, that try's search is not judged, its
-   question is set aside from the comparison with its own reason, and
-   the rest is compared. An answer run answers such a question once
-   more by itself. R says how many there were after each measurement,
-   and refuses a run where they pass 5% of its tries and 2 tries:
-   check the model's key, then measure again. Two answers look like
-   that one and are not. Where only the model's call that orders the
-   sources did not answer, the fields are still the model's picks: the
-   try is judged like any other, and R says how many. A search that
-   returned no field had nothing to pick from. `serve.py` passes the model's settings to the model server
+   other. When the
+   server's model did not answer a pick call (a dead key, a time-out), that
+   try was measured the other way: its search is not judged, its question is
+   set aside from the comparison with its own reason, and the rest is
+   compared. An answer run answers such a question once more by itself. R
+   says how many there were, and refuses a run where they pass 5% of its
+   tries and 2 tries: check the model's key, then measure again. A try where
+   only the call that orders the sources failed, or whose search returned no
+   field, is judged like any other. `serve.py` passes the model's settings to the model server
    whenever they are exported and prints the mode the server ended up
    in (`reference/setting-up-a-set.md`). `R begin` pins the mode,
    and R refuses a measurement on a server in another mode before it
@@ -167,7 +182,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every working question is right on every try of the newest check of the
-   current model (an unstable one is not right), or no finding owned by
+   current model (an unstable one is not right; with the objective
+   `first_search`, only once the search phase has ended too:
+   `right_answers_next` in `scripts/boxes/loop_rules.py`), or no finding owned by
    `model` or `package-skill` is open.
 
    **The order.** `R show` names the phase and what comes next.
@@ -188,10 +205,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       "The cause of a search miss"), and each has one generic fix and kind
       of edit (eval-improve, "The fix for each cause of a search miss").
       `R show` names the next cause to aim at and its questions, as one
-      whole command. A question that needed a listing is the plainest sign
-      of a search failure worth fixing: the agent read a source's whole
-      field list because no search returned the field, and that does not
-      scale to a large package. Each change is checked by `R measure
+      whole command. A question that needed a listing comes first: no search
+      returned the field, and reading a whole field list does not scale to a
+      large package. Each change is checked by `R measure
       --search`: kept when a question's search outcome got better and no
       question's got worse, whether or not the questions it aimed at
       changed: if it helps, it is kept. A try's search outcome is how it
@@ -201,8 +217,12 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       source built on another published source is just another way to
       answer when the same query gives the golden's value there: a field
       found on it is found. When it gives another value, the field is a
-      hazard and has its own cause. A query the server could not be asked
-      there is "not judged", never a miss. A question whose change was
+      hazard and has its own cause. When it finds no rows there, that source
+      holds nothing for the question: no finding. A query the server could
+      not be asked there is "not judged", never a miss. Before saying that a
+      model disagrees with itself, read both values and both sources' filters
+      in the copy's note: filters that differ ask two different questions.
+      A question whose change was
       dropped stays open, and may be tried again in another way with no
       `--why`. The phase ends when the first search finds every working
       question that has a route, or when it is stalled: two changes in a
@@ -215,9 +235,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       is an answer candidate by its kind.
       Any other kind is a search candidate while the phase is open, unless
       `--skip-search "<why>"` says search cannot see it (it changes only a
-      guide or a convention). The count of questions the first search
-      found is a headline beside the count of right answers: `R show` and
-      `R end` say both, at the start of the run and now.
+      guide or a convention). `R show` and `R end` head with right
+      answers, those answers' own first calls, and this phase's last
+      replay with the model it measured, at the start and now.
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
       edits kept at search. An edit that changed the model's fields still
@@ -305,7 +325,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the kind of your edit", says how to follow them. A `define` edit also
       names who or what says the business means it (`--attested-by "<a
       convention id of the set, or the person or document>"`): with none it
-      asks for `--why`, and the edit is stored flagged; `R show`, `R end` and
+      asks for `--why`, and the edit is stored flagged (an unattended run
+      takes only the id of a convention about that term, and holds any edit
+      that adds a field for a term nobody defines, by the golden or the
+      diagnosis, to the same); `R show`, `R end` and
       the change's page name it for a person to confirm. It runs Propose's
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
@@ -394,7 +417,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         sign-off (`../reference/repair-agent.md`, "Who signs a repair").
       - **refused because the run is void** (the golden audit found a call
         that names a place a held-out golden is kept; any command may say
-        so, and `R show` leads with it): stop the loop, skip steps 3 and 4,
+        so, and `R show` leads with it): stop the loop, skip steps 3 to 5,
         run `R end` (it refuses, as expected), report the call it named
         (`<out>/audit/<workflow>.json`), and start again from a fresh
         session. There, a run that stopped before its first candidate keeps
@@ -415,14 +438,24 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    missing and reruns the held-out questions it is short of itself. Report
    edits it left undecided as not confirmed, with no pull request.
 
-4. **Pull request.** If an edit was kept (and confirmed) and your host's
-   setup allows it, open one from the copy: the diff, the targeted
-   questions, and passed of scored per group with 95% ranges for the
-   baseline and confirm checks. Never merge it. `R pr --url <url>`. Where no
-   pull request is allowed, leave the edits in the copy, skip `R pr`, and
-   report where they are.
+4. **New definitions.** `R definitions`, after the last decision. One agent
+   call proposes a definition for each term nobody has defined, or a
+   question for a person; no measured number includes them. Each is a commit
+   on the branch it names, on top of the kept edits, and the model's files
+   stay as they are. A definition whose text states an answer is left out. After
+   a kill, `R definitions`, `R begin` and `R end` first put the kept model
+   back, or refuse and say why.
 
-5. `R end`. It says where the model stands, the questions awaiting
+5. **Pull request.** If an edit was kept (and confirmed), or a definition
+   proposed, and your host's setup allows it, open one with the text of
+   `<out>/pull-request.md`: from the branch `R definitions` names, else from
+   the copy. Never merge it. `R pr --url <url>`. Where no pull request is
+   allowed, leave the edits in the copy, skip `R pr`, and report where they
+   are; after `R end`, add each proposed definition to the draft, list them
+   apart from the measured edits, and do not publish. A person publishing
+   the draft approves them.
+
+6. `R end`. It says where the model stands, the questions awaiting
    sign-off, each edit flagged for a person, and the overfit note for each
    kept edit. A define or structure edit is checked: a sibling question
    shares a `patterns` name with a target, sits in another family, and rests
@@ -439,7 +472,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    (`R flush` where your host loads once a turn), for the repair agent's
    rows too. If it is refused, report the error; the rows stay in `<out>`.
 
-6. **The history app:** `R publish-recording`, after `R end`, even when the
+7. **The history app:** `R publish-recording`, after `R end`, even when the
    run stopped early. It builds into the history package that holds `[storage]
    dir`, or the copy `--package` names. `build-history-app.md` says
    whether this run needs a rebuild. With a model pull request, rebuild after

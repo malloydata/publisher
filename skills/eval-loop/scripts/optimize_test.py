@@ -116,6 +116,7 @@ class OptimizeBase(record_test.Base):
     def setUp(self):
         super().setUp()
         self.fake = World(self.work)
+        self.fake.finding_code = "AMBIGUOUS"  # what the conductor's edit below fixes: a doc that names the default
         record.call = self.fake
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "question": f"question {q}?", "split": "dev", "golden": GOLD}) + "\n" for q in QIDS))
@@ -320,6 +321,102 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
         self.assertNotIn("search", c3)
         self.assertIsNone(st["search"])
         self.assertEqual(st["search_n"], 1)
+
+
+    # ---- the objective: right answers and the questions the first search did not find ----
+
+    def two_listed(self):
+        """Every answer is right on every try, and q1 and q2 got their fields only by listing the source: the
+        base's first search returned the total alone. One edit makes the first search find both."""
+        import run_baseline
+        self.fake.base_verdicts, self.fake.edit_verdicts = {"q1": "match"}, {}
+        self.fake.lists = ("q1", "q2")
+        ranked = run_baseline.mcp_call
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: ranked(
+            url, tool, args) if args.get("search_targets") else record_test.search_response(
+                [self.TOTAL, self.REGION, self.CITY], args)
+        self.edits = [("candidate", ["q1", "q2"], {})]
+
+    def both_paths(self, *extra):
+        """(R show's next steps, the same from a resume of the run's rows, the calls that asked the unattended
+        conductor for an edit): both paths read one recorded state, the run's after its base search check."""
+        seen, real = {}, optimize.candidates
+
+        def candidates(run, why_gate):
+            a, st = run.ns, run.st()
+            seen["show"] = record.next_steps(a, st, record.loop_phase(a, st))
+            kept = self.out / "state.json"
+            was = kept.read_text()
+            self.resume()
+            st = run.st()
+            seen["resumed"] = record.next_steps(a, st, record.loop_phase(a, st))
+            kept.write_text(was)
+            return real(run, why_gate)
+        with mock.patch.object(optimize, "candidates", candidates):
+            self.assertEqual(self.optimize(*extra), optimize.EXIT_DONE, self.err)
+        return seen["show"], seen["resumed"], [r for r in self.agent_calls if r.get("task") == "candidate"]
+
+    def test_right_answers_do_not_end_a_first_search_run_and_both_paths_propose_the_same_edit(self):
+        self.two_listed()
+        show, resumed, calls = self.both_paths("--objective", "first_search")
+        (call,) = calls
+        self.assertTrue(call["show"]["standing"]["all_right"])
+        self.assertEqual([(x["qid"], x["outcome"]) for x in call["not_found_first"]],
+                         [("q1", "listing"), ("q2", "listing")])
+        # The unattended conductor's aim is the edit R show puts first, also after a resume.
+        self.assertEqual((call["phase"], call["aim"]["qids"]), ("search", ["q1", "q2"]))
+        self.assertIn(f"by cause: {call['aim']['cause']} ", show[0])
+        self.assertIn("R candidate --targets q1,q2 ", show[0])
+        self.assertIn(f"--edit-kind {call['aim']['kinds']} ", show[0])
+        self.assertEqual(resumed, show)
+        self.assertNotIn("right on every try", " ".join(show))
+        # The edit raised no score, since every answer was right before it: it is confirmed because it lost none.
+        st = self.state()
+        self.assertEqual((st["confirmed"], st["candidates"]["1"]["last"]), ([f"{st['workflow']}_c1"], "kept"))
+        self.assertEqual(json.loads((self.out / "optimize.json").read_text())["objective"], "first_search")
+        self.assertIn("the first search finds every working question that has a route", self.err)
+
+    def test_right_answers_end_an_answer_quality_run_as_before(self):
+        self.two_listed()
+        show, resumed, calls = self.both_paths()
+        self.assertEqual((calls, self.state()["candidates"]), ([], {}))
+        self.assertIn(f"stop: {optimize.loop_rules.STOP_WORDS['all_right']}\n", self.err)
+        # R show names the search edit first, then the way to end, as it did.
+        self.assertIn("R candidate --targets q1,q2 ", show[0])
+        self.assertTrue(show[1].startswith("or, to end the search phase now, every working question is right on every "
+                                           "try of check 1, the newest of the current model: R end"), show[1])
+        self.assertEqual(resumed, show)
+
+    def test_a_first_search_edit_that_loses_an_answer_is_dropped_and_the_model_put_back(self):
+        self.two_listed()
+        self.fake.edit_verdicts = {"q5": "no_match"}
+        self.assertEqual(self.optimize("--objective", "first_search"), optimize.EXIT_DONE, self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        # Not confirmed, so the model served is the one before it: R decide itself serves nothing here.
+        self.assertEqual((self.state().get("confirmed") or [], self.fake.serving), ([], "baseline"))
+        # And the run's report counts what the first search finds on that model, not on the dropped edit's.
+        search = json.loads((self.out / "optimize.json").read_text())["headline"]["search"]
+        self.assertEqual((search["start"]["found"], search["now"]["found"]), (8, 8))
+
+    def test_a_first_search_run_stops_when_no_model_edit_acts_on_what_is_left_and_names_it(self):
+        self.two_listed()
+        # No search asked for the region or the city: the agent's to fix. q3, held out, is the same.
+        self.NEED = {**self.NEED, "q3": [self.CITY]}
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, **({"split": "holdout"} if c["qid"] == "q3" else {}),
+             "expectedEntities": {"required": self.NEED.get(c["qid"], [self.TOTAL])}}) + "\n" for c in cases))
+        record_test.write_routes(self.set, {q: self.NEED.get(q, [self.TOTAL]) for q in QIDS}, ["baseline"])
+        self.fake.lists = ("q1", "q2", "q3")
+        self.fake.searches = lambda q: [{"target_type": "measure", "search_text": f"total {q}"}]
+        show, _, calls = self.both_paths("--objective", "first_search")
+        self.assertEqual(calls, [])
+        left = ("the first search still does not find: q1 (never_asked, owner agent-skill), q2 (never_asked, owner "
+                "agent-skill); and it does not find 1 held-out question(s)")
+        self.assertIn(left, next(x for x in self.err.splitlines() if "# optimize: stop:" in x))
+        self.assertIn(left, show[0])
+        self.assertTrue(show[0].endswith(": R end"), show[0])
+        self.assertNotIn("q3", show[0])
 
 
 class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
@@ -1235,7 +1332,7 @@ class SafetyStopTest(OptimizeBase):
         self.assertEqual(got.reason, "")
 
 
-class GitOptimizeTest(OptimizeBase):
+class GitOptimizeBase(OptimizeBase):
     """The same flow on a git repository: R and optimize serve each model by
     writing the model's files, as a run with [model] repo does."""
 
@@ -1265,7 +1362,7 @@ class GitOptimizeTest(OptimizeBase):
         type(self.fake).serving = property(
             lambda w: "candidate" if (repo / "m.malloy").read_text() == "edit\n" else "baseline",
             lambda w, v: None)
-        self.edit_targets = ["q1"]
+        self.edit_targets, self.edit_text = ["q1"], "edit\n"
 
     def tearDown(self):
         del type(self.fake).serving
@@ -1276,7 +1373,7 @@ class GitOptimizeTest(OptimizeBase):
     def agent(self, words):
         req = json.loads(pathlib.Path(words[words.index("--request") + 1]).read_text())
         if req.get("task") == "candidate" and not any(r.get("task") == "candidate" for r in self.agent_calls):
-            (self.repo / "m.malloy").write_text("edit\n")  # the conductor edits the model
+            (self.repo / "m.malloy").write_text(self.edit_text)  # the conductor edits the model
             self.agent_calls.append(req)
             pathlib.Path(words[words.index("--transcript") + 1]).write_text("")
             pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(
@@ -1284,6 +1381,8 @@ class GitOptimizeTest(OptimizeBase):
             return 0
         return super().agent(words)
 
+
+class GitOptimizeTest(GitOptimizeBase):
     def test_the_stored_edit_is_the_candidates_after_reruns_on_the_base(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
@@ -1311,6 +1410,18 @@ class GitOptimizeTest(OptimizeBase):
         self.edit_targets = ["no-such-question"]  # R candidate refuses it: never opened
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertIn("candidate not opened", self.err)
+        self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
+
+    def test_an_edit_that_defines_an_undefined_term_is_undone_and_the_run_goes_on(self):
+        # The diagnosis says q1 rests on a definition the model lacks, no convention gives it, and the edit adds a field.
+        self.edit_text = "dimension: best is a > 3\n"
+        self.fake.finding_code = "MISSING"
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        self.assertIn("stopped before its answer run, with none paid for", self.err)
+        c = self.state()["candidates"]["1"]
+        self.assertEqual(c["last"], "dropped")
+        self.assertIn("rests on a term nobody defines", (self.out / "notes" / f"{c['id']}.md").read_text())
+        self.assertGreater(sum(r.get("task") == "candidate" for r in self.agent_calls), 1)  # asked for another
         self.assertEqual((self.repo / "m.malloy").read_text(), "base\n")
 
     def test_a_restore_that_cannot_write_the_files_stops_the_run_cleanly(self):
@@ -1779,7 +1890,7 @@ class PiecesTest(record_test.Base):
                                           "--response", str(d / "resp.json"), "--transcript", str(d / "t.jsonl")])
                 self.assertEqual(rc, 0)
                 self.assertEqual(json.loads((d / "resp.json").read_text()),
-                                 {"action": "stop", "why": "w", "cost_usd": 0.5})
+                                 {"action": "stop", "why": "w", "cost_usd": 0.5, "cost_estimated_usd": 0.0})
         (edit, ek), (explain, xk), (repair, rk) = seen
         for kw, role in ((ek, "conductor-edit"), (xk, "conductor-explain"), (rk, "repair")):
             self.assertEqual((list(kw["skills"]), kw["files"], kw["model"]), ([], agent_harness.role_files(role), "sonnet"))
@@ -1793,6 +1904,27 @@ class PiecesTest(record_test.Base):
         self.assertIn(f"Bash(python3 {optimize.HERE / 'truth_query.py'}:*)", rk["tools"])
         self.assertIn(f"python3 {optimize.HERE / 'truth_query.py'}", repair)
         self.assertEqual(set(rk["add_dirs"]), {self.set, self.work})
+
+    def test_the_definition_agent_reads_a_copy_and_changes_nothing(self):
+        import agent_harness
+        import read_model
+        (self.set / "eval.toml").write_text('[model]\nmcp_url = "http://model:4040/mcp"\n')
+        req = {"task": "define", "set": str(self.set), "workdir": str(self.work), "out": "/o", "files": "/copy",
+               "terms": [{"term": "active user", "questions": [], "queries": []}]}
+        with mock.patch.object(agent_harness, "mcp_tool_names", lambda url: ()):
+            kw = optimize.agent_spec("conductor-define", req)
+        self.assertEqual((str(kw["cwd"]), kw["builtins"], kw["mcp_url"]),
+                         ("/copy", ("Read", "Grep", "Glob"), "http://model:4040/mcp"))
+        # Read needs a permission it does not have outside that folder; nothing here can change a thing.
+        self.assertNotIn("Read", kw["tools"])
+        for tool in ("Edit", "Write", "Bash", "mcp__publisher__reload_package"):
+            self.assertIn(tool, kw["blocked"])
+        text = optimize.prompt("conductor", req)
+        self.assertIn('eval-improve/SKILL.md, "Propose a definition for a person"', text)
+        self.assertIn("### Propose a definition for a person",
+                      (optimize.HERE.parent.parent / "eval-improve" / "SKILL.md").read_text())
+        for folder in (str(self.set), str(self.work)):
+            self.assertNotIn(folder, text)
 
     def test_flags_other_than_the_model_are_named_and_not_used(self):
         self.assertEqual(optimize.agent_model("--model sonnet --permission-mode acceptEdits"),

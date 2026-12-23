@@ -14,7 +14,8 @@ the golden.
 
 - `derive_keys.py`: derive one golden. With a truth model you have no Publisher tools: read the model text
   in your folder and run each query with the script the prompt names. Reply in one of the prompt's three
-  shapes. A golden is `kind: scalar` or `rows`. Two defensible readings: reply `two_readings`. The data
+  shapes. A golden is `kind: scalar` or `rows`. A term nobody defines: reply `two_readings` with the term and
+  each reading, with its value and query where you have them. The data
   lacks what the question asks: reply `not_answerable`, with two queries by different routes that confirm
   the gap. Take each `expectedEntities` id from the model text.
 - `golden_routes.py ask`: write the routes for goldens that exist (section "Write the routes"). Your folder
@@ -27,12 +28,13 @@ You are never the improver of the edit whose routes you write.
 - Use your full model access, and query until you can defend the answer. The agent tested later holds only
   `get_context` and `execute_query`. You are not that agent.
 - Write the query on the raw data (the truth package) as `canonicalQuery`. A number with no query is a guess.
+  With no truth package, write it on the model; `verify_goldens.py` then says no raw check was made.
 - Write a second query that reaches the same answer by another route as
   `golden.verification.verifyQuery`, with `primaryAxis` and `variesAxis` saying how the two differ. Two
   routes over the same raw parsing share its bugs.
 - Set `status: provisional`. Only `verify_goldens.py --promote` marks a golden verified.
-- Where two readings are both defensible and nothing settles one, do not pick: record both as readings
-  (below), or by hand as an ambiguous golden (the eval-loop skill's `reference/golden-side-door.md`).
+- Where two readings are both defensible and nothing settles one, do not pick: record each as a reading of a
+  golden with the authority `nobody` (below). It is scored by the set's policy for an unclear question.
 - A question no query can settle is not a failed derivation. It is a `criteria` golden (eval-import
   SKILL.md, step 4).
 
@@ -41,8 +43,10 @@ You are never the improver of the edit whose routes you write.
 `golden.authority` is one of `data`, `model_definition`, `business_definition`, `attested_value`, `nobody`
 (the framework's table "Who has the authority to say what is true?"). Ask what would settle the answer:
 
-- The data alone, read the obvious way: `data`.
-- A field the model defines, whose definition is the truth (its revenue, its species): `model_definition`.
+- The model, when the golden uses any term, filter or measure the model defines (its revenue, its species,
+  its rule for a cancelled order): `model_definition`. Name each one in `definitions`.
+- The data alone, for a question with no defined term or filter behind it (how many rows, the latest date):
+  `data`.
 - A meaning someone gave that the model does not hold (a summer window, who counts as a customer):
   `business_definition`.
 - A number someone gave, with no logic you can check: `attested_value`.
@@ -97,10 +101,18 @@ that has a value, and name the reading it answers (`reading`, an index into `rub
   value. No route check compares an answer with it, and it gives search nothing to find.
 - Never give a route beside a `missing` entry: the script refuses the question's reply.
 
+Then say what the question's words mean on this model, in `settled`: each term a field, filter or source of
+the model decides, the one it maps to, and in `alsoFits` every other published field or source that fits the
+words equally well, each with the query that would answer the question by it. You did not derive the golden,
+so this is a second look: read the question first, and do not start from the golden's field. The script runs
+each of those queries. One that gives the same value is no other reading. One that gives another value turns
+a golden not yet verified into one nobody defines, with every reading kept; a verified golden is only
+flagged for a person. Leave `settled` out where you cannot say what a word means: the golden then stays
+unverified.
+
 Reply with the JSON object the request shows (`golden_routes.py`, `REQUEST`). The script runs each route
 on the served model, reads the fields it reads from the model's own report (its needs), and keeps whether
-it gives the reading's value. It never writes a golden's fixed part: an authority or definition you read
-differently is reported for a person.
+it gives the reading's value. An authority or definition you read differently is reported for a person.
 
 ## Write `expectedEntities`
 
@@ -119,11 +131,15 @@ What makes it verified depends on its authority: the framework's table "What ver
 | Golden | Becomes `verified` by | `verifiedBy` |
 |---|---|---|
 | holds a value, authority `data` or `business_definition` | `verify_goldens.py --promote`, when the value re-derives from the truth package and a second derivation agrees; a business definition's conventions must also name who attested them | `verify_goldens.py --promote` |
-| holds a value, authority `model_definition` | `--promote`, when the value re-derives from the truth package and a stored route on the model gives it (`golden_routes.py check`) | `verify_goldens.py --promote, the model's route and the raw data agree` |
+| holds a value, authority `model_definition` | `--promote`, when a stored route on the model served gives it and the value re-derives from the truth package, each query returning every column the golden states | `verify_goldens.py --promote, the model's route and the raw data agree` |
+| the same, where no truth package is served; or a `business_definition` with every definition attested whose `derivation` over the model's fields gives the value | `--promote`, from a route on a merged model (below) whose `settled` names a field for its words and no other that fits; the result counts these | `a query over the model's own fields gave the value, and no check on the raw data was made` |
 | holds a value, authority `attested_value` | `--promote --attest "<who vouched, when and how>"` | `attested: ...` |
-| `kind: criteria` or `kind: unanswerable` | its `golden.rubric`, which says what a passing answer says; `--promote` marks it | `authored_criteria` |
+| `kind: criteria` or `kind: unanswerable` | its `golden.rubric`, which says what a passing answer says; `--promote` marks it, after running the queries an `unanswerable` golden carries when a truth server is given: one meant to find nothing that finds something, or that fails, holds it back | `authored_criteria` |
 
-A golden that states no authority is never promoted. Two derivations agree when (`rows_agree` in the
+A model is **merged** when a person let it in (`golden_routes.unmerged`, asked each time a golden is verified on
+the model alone or takes a definition from it): it equals the `[published]` version, or else the git remote's
+default branch (the set's folder, `evals/` and another package's folder are not compared). With neither, any version counts but one the loop made. A golden that
+states no authority is never promoted. Two derivations agree when (`rows_agree` in the
 eval-loop skill's `scripts/boxes/golden_rules.py`):
 
 - they return the same number of rows, and each row of one pairs with a row of the other, in any order;
@@ -150,3 +166,12 @@ value carries over. A route that no longer runs (a rename) sends the question ba
 waits. A value that moved goes by authority (the framework's table "after a change"): the data flags the
 edit, the model's definition changed by a person is derived again, changed by the loop needs an attested
 source, and anything a person attested waits for that person.
+
+A golden with a term nobody defines is asked about again, once per merged model version, before the run's
+first answers. Look for a field the model now publishes for that term. When there is one, give the route and
+a `settled` entry with the golden's own word for the term: the golden then takes that field's value and the
+authority `model_definition`, and nobody signs it. When there is none, give the `missing` entry. A field that
+was there when the model was last said to lack the term is no new definition, so the golden stays as it is; where
+nobody kept that version's fields, it goes to `needs_review`. `R sample-logs keys` asks the same of a new golden,
+since the deriver saw only the truth package. Asking is a paid call only when nothing else in that step needs
+routes.

@@ -1,3 +1,4 @@
+##! experimental.aggregate_order_by
 // The targets: every package the list names (record.py's `target` table) and every package with stored history,
 // when each loop last ran, and what needs a person on each. Real Malloy over record.malloy, the same local and
 // hosted.
@@ -102,7 +103,8 @@ source: targets is target_rows extend {
   }
   // The improve runs still running, the one that started first first. Their publishes take turns in this order: a
   // run publishes its draft only when its own target is the first row, so two publishes never move main under
-  // each other's drafts. A run that started more than two hours ago and never ended is lost, and leaves the queue.
+  // each other's drafts. A run nothing was heard of for two hours is lost, and a blocked
+  // one waits for a person: both leave the queue.
   view: publish_queue is {
     where: improve_running_since is not null
     select: environment, target, improve_running_since
@@ -139,16 +141,19 @@ source: loop_last_done is kind_loops -> {
   aggregate: last_done_run is max(workflow_run_id)
 }
 
-#(doc) Each target's kinds of work that stopped or recorded no end, by their final outcome (a step stopped and then begun again and finished is not one), and not finished past by a later run of the same loop: that run redid the work.
+#(doc) Each target's kinds of work that stopped, are blocked or recorded no end, by their final outcome (a step stopped and then begun again and finished is not one), and not finished past by a later run of the same loop: that run redid the work. The blocked ones are counted apart, with what blocked each.
 source: target_stops is kind_loops extend {
   join_one: d is loop_last_done on d.target = target and d.work_loop = work_loop
 } -> {
-  where: (status = 'stopped' | 'lost') and (d.last_done_run is null or d.last_done_run <= workflow_run_id)
+  where: (status = 'blocked' | 'stopped' | 'lost') and (d.last_done_run is null or d.last_done_run <= workflow_run_id)
   group_by: target
-  aggregate: n is count()
+  aggregate:
+    n is count() { where: not is_blocked }
+    blocked is count() { where: is_blocked }
+    blocked_why is string_agg_distinct(reason_why, '; ') { where: is_blocked and reason_why != ''; order_by: reason_why }
 }
 
-#(doc) What needs a person on each target, counted: goldens to review, selected questions with no usable golden, invalid checks, runs that stopped early and were not run again, and changes a run stopped before deciding.
+#(doc) What needs a person on each target, counted: runs an error blocked, goldens to review, selected questions with no usable golden, invalid checks, runs that stopped early and were not run again, and changes a run stopped before deciding.
 source: attention_counts is attention_targets extend {
   join_one: g is questions -> {
     where: (effective_status = 'needs_review' | 'repaired') and state = 'selected'
@@ -175,22 +180,25 @@ source: attention_counts is attention_targets extend {
 
 #(doc) What needs a person, counted: one row per target and kind of thing, with the page that lists it. A run ended because there was nothing to do (`R end --reason nothing_to_do`) ended done: it did not stop early.
 source: attention is slots extend {
-  join_many: t is attention_counts on slot <= 5
+  join_many: t is attention_counts on slot <= 6
 } -> {
-  where: slot <= 5 and t.target is not null
+  where: slot <= 6 and t.target is not null
   select:
     target is t.target
-    ord is slot
+    ord is pick 0 when slot = 6 else slot
     what is pick 'goldens' when slot = 1 pick 'no_golden' when slot = 2 pick 'invalid_checks' when slot = 3
-      pick 'stopped' when slot = 4 else 'open_candidates'
+      pick 'stopped' when slot = 4 pick 'blocked' when slot = 6 else 'open_candidates'
     n is pick t.g.n ?? 0 when slot = 1 pick t.ng.n ?? 0 when slot = 2 pick t.ic.n ?? 0 when slot = 3
-      pick t.st.n ?? 0 when slot = 4 else t.oc.n ?? 0
+      pick t.st.n ?? 0 when slot = 4 pick t.st.blocked ?? 0 when slot = 6 else t.oc.n ?? 0
+    #(doc) What blocked each blocked run, as it stored it: the command's error, or what the run was ended with.
+    why is pick t.st.blocked_why when slot = 6 else null
 } extend {
   primary_key: attention_key
   dimension:
     attention_key is concat(target, '|', what)
     #(doc) What it counts, in words.
     label is
+      pick 'Runs blocked by an error' when what = 'blocked'
       pick 'Right answers that need a person to review them' when what = 'goldens'
       pick 'Selected questions with no usable right answer' when what = 'no_golden'
       pick 'Checks that came out invalid' when what = 'invalid_checks'
@@ -198,6 +206,7 @@ source: attention is slots extend {
       else 'Changes a run stopped before deciding'
     #(doc) What a person does about it.
     todo is
+      pick 'Clear what blocked each, then start it again.' when what = 'blocked'
       pick 'Check each right answer, then accept or reject it.' when what = 'goldens'
       pick 'Work out a right answer for each, or retire the question.' when what = 'no_golden'
       pick 'Open the run to see why, then measure again.' when what = 'invalid_checks'
@@ -208,11 +217,11 @@ source: attention is slots extend {
     #(doc) The page that lists them.
     opens is
       pick 'questions' when what = 'goldens' | 'no_golden'
-      pick 'runs' when what = 'invalid_checks' | 'stopped'
+      pick 'runs' when what = 'invalid_checks' | 'stopped' | 'blocked'
       else 'candidates'
   // In the order the Overview lists them (`ord`).
   view: needs_person is {
-    select: what, label, todo, `loop`, opens, n, ord
+    select: what, label, why, todo, `loop`, opens, n, ord
     order_by: ord
   }
 }

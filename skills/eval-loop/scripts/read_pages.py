@@ -138,6 +138,12 @@ def refusal(page: str) -> str | None:
     return None
 
 
+def unnamed(text: str) -> str:
+    """A page's text with no held-out question named. The app names one "Held-out question <qid>", for a person;
+    the agent that runs a loop reads this text, and sees that there is one and not which."""
+    return re.sub(r"(Held-out question) \S+", r"\1", text)
+
+
 def base_of(app: str) -> str:
     """The app's address with its own check turned on, which is how a reader knows a page is drawn, and
     with no page named."""
@@ -224,6 +230,7 @@ def main(argv: list[str] | None = None, draw: Callable[..., dict] = draw,
             failed += 1
             print(f"{name} had not finished loading when it was read: a part of it may be missing. Fix: read "
                   f"it again", file=sys.stderr)
+        p["text"] = unnamed(p.get("text") or "")
         if a.out:
             f = a.out / (re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") + ".txt")
             f.write_text(p["text"] + "\n")

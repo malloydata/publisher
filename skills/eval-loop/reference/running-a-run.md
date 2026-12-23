@@ -103,7 +103,7 @@ eval.py verify --set <set> [--model <package>]
 
 # 2b. only on a set whose goldens are still provisional: promote what re-derived and has a
 #     second derivation (the eval-import skill's deriving-a-golden.md). `--refresh`
-#     rewrites a drifted value and never changes a status.
+#     rewrites a drifted value; a golden it rewrote is provisional again until --promote.
 eval.py verify --set <set> --promote
 
 # 2. smoke one case, then the arm. Goldens are re-derived first; a drifted set refuses.

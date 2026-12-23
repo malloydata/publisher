@@ -204,6 +204,39 @@ simulated time as a table's.
    `--package <copy>` only when no history package holds `[storage] dir`);
    `build-history-app.md` says whether a rebuild is needed.
 
+**Lookup models.** Some models store a figure that cannot be added up, such
+as a unique count, once per key, and guard its measure so it answers only for
+one row: `pick null when count(unique_visitors) > 1 else
+unique_visitors.max()`. That is a lookup, not a distinct count. **Never add up
+or average such a measure**, in a query, a rollup or a new measure: a visitor
+seen in two weeks would count twice.
+
+`simulate` names each lookup measure, and with `--count-rows` checks its key:
+the most rows any key holds must be 1. The key is every field the queries group
+or filter by, and the field the source's access gate reads. When a key holds
+more, nothing is proposed, and the report names a field that completes the key
+when it finds one. Otherwise write what it prints:
+
+```malloy
+measure:
+  #(rollup) grain=["region", "site", "week"]
+  lookup_rows is count()
+  #(rollup) grain=["region", "site", "week"]
+  unique_visitors_stored is unique_visitors.max()
+  unique_visitors_one_row is pick null when lookup_rows > 1 else unique_visitors_stored
+```
+
+- `#(rollup)` goes on the two stored measures, never on the `pick`: that one
+  is not built, and runs live.
+- A gated source must declare the gate itself, with the gate's field in the
+  grain. One that inherits its gate runs live: it needs a new source over the
+  table, with its own gate.
+- An extension that adds a `where:` is not answered by its base's rollup.
+  Write the measures on the extension itself.
+- `count()` is stricter than `count(x)`: two rows holding the same value pass
+  the old guard, and give null under this one. Compare the two measures'
+  answers, and report each difference as a repeated key, never as noise.
+
 **Rewriting callers.** A slow ad hoc query that no rollup or copy serves
 stays slow whatever is stored. When asked, make each a stored named query
 and change its callers:

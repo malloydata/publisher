@@ -520,7 +520,7 @@ class WhatTheScoreRestsOn(unittest.TestCase):
                 for eid, v in verdicts.items()}
 
     def case(self, ids=("measure:s:m",), **golden):
-        g = {"status": "verified", "kind": "scalar", "value": 1}
+        g = {"status": "verified", "kind": "scalar", "value": {"m": 1}, "canonicalQuery": "run: s -> m"}
         g.update(golden)
         return {"qid": "q", "golden": g,
                 "expectedEntities": {"required": list(ids)}}
@@ -535,10 +535,10 @@ class WhatTheScoreRestsOn(unittest.TestCase):
         return vd.case_basis(case, ledger or {}, set(stale), self.set_dir)
 
     def derived_twice(self):
-        """gold/q.json holding the rows of both derivations."""
+        """gold/q.json holding the rows of both derivations of the golden's own query."""
         (self.set_dir / "gold").mkdir(exist_ok=True)
-        (self.set_dir / "gold" / "q.json").write_text(json.dumps({"truthRows": [{"m": 1}],
-                                                                  "verifyRows": [{"m": 1}]}))
+        (self.set_dir / "gold" / "q.json").write_text(json.dumps({
+            "truthQuery": "run: s -> m", "truthRows": [{"m": 1}], "verifyRows": [{"m": 1}]}))
 
     def test_a_second_derivation_makes_a_key_independent(self):
         # It was established twice, in differently shaped ways, so no single
@@ -549,6 +549,9 @@ class WhatTheScoreRestsOn(unittest.TestCase):
         self.assertEqual(self.basis(c), "unchecked")
         self.derived_twice()
         self.assertEqual(self.basis(c), "independent")
+        # Of a value the golden no longer holds, or by a query it no longer has, it is not.
+        for change in ({"value": {"m": 2}}, {"canonicalQuery": "run: s -> other"}):
+            self.assertEqual(self.basis(self.case(**change)), "unchecked")
 
     def test_free_text_verifiedby_is_not_the_signal(self):
         # The regression: matching `verifiedBy` by prefix classified 34 goldens

@@ -145,7 +145,7 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 The prices a workflow run priced its options with (`R options`): the
 simulation's own objective in `options.json`, else the set's `[performance]`.
 They are columns of the run's `workflow` row: `price_card_at` (when) and
-`costmodel.PRICE_CARD`. Readers take the newest card per target. The history model's `prices` source gives every target a row: its
+`costmodel.PRICE_CARD`. Readers take the newest card per target. In the history model, `prices` gives every target a row: its
 newest card (`basis` `price_card`), or, with no card, BigQuery on demand's
 public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`). The
 newest card decides even when it leaves a price unset: `R options` always
@@ -154,7 +154,9 @@ whose prices are empty, and that price is unknown, not a list price.
 
 The simulator fills prices the same way (`costmodel.with_list_prices`): a
 warehouse whose billing the set does not name bills by bytes, and an unset
-byte or storage price is the list price. A price the set gives wins. Time or
+byte or storage price is the list price, when a config names a BigQuery
+connection for the model and leaves none of its connections' types unknown.
+Otherwise the options report bytes and no dollars. A price the set gives wins. Time or
 fixed-fee billing, and the managed lake, get no list price: unset stays
 unknown. `price_basis` is `list_price` when any price came from the list, and
 `list_priced` names those prices.

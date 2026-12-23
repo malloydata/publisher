@@ -248,6 +248,9 @@ source: nested is nested_raw extend {
             malloy:
                "run: nested -> { group_by: tag is tags.each; aggregate: n; order_by: tag }",
             expect: "live",
+            // An ARRAY<STRING> is a type a stored column spells; Snowflake's
+            // ARRAY is not.
+            expectOn: { bigquery: "served" },
          },
          {
             name: "a count over the source",
@@ -356,7 +359,11 @@ export function renderWarehouseFiles(
          )
          .replace(
             /@PERSIST_SPLIT\(([^)]*)\)/g,
-            (_m, name: string) => `#(materialize)\n#@ name="${named(name)}"`,
+            // The name is on `#(materialize)`, the one place it is read from:
+            // BigQuery has no default dataset, so a table named only on the
+            // `#@` line has nowhere to be built and is refused.
+            (_m, name: string) =>
+               `#(materialize) name="${named(name)}"\n#@ name="${named(name)}"`,
          )
          // Both variants write `#(materialize) name=`, as shapes.ts renders
          // `database`: a warehouse table is always placed in the scratch
@@ -404,11 +411,14 @@ function qualifyLiteralNames(
       .join("\n");
 }
 
-/** The tier a served query must report, as the DuckDB fixture expects it. */
+/** The tier a served query must report: the dialect's own, else as the DuckDB fixture expects it. */
 export function expectedTier(
    query: ConformanceQuery,
    variant: Variant,
+   dialect: Dialect,
 ): Expect {
+   const own = query.expectOn?.[dialect];
+   if (own) return own;
    return typeof query.expect === "string"
       ? query.expect
       : (query.expect?.[variant] ?? "served");

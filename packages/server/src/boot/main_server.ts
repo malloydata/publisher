@@ -241,6 +241,8 @@ export function startMaterializationSchedulerFromEnv(
    // No scheduled fire may start a build a shutdown would cut, whatever began
    // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
    whenShutdownBegins(() => scheduler.stop());
+   // Nor may one once another process holds the store: each would be refused.
+   store.storageManager.onStoreTakenOver(() => scheduler.stop());
    return scheduler;
 }
 

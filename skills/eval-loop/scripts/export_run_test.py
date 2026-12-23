@@ -191,6 +191,15 @@ class Export(unittest.TestCase):
             ex.export(self.run, self.set, self.root / "out")
         self.assertIn("is not the one this run scored", str(e.exception))
 
+    def test_a_run_from_before_sets_were_hashed_this_way_says_to_start_a_new_one(self):
+        meta = json.loads((self.run / "run.json").read_text())
+        (self.run / "run.json").write_text(json.dumps({**meta, "datasetSha": "0" * 64}))
+        with self.assertRaises(SystemExit) as e:
+            ex.export(self.run, self.set, self.root / "out")
+        self.assertIn("before the way sets are hashed changed", str(e.exception))
+        self.assertIn("Fix: start a new run", str(e.exception))
+        self.assertNotIn("check out the set's commit", str(e.exception))
+
     def test_a_replay_exports_its_scores_as_attempts(self):
         (self.run / "events.jsonl").write_text("")
         (self.run / "results.jsonl").write_text(json.dumps(
