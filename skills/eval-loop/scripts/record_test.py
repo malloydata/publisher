@@ -12203,7 +12203,7 @@ class PushTest(Base):
         old = os.environ.get("PATH")
         os.environ["PATH"] = str(self.tmp / "empty-bin")
         try:
-            with self.assertRaises(refusals.Refused) as e:
+            with self.assertRaises(refusals.NoDuckDB) as e:
                 record_io.duckdb("select 1")
         finally:
             os.environ["PATH"] = old
@@ -14706,6 +14706,44 @@ class RefusalMessageTest(unittest.TestCase):
         self.assertIsNotNone(record.inherited_filter_reason(self.DENIED))
 
 
+
+
+class MissingDuckDBTest(Base):
+    """The stored rows are Parquet: with no DuckDB to read them a command stops and says what to install. A
+    handler for "nothing recorded yet" that took it for that let R candidate pass its right_target gate."""
+
+    def test_no_reader_of_stored_rows_takes_a_missing_duckdb_for_nothing_recorded(self):
+        self.out.mkdir(parents=True, exist_ok=True)
+        for kind in ("verdict", "measurement", "finding", "scorecard"):
+            (self.out / f"{kind}.parquet").write_bytes(b"x")
+        (self.out / "state.json").write_text(json.dumps({
+            "workflow": "w", "target": "t", "baseline_check": 1,
+            "checks": {"1": {"verdict": "VALID", "runs": ["r1"], "labels": ["r1"]}},
+            "candidates": {"1": {"id": "w_c1", "n": 1, "last": "kept", "targets": ["q1"], "kept_check": 1}}}))
+        a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set)])
+        st = record.State.load(self.out)
+        reads = {
+            "standing_now": lambda: record.standing_now(a, st),
+            "right_again": lambda: record.right_again(a, st, ["q1"]),
+            "overfit_notes": lambda: record.overfit_notes(a, st),
+            "judging_unsettled": lambda: record.judging_unsettled(a, st),  # its handler takes any SystemExit
+        }
+        with mock.patch.dict(os.environ, {"PATH": str(self.tmp / "empty-bin")}), \
+                mock.patch.object(record, "current_check", lambda *x: (1, ["r1"])), \
+                mock.patch.object(record, "base_check", lambda *x: (1, ["r1"])), \
+                mock.patch.object(record, "kept_quality", lambda st: [(1, {"id": "w_c1", "targets": ["q1"]})]):
+            for name, read in reads.items():
+                with self.subTest(name), self.assertRaises(refusals.NoDuckDB) as e:
+                    read()
+                self.assertIn("Fix: install the DuckDB CLI", str(e.exception))
+
+    def test_a_refusal_is_one_class_whichever_copy_of_record_raises_it(self):
+        # `python3 record.py` runs as __main__ and is imported too: two copies, which must share the class.
+        import runpy
+        other = runpy.run_path(str(HERE / "record.py"), run_name="record_as_main")
+        self.assertIs(other["Refused"], refusals.Refused)
+        self.assertIs(record.Refused, refusals.Refused)
+        self.assertIs(record_io.Refused, refusals.Refused)
 
 
 class RefusalCodeTest(unittest.TestCase):

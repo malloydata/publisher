@@ -850,7 +850,11 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.out is None:
         a.out = record.workdir(argparse.Namespace(workdir=a.workdir, set_dir=a.set_dir)) / "opt"
-    return optimize(a)
+    try:
+        return optimize(a)
+    except refusals.NoDuckDB as exc:  # its own exit code would be 1, a safety stop's
+        print(f"optimize: stopped: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
 
 
 # ---------------------------------------------------------------- the default agent

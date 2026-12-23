@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True  # a package draft refuses binary files such as _
 from record_schema import (  # noqa: E402
     KIND_CODE, LOAD_KEYS, MERGED_AWAY, MERGED_INTO, PREFIX, RECORD_SCHEMA_VERSION, ROW_KINDS, SCHEMA, as_kind,
     as_stored, columns, kind_of, record_tables, table_columns)
-from refusals import Refused  # noqa: E402
+from refusals import NoDuckDB, Refused  # noqa: E402
 
 # A golden's record_json holds its truth rows, uncapped: a long list key goes
 # past csv's default 131,072 characters. Every reader of the record's CSVs
@@ -331,10 +331,10 @@ def duckdb(sql: str) -> None:
         argv = ["uv", "run", "-q", "--with", "duckdb", "python3", "-c",
                 "import duckdb, sys; duckdb.connect().execute(sys.stdin.read())"]
     else:
-        raise Refused("the stored record is Parquet, and neither the `duckdb` command nor `uv` is on PATH, so "
-                      "it cannot be written or read.",
-                      "install the DuckDB CLI (https://duckdb.org/docs/installation), or uv, which runs DuckDB "
-                      "from Python")
+        raise NoDuckDB("the stored record is Parquet, and neither the `duckdb` command nor `uv` is on PATH, so "
+                       "it cannot be written or read.",
+                       "install the DuckDB CLI (https://duckdb.org/docs/installation), or uv, which runs DuckDB "
+                       "from Python")
     r = subprocess.run(argv, input=sql, capture_output=True, text=True)
     if r.returncode != 0:
         raise OSError(f"DuckDB failed: {(r.stderr or r.stdout).strip()[-600:]}")

@@ -289,7 +289,7 @@ from record_schema import (  # noqa: E402
     ROW_KINDS, SCHEMA, SERVE_EVENTS, SERVING_STATES, STEP_REASON_LABEL, TASK_KIND, TASK_LABEL, TEST_LABEL, as_kind,
     as_stored, columns, hosted_database, kind_of, record_tables, resume_source, stored_table, table_columns)
 from record_text import clip  # noqa: E402
-from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
+from refusals import CANDIDATE_GATES, GATE_WORDS, NoDuckDB, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
@@ -1213,6 +1213,8 @@ def attested_route_lines(store, routes_id: str, held: set[str]) -> list[str]:
         return []
     try:
         items = store.routes(routes_id).items
+    except NoDuckDB:
+        raise
     except (Refused, SystemExit, KeyError, ValueError):
         return []
     got = [(it["qid"], r) for it in items for r in it.get("routes") or []
@@ -3602,6 +3604,8 @@ def store_unstable(a, st: State) -> None:
         return
     try:
         found = unstable_findings(a, st, current_check(st)[1])
+    except NoDuckDB:
+        raise
     except (Refused, SystemExit, KeyError, OSError, ValueError):
         return
     store = record_store(a, st)
@@ -6275,6 +6279,8 @@ def need_facts(a, store, scorecard_id: str):
     from boxes import diagnose_search
     try:
         fields = store.subject_fields(store.scorecard(scorecard_id).subject_id)
+    except NoDuckDB:
+        raise
     except (SystemExit, KeyError, ValueError, OSError):
         fields = None
     repo = model_repo(a)
@@ -6482,6 +6488,8 @@ def doubted_unsettled(a, st: State) -> tuple[list[str], list[str]]:
     try:
         doubted = doubted_in(a, labels, st.get("rows_dir"))
         runs = [side_verdicts(a, [lab], st.get("rows_dir")) for lab in labels]
+    except NoDuckDB:
+        raise
     except (Refused, SystemExit):
         return [], []
     matched = {q for r in runs for q, v in r.items() if score_rules.outcome(v) == "pass"}
@@ -6563,6 +6571,8 @@ def judging_unsettled(a, st: State) -> list[str]:
     this run settled yet. Their fix is a rubric repair, never a model edit (diagnose_rules.UNSTABLE_FIX)."""
     try:
         rows = [unstable_row(f) for f in unstable_findings(a, st, current_check(st)[1])]
+    except NoDuckDB:
+        raise
     except (Refused, SystemExit, KeyError, OSError, ValueError):
         return []
     return sorted(u["qid"] for u in rows if u["half"] == "judge" and u["qid"] not in settled_repairs(st))
@@ -7690,6 +7700,8 @@ def then_out_of_reach(a, store, label: str):
         had = {(f["kind"], f["source"], f["name"])
                for f in version_fields(store, subject.id, subject.content_hash) or []}
         events = ledger.read_jsonl(run / "events.jsonl")
+    except NoDuckDB:
+        raise
     except (Refused, SystemExit, OSError, ValueError, KeyError, pin.PinRefused):
         return lambda qid, need: False
     returned: dict[str, set[str]] = {}
@@ -7821,6 +7833,8 @@ def routes_from_right_answers(a, st: State, store, run: pathlib.Path, meta: dict
         w = pin.workload(a.set_dir)
         m, sc, _ = chain.run_scorecard(a.set_dir, run, w, score_answer.goldens(a.set_dir, w.id), s, store)
         have = pin.routes_now(store, a.set_dir, w, s)
+    except NoDuckDB:
+        raise
     except (Refused, SystemExit, OSError, ValueError, KeyError, IndexError, AttributeError, pin.PinRefused) as exc:
         print(f"# no route was read from {run.name}'s right answers: {str(exc).splitlines()[0]}", file=sys.stderr)
         return

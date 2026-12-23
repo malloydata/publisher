@@ -881,6 +881,11 @@ class OptimizeTest(OptimizeBase):
         summary = json.loads((self.out / "optimize.json").read_text())
         self.assertEqual((summary["exit"], summary["reason"]), (optimize.EXIT_SAFETY, "golden_read"))
 
+    def test_a_missing_duckdb_stops_the_run_and_is_no_safety_stop(self):
+        with mock.patch.object(record, "standing_now", side_effect=refusals.NoDuckDB("no DuckDB.", "install it")):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("install it", self.err)
+
     def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
         def gaps(a):
             raise refusals.Refused("the set audit found gaps.", "fix each gap")
