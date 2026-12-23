@@ -830,6 +830,15 @@ class ImproveQualityTest(Base):
             self.assertIn(f"# run {side} without the 1 golden(s) repaired and not reviewed (q1): passed 8 of 9",
                           self.err)
 
+    def test_check_counts_a_held_out_repaired_golden_and_never_names_it(self):
+        golden = {"kind": "rubric", "rubric": "anything"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": "holdout" if q == "q9" else "dev",
+             "golden": {**golden, "status": "repaired" if q in ("q1", "q9") else "verified"}}) + "\n" for q in QIDS))
+        self.assertEqual(self.baseline()[0], 0)
+        self.assertIn("without the 2 golden(s) repaired and not reviewed (q1, 1 held out)", self.err)
+        self.assertNotIn("q9", self.err)
+
     def test_r_show_prints_what_the_run_has_spent_by_step(self):
         """Paid run 7, item 11: no command printed the run's spend, so the conductor kept the tally by hand.
         Diagnose was in no total at all, so the budget did not see it."""
@@ -3796,7 +3805,8 @@ class SearchFirstTest(Base):
 
     def test_r_check_still_names_the_working_questions_on_a_failed_sealed_question_s_patterns(self):
         said = self.sealed_run()
-        self.assertIn("held-out q3 failed (by-region): working questions on the same patterns: ", said["R check"])
+        self.assertRegex(said["R check"], r"# \d+ held out failed\. Working questions on their patterns: ")
+        self.assertNotIn("held-out q3", said["R check"])
 
     def test_r_measure_says_what_search_returned_as_the_record_reads_it(self):
         """Paid run 7, item 10: the run printed one search share and the app another, with no word on why. R
@@ -6199,7 +6209,7 @@ class RepairWordsTest(unittest.TestCase):
 class HeldOutFailuresTest(unittest.TestCase):
     """After a check, a failing holdout question is matched to working ones by tags only."""
 
-    def test_a_failing_holdout_names_working_questions_and_reads_no_key(self):
+    def test_a_failing_holdout_is_counted_names_working_questions_and_reads_no_key(self):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         rows = [{"qid": "d-a", "split": "dev", "family": "fa", "patterns": ["rank", "season"],
@@ -6213,8 +6223,10 @@ class HeldOutFailuresTest(unittest.TestCase):
             lines = record.held_out_failures(d, [{"h-x": "no_match", "h-y": "match", "d-a": "no_match"},
                                                  {"h-x": "match", "h-y": "match"}])
         self.assertEqual(lines, [
-            "# held-out h-x failed (rank, threshold): working questions on the same patterns: d-a (rank)",
+            "# 1 held out failed. Working questions on their patterns: d-a (rank)",
+            "#   no working question has threshold. Fix: add a working question on threshold",
             "#   no working question has rank + threshold. Fix: add a working question on rank + threshold"])
+        self.assertNotIn("h-x", err.getvalue())
         self.assertNotIn("SECRET", err.getvalue())
 
 
@@ -6226,10 +6238,15 @@ class RouteUnstableTest(unittest.TestCase):
                  {"qid": "j", "split": "dev", "class": "answerer_slip", "dimension": "other"},
                  {"qid": "m", "split": "dev", "class": "answerer_slip", "dimension": "population"},
                  {"qid": "s", "split": "dev", "class": "answerer_slip", "dimension": "rounding"},
-                 {"qid": "h", "split": "holdout", "class": "golden_wrong", "dimension": "grain"},
+                 {"qid": "held-1", "split": "holdout", "class": "golden_wrong", "dimension": "grain"},
+                 {"qid": "held-2", "split": "test", "class": "answerer_slip", "dimension": "grain"},
                  {"qid": "r", "split": "dev", "class": "run_failed", "dimension": ""},
                  {"qid": "o", "split": "dev", "class": "question_or_rubric", "dimension": "period"}]
-        got = {line.split()[2].rstrip(":"): line for line in record.route_unstable(flips, {"j"})}
+        lines = record.route_unstable(flips, {"j"})
+        got = {line.split()[2].rstrip(":"): line for line in lines}
+        self.assertEqual(lines[-1], "# unstable: 2 held out, never diagnosed and never named; R check named the "
+                                    "working questions on their patterns")
+        self.assertNotIn("held-", "".join(lines))
         self.assertIn("Start the repair agent", got["k"])
         self.assertIn("graded inconsistently", got["j"])
         # A slip is the model's first: the answer changed between tries (eval-diagnose, "A question unstable
@@ -6243,8 +6260,6 @@ class RouteUnstableTest(unittest.TestCase):
         # An open question is the set's, never re-routed to the model.
         self.assertIn("owner dataset", got["o"])
         self.assertNotIn("model leaves", got["o"])
-        self.assertEqual(got["h"], "# unstable h: held out, never diagnosed; R check named the working "
-                                   "questions on its patterns")
 
 
 class SelectionHistoryTest(SelectionBase):
@@ -9113,6 +9128,23 @@ class RecoverTest(Base):
         # The same measurement, written again: its rows now belong to check 2.
         self.assertEqual({r["check_n"] for r in self.rows("opt_measurement__")}, {"2"})
         self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
+
+    def test_a_held_out_answer_answered_again_is_counted_and_never_named(self):
+        """Both `R measure` (it answers a voided answer once more itself) and `R check --recover` listed each
+        with why it was voided."""
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))
+        wf, b = self.voided_baseline(qids=("q3", "q9"))
+        self.assertNotIn("q9", self.err)
+        self.R("check", "--recover")
+        self.assertIn("q3 (out of turns), 1 held out", self.err)
+        self.assertNotIn("q9", self.err)
+        said = io.StringIO()
+        with mock.patch.object(record, "call", lambda *a, **k: (0, "")), contextlib.redirect_stderr(said):
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                            "--workdir", str(self.work)])
+            record.auto_recover(a, record.State.load(self.out), [b])
+        self.assertIn("once more before the check: q3 (out of turns), 1 held out", said.getvalue())
 
     def test_still_voided_after_its_second_attempt_stays_invalid(self):
         wf, b = self.voided_baseline()
@@ -13307,6 +13339,33 @@ class JudgeCheckTest(Base):
         self.assertIn("Fix: R judge-check --again --max-cost-usd <a larger cap>", msg)
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 0.6)
         self.assertEqual(self.rows("opt_judge_check__"), [])
+        # A held-out answer it left is counted.
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "split": "holdout" if q == "q3" else "dev"}) + "\n" for q in QIDS))
+        self.assertIn("not judged again (1 held out), so", self.refused("judge-check", "--max-cost-usd", "0.5"))
+
+    def test_a_held_out_mixed_verdict_is_counted_and_never_named(self):
+        """The judge disagreeing with itself on a held-out answer says how that question was answered."""
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))
+        self.checked = []
+
+        def mixed(words, env_file, capture=False):
+            rc, out = self.fake_check(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "check_judge.py"]:
+                p = pathlib.Path(words[words.index("--out") + 1])
+                p.write_text(json.dumps({**json.loads(p.read_text()), "unstable": 2, "rows": [
+                    {"qid": q, "mixed": True} for q in ("q2", "q9")]}))
+            return rc, out
+        record.call = mixed
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        self.R("judge-check")
+        self.assertIn("# mixed verdicts: q2, 1 held out.", self.err)
+        self.assertNotIn("q9", self.err)
+        said = self.refused("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("(q2, 1 held out)", said)
+        self.assertNotIn("q9", said)
 
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)

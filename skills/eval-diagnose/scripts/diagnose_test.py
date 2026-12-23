@@ -819,6 +819,34 @@ class NarrowCallWritesItsFinding(unittest.TestCase):
         self.assertEqual(rc, 0)
         return grouped
 
+    def test_a_held_out_question_is_counted_and_never_named(self):
+        """The account of what was not diagnosed listed held-out failures and held-out passes in two lines, with
+        --only too, so the conductor read which way each held-out question went."""
+        import contextlib
+        import io
+        splits = {"h-fail": ("holdout", "no_match"), "h-pass": ("holdout", "match"),
+                  "t-fail": ("test", "no_match"), "t-pass": ("test", "match"), "h-void": ("holdout", None)}
+        with (self.set_dir / "cases.jsonl").open("a") as f:
+            f.writelines(json.dumps({"qid": q, "split": s, "question": "x"}) + "\n" for q, (s, _) in splits.items())
+        with (self.run / "events.jsonl").open("a") as f:
+            f.writelines(json.dumps({"kind": "score", "qid": q, "verdict": v, "reason": "answerer_truncated"}) + "\n"
+                         for q, (_, v) in splits.items())
+        for extra in ((), ("--only", "q2", "--no-cluster")):
+            said = io.StringIO()
+            with self.subTest(extra=extra), contextlib.redirect_stderr(said), \
+                    mock.patch.object(diagnose, "diagnose_one", lambda q, *a, **k: {"qid": q, **self.ok()}), \
+                    mock.patch.object(diagnose, "cluster", lambda *a, **k: {"clusters": []}), \
+                    contextlib.redirect_stdout(said):
+                diagnose.main(["--run", str(self.run), "--set", str(self.set_dir), "--no-role-skills",
+                               "--parallel", "1", *extra])
+                for q in splits:
+                    self.assertNotIn(q, said.getvalue())
+                self.assertIn("  1 holdout, withheld from diagnosis: 1 held out", said.getvalue())
+                self.assertIn("1 passing case(s) kept out of diagnosis -- test, never diagnosed: 1 held out",
+                              said.getvalue())
+                if extra:
+                    self.assertIn("  2 not named in --only: q1, q3", said.getvalue())
+
     def open_issues(self):
         import ledger
         sys.path.insert(0, str(pathlib.Path(diagnose.__file__).resolve().parents[2] / "eval-loop" / "scripts"))

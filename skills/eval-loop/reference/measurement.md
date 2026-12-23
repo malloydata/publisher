@@ -73,7 +73,8 @@ You, the conductor. `R` does the first pass:
    population, measure, grain and others). `run_failed` is read from the run's
    own record, never from the triage agent.
 2. `R judge-check` judges every answer 3 times, then prints one line per
-   unstable question, naming its case and the next step.
+   unstable working question, naming its case and the next step, and one
+   line that counts the held-out ones.
 
 The order `R` applies, first match wins:
 
@@ -102,11 +103,13 @@ fail (`R repair --still-wrong`, `repair-agent.md`). Never reword the question.
 
 A holdout or test question that changes result is never diagnosed: the loop
 must not read its answer, golden or failure. Its coverage is checked from tags
-only. After every check, `R check` prints for each held-out question that
-failed on either run the working questions that share its patterns, and each
-pair of its patterns no working question has, with the fix "add a working
+only. After every check, `R check` prints how many held-out questions failed on
+either run, the working questions that share their patterns, and each pattern
+or pair of patterns no working question has, with the fix "add a working
 question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
-surface"). The set audit refuses a set with such a pair before the next run.
+surface"). It never names a failed one, and neither do flip triage, `R
+judge-check` or diagnose: they print how many were held out. Which held-out
+question failed, passed or changed is for a person to look up. The set audit refuses a set with such a pair before the next run.
 
 ## Voided answers
 

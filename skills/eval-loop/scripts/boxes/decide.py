@@ -254,7 +254,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
-            return None, f"{len(one)} item(s) judged on one side only: {', '.join(one)}; measure that side again"
+            return None, f"{len(one)} item(s) judged on one side only: {names_of(one, hidden)}; measure that side again"
         return True, "every item judged on both sides or neither"
     if check == "no_move":
         def now(i: dict[str, Any]) -> str | None:
@@ -264,7 +264,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         said, why = cond.get("said") or {}, cond.get("why") or {}
         if hit:
             # Each item under the reason for the status it moved to, in the order `to` gives.
-            named = "; ".join(f"{why.get(s, s)}: {', '.join(i['qid'] for i in hit if now(i) == s)}"
+            named = "; ".join(f"{why.get(s, s)}: {names_of([i['qid'] for i in hit if now(i) == s], hidden)}"
                               for s in cond["to"] if any(now(i) == s for i in hit))
             return False, f"{len(hit)} {said.get('failed') or f'item(s) went from {frm} to {to}'}: {named}"
         return True, said.get("held") or f"no item went from {frm} to {to}"
@@ -289,7 +289,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         words = " or ".join(cond["statuses"])
         if hit:
             return (None if cond.get("found") == "unread" else False), \
-                f"{len(hit)} item(s) {words} on the candidate: {', '.join(hit)}"
+                f"{len(hit)} item(s) {words} on the candidate: {names_of(hit, hidden)}"
         return True, f"no item {words} on the candidate"
     if check == "no_slower":
         # A score here is minus a time in ms (score_replay, score_simulation),
