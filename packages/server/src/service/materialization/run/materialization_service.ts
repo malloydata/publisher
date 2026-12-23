@@ -406,7 +406,7 @@ async function storedReadFor(
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
-         // generations (read through 0.28.x) is named by its builtAt.
+         // generations (read through 0.30.x) is named by its builtAt.
          // deprecation:stored-entry-without-generation
          const generation = isGeneration(entry?.generation)
             ? entry.generation

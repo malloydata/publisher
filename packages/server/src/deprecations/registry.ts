@@ -67,7 +67,7 @@ export const DEPRECATIONS = [
       ],
       docs: "docs/database-sessions.md",
    },
-   // ── Slipped to 0.30.0: the generation refusal and the 0.27.x rollback copy ──
+   // ── Slipped to 0.31.0: the generation refusal and the 0.27.x rollback copy ──
    {
       id: "stored-entry-without-generation",
       kind: "deprecation",
@@ -78,7 +78,7 @@ export const DEPRECATIONS = [
          "the entry's `generation`, the build that last wrote its table, as its build wrote it",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.30.0",
+      removeIn: "0.31.0",
       waitsOn: {
          party: SERVICE,
          note: "the host binds only entries a 0.28.0 build wrote, each with its generation, and echoes `generation` on every stored entry it stores and sends",
@@ -91,6 +91,14 @@ export const DEPRECATIONS = [
                   "the refusal is not in 0.29.0: it ships with the unconditional stale-generation check",
                approvedBy: "Kyle Nesbit",
             },
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason:
+                  "the refusal is not in 0.30.0: it ships once no host binds such an entry",
+               approvedBy: "Kyle Nesbit",
+            },
          ],
       },
       uses: [
@@ -100,7 +108,7 @@ export const DEPRECATIONS = [
                "each bound stored entry a build wrote (it names `builtAt` or `builtAddress`) that names no generation, per bind, a host's manifest bind and a rebind included (service/materialization/binding_lifecycle.ts)",
             warning: {
                code: "deprecated-stored-entry-without-generation",
-               text: "A bound stored table's manifest entry names no generation. Accepted through 0.29.x, refusal planned for 0.30.0: bind the entry a 0.28.0 build wrote, which carries its generation",
+               text: "A bound stored table's manifest entry names no generation. Accepted through 0.30.x, refusal planned for 0.31.0: bind the entry a 0.28.0 build wrote, which carries its generation",
             },
          },
       ],
@@ -116,7 +124,7 @@ export const DEPRECATIONS = [
          "the run's `writes` records marked `rebuilt`, which 0.28.0 reads; removed once 0.27.x is no longer a supported rollback target",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.30.0",
+      removeIn: "0.31.0",
       waitsOn: {
          party: "publisher",
          note: "its own removal, which is not built: the write stops once 0.27.x is out of the rollback window",
@@ -126,6 +134,14 @@ export const DEPRECATIONS = [
                to: "0.30.0",
                date: "2026-12-22",
                reason: "the removal is not in 0.29.0",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason:
+                  "the removal is not in 0.30.0: it ships once 0.27.x is out of the rollback window",
                approvedBy: "Kyle Nesbit",
             },
          ],
@@ -355,8 +371,21 @@ export const DEPRECATIONS = [
       replacement: "`index.malloy` curation",
       stage: "ignored",
       deprecatedIn: "0.23.0",
-      // Annotation decision D1: warns in 0.29.x, fails the load in 0.30.0.
-      removeIn: "0.30.0",
+      // Annotation decision D1: warns until 0.31.0 fails the load.
+      removeIn: "0.31.0",
+      waitsOn: {
+         party: "publisher",
+         note: "the refusal, which is not built: packages that still use the mark are rewritten first",
+         slips: [
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason: "the refusal is not in 0.30.0",
+               approvedBy: "Kyle Nesbit",
+            },
+         ],
+      },
       uses: [],
       uncountedBecause:
          "a package warning names each use on the package's `warnings`",
@@ -510,7 +539,7 @@ export const DEPRECATIONS = [
       docs: "docs/security-posture.md",
    },
 
-   // ── Time-boxed: transitional at the address flip, slipped to 0.30.0 ───────
+   // ── Time-boxed: transitional at the address flip, slipped to 0.31.0 ───────
    {
       id: "address-leftover-sweep",
       kind: "deprecation",
@@ -521,7 +550,7 @@ export const DEPRECATIONS = [
          "none: every stored table has its text address from 0.28.0, and a build drops its own copies",
       stage: "accepted",
       deprecatedIn: "0.28.0",
-      removeIn: "0.30.0",
+      removeIn: "0.31.0",
       waitsOn: {
          party: "publisher",
          note: "its own removal, which is not built",
@@ -531,6 +560,14 @@ export const DEPRECATIONS = [
                to: "0.30.0",
                date: "2026-12-22",
                reason: "the removal is not in 0.29.0",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.30.0",
+               to: "0.31.0",
+               date: "2026-12-23",
+               reason:
+                  "the removal is not in 0.30.0: it ships with the end of the reseededTables write",
                approvedBy: "Kyle Nesbit",
             },
          ],

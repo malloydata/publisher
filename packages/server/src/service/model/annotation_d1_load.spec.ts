@@ -4,7 +4,7 @@
 /**
  * Annotation decision D1 (0.29.0): a malformed or misdirected note on any
  * route fails the load, with its file, line and the line to write instead.
- * Three shapes warn in 0.29.0 and fail in 0.30.0: `#(agent-hidden)` in any
+ * Three shapes warn from 0.29.0 and fail in 0.31.0: `#(agent-hidden)` in any
  * use, a near-miss spelling of any route, and `#(description="…")` helper
  * text (annotation D2's). Each shape here loaded before D1: it warned, was
  * ignored, or was accepted silently. Two shapes stay as they are:
@@ -132,7 +132,7 @@ describe("D1: #(classification) that cannot be read fails the load", () => {
    });
 });
 
-describe("D1: #(agent-hidden) warns in 0.29.0, deprecated until 0.30.0 fails it", () => {
+describe("D1: #(agent-hidden) warns in 0.29.0, deprecated until 0.31.0 fails it", () => {
    it("on a source", async () => {
       await expectWarned(
          `${HEADER}#(agent-hidden)\nsource: s is raw\n`,
