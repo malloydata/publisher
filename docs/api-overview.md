@@ -95,6 +95,7 @@ environment's packages before they answer.
   the warehouse never makes a published version `failed`. A package with no version has no contract: it compiles
   against the database as it is now, so there a dropped column reads as `failed`.
 - A database that refuses the login, does not answer or times out records nothing: the earlier result stands.
+  So does a read that failed with words Publisher does not know, and a DuckDB catalog that is not attached.
 - After a `failed` compile the package may still answer from the model compiled before. What this server is
   serving now is on `GET /status`; everything else about a package is on `GET …/packages/{pkg}`.
 

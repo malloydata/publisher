@@ -244,31 +244,84 @@ const READ_TEXT_FAULTS: readonly RegExp[] = [
    /\bdisabled by configuration\b/,
 ];
 
+/**
+ * Failures of a schema read that are the connection's or this server's,
+ * though their words name something that is not there.
+ */
+const READ_NOT_TEXT: readonly RegExp[] = [
+   // A MySQL session Publisher could not open or set up
+   // (mysql_session_guard.ts), a server DuckDB could not reach, a database
+   // file it could not open, and a file this server's own code could not.
+   /\bcould not (open a session|set up its session)\b/,
+   /\b(Unable|Failed) to connect\b/i,
+   /\bCannot open database\b/i,
+   /\bENOENT\b|\bCan't create\/write to file\b/,
+   // DuckDB's missing catalog: an attach that did not happen. Every catalog
+   // has a `main`, so a missing `x.main` is a missing `x`.
+   /\bCatalog (with name\b|"[^"]*" does not exist)/i,
+   /\bbecause (catalog "|schema "[^"]+\.main")/i,
+   // BigQuery's project, which may be the connection's billing project.
+   /\bNot found: Project\b/i,
+   // Snowflake: the session has no database, or a share was withdrawn.
+   /\bThis session does not have a current database\b/i,
+   /\bShared database is no longer available\b/i,
+];
+
+/**
+ * An identity, a warehouse or a key file that does not exist. Read outside
+ * the relation's name ({@link withoutRelationNames}), so a table named
+ * `user` is still a missing table.
+ */
+const IDENTITY_ABSENT =
+   /\b(user|login|account|warehouse|principal|(key|certificate|credentials?) file|the file at)\b.*\b(does not|doesn't) exist\b/i;
+
+/**
+ * A data file DuckDB opened and could not read as what it is (malformed
+ * JSON, not Parquet, a CSV it cannot parse, or an Excel file that is not
+ * one, which it does not name). A remote file's URL is left out: what it
+ * answers may be the store's.
+ */
+const BROKEN_LOCAL_FILE =
+   /\bInvalid Input Error:[\s\S]*?\bfile (= |['"])(?!\w+:\/\/)|\bFailed to open zip for reading\b/i;
+
 /** An `.sql()` source's text refused as wrong in itself, by warehouse. */
 const SQL_TEXT_FAULTS: readonly RegExp[] = [
-   // DuckDB; a missing catalog is an attach that did not happen.
-   /\bParser Error:|\bBinder Error:(?! Catalog ")/,
+   // DuckDB.
+   /\bParser Error:|\bBinder Error:/,
    // Postgres, MySQL, BigQuery, SQL Server, Databricks.
    /\bsyntax error\b|\berror in your SQL syntax\b|\bIncorrect syntax near\b|\bPARSE_SYNTAX_ERROR\b/i,
    // Snowflake, Trino.
    /\bSQL compilation error\b|\bmismatched input\b/i,
    /\b(function|operator|type) .+ does not exist\b/i,
+   // Postgres.
+   /\bcolumn reference "[^"]*" is ambiguous\b|\bmissing FROM-clause entry\b|\bmust appear in the GROUP BY clause\b/,
+   // BigQuery.
+   /\bFunction not found: |\bName \S+ not found inside \S+|\bmust be qualified with a dataset\b/,
+   // SQL Server, Trino, Databricks.
+   /\bis not a recognized built-in function name\b|\bmulti-part identifier .+ could not be bound\b/,
+   /\bFunction '[^']*' not registered\b|\bUNRESOLVED_ROUTINE\b/,
 ];
 
 /**
  * Whether a failed schema read, by its message, says the package is wrong:
- * it names a connection, a table or a column that is not there, or SQL that
- * does not parse. Everything else is false, a wording not known here
- * included: a refused login, a missing grant, a database that did not
- * answer, a timeout or a cancel says nothing of the package.
+ * it names a connection, a table or a column that is not there, a data file
+ * that cannot be read as one, or SQL that is wrong in itself. Everything else
+ * is false, a wording not known here included: a refused login, a missing
+ * grant, a database that did not answer, a timeout or a cancel says nothing
+ * of the package.
  */
-export function isReadTextFault(message: string): boolean {
+export function isReadTextFault(problem: string): boolean {
+   // As Malloy words a failed `.sql()` read, before the driver's own text.
+   const message = problem.replace(/^Invalid SQL, /, "");
+   if (READ_NOT_TEXT.some((re) => re.test(message))) return false;
    if (isConnectionLevelFailure(message)) return false;
+   if (IDENTITY_ABSENT.test(withoutRelationNames(message))) return false;
    if (READ_TEXT_FAULTS.some((re) => re.test(message))) return true;
    if (/not authori[sz]ed/i.test(message) || PERMISSION_DENIED.test(message)) {
       return false;
    }
    if (isTableAbsent(message) || isContainerGone(message)) return true;
+   if (BROKEN_LOCAL_FILE.test(message)) return true;
    if (NOT_ONE_TABLE_WORDS.some((re) => re.test(withoutRelationNames(message))))
       return false;
    return (

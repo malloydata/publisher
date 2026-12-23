@@ -19,10 +19,8 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
-import {
-   type PostgresRefusal,
-   refusingPostgres,
-} from "../../test_helpers/refusing_postgres";
+import { refusingMySQL } from "../../test_helpers/refusing_mysql";
+import { refusingPostgres } from "../../test_helpers/refusing_postgres";
 import { installSettings } from "../../test_helpers/settings_env";
 import type { ApiConnection } from "../connections/types/types";
 import { parsePackageName } from "../core/identity";
@@ -354,19 +352,27 @@ describe("a package with no version", () => {
 describe("a database that refuses or does not answer", () => {
    const TABLE = "source: t is wh.table('public.t')\n";
    const SQL = 'source: t is wh.sql("select 1 as a")\n';
-   const cases: [PostgresRefusal, string][] = (
-      ["login", "starting", "statement"] as const
-   ).flatMap((refusal) => [
-      [refusal, TABLE] as [PostgresRefusal, string],
-      [refusal, SQL] as [PostgresRefusal, string],
-   ]);
+   const refusals = {
+      ...Object.fromEntries(
+         (["login", "starting", "statement"] as const).map((refusal) => [
+            `Postgres, ${refusal}`,
+            () => refusingPostgres(refusal),
+         ]),
+      ),
+      // The connection's own database, not one the package names.
+      "MySQL, no such database": () =>
+         refusingMySQL(1049, "42000", "Unknown database 'd'"),
+   };
+   const cases = Object.entries(refusals).flatMap(([what, refusing]) =>
+      [TABLE, SQL].map((model) => [what, refusing, model] as const),
+   );
 
-   for (const [refusal, model] of cases) {
-      it(`${refusal}, ${model.trim()}: records nothing`, async () => {
-         const postgres = refusingPostgres(refusal);
+   for (const [what, refusing, model] of cases) {
+      it(`${what}, ${model.trim()}: records nothing`, async () => {
+         const database = refusing();
          try {
             // A first publish is not listed as failed.
-            const env = await newEnvironment([postgres.connection("wh")]);
+            const env = await newEnvironment([database.connection("wh")]);
             await expect(
                publish(env, source("1.0.0", model)),
             ).rejects.toThrow();
@@ -383,8 +389,43 @@ describe("a database that refuses or does not answer", () => {
             await expect(install()).rejects.toThrow();
             expect(await entry(env)).toEqual(before);
          } finally {
-            postgres.stop();
+            database.stop();
          }
       }, 90_000);
+   }
+});
+
+describe("a package whose own data file is broken", () => {
+   const files = {
+      "data/b.json": '{"a": 1, oops',
+      "data/b.parquet": "not a parquet file at all",
+   };
+   for (const [file, content] of Object.entries(files)) {
+      it(`${file}: is listed failed, naming the file`, async () => {
+         const model = `source: t is duckdb.table('${file}')\n`;
+         const broken = (version: string | undefined) => {
+            const dir = source(version, model);
+            fs.writeFileSync(path.join(dir, file), content);
+            return dir;
+         };
+         const failed = {
+            result: "failed",
+            error: { message: expect.stringContaining(file) },
+         };
+         const env = await newEnvironment();
+         await expect(publish(env, broken("1.0.0"))).rejects.toThrow();
+         expect((await entry(env)).lastCompile).toMatchObject(failed);
+         // A package with no version that compiled before.
+         const location = source(undefined);
+         const install = () =>
+            env.installPackage(PKG, copyFrom(location), {
+               update: { location },
+            });
+         await install();
+         expect((await entry(env)).lastCompile?.result).toBe("succeeded");
+         broken(undefined);
+         await expect(install()).rejects.toThrow();
+         expect((await entry(env)).lastCompile).toMatchObject(failed);
+      });
    }
 });

@@ -14,7 +14,7 @@ const REFUSALS = {
    ],
 } as const;
 
-export type PostgresRefusal = keyof typeof REFUSALS;
+type PostgresRefusal = keyof typeof REFUSALS;
 
 const be32 = (n: number) => [
    (n >>> 24) & 255,
@@ -37,6 +37,8 @@ const SSL_REQUEST = 80877103;
  */
 export function refusingPostgres(refusal: PostgresRefusal): {
    connection: (name: string) => ApiConnection;
+   /** How many logins it has refused or answered. */
+   attempts: () => number;
    stop: () => void;
 } {
    const [severity, code, words] = REFUSALS[refusal];
@@ -49,6 +51,7 @@ export function refusingPostgres(refusal: PostgresRefusal): {
       }).flatMap(([field, value]) => [field.charCodeAt(0), ...text(value)]),
       0,
    ]);
+   let attempts = 0;
    const server = Bun.listen<{ started: boolean }>({
       hostname: "127.0.0.1",
       port: 0,
@@ -69,6 +72,7 @@ export function refusingPostgres(refusal: PostgresRefusal): {
                   return;
                }
                socket.data.started = true;
+               attempts++;
                if (refusal === "statement") {
                   send([...message("R", be32(0)), ...READY]);
                   return;
@@ -94,6 +98,7 @@ export function refusingPostgres(refusal: PostgresRefusal): {
             password: "p",
          },
       }),
+      attempts: () => attempts,
       stop: () => server.stop(true),
    };
 }
