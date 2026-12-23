@@ -198,7 +198,11 @@ A phase that cannot be written stops the build before its step: the build fails,
 dropped and the previous table keeps serving. A delta also records the range it applies
 (`deltaRange`) and its generation in `building`. `swapped` and `failed` are written best-effort,
 since the step they follow has already happened. `get-materialization` answers the run's rows as
-`targets` (a host-only field). A run's rows go with its record.
+`targets` (a host-only field). A run's rows go with its record. A row's `started_at` is written on its
+first `building` and never again. Its `updated_at` also moves on each renewal of the run's lease while
+the row is `building`, `built`, `swapping` or `parked`. That renewal is a heartbeat: it shows the process
+is alive and holds the run, not that the statement is advancing
+([materialization.md](materialization.md#telling-a-slow-build-from-a-stuck-one)).
 
 Each target's `statementHandles` say where its statements run: its connection, the run's tag
 (`publisherRun`, which every build statement carries as a BigQuery job label, a Snowflake

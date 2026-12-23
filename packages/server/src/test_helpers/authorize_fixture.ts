@@ -40,7 +40,7 @@ import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../errors";
 import {
-   malloyGivenToApi,
+   malloyGivensToApi,
    type MalloyGiven,
 } from "../service/governance/given";
 import { Model, ModelPolicy, QueryPrivileges } from "../service/package/model";
@@ -330,7 +330,7 @@ export async function buildGatedModel(
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const givens =
-      malloyGivens.length > 0 ? malloyGivens.map(malloyGivenToApi) : undefined;
+      malloyGivens.length > 0 ? malloyGivensToApi(malloyGivens) : undefined;
    const model = new Model({
       packageName: "test-pkg",
       modelPath: entry,

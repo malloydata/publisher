@@ -58,9 +58,42 @@ describe("annotationNearMisses", () => {
                : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" },
          );
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
-         expect(finding?.rewrite).toBe(`write \`${meant}\``);
+         expect(finding?.rewrite).toStartWith(`write \`${meant}`);
       });
    }
+
+   it("names the exact line to write for a near miss of #(doc), its text kept, and only warns", () => {
+      const cases: [string, string][] = [
+         ["#(docs) Revenue, net of refunds", "#(doc) Revenue, net of refunds"],
+         ['#(doc "Revenue")', "#(doc) Revenue"],
+         [
+            '#(doc "Net revenue, after refunds")',
+            "#(doc) Net revenue, after refunds",
+         ],
+         ["#(doc 'Revenue')", "#(doc) Revenue"],
+         ["# (doc) Revenue", "#(doc) Revenue"],
+         ["#( doc ) Revenue", "#(doc) Revenue"],
+         [
+            '#(doc "Revenue (net) of refunds")',
+            "#(doc) Revenue (net) of refunds",
+         ],
+         ['#(doc="Net revenue")', "#(doc) Net revenue"],
+         ['#(doc: "Net revenue")', "#(doc) Net revenue"],
+         ["#(doc Net (after tax) revenue)", "#(doc)"],
+         ["##(docs) the model", "##(doc) the model"],
+         ["#|(docs)\nRevenue\n|#", "#|(doc)"],
+         ['#(clasification) "phi.x"', "#(classification)"],
+         ["#(dbtt) x", "#(pipeline)"],
+      ];
+      for (const [text, line] of cases) {
+         const [finding] = scan(text);
+         expect(finding).toMatchObject({
+            code: ANNOTATION_NEAR_MISS_CODE,
+            outcome: "unservable",
+            rewrite: `write \`${line}\``,
+         });
+      }
+   });
 
    it("fails a bare tag that opens with an owned route's name, with the #(route) rewrite", () => {
       const cases: [string, string, string | null][] = [

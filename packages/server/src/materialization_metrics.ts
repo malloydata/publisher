@@ -133,6 +133,7 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unknown-key",
    "index-retired-key",
    "markdown-invalid",
+   "markdown-misplaced",
    "secure-invalid",
    "annotation-walk-incomplete",
    "column-unparseable",
@@ -144,6 +145,8 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   // A retired description spelling on a given: `#(doc)` is the one.
+   "description-deprecated",
    "dbt-retired",
    "ingest-retired",
    "given-control-unknown-key",

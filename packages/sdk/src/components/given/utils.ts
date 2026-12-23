@@ -10,12 +10,12 @@ import { readProseNote } from "../../utils/annotationRoute";
  *
  * 1. its `#(doc)` notes (and Malloy's `#"` doc string), the description every
  *    other object takes, so a given is described the way a field is;
- * 2. else its `# description=` tag, which the server reads into
- *    `given.description`;
- * 3. else the older `#(description="…")` note, whose text sits inside the
- *    route's brackets.
+ * 2. else `given.description`, where the server puts the text of a deprecated
+ *    spelling;
+ * 3. else a deprecated `#(description="…")` or `#(description) …` note
+ *    ({@link deprecatedDescriptionNote}).
  *
- * The second and third are older spellings, still read. Any other note on the
+ * The deprecated spellings are read until 0.31.0 refuses them. Any other note on the
  * given (`#(secure)`, a host's own route) is not a description and never
  * shows. Undefined when the given has none of the three.
  */
@@ -29,12 +29,31 @@ export function givenHelperText(given: Given): string | undefined {
          if (note.payload.trim()) docs.push(note.payload.trim());
          continue;
       }
-      const old = /^#\(description="([^"]*)"\)/.exec(trimmed);
-      if (old?.[1].trim()) legacy.push(old[1].trim());
+      const old = deprecatedDescriptionNote(trimmed);
+      if (old) legacy.push(old);
    }
    if (docs.length > 0) return docs.join("\n");
    if (given.description) return given.description;
    return legacy.length > 0 ? legacy.join("\n") : undefined;
+}
+
+/**
+ * The text of a deprecated description note on a given,
+ * `#(description="…")` or `#(description) …`; undefined for any other note,
+ * and `""` for one that says nothing.
+ */
+export function deprecatedDescriptionNote(note: string): string | undefined {
+   const trimmed = note.trim();
+   const glued =
+      /^#\(\s*description\s*=\s*(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*\)/i.exec(
+         trimmed,
+      );
+   if (glued) return glued[2].replace(/\\(.)/g, "$1").trim();
+   const routed = /^#\(\s*description\s*\)(.*)$/is.exec(trimmed);
+   return routed?.[1]
+      .trim()
+      .replace(/^(["'])(.*)\1$/s, "$2")
+      .trim();
 }
 
 /**

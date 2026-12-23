@@ -27,7 +27,11 @@ import {
    writePackageFiles,
 } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import {
+   annotationNearMisses,
+   authoredNotes,
+   givenNotes,
+} from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { Model } from "../package/model";
 import {
@@ -101,7 +105,9 @@ source: nb_more is raw extend {
 
 /** The scan as the main thread ran it on a model's IR. */
 function mainThreadScan(modelDef: ModelDef): AnnotationFinding[] {
-   return annotationNearMisses(authoredNotes(modelDef));
+   return annotationNearMisses(authoredNotes(modelDef), {
+      givens: givenNotes(modelDef),
+   });
 }
 
 /** A model hydrated from `sm`, as a load hydrates it. */

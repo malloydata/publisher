@@ -91,10 +91,14 @@ environment's packages before they answer.
 
 - A package that does not compile is listed, one whose first publish failed included. A failed publish of a
   further version leaves the entry as it was.
-- No `lastCompile` means there is no result yet. That is so for any package not compiled since the upgrade to
+- No `lastCompile` means there is no result to show. That is so for any package not compiled since the upgrade to
   0.30.0, and for one with no complete input contract: only a compile against the contract counts, so a change in
   the warehouse never makes a published version `failed`. A package with no version has no contract: it compiles
   against the database as it is now, so there a dropped column the model names reads as `failed`.
+- A version bound to a host's manifest no longer compiles against the contract this server captured, so its later
+  compiles are not recorded. When every file of such a version compiles, an earlier `failed` is left out.
+- A build plan that could not be derived is not shown here. Read `GET …/packages/{pkg}`, whose `warnings` then
+  carry `build-plan-unavailable`.
 - `failed` means a mistake in the package. A compile that could not read something from the database sets
   `lastReadFailure` instead and leaves `lastCompile` as it was. That covers a mistyped table or connection name,
   wrong SQL in an `.sql()` source and a broken data file, as well as a refused login or an outage. The database's
@@ -103,7 +107,8 @@ environment's packages before they answer.
   After an upgrade to 0.30.0 it is absent until a compile fails to read, as `lastCompile` is until one ends.
 - A package that has only ever failed to be read, a first publish included, is listed with `lastReadFailure` and no
   `lastCompile`. So treat a package as not ready when `lastCompile.result` is `failed`, or when it has
-  `lastReadFailure` and no `lastCompile`.
+  `lastReadFailure` and no `lastCompile`. For a version bound to a host's manifest, `GET /status` decides instead: its
+  earlier result may have been left out.
 - `finishedAt` moves whenever the package compiles again, after a restart for example, so a new time is not a new
   publish.
 - A timeout or a cancelled load records nothing.

@@ -169,7 +169,7 @@ describe("the `#` route's owned tags", () => {
 
    it("leaves a given's control keys alone", async () => {
       const out = await findings(
-         `${GIVEN}given:\n  # label="Region" description="Pick one" control="select" range_min=0 range_max=9 suggest { source="raw" dimension="a" }\n  REGION :: string is 'x'\n${RAW}\n`,
+         `${GIVEN}given:\n  #(doc) Pick one\n  # label="Region" control="select" range_min=0 range_max=9 suggest { source="raw" dimension="a" }\n  REGION :: string is 'x'\n${RAW}\n`,
       );
       expect(out).toEqual([]);
    });
@@ -270,22 +270,26 @@ describe("##(text), retired", () => {
          expect.objectContaining({
             code: "text-retired",
             severity: "error",
-            rewrite: "write `#(markdown) prose`",
+            // `#(markdown)` is read only on the model: on a source, prose is
+            // its description.
+            rewrite: "write `#(doc) prose`",
          }),
       ]);
    });
 });
 
 describe("#(text) on a field", () => {
-   it("is told to remove it, since #(markdown) is not read there either", async () => {
+   it("is told to write #(doc), since #(markdown) is not read there either", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(text) prose\n  dimension: c is a\n}\n`,
       );
       expect(out).toEqual([
-         expect.objectContaining({ code: "text-retired", severity: "error" }),
+         expect.objectContaining({
+            code: "text-retired",
+            severity: "error",
+            rewrite: "write `#(doc) prose`",
+         }),
       ]);
-      expect(out[0]?.rewrite).toStartWith("remove it (prose belongs on");
-      expect(out[0]?.rewrite).toContain("`#(markdown)`");
    });
 });
 

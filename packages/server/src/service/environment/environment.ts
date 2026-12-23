@@ -2582,6 +2582,8 @@ export class Environment {
    > {
       const environmentId = this.boundEnvironmentId;
       if (environmentId === null || !this.packageLists) return [];
+      // So an entry read after a load or a bind answered says what it left.
+      await Promise.all(this.failureDrops);
       const records = await this.packageLists.listPackageEntries(environmentId);
       return records.map((record) => ({
          entry: packageListEntryOf(
@@ -5457,6 +5459,8 @@ export class Environment {
                // Served from here: its binds mark it as any copy's do.
                this.copiesAheadOfBind.delete(loaded);
             },
+            onVersionSettled: (packageName, _versionId, loaded) =>
+               this.dropEarlierFailure(packageName, loaded),
             latestMoved: async (packageName, versionId) => {
                await this.latestMovedHook?.(packageName, versionId);
             },
@@ -7821,8 +7825,10 @@ export class Environment {
    /**
     * `compile`, its result written to the version's row, when it compiled
     * against the version's contract alone. Of any other, only whether it could
-    * read everything is written. A version being published has no row yet: its
-    * commit writes the result with it.
+    * read everything is written; one that compiled every file also takes away
+    * a failure recorded before, once its copy serves
+    * ({@link dropEarlierFailure}). A version being published has no row yet:
+    * its commit writes the result with it.
     */
    private async recordingVersionCompile(
       packageName: string,
@@ -7838,15 +7844,27 @@ export class Environment {
             fromContract = alone;
          });
          const ended = compiled.getLastCompile();
+         const live =
+            ended !== undefined &&
+            ended.result !== "unread" &&
+            !compiled.compiledAgainstContract();
          await this.recordVersionCompile(
             packageName,
             version,
-            ended && ended.result !== "unread"
-               ? compiled.compiledAgainstContract()
-                  ? ended
-                  : { result: "read", finishedAt: ended.finishedAt }
+            live
+               ? {
+                    result: "read",
+                    finishedAt: ended.finishedAt,
+                    compiled: false,
+                 }
                : ended,
          );
+         if (live && ended.result === "succeeded") {
+            this.compiledLive.set(compiled, {
+               version,
+               finishedAt: ended.finishedAt,
+            });
+         }
          return compiled;
       } catch (error) {
          const failed = loadCancelledByClient()
@@ -7860,12 +7878,45 @@ export class Environment {
                fromContract || failed.result === "unread"
                   ? failed
                   : fromContract === false
-                    ? { result: "read", finishedAt: failed.finishedAt }
+                    ? {
+                         result: "read",
+                         finishedAt: failed.finishedAt,
+                         compiled: false,
+                      }
                     : undefined,
             );
          }
          throw error;
       }
+   }
+
+   /** Copies that compiled every file, though not from their version's contract. */
+   private readonly compiledLive = new WeakMap<
+      Package,
+      {
+         version: { versionId: string; contentHash?: string };
+         finishedAt: Date;
+      }
+   >();
+   /** Writes of {@link dropEarlierFailure} under way: a list waits for them. */
+   private readonly failureDrops = new Set<Promise<void>>();
+
+   /**
+    * `served` serves its version: when it compiled every file live, a failure
+    * recorded before is no longer so. Not written as it compiles, since a copy
+    * a refused bind loaded never serves and says nothing of the one that does.
+    */
+   private dropEarlierFailure(packageName: string, served: Package): void {
+      const live = this.compiledLive.get(served);
+      if (!live) return;
+      this.compiledLive.delete(served);
+      const drop = this.recordVersionCompile(packageName, live.version, {
+         result: "read",
+         finishedAt: live.finishedAt,
+         compiled: true,
+      });
+      this.failureDrops.add(drop);
+      void drop.then(() => this.failureDrops.delete(drop));
    }
 
    /** Never throws: a result that cannot be written is logged, and the next compile writes its own. */
