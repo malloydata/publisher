@@ -242,6 +242,7 @@ class CredentialSession:
         auth = credential.get("auth", {}) if credential else {}
         self.kind = auth.get("type", "bearer") if credential else None
         forms.update(secret_forms(self.kind, secrets))
+        self.forms = forms
         self._hosts = frozenset(_listed(host) for host in credential["hosts"]) if credential else None
         self._auth = _auth_of(self.kind, auth, secrets, forms) if credential else None
         #: (header or query, name) of what the auth adds to a request, so a source refuses a setting of the same name; None with no auth

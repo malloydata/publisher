@@ -2090,12 +2090,6 @@ class OpenSourceTests(unittest.TestCase):
             del request["credential"]
         return dlt_sync.parse_run_input(request, SECRET_ENV)
 
-    def test_a_preview_is_refused_before_the_source_is_imported(self):
-        with unittest.mock.patch.object(dlt_sync, "load_builtin", side_effect=AssertionError("imported")):
-            with self.assertRaises(Refusal) as refused:
-                dlt_sync.open_source(self.run_of(preview=True), snake)
-        self.assertEqual(refused.exception.code, "source-error")
-
     def test_a_credential_of_a_type_the_source_does_not_take_is_refused_before_the_source_is_asked(self):
         asked = []
         module = types.SimpleNamespace(MANIFEST={"auth": ["url"], "settings": {}, "streams": [{"name": "rows"}]}, plan=asked.append)
@@ -2106,7 +2100,7 @@ class OpenSourceTests(unittest.TestCase):
         self.assertEqual((refused.exception.code, asked), ("source-error", []))
         self.assertIn("takes no bearer credential", str(refused.exception))
 
-    def source(self, plan):
+    def source(self, plan, **over):
         pulls = []
         module = types.SimpleNamespace(
             MANIFEST={"settings": {}, "streams": [{"name": "rows"}]},
@@ -2115,7 +2109,7 @@ class OpenSourceTests(unittest.TestCase):
         )
         with unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module), unittest.mock.patch.object(dlt_sync, "load_credentials") as credentials:  # this file runs without the script's pins
             self.session = credentials.return_value.CredentialSession.return_value
-            opened = dlt_sync.open_source(self.run_of(streams=[stream_input("rows"), stream_input("other")]), snake)
+            opened = dlt_sync.open_source(self.run_of(**{"streams": [stream_input("rows"), stream_input("other")], **over}), snake)
         return opened, pulls
 
     def test_a_cursor_with_no_key_is_a_type_mismatch_before_any_call_to_the_source(self):
@@ -2130,6 +2124,116 @@ class OpenSourceTests(unittest.TestCase):
         list(found.resource(("low", "high")))
         self.assertEqual([(r.settings, dict(r.columns), r.window, r.preview, r.session) for r in pulls], [({}, {"id": "number", "updated_at": "timestamptz"}, ("low", "high"), False, self.session)])
         self.assertNotIn("other", opened)
+
+    def test_a_previews_source_is_told_and_given_the_cursors_type_for_its_bounds(self):
+        plan = dlt_sync.support.StreamPlan("merge", ("id",), "seen_at")
+        for over, kind in (({}, "timestamptz"), ({"cursorType": "number"}, "number"), ({"type": [{"name": "seen_at", "type": "date"}], "cursorType": "number"}, "date")):
+            with self.subTest(over):
+                opened, pulls = self.source(plan, preview=True, streams=[{**stream_input("rows", cursorType=None, boundary=None), "type": [{"name": "id", "type": "number"}], **over}])
+                found = opened["rows"]
+                self.assertIsNone(found.held, "a preview drops no row")
+                list(found.resource(("low", "high")))
+                declared = {entry["name"]: entry["type"] for entry in over.get("type", [{"name": "id", "type": "number"}])}
+                self.assertEqual([(dict(r.columns), r.preview) for r in pulls], [({**declared, "seen_at": kind}, True)])
+
+    def test_a_preview_with_a_cursor_and_no_key_is_still_a_type_mismatch(self):
+        opened, pulls = self.source(dlt_sync.support.StreamPlan("merge", (), "updated_at"), preview=True)
+        self.assertEqual((opened["rows"].code, pulls), ("type-mismatch", []))
+
+
+@unittest.skipUnless(importlib.util.find_spec("dlt") and importlib.util.find_spec("pyarrow"), "needs dlt and pyarrow")
+class PreviewTableTests(unittest.TestCase):
+    def table(self, source, declared=None, forms=()):
+        table, types, omitted = dlt_sync.preview_table(source, declared or {}, set(forms))
+        return (None if table is None else {f.name: (dlt_sync.describe_type(f.type), table.column(f.name).to_pylist()) for f in table.schema}), types, omitted
+
+    def test_an_undeclared_field_gets_the_first_type_all_its_values_convert_to(self):
+        cases = {
+            "boolean": ([True, None, False], "boolean", "bool"),
+            "number": ([1, 2.5, None], "number", "double"),
+            "number text": (["1", "2"], "string", "string"),
+            "past 2**53": ([1, 2**53 + 1], "string", "string"),
+            "a boolean among numbers": ([1, True], "string", "string"),
+            "aware": (["2024-01-02T03:04:05Z"], "timestamptz", "timestamp[us, tz=UTC]"),
+            "naive": (["2024-01-02 03:04:05"], "timestamp", "timestamp[us]"),
+            "aware and naive": (["2024-01-02T03:04:05Z", "2024-01-02T03:04:05"], "string", "string"),
+            "date": (["2024-01-02", None], "date", "date32[day]"),
+            "mixed": (["2024-01-02", "soon"], "string", "string"),
+            "all null": ([None, None], "string", "string"),
+        }
+        for name, (values, kind, arrow) in cases.items():
+            with self.subTest(name):
+                columns, types, _ = self.table([{"field": value} for value in values])
+                self.assertEqual((types, columns["field"][0]), ({"field": kind}, arrow))
+
+    def test_a_nested_field_is_json_and_a_declared_one_converts_as_in_a_pull(self):
+        import pyarrow as pa
+
+        rows = [{"Meta": {"a": 1}, "n": "5", "s": {"b": 2}}]
+        for source in (rows, [pa.Table.from_pylist(rows)]):
+            columns, types, _ = self.table(source, {"n": "number", "s": "string"})
+            self.assertEqual(columns, {"meta": ("json", ['{"a":1}']), "n": ("double", [5.0]), "s": ("string", ['{"b":2}'])})
+            self.assertEqual(types, {"n": "number", "s": "string"})
+        with self.assertRaises(Refusal) as refused:
+            self.table([{"at": "2024-01-02T03:04:05"}], {"at": "timestamptz"})
+        self.assertEqual(refused.exception.code, "type-mismatch")
+
+    def source(self, count, row=lambda i: {"id": i}):
+        """A source of `count` rows that says how many it was asked for and whether it was closed."""
+        seen = {"asked": 0, "closed": False}
+
+        def rows():
+            try:
+                for i in range(count):
+                    seen["asked"] += 1
+                    yield row(i)
+            finally:
+                seen["closed"] = True
+
+        return rows(), seen
+
+    def test_it_asks_for_1000_rows_and_closes_the_source(self):
+        rows, seen = self.source(5000)
+        columns, _, _ = self.table(rows)
+        self.assertEqual((len(columns["id"][1]), seen), (1000, {"asked": 1000, "closed": True}))
+        columns, _, _ = self.table(iter([[{"id": i} for i in range(1500)]]))
+        self.assertEqual(len(columns["id"][1]), 1000, "a page is cut")
+
+    def test_it_stops_with_fewer_rows_once_they_pass_the_byte_bound(self):
+        import pyarrow as pa
+
+        with unittest.mock.patch.object(dlt_sync, "PREVIEW_BYTES", 1000):
+            rows, seen = self.source(50, lambda i: {"blob": "x" * 300})
+            columns, _, _ = self.table(rows)
+            self.assertEqual((len(columns["blob"][1]), seen), (4, {"asked": 4, "closed": True}))
+            batches, seen = self.source(50, lambda i: pa.table({"blob": ["x" * 300] * 2}))
+            columns, _, _ = self.table(batches)
+            self.assertEqual((len(columns["blob"][1]), seen["asked"]), (4, 2))
+
+    def test_a_field_that_holds_a_secret_is_left_out_and_a_name_that_does_fails(self):
+        secret = "sekret-0123456789"
+        columns, types, omitted = self.table([{"id": 1, "b": {"at": [secret]}, "a": f"<{secret}>", "n": secret}], {"n": "number"}, [secret])
+        self.assertEqual((list(columns), types, omitted), (["id"], {"id": "number"}, ["a", "b", "n"]))
+        for row, forms in (({secret: 1}, [secret]), ({"tokAbc0123": 1}, ["tok_abc0123"])):
+            with self.subTest(row=row), self.assertRaises(Refusal) as refused:
+                self.table([row], forms=forms)
+            self.assertEqual(refused.exception.code, "secret-in-rows")
+        with self.assertRaises(Refusal) as refused:
+            self.table([{"a": secret}], forms=[secret])
+        self.assertEqual(refused.exception.code, "secret-in-rows")
+
+    def test_an_extension_column_is_typed_by_its_values(self):
+        import pyarrow as pa
+
+        flags = pa.ExtensionArray.from_storage(pa.bool8(), pa.array([1, 0], pa.int8()))
+        columns, types, _ = self.table([pa.table({"flag": flags})], forms=["sekret-0123456789"])
+        self.assertEqual((types, columns["flag"]), ({"flag": "boolean"}, ("bool", [True, False])))
+
+    def test_no_rows_is_no_table(self):
+        import pyarrow as pa
+
+        for source in (iter(()), [pa.table({"id": pa.array([], pa.int64())})]):
+            self.assertEqual(self.table(source), (None, {}, []))
 
 
 class WireTests(unittest.TestCase):

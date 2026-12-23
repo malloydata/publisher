@@ -126,6 +126,9 @@ RESERVED_COLUMN_PREFIX = "__publisher_"
 ADD_MAP_EXAMPLE = "resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
 
 REWRITE_BATCH_ROWS = 65_536
+PREVIEW_ROWS = 1000
+PREVIEW_BYTES = 128 << 20  # a preview stops here with fewer rows
+PREVIEW_WINDOW = timedelta(days=7)
 RENAME_SAMPLE_ROWS = 1000
 
 
@@ -1708,6 +1711,88 @@ class CursorRows:
         return self.far and not self.near
 
 
+def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Collection[str]) -> tuple[Any, dict[str, str], list[str]]:
+    """A preview's first rows as one table (None when there are none), its scalar columns' types, and the columns left out for holding a secret."""
+    import pyarrow as pa
+
+    normalize = snake_case()
+    source = iter(items)
+    rows: list[Mapping[str, Any]] = []
+    tables: list[Any] = []
+    count = size = 0
+    try:
+        for item in source:
+            if isinstance(item, (pa.Table, pa.RecordBatch)):
+                part = item.slice(0, PREVIEW_ROWS - count)
+                tables.append(pa.Table.from_batches([part]) if isinstance(part, pa.RecordBatch) else part)
+                count, size = count + part.num_rows, size + part.nbytes
+            else:
+                for row in item if isinstance(item, list) else [item]:
+                    if not isinstance(row, dict):
+                        raise mismatch(f"an item of type {type(row).__name__} is not one this child converts to its declared types")
+                    rows.append(row)
+                    count, size = count + 1, size + len(support.dumps(row))
+                    if count >= PREVIEW_ROWS or size > PREVIEW_BYTES:
+                        break
+            if count >= PREVIEW_ROWS or size > PREVIEW_BYTES:
+                break
+    finally:
+        getattr(source, "close", lambda: None)()  # nothing more is requested, and `url` removes its file
+    if not count:
+        return None, {}, []
+
+    if tables:  # a built-in yields dicts or Arrow, never both
+        table = support.dense(pa.concat_tables(tables))
+        fields: Iterable[tuple[str, Any]] = zip(table.column_names, table.columns, strict=True)
+    else:
+        fields = ((name, [row.get(name) for row in rows]) for name in dict.fromkeys(name for row in rows for name in row))
+
+    def as_kind(values: Any, kind: str, name: str) -> Any:
+        if isinstance(values, list):
+            return pa.array([convert_value(value, kind, True, name) for value in values], ARROW_TYPES[kind](pa))
+        return convert_column(values, kind, name, True)
+
+    pattern = "|".join(map(re.escape, forms))  # read after the rows, since a token is issued mid-run
+    columns: dict[str, Any] = {}
+    kinds: dict[str, str] = {}
+    omitted: set[str] = set()
+    for raw, values in fields:
+        if not raw.strip():  # dlt's naming takes no blank name
+            continue
+        name = normalize(raw)
+        if any(form in raw or form in name for form in forms):
+            raise Refusal("a field name holds the sync's secret", None, "secret-in-rows")
+        if name in columns or name in omitted:
+            raise mismatch(f"two or more fields of a row are the column {name}")
+        if not isinstance(values, list) and isinstance(values.type, pa.BaseExtensionType) and values.type != pa.json_():
+            values = values.to_pylist()  # its storage need not read as bytes: typed by value, as a pull converts it
+        if isinstance(values, list):
+            nested = any(isinstance(value, (dict, list)) for value in values)
+            text = any(isinstance(value, str) for value in values)
+            scanned = pa.array([None if value is None else text_of(value) for value in values], pa.string())
+        else:
+            nested = pa.types.is_nested(values.type) or values.type == pa.json_()
+            text = pa.types.is_string(values.type) or pa.types.is_large_string(values.type) or pa.types.is_string_view(values.type)
+            scanned = support.json_text(values.to_pylist(), pa.types.is_map(values.type)) if pa.types.is_nested(values.type) else values
+        if pattern and holds_secret(scanned, pattern):  # before any conversion, which a declared type the secret does not fit would fail
+            omitted.add(name)
+        elif name in declared:
+            columns[name], kinds[name] = as_kind(values, declared[name], name), declared[name]
+        elif nested:
+            columns[name] = support.json_text(values) if isinstance(values, list) else scanned
+        else:
+            tried = ("boolean", *(() if text else ("number",)), "timestamptz", "timestamp", "date")  # number never from text
+            for kind in tried if scanned.null_count < len(scanned) else ():  # all null stays a string, which takes anything
+                with contextlib.suppress(Refusal, ValueError, OverflowError):
+                    columns[name], kinds[name] = as_kind(values, kind, name), kind
+                    break
+            else:
+                columns[name], kinds[name] = as_kind(values, "string", name), "string"
+    if omitted and not columns:
+        raise Refusal("every field holds the sync's secret", None, "secret-in-rows")
+    return pa.table(columns) if columns else None, kinds, sorted(omitted)
+
+
 @dataclass
 class Pullable:
     resource: Any  # a dlt resource (`check`, `run`), or a built-in's pull of one window
@@ -1715,6 +1800,7 @@ class Pullable:
     facts: Facts | None  # the resource's hints; None for a built-in, which states its plan itself
     ends: bool = True  # whether the source can be asked for an end
     held: CursorRows | None = None  # a built-in cursor stream's window filter
+    omitted: list[str] = field(default_factory=list)  # the columns a preview left out for holding a secret
 
 
 # By declared stream name: what the source gave for it, or why it could not be read; a stream the source lacks is absent.
@@ -1758,8 +1844,6 @@ def plan_stream(name: str, matches: Sequence[Any], normalize: Callable[[str], st
 
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's built-in, its settings checked against its manifest, and its plan of the stream the run declares; the source is asked for nothing yet."""
-    if run.preview:
-        raise Refusal("this child cannot run a preview")
     module = load_builtin(resolve_builtin(run.source))
     if run.credential is not None:
         kind = run.credential.get("auth", {}).get("type", "bearer")
@@ -1776,14 +1860,19 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
         if plan.cursor and not plan.key:  # only the keyed merge absorbs the lag's overlap
             opened[stream.name] = Refusal(f"primary_key is not set, and the stream {stream.name} has a cursor", None, "type-mismatch")
             continue
-        pull = functools.partial(built_in_rows, module, settings, stream.columns, session)
-        held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor else None
+        columns = stream.columns
+        if run.preview and plan.cursor:  # what its bounds are written by when the type lacks it; not a declared type
+            columns = {plan.cursor: stream.cursor_type or "timestamptz", **columns}
+        pull = functools.partial(built_in_rows, module, settings, columns, session, preview=run.preview)
+        held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor and not run.preview else None  # a preview drops no row
         opened[stream.name] = Pullable(pull, Spec(stream.name, plan.mode, plan.key, plan.cursor), None, plan.ends, held)
     return opened
 
 
-def built_in_rows(module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], session: Any, window: tuple[Any, Any] | None, send_end: bool = True) -> Iterable[Any]:
-    return module.pull(support.PullRequest(settings, columns, window, send_end, session=session))
+def built_in_rows(
+    module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], session: Any, window: tuple[Any, Any] | None, send_end: bool = True, preview: bool = False
+) -> Iterable[Any]:
+    return module.pull(support.PullRequest(settings, columns, window, send_end, preview, session))
 
 
 def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
@@ -1798,9 +1887,16 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
                 hold = functools.partial(found.held.hold, window=window)
         elif window is not None:
             apply_window(found.resource, found.facts.cursor_path, *window)
+        columns, partial = stream.columns or None, stream.partial
+        if run.preview:
+            table, columns, omitted = preview_table(rows, stream.columns, run.forms)
+            found.omitted.extend(omitted)
+            if table is None:
+                return []
+            rows, partial = [table], True
         # dlt's own directories stay in the workdir (`<staging.dir>/dlt` hosted), no deeper than the host removes.
         try:
-            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial, hold, run.forms, builtin)
+            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, columns, partial, hold, run.forms, builtin)
         finally:
             shutil.rmtree(workdir / label, ignore_errors=True)  # dlt's intermediate files: scratch holds at most one range's
         return files
@@ -1809,11 +1905,11 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
 
 
 def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[str | None, list[tuple[str | int | None, str | int]]]:
-    """The cursor's type and the stream's ranges; a cursor or key the declared type lacks is a type mismatch, and a declared field that is no identifier or a declared type of too many columns is refused, before any range is pulled.
+    """The cursor's type and the stream's ranges; a cursor or key the declared type lacks is a type mismatch outside a preview, and a declared field that is no identifier or a declared type of too many columns is refused, before any range is pulled.
 
     A stream whose types are not all declared (a `run`, with or without `--type`) takes its cursor's type from the run."""
     spec = found.spec
-    typed = bool(stream.columns) and not stream.partial  # every field is declared: a key and a cursor outside them cannot be typed
+    typed = bool(stream.columns) and not stream.partial and not run.preview  # every field is declared: a key and a cursor outside them cannot be typed
     if typed:
         for column in ([spec.cursor] if spec.cursor else []) + list(spec.key):
             if column not in stream.columns:
@@ -1823,10 +1919,12 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
     open_start = found.facts is None  # a built-in's first pull has no lower bound, so no older row is dropped
     if spec.mode == "replace":
         return None, [(None if open_start else to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
-    declared = stream.columns[spec.cursor] if typed else stream.columns.get(spec.cursor) or stream.cursor_type
+    declared = stream.columns.get(spec.cursor) or stream.cursor_type or ("timestamptz" if run.preview else None)
     cursor_type = stream.cursor_type or declared
     if declared not in CURSOR_TYPES or declared != cursor_type:
         raise Refusal(f"the cursor {spec.cursor} is declared {declared}, which does not fit the stream's cursor type {cursor_type}", None, "type-mismatch")
+    if run.preview:  # the 7 days up to asOf, whatever the boundary
+        return cursor_type, plan_ranges(int(run.as_of.timestamp()), None, run.as_of, cursor_type, PREVIEW_WINDOW, FLOOR)
     # dlt reads the incremental's lag in the cursor's unit: days for a date, else seconds.
     unit = "days" if cursor_type == "date" else "seconds"
     lag = LOOKBACK if found.facts is None or found.facts.lag is None else timedelta(**{unit: found.facts.lag})
@@ -1895,14 +1993,15 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             window, asked = None, found
             if cursor_type is not None:
                 window = (window_value(low, cursor_type, first=index == 0), window_value(high, cursor_type))
-                # A built-in sends no end it cannot be asked for, nor the last one of a pull with no boundary.
-                if found.facts is None and (not found.ends or (stream.boundary is None and index == len(ranges) - 1)):
+                # A built-in sends no end it cannot be asked for, nor the last one of a pull with no boundary; a preview's one range is sent as that last one is.
+                if found.facts is None and (run.preview or not found.ends or (stream.boundary is None and index == len(ranges) - 1)):
                     asked = replace(found, resource=functools.partial(found.resource, send_end=False))
             staged = pull(asked, window, f"{stream.name}.r{index}")
             if index == len(ranges) - 1 and stream.boundary is None and found.held and found.held.none_in_reach():
                 raise mismatch(f"every {spec.cursor} is more than a year after asOf, so the cursor is not in unix seconds")
             objects = check_range(run, stream, spec, staged)
-            wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects)
+            left_out = {"omitted": found.omitted} if run.preview else {}
+            wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects, **left_out)
             staged = []
     except Exception as error:  # noqa: BLE001 - the code is classified from the cause chain, never from its text
         if not wire.keeps_failed:

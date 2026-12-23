@@ -33,7 +33,7 @@ info:
     **Rules.**
     - Both sides ignore unknown fields. The host refuses a line with no known `type`, malformed JSON, a `code` outside
       `^[a-z][a-z0-9-]{0,63}$`, a `stream` the input did not name, and a `planned.cursor` or `planned.key`
-      naming a column the stream's `type` does not declare, and a `planned` that is a merge without a key and a
+      naming a column the stream's `type` does not declare (except in a preview), and a `planned` that is a merge without a key and a
       cursor, a replace with other than one range, or a plan of more than one range without a key.
     - An event is a code, a subject and fields, with no free text: an event that carries a `message` is refused as a
       protocol violation, and every text a status row or a reader sees is the host's own for the code. A refused
@@ -49,7 +49,7 @@ info:
     - A range bound is validated by its stream's `cursorType`, so it holds no text: an integer for `number`, an RFC 3339
       instant for `timestamp` and `timestamptz`, an instant or an ISO date for `date`, and any of the three when the
       stream has no `cursorType`. Any other bound fails the event. A `from` of null is no lower bound.
-    - Every row of a range has `from <= cursor < to`, with no lower test when `from` is null, or a NULL cursor.
+    - Outside a preview every row of a range has `from <= cursor < to`, with no lower test when `from` is null, or a NULL cursor.
       A `date` cursor's bounds are compared as dates, rounded up (the wire bounds stay RFC 3339 instants); the run's first `from` is floored to its date instead, so a row
       that lands late on the previous boundary's day is pulled again, and the keyed merge absorbs the overlap. A merge with
       a cursor and no key fails `type-mismatch` before any source call, whatever its cursor type: the child is stateless, so
@@ -59,7 +59,8 @@ info:
       source is sent no start, so no older row is dropped; the source is sent no end for the last either, and the child
       drops rows at or past `asOf` itself. A source that can't be asked for an end is one range. A replace is one range
       with `from: null`. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more
-      than a year after `asOf`, fails `type-mismatch`: the cursor is not in unix seconds.
+      than a year after `asOf`, fails `type-mismatch`: the cursor is not in unix seconds. A preview of a cursor stream is one
+      range, the 7 days up to `asOf`, whatever the boundary: it asks the source for that range and drops no row outside it.
     - The child runs `source` from its own `sources/` and nowhere else: `url` or `rest_api`. It stages only under
       `staging.dir/out`, which is the child's to write and the host's to remove: create every file and
       directory group-writable (umask 002) so the host, in the child's group, can.
@@ -280,10 +281,10 @@ components:
           type: string
           enum: [merge, replace]
         cursor:
-          description: A column the stream's `type` declares, or null.
+          description: A column the stream's `type` declares (a preview's `type` may lack it), or null.
           type: [string, "null"]
         key:
-          description: Columns the stream's `type` declares, or null.
+          description: Columns the stream's `type` declares (a preview's `type` may lack them), or null.
           type: [array, "null"]
           items:
             type: string

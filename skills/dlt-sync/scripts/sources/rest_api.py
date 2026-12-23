@@ -27,6 +27,7 @@ reads true, fails it. So does `offset` where a page under `limit`, before any fu
 more after it by `has_more_path` or `total_path`, and where an empty page ends the pull below `total_path`.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: without them a page the API caps or empties can read as the end.
 A page the API cuts short after a full one, for its size say, reads as hidden rows, so the rows it left out are not read: keep `limit` low enough that it cuts none.
+`maximum_page` and `maximum_offset` truncate: a pull that reaches one passes, with the rows after it left out.
 """
 
 from __future__ import annotations
@@ -234,7 +235,7 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
     credential = request.session or dlt_sync_credentials.CredentialSession()
     paginator = settings["paginator"]
     undeclared = next((column for column in settings.get("columns", {}) if column not in request.columns), None)
-    if undeclared is not None:
+    if undeclared is not None and not request.preview:
         raise dlt_sync_support.mismatch(f"columns.{undeclared} is a column the stream's type does not declare")
     _refuse_what_the_credential_sends(settings, _paginator_options(paginator), credential.sends)
     params = dict(settings.get("params", {}))
@@ -256,7 +257,7 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
     (resource,) = rest_api_resources({"client": {"base_url": settings["base_url"], "session": session}, "resources": [{"name": "rows", "endpoint": endpoint}]})
     paths = {column: _jsonpath(path, f"columns.{column}") for column, path in settings.get("columns", {}).items()}
     for row in resource:
-        yield _columns(row, request.columns, paths)
+        yield _columns(row, request.columns, paths, request.preview, credential.forms)
 
 
 # ---------------------------------------------------------------------------- the request
@@ -571,20 +572,23 @@ def _leaves_out_the_list(path: Any, body: Any) -> bool:
 # ---------------------------------------------------------------------------- the row
 
 
-def _columns(row: Any, columns: Mapping[str, str], paths: Mapping[str, Any]) -> Any:
-    """The row as declared column to value: by the column's JSONPath, else the field whose snake_case name it is."""
+def _columns(row: Any, columns: Mapping[str, str], paths: Mapping[str, Any], preview: bool, forms: set[str]) -> Any:
+    """The row as declared column to value (in a preview, every column): by the column's JSONPath, else the field whose snake_case name it is."""
     if not isinstance(row, dict):
         found = "a list" if isinstance(row, list) else "no object"
         raise dlt_sync_support.mismatch(f"data_selector finds {found} where a row should be: point data_selector at the rows")
     named: dict[str, list[Any]] = {}
     for name, value in row.items():
         if name.strip():  # dlt's naming takes no blank name
+            # A preview keeps every field, and snake_case would hide a secret in its name from the later scan.
+            if preview and any(form in name for form in forms):
+                raise Refusal("a field name holds the sync's secret", None, "secret-in-rows")
             named.setdefault(_NAMING.normalize_identifier(name), []).append(value)
     cut = {}
-    for column in columns:
+    for column in dict.fromkeys([*named, *paths]) if preview else columns:
         found = [match.value for match in paths[column].find(row)] if column in paths else named.get(column, [])
         if len(found) > 1:
-            raise dlt_sync_support.mismatch(f"two or more fields of a row are the column {column}")
+            raise Refusal(f"two or more fields of a row are the column {column}", "name the one to take in columns", "type-mismatch")
         if found:
             cut[column] = found[0]
     if not cut:

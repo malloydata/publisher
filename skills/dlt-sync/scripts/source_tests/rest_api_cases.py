@@ -85,12 +85,12 @@ class RestApiTests(Support):
         paginator = {"type": paginator} if isinstance(paginator, str) else paginator
         return {"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": paginator, **over}
 
-    def pull(self, settings, *, columns=COLUMNS, window=None, send_end=True, auth=None, secrets=None, hosts=None):
+    def pull(self, settings, *, columns=COLUMNS, window=None, send_end=True, auth=None, secrets=None, hosts=None, preview=False):
         credential = None if auth is None else {"hosts": hosts or [urlsplit(settings["base_url"]).netloc], "auth": auth}
         session = dlt_sync_credentials.CredentialSession(credential, secrets)
         dlt_sync.check_manifest(rest_api.MANIFEST, settings, secrets or {})
         rest_api.plan(settings)
-        return list(rest_api.pull(dlt_sync_support.PullRequest(settings, columns, window, send_end, session=session)))
+        return list(rest_api.pull(dlt_sync_support.PullRequest(settings, columns, window, send_end, preview, session=session)))
 
     def code_of(self, settings, **over):
         """The child's code for the failure of a pull that must fail, with the message of its cause."""
@@ -869,6 +869,23 @@ class RestApiTests(Support):
                 mock = self.pages(page([row]))
                 code, message = self.code_of(self.settings(mock))
                 self.assertEqual(code, "type-mismatch", message)
+
+    def test_a_preview_gives_every_field_by_its_name_and_each_columns_entry_by_its_path(self):
+        row = {"userName": "a", "user_name": "b", "tags": ["t"], "  ": 1}
+        mock = self.pages(page([row]))
+        mapped = {"user_name": "userName", "first_tag": "tags[0]"}
+        self.assertEqual(self.pull(self.settings(mock, columns=mapped), columns={"id": "number"}, preview=True), [{"user_name": "a", "tags": ["t"], "first_tag": "t"}])
+
+    def test_a_preview_refuses_two_fields_of_one_name_and_a_name_that_holds_the_secret(self):
+        for row, code, said in (({"userName": 1, "user_name": 2}, "type-mismatch", "columns"), ({TOKEN: 1}, "secret-in-rows", "field name")):
+            with self.subTest(row=row):
+                mock = self.pages(page([row]))
+                with self.assertRaises(Exception) as failed:
+                    self.pull(self.settings(mock), auth={"type": "bearer"}, secrets={"token": TOKEN}, preview=True)
+                *_, cause = dlt_sync_support.causes(failed.exception, context=False)
+                self.assertEqual(dlt_sync.child_code(failed.exception), code)
+                self.assertIn(said, f"{cause} {getattr(cause, 'fix', None)}")
+                self.assertNotIn(TOKEN, str(cause))
 
     def test_two_fields_for_one_column_are_a_type_mismatch(self):
         for row, mapping in (({"updatedAt": 1, "updated_at": 2}, {}), ({"a": [{"v": 1}, {"v": 2}]}, {"updated_at": "a[*].v"})):
