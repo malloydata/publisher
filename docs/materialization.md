@@ -758,7 +758,10 @@ release notes, is the one way a release rebuilds what it changes. The connection
 the dataset it reaches (host, port, database, path, catalog) and never a credential, the
 principal it runs as, a `setupSQL` or a host's `fingerprint`: rotating a credential, changing the
 principal or setting a fingerprint moves no address ([below](#one-stored-table-serves-every-principal-on-a-connection)). An edit to `setupSQL` that changes the data the connection reads (a different `ATTACH`,
-a secret, a search path) leaves the old tables at their addresses: run a full build after it. Two
+a secret, a search path) leaves the old tables at their addresses: run a full build after it. An edit that does change the
+identity takes every stored table on that connection out of serving at once, before the edited
+connection answers a query: each source answers by its `freshness.fallback` until the build plan is
+made again and holds the table's address, or a build makes the new table. Two
 definitions of one text share one table; two of different texts are two tables, whatever SQL they
 compile to. A source whose text address cannot be computed is refused, as `address_unresolved`.
 

@@ -110,6 +110,7 @@ import {
 } from "../package/transient_retry";
 import {
    mergeConnectionUpdate,
+   toPublicConnection,
    toPublicConnections,
 } from "../connections/connection_public_view";
 import { recordManifestBind } from "../../materialization_metrics";
@@ -309,6 +310,10 @@ import {
 } from "../materialization/domain/serving_line";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson, sha256Hex } from "../address/digest";
+import {
+   storedIdentity,
+   UnknownConnectionKeys,
+} from "../address/stored_identity";
 
 /**
  * Sibling dirs under `environmentPath` that keep long downloads off the
@@ -784,6 +789,74 @@ export function changedConnectionNames(
 }
 
 /**
+ * The connections an edit changed so that a stored table's address on them
+ * moves: added, removed, or with another stored identity (its host, database,
+ * project or an attached database's name, say). A rotated credential, a
+ * changed user, timeout or `fingerprint`, and an edit to `setupSQL` alone
+ * move nothing.
+ */
+export function movedConnectionNames(
+   before: readonly ApiConnection[],
+   after: readonly ApiConnection[],
+): Set<string> {
+   const identities = (list: readonly ApiConnection[]) =>
+      new Map(list.map((c) => [c.name ?? "", comparedIdentity(c)]));
+   const previous = identities(before);
+   const next = identities(after);
+   const moved = new Set<string>();
+   for (const name of new Set([...previous.keys(), ...next.keys()])) {
+      if (name && previous.get(name) !== next.get(name)) moved.add(name);
+   }
+   return moved;
+}
+
+/** Nothing to say here: the load logs a key it does not know. */
+const quietUnknownKeys = new UnknownConnectionKeys(() => undefined);
+
+/**
+ * `config`'s stored identity (address/stored_identity.ts), to compare with
+ * another's. One with none of its own is addressed by its driver's digest,
+ * which only a constructed connection gives, so it is compared by what its
+ * configuration says instead: its identity without `setupSQL`, else what the
+ * API shows of it and the connection string no target could be read from.
+ */
+function comparedIdentity(config: ApiConnection): string {
+   const { fingerprint: _f, ...shown } = toPublicConnection(config);
+   const withoutSetup = {
+      ...config,
+      ...(config.duckdbConnection
+         ? {
+              duckdbConnection: {
+                 ...config.duckdbConnection,
+                 setupSQL: undefined,
+              },
+           }
+         : {}),
+      ...(config.databricksConnection
+         ? {
+              databricksConnection: {
+                 ...config.databricksConnection,
+                 setupSQL: undefined,
+              },
+           }
+         : {}),
+   };
+   const located = storedIdentity(config, {
+      unknownKeys: quietUnknownKeys,
+      driverDigest: () =>
+         storedIdentity(withoutSetup, {
+            unknownKeys: quietUnknownKeys,
+            driverDigest: () =>
+               canonicalJson([
+                  { ...shown, withheldFields: undefined },
+                  config.postgresConnection?.connectionString ?? null,
+               ]),
+         }),
+   });
+   return canonicalJson([config.type ?? null, located]);
+}
+
+/**
  * What makes two manifest binds the same bind: the manifest's location, the
  * version it binds, and a SHA-256 of every entry it holds as fetched, both
  * tiers, by source entity id (each entry whole: its table, destination,
@@ -1033,7 +1106,12 @@ export class Environment {
     * (see {@link connectionsChangedSince}); the newest
     * CONNECTION_CHANGES_KEPT only.
     */
-   private connectionChanges: { generation: number; names: string[] }[] = [];
+   private connectionChanges: {
+      generation: number;
+      names: string[];
+      /** Those whose stored tables' addresses it moved. */
+      moved: string[];
+   }[] = [];
    /** The names of the environment's syncs as the store last read them: none before it has. */
    private syncNames: readonly string[] = [];
    /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
@@ -2081,31 +2159,37 @@ export class Environment {
     * not touch a changed connection is left alone; one whose plan is
     * unavailable is re-derived, since its connections are unknown.
     */
-   private refreshBuildPlans(changed: ReadonlySet<string>): void {
+   private refreshBuildPlans(
+      changed: ReadonlySet<string>,
+      moved: ReadonlySet<string> = new Set(),
+   ): void {
       if (changed.size === 0) return;
       this.connectionGeneration++;
       this.connectionChanges.push({
          generation: this.connectionGeneration,
          names: [...changed].sort(),
+         moved: [...moved].sort(),
       });
       if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
          this.connectionChanges.shift();
       }
-      this.connectionsChanged(this.connectionGeneration, changed);
+      this.connectionsChanged(this.connectionGeneration, changed, moved);
    }
 
    /**
     * The connection-change event (docs/design/server-domain.md §3.2): the
     * edit that made `generation` changed `changed`. Each loaded copy whose
-    * plan builds on one is marked stale at once, so readers wait for it, and
-    * queued to re-derive its plan outside its package's lock and install it
-    * under that lock, only while `generation` is still current (see
+    * plan builds on one is marked stale at once, so readers wait for it, its
+    * stored tables on a connection in `moved` unbound, and queued to re-derive
+    * its plan outside its package's lock and install it under that lock, only
+    * while `generation` is still current (see
     * {@link refreshPlanOf}). Takes no lock: the edit calls it holding the
     * connection lock, and nothing here nests the package lock inside it.
     */
    private connectionsChanged(
       generation: number,
       changed: ReadonlySet<string>,
+      moved: ReadonlySet<string>,
    ): void {
       if (generation !== this.connectionGeneration) return;
       const loaded = [
@@ -2114,7 +2198,7 @@ export class Environment {
       ];
       for (const _package of loaded) {
          if (Environment.planUsesAny(_package, changed)) {
-            this.schedulePlanRefresh(_package, changed);
+            this.schedulePlanRefresh(_package, changed, moved);
          }
       }
    }
@@ -2128,6 +2212,7 @@ export class Environment {
     */
    private connectionsChangedSince(
       generation: number,
+      which: "names" | "moved" = "names",
    ): Set<string> | undefined {
       if (generation >= this.connectionGeneration) return new Set();
       const since = this.connectionChanges.filter(
@@ -2136,7 +2221,7 @@ export class Environment {
       if (since.length < this.connectionGeneration - generation) {
          return undefined;
       }
-      return new Set(since.flatMap((c) => c.names));
+      return new Set(since.flatMap((c) => c[which]));
    }
 
    /** Whether `_package`'s plan builds on a connection in `changed` (undefined: any). */
@@ -2152,16 +2237,18 @@ export class Environment {
    }
 
    /**
-    * Mark `_package`'s plan stale at once, so readers wait for it, and queue
-    * its re-derivation (see {@link PlanRefreshQueue}).
+    * Mark `_package`'s plan stale at once, so readers wait for it, unbind its
+    * stored tables on `movedConnections`, and queue its re-derivation (see
+    * {@link PlanRefreshQueue}).
     */
    private schedulePlanRefresh(
       _package: Package,
       changedConnections: Iterable<string>,
+      movedConnections: Iterable<string>,
    ): void {
       if (this.planRefreshes.isClosed()) return;
       const changed = [...changedConnections];
-      _package.markBuildPlanStale(changed);
+      _package.markBuildPlanStale(changed, movedConnections);
       this.planRefreshes.enqueue(_package, changed);
    }
 
@@ -2846,6 +2933,7 @@ export class Environment {
       return tracking.then((result) => {
          if (this.connectionGeneration !== generation) {
             const changed = this.connectionsChangedSince(generation);
+            const moved = this.connectionsChangedSince(generation, "moved");
             const loaded = [
                ...(result instanceof Package ? [result] : []),
                ...[this.resident(packageName)],
@@ -2855,11 +2943,12 @@ export class Environment {
             ];
             for (const _package of new Set(loaded)) {
                if (_package && Environment.planUsesAny(_package, changed)) {
+                  const all =
+                     _package.materialization().plan.connectionNames() ?? [];
                   this.schedulePlanRefresh(
                      _package,
-                     changed ??
-                        _package.materialization().plan.connectionNames() ??
-                        [],
+                     changed ?? all,
+                     moved ?? all,
                   );
                }
             }
@@ -12604,8 +12693,21 @@ export class Environment {
       this.warnOnDestinationOverlap();
       this.forgetUnlandedPairs();
       if (previousMalloyConfig !== malloyConfig) {
+         const moved = movedConnectionNames(
+            previousConnections,
+            this.apiConnections,
+         );
+         // A host that kept its fingerprint over an edit that moves addresses
+         // still has the plan derived again.
          this.refreshBuildPlans(
-            changedConnectionNames(previousConnections, this.apiConnections),
+            new Set([
+               ...changedConnectionNames(
+                  previousConnections,
+                  this.apiConnections,
+               ),
+               ...moved,
+            ]),
+            moved,
          );
       }
       // Deliberately leaves connectionsAuthoritative alone: ConnectionService

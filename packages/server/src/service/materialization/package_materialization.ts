@@ -337,7 +337,7 @@ export class PackageMaterialization {
    >();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
-      this.plan = new PlanLifecycle(owner, () => this.binding.publish());
+      this.plan = new PlanLifecycle(owner, () => this.binding.planChanged());
       this.binding = new BindingLifecycle({
          owner,
          plan: this.plan,

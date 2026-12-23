@@ -135,6 +135,11 @@ interface PlanRecord {
    withheldKeys: ReadonlySet<string>;
    /** See PackagePlan.freshnessFacts. */
    freshnessFacts: FreshnessFacts;
+   /**
+    * The addresses taken out of serving because an edit moved their
+    * connection ({@link withoutConnections}); empty on a derived plan.
+    */
+   unboundAddresses: ReadonlySet<string>;
 }
 
 /** A record holding nothing: no plan, eligibility unknown. */
@@ -159,10 +164,16 @@ const EMPTY_RECORD: PlanRecord = {
    rollupBases: {},
    withheldKeys: new Set(),
    freshnessFacts: noFreshnessFacts(),
+   unboundAddresses: new Set(),
 };
 
 /**
  * The lifecycle's plan, replaced as one value on every transition.
+ *
+ * A connection edit that moves stored-table addresses unbinds the tables on
+ * that connection at once, whatever becomes of the re-derivation: `serving`
+ * is the record in force less those addresses until a plan derived after the
+ * edit replaces it.
  *
  * The rule for what a failure keeps:
  *  - A failed load keeps nothing: no plan, its eligibility unknown, which
@@ -182,7 +193,10 @@ interface PlanState {
    current: PlanRecord | null;
    /** The last plan derived, kept across failures for {@link serving}. */
    lastGood: PlanRecord | null;
-   /** What serving reads: `current`, or the kept record while it is null. */
+   /**
+    * What serving reads: `current`, or the kept record while it is null,
+    * less what a connection edit since it was derived unbound.
+    */
    serving: PlanRecord | null;
    /** The last derivation failed. */
    failed: boolean;
@@ -197,9 +211,19 @@ export class PlanLifecycle {
    };
    /**
     * Connections edited since the plan was last derived, whose database
-    * tables a failed re-derivation's serving record leaves out.
+    * tables a failed re-derivation's serving record leaves out, each with the
+    * {@link staleSeq} of its last edit.
     */
-   private connectionsChangedSinceDerived = new Set<string>();
+   private readonly connectionsChangedSinceDerived = new Map<string, number>();
+   /**
+    * Those of them whose edit moved their tables' addresses: unbound from
+    * the edit on, not only once a re-derivation fails.
+    */
+   private readonly connectionsMovedSinceDerived = new Map<string, number>();
+   /** Bumped by each edit that unbinds a table (see {@link unboundSince}). */
+   private unbindSeq = 0;
+   /** The {@link unbindSeq} each address was last unbound at. */
+   private readonly lastUnbound = new Map<string, number>();
    /**
     * Whether the last failed refresh failed in the load pool (a worker timeout
     * or crash), which a retry can clear, rather than in the plan compute.
@@ -234,7 +258,10 @@ export class PlanLifecycle {
 
    constructor(
       private readonly owner: PlanLifecycleOwner,
-      /** Called after every refresh, derived or not: the plan decides what serves. */
+      /**
+       * Called after every refresh, derived or not, and when a connection
+       * edit unbinds: the plan decides what serves.
+       */
       private readonly onRefreshed: () => void,
    ) {
       this.extracts = new ExtractPlanState(
@@ -424,6 +451,27 @@ export class PlanLifecycle {
       return this.serving().asOfBuild;
    }
 
+   /** The addresses a connection edit took out of serving (see PlanRecord). */
+   get unboundAddresses(): ReadonlySet<string> {
+      return this.serving().unboundAddresses;
+   }
+
+   /**
+    * A check, for a snapshot made now, of whether a connection edit has
+    * unbound any of `addresses` since: a query pinned before the edit may
+    * have read them through the connection as it is after it.
+    */
+   unboundSince(): (addresses: Iterable<string>) => boolean {
+      const made = this.unbindSeq;
+      return (addresses) => {
+         if (this.unbindSeq === made) return false;
+         for (const address of addresses) {
+            if ((this.lastUnbound.get(address) ?? 0) > made) return true;
+         }
+         return false;
+      };
+   }
+
    // Test seams, and `Package`'s own setters for a spec that isolates a
    // filter: each replaces the record in force with one changed field.
    set buildPlan(plan: BuildPlan | null) {
@@ -560,6 +608,7 @@ export class PlanLifecycle {
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
          freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
+         unboundAddresses: new Set(),
       };
    }
 
@@ -589,17 +638,42 @@ export class PlanLifecycle {
     * {@link refresh} re-derives it, {@link whenCurrent} holds readers back:
     * the pre-edit plan would hand out old addresses that a run's own compile
     * refuses as "measured under a different definition".
+    *
+    * `movedConnections` are those whose edit moved the addresses of the
+    * tables on them (their host or database, say): the tables bound there
+    * were built where the connection no longer points, so they are unbound
+    * here, before the edited connection answers a query.
     */
-   markStale(changedConnections: Iterable<string> = []): void {
-      for (const name of changedConnections) {
-         this.connectionsChangedSinceDerived.add(name);
-      }
+   markStale(
+      changedConnections: Iterable<string> = [],
+      movedConnections: Iterable<string> = [],
+   ): void {
       this.staleSeq++;
+      for (const name of changedConnections) {
+         this.connectionsChangedSinceDerived.set(name, this.staleSeq);
+      }
+      const moved = new Set(movedConnections);
+      for (const name of moved) {
+         this.connectionsChangedSinceDerived.set(name, this.staleSeq);
+         this.connectionsMovedSinceDerived.set(name, this.staleSeq);
+      }
       if (!this.stale) {
          let resolve!: () => void;
          const promise = new Promise<void>((r) => (resolve = r));
          this.stale = { promise, resolve };
       }
+      const { serving } = this.state;
+      if (moved.size === 0 || !serving) return;
+      this.unbindSeq++;
+      for (const address of addressesOn(serving.plan, moved)) {
+         this.lastUnbound.set(address, this.unbindSeq);
+      }
+      const all = new Set(this.connectionsMovedSinceDerived.keys());
+      this.state = {
+         ...this.state,
+         serving: withoutConnections(serving, all, all),
+      };
+      this.onRefreshed();
    }
 
    /**
@@ -784,12 +858,21 @@ export class PlanLifecycle {
       } else if (record) {
          this.derivationInForce = derivation;
          this.refreshFailedTransiently = false;
-         this.connectionsChangedSinceDerived.clear();
+         // An edit made after this derivation started is not in it.
+         for (const edited of [
+            this.connectionsChangedSinceDerived,
+            this.connectionsMovedSinceDerived,
+         ]) {
+            for (const [name, at] of edited) {
+               if (at <= seq) edited.delete(name);
+            }
+         }
          this.lastFailure = undefined;
+         const moved = new Set(this.connectionsMovedSinceDerived.keys());
          this.state = {
             current: record,
             lastGood: record,
-            serving: record,
+            serving: withoutConnections(record, moved, moved),
             failed: false,
          };
       } else {
@@ -799,14 +882,13 @@ export class PlanLifecycle {
          this.state = {
             current: null,
             lastGood,
-            serving: lastGood && {
-               ...lastGood,
-               databaseSourceEligibility: withoutChangedConnections(
-                  lastGood.databaseSourceEligibility,
-                  lastGood.plan,
-                  this.connectionsChangedSinceDerived,
+            serving:
+               lastGood &&
+               withoutConnections(
+                  lastGood,
+                  new Set(this.connectionsChangedSinceDerived.keys()),
+                  new Set(this.connectionsMovedSinceDerived.keys()),
                ),
-            },
             failed: true,
          };
       }
@@ -921,24 +1003,56 @@ function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
    };
 }
 
-/**
- * Database eligibility from the last good plan, less every address a source on
- * a changed connection builds: those tables were built through the connection
- * as it was, and are read through it as it is now. Refused with a reason, so
- * the bind's log says why they serve live until the plan is re-derived.
- */
-function withoutChangedConnections(
-   eligibility: DatabaseSourceEligibility | undefined,
+/** The addresses of every table `plan` stores on a connection in `names`. */
+function addressesOn(
    plan: BuildPlan | null,
-   changed: ReadonlySet<string>,
-): DatabaseSourceEligibility | undefined {
-   if (!eligibility || changed.size === 0) return eligibility;
-   const dropped = new Set<string>();
+   names: ReadonlySet<string>,
+): Set<string> {
+   const addresses = new Set<string>();
+   if (names.size === 0) return addresses;
    for (const source of Object.values(plan?.sources ?? {})) {
-      if (changed.has(source.connectionName))
-         dropped.add(source.sourceEntityId);
+      if (names.has(source.connectionName))
+         addresses.add(source.sourceEntityId);
    }
-   if (dropped.size === 0) return eligibility;
+   return addresses;
+}
+
+/**
+ * `record` with every address a source on a connection in `changed` builds
+ * refused a bind: those tables were built through the connection as it was,
+ * and would be read through it as it is now. Of those, the ones on a
+ * connection in `moved` (some of `changed`) are unbound altogether: it no
+ * longer points where they were built.
+ */
+function withoutConnections(
+   record: PlanRecord,
+   changed: ReadonlySet<string>,
+   moved: ReadonlySet<string>,
+): PlanRecord {
+   const dropped = addressesOn(record.plan, changed);
+   if (dropped.size === 0) return record;
+   return {
+      ...record,
+      unboundAddresses: new Set([
+         ...record.unboundAddresses,
+         ...addressesOn(record.plan, moved),
+      ]),
+      databaseSourceEligibility: withoutAddresses(
+         record.databaseSourceEligibility,
+         dropped,
+      ),
+   };
+}
+
+/**
+ * Database eligibility less `dropped`, each refused with a reason, so the
+ * bind's log says why they serve live until the plan is re-derived.
+ */
+function withoutAddresses(
+   eligibility: DatabaseSourceEligibility | undefined,
+   dropped: ReadonlySet<string>,
+): DatabaseSourceEligibility | undefined {
+   if (!eligibility) return eligibility;
    const refused = { ...eligibility.refused };
    for (const address of dropped) {
       if (eligibility.eligibleEntityIds.has(address)) {
