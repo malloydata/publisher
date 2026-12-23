@@ -1236,9 +1236,35 @@ export function missWords(a, issues = []) {
     : owner === 'The package’s guide' ? 'Yes: a change to the guide the package ships, in the model’s repository, can aim at it.'
     : owner === 'Search' ? 'Not by a change to the model alone: search ranked what it needed too low.'
     : 'Not by a change to the model: the agent chose wrong.'
-  // The failure groups Diagnose named for it (the framework's list, rules.json failure_groups), each once.
-  const groups = [...new Set((issues || []).map((i) => failureGroupWords(i.failure_group)).filter(Boolean))]
-  return { split: a.split, what, owner, act, groups }
+  return { split: a.split, what, owner, act, cause: causeWords(issues, HELD_OUT_SPLITS.includes(a.split)) }
+}
+/**
+ * Why a question failed, as Diagnose found it: its failure group in the framework's words and what the finding is
+ * about ("A business definition is missing from the model: summer."), each once. `issues` are the diagnosis's rows for
+ * the question in one measurement. A term the judge flagged is left out beside a diagnosed cause: it says the same
+ * thing with less. A held-out question's says the group alone. '' with no finding.
+ */
+export function causeWords(issues, heldOut = false) {
+  const all = issues || []
+  const found = all.filter((i) => i.code !== 'UNDEFINED-TERM')
+  return [...new Set((found.length ? found : all).map((i) => {
+    const why = i.code === 'UNDEFINED-TERM' ? GAP_WORDS[i.code] : failureGroupWords(i.failure_group) || GAP_WORDS[i.code]
+    const about = heldOut ? '' : String(i.subject || '').trim().replace(/^term:\s*/i, '')
+    return why ? `${why}${about ? `: ${about}` : ''}.` : null
+  }).filter(Boolean))].join(' ')
+}
+/**
+ * The cause of each question a change aimed at: from the newest measurement diagnosed before the change was tried, as
+ * a map qid -> causeWords. `issues` are the run's; `startedAt(run_id)` says when a measurement started.
+ */
+export function causesBefore(issues, triedAt, startedAt) {
+  const at = (r) => String(startedAt(r.run_id) || '')
+  const before = (issues || []).filter((i) => at(i) && at(i) < String(triedAt || ''))
+  return new Map([...new Set(before.map((i) => i.qid))].map((qid) => {
+    const mine = before.filter((i) => i.qid === qid)
+    const newest = mine.map(at).sort().at(-1)
+    return [qid, causeWords(mine.filter((i) => at(i) === newest))]
+  }))
 }
 /**
  * The rows of a measurement's misses, each with missWords: `parts` is [[misses, issues], ...], one pair per part of a
@@ -2509,8 +2535,12 @@ export function queryRunLine(q) {
 export const NEEDS_HUMAN = 'The judges disagreed, or were not sure enough, so the answer is left for a person to check. Until one does, it is neither right nor wrong: left out of the share right.'
 /** "81 right + 1 left for a person + 6 wrong = 88". */
 export const addsUpLine = ({ parts, total }) => `${parts.map((p) => p.text).join(' + ')} = ${total}`
-/** Why an answer that was not right went wrong, in one line, from what search returned for it. */
-export function notRightReason(a) {
+/**
+ * Why an answer that was not right went wrong: the cause Diagnose found (causeWords), then what search returned for it.
+ * With a cause, a question search had no field for says the cause alone: the search line only repeats it.
+ */
+export function notRightReason(a, cause = '') {
+  if (cause) return [cause, searchSide(a) === 'missed' || searchSide(a) === 'found' ? `${notRightReason(a)}.` : ''].filter(Boolean).join(' ')
   const g = String(a?.retrieval_group || '')
   if (g.startsWith('missed')) return 'A field was never returned'
   if (g.startsWith('found')) return 'Its calls returned the fields'

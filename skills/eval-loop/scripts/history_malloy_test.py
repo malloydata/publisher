@@ -975,6 +975,11 @@ def page_later(d: pathlib.Path) -> None:
         {"candidate_id": "w1_c3", "workflow_run_id": "w1", "kind": "quality", "n": 3, "edit_kind": "describe",
          "title": "Say what a label is"}])
     w(d, "candidate_target", [{"candidate_id": c, "workflow_run_id": "w1", "qid": "q2"} for c in ("w1_c2", "w1_c3")])
+    # Why q3 failed, as Diagnose left it on the first measurement.
+    w(d, "issue", [{"finding_id": "r_a:summer", "workflow_run_id": "w1", "run_id": "r_a", "code": "MISSING",
+                    "owner": "model", "failure_group": "X7", "subject": "term: summer (sales season)",
+                    "kind": "quality", "status": "open"}])
+    w(d, "finding_item", [{"finding_id": "r_a:summer", "workflow_run_id": "w1", "qid": "q3", "seq": 1}])
     w(d, "candidate_event", [
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T06:00:00+00:00", "event": "open"},
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "at": "2026-12-11T08:00:00+00:00", "event": "kept",
@@ -2103,6 +2108,11 @@ class EveryPage(Served):
         # overfit note with the reason, and a search check that decided nothing.
         self.assertIn("candidate/w1_c3", pages)
         kept = pages["candidate/w1_c2"]["text"]
+        # It leads with what it did; the search check, which decides nothing, is after.
+        self.assertLess(kept.index("What it did"), kept.index("Its search check"))
+        # A failed answer says why it failed.
+        self.assertIn("A business definition is missing from the model: summer (sales season).",
+                      pages["measurement/r_a"]["text"])
         self.assertIn("Kind of edit: define. Its sources: the set's convention summer: questions.md, 2026-09-21; "
                       "the finance handbook, s3.", kept)
         self.assertIn("The route written for it", kept)
