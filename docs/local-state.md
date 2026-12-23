@@ -652,6 +652,10 @@ not decrypt. A rename keeps a row's id, so it changes nothing.
   having none; a write that sends it no new secret, for the same source, keeps the stored one. The
   boot logs one error naming every entry it could not open, and leaves that entry encrypted, every
   value in it, until its key is set. Set the key it was encrypted with, or write the secret again.
+  An update to an entry with secrets that cannot be read must send a new value for each of them, or
+  `null` for one it no longer needs, such as the password when it changes to a connection string.
+  One that leaves any out answers 400 naming the fields it must send, and changes nothing, so the
+  only copy of a secret is never lost by accident. Deleting the connection still deletes its secrets.
 - **A value that only looks encrypted.** Any value that starts with `$pubsec$`, in any field, is
   read as an envelope: one that is damaged, or of a format this release does not read, is refused the
   same way, never sent as a credential, and a write that sends one answers 400. A real credential

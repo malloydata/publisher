@@ -4,22 +4,17 @@
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { ConnectionRecord } from "../DatabaseInterface";
-import type { CatalogDriver } from "../catalog_driver";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { RevisionedWrite } from "../revision";
 import {
    deleteEnvironmentSecrets,
    deleteSecret,
+   readEntries,
+   refuseLostSecrets,
    writeSettings,
 } from "../secrets";
-import { openConfigLeniently, sealConfig } from "../secret_cipher";
-import {
-   newId,
-   Row,
-   rowRevision,
-   rowTimestamps,
-   storedJson,
-   updateRow,
-} from "./rows";
+import { sealConfig } from "../secret_cipher";
+import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 /** An error's message, or the thrown value as text, masked as a log line's is. */
 function messageOf(err: unknown): string {
@@ -34,11 +29,10 @@ export class ConnectionRepository {
 
    async listConnections(environmentId: string): Promise<ConnectionRecord[]> {
       try {
-         const rows = await this.db.all<Row>(
+         return await this.read(
             "SELECT * FROM connections WHERE environment_id = ? ORDER BY name",
             [environmentId],
          );
-         return rows.map(mapToConnection);
       } catch (err: unknown) {
          // As a field: winston (no splat format) drops a positional detail.
          logger.error("Failed to get connections:", {
@@ -50,22 +44,27 @@ export class ConnectionRepository {
    }
 
    async getConnectionById(id: string): Promise<ConnectionRecord | null> {
-      const row = await this.db.get<Row>(
+      const [found] = await this.read(
          "SELECT * FROM connections WHERE id = ?",
          [id],
       );
-      return row ? mapToConnection(row) : null;
+      return found ?? null;
    }
 
    async getConnectionByName(
       environmentId: string,
       name: string,
    ): Promise<ConnectionRecord | null> {
-      const row = await this.db.get<Row>(
+      const [found] = await this.read(
          "SELECT * FROM connections WHERE environment_id = ? AND name = ?",
          [environmentId, name],
       );
-      return row ? mapToConnection(row) : null;
+      return found ?? null;
+   }
+
+   /** The rows and their secrets in one transaction, so a write between the two is never half read. */
+   private read(sql: string, params: unknown[]): Promise<ConnectionRecord[]> {
+      return this.db.transaction((tx) => connectionsOf(tx, sql, params));
    }
 
    async createConnection(
@@ -133,6 +132,9 @@ export class ConnectionRepository {
       if (!existing) {
          throw new Error(`Connection with id ${id} not found`);
       }
+      if (updates.config !== undefined) {
+         refuseLostSecrets(existing.name, existing.config, updates.config);
+      }
 
       await this.db.transaction(async (tx) => {
          await updateRow(
@@ -195,21 +197,36 @@ export class ConnectionRepository {
    }
 }
 
-function mapToConnection(row: Row): ConnectionRecord {
-   return {
+/** The connections `sql` selects, each entry read from its settings and secret. */
+async function connectionsOf(
+   q: CatalogQueries,
+   sql: string,
+   params: unknown[],
+): Promise<ConnectionRecord[]> {
+   const rows = await q.all<Row>(sql, params);
+   const entries = await readEntries(
+      q,
+      "connections",
+      rows.map((row) => ({
+         id: row.id as string,
+         settings: row.settings,
+         secret_ref: row.secret_ref,
+      })),
+   );
+   return rows.map((row) => ({
       id: row.id as string,
       environmentId: row.environment_id as string,
       name: row.name as string,
       type: row.type as ConnectionRecord["type"],
-      // Leniently: a value no key opens stays its envelope, so only this
-      // connection fails, when it is used (unreadableSecretField), and the
-      // rest of its environment still lists and loads.
-      config: openConfigLeniently(
-         storedJson(row.config),
-         { table: "connections", rowId: row.id as string },
-         `connection ${row.name as string}`,
-      ).config,
+      // The entry with its name and type, the row's own columns, as it was
+      // written (a partial update merges over it); `resource` and
+      // `withheldFields`, which only the API answers with, are not kept.
+      config: {
+         name: row.name as string,
+         type: row.type as string,
+         ...entries.get(row.id as string)!,
+      },
       ...rowTimestamps(row),
       ...rowRevision(row),
-   };
+   }));
 }

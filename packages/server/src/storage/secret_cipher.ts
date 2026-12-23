@@ -42,6 +42,7 @@ import {
    fieldText,
    looksSealed,
    mapSecretValues,
+   UNREADABLE_SECRET,
 } from "./sealed_values";
 
 /**
@@ -208,6 +209,12 @@ export function open(
       binding.field.length > 0 ? ` (${fieldText(binding.field)})` : "";
    if (!match) {
       if (!looksSealed(stored)) return stored;
+      // Either mark: the unnamed one starts with it.
+      if (stored.startsWith(UNREADABLE_SECRET)) {
+         throw new SecretKeyError(
+            `The stored secret of ${what}${field} could not be decrypted with ${KEY_SETTING} or ${PREVIOUS_KEY_SETTING}, and the request sends no new one: set the key it was encrypted with, or send every secret the entry needs`,
+         );
+      }
       throw new SecretKeyError(
          `The secret of ${what}${field} is a damaged envelope, or one of a format this release does not read, and cannot be read with ${KEY_SETTING}`,
       );

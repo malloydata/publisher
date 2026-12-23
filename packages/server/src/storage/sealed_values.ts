@@ -13,6 +13,20 @@ import { isSecretFieldName } from "../redaction";
 const ENVELOPE_PREFIX = "$pubsec$";
 
 /**
+ * What a read answers in place of a stored secret no key opens, at the
+ * secret's own field: it {@link looksSealed}, so a lookup refuses the entry
+ * that holds it, and opens under no key, so a write that sends it back is
+ * refused. It says nothing of the secret, not even its ciphertext.
+ */
+export const UNREADABLE_SECRET = "$pubsec$unreadable";
+
+/**
+ * {@link UNREADABLE_SECRET} for an entry whose secret fields are not known
+ * either: no update can be told to hold every one, so none is written.
+ */
+export const UNREADABLE_UNNAMED = "$pubsec$unreadable-unnamed";
+
+/**
  * Whether a stored value is sealed, or claims to be: an envelope, a damaged
  * one, or a later version's. Never read as plaintext.
  */
@@ -89,6 +103,100 @@ export function unreadableSecretField(config: unknown): string | undefined {
       true,
    );
    return found;
+}
+
+/**
+ * Where `secrets`, a stored entry's secrets apart from its settings, holds
+ * one: `true` at each field's path and no value, or undefined when none does.
+ * Any plain value there is a secret, whatever its name. An array keeps its
+ * places, a null for an element that holds none.
+ */
+export function namedSecretFields(secrets: unknown): unknown {
+   return overlay(secrets, (value, named) =>
+      value !== null &&
+      value !== undefined &&
+      (named || typeof value !== "object")
+         ? true
+         : undefined,
+   );
+}
+
+/** {@link UNREADABLE_SECRET} at each field {@link namedSecretFields} named. */
+export function markFields(fields: unknown): unknown {
+   return overlay(fields, (value) =>
+      value === true ? UNREADABLE_SECRET : undefined,
+   );
+}
+
+/** `value` with only its fields `leaf` answers for, each replaced by the answer. */
+function overlay(
+   value: unknown,
+   leaf: (value: unknown, named: boolean) => unknown,
+   named = false,
+): unknown {
+   const own = leaf(value, named);
+   if (own !== undefined || named) return own;
+   if (Array.isArray(value)) {
+      const parts = value.map((v) => overlay(v, leaf));
+      return parts.some((p) => p !== undefined)
+         ? parts.map((p) => p ?? null)
+         : undefined;
+   }
+   if (value === null || typeof value !== "object") return undefined;
+   const parts = Object.entries(value)
+      .map(([k, v]) => [k, overlay(v, leaf, isSecretFieldName(k))] as const)
+      .filter(([, v]) => v !== undefined);
+   return parts.length > 0 ? Object.fromEntries(parts) : undefined;
+}
+
+/**
+ * The fields of `stored` no key opens for which `next` gives no new value: a
+ * write of `next` would lose them. A null is a value (the caller clears the
+ * field); an absent or blank one is not, since a form leaves blank what it
+ * cannot show. An array's entries are matched by name, as an update's are, so
+ * a reordered one is not mistaken for another.
+ */
+export function unsentUnreadableFields(
+   stored: unknown,
+   next: unknown,
+   path = "",
+): string[] {
+   if (looksSealed(stored)) {
+      const sent =
+         stored !== UNREADABLE_UNNAMED &&
+         next !== undefined &&
+         next !== "" &&
+         !looksSealed(next);
+      return sent ? [] : [path];
+   }
+   if (Array.isArray(stored)) {
+      const entries: unknown[] = Array.isArray(next) ? next : [];
+      return stored.flatMap((entry, i) => {
+         const name = fieldOf(entry, "name");
+         const match =
+            name === undefined
+               ? entries[i]
+               : entries.find((e) => fieldOf(e, "name") === name);
+         return unsentUnreadableFields(entry, match, `${path}[${i}]`);
+      });
+   }
+   if (stored === null || typeof stored !== "object") return [];
+   return Object.entries(stored).flatMap(([key, value]) =>
+      unsentUnreadableFields(
+         value,
+         fieldOf(next, key),
+         path ? `${path}.${key}` : key,
+      ),
+   );
+}
+
+/** `value`'s own field `key`, or undefined when it is no object or has none. */
+function fieldOf(value: unknown, key: string): unknown {
+   return value !== null &&
+      typeof value === "object" &&
+      Object.hasOwn(value, key)
+      ? (value as Record<string, unknown>)[key]
+      : undefined;
 }
 
 /**

@@ -377,7 +377,10 @@ paths:
         syncs, each entry merging into its stored sync by `name` as a connection entry does (a
         `source`, `package` or `settings` it leaves out is kept, `null` clears `settings`, an
         entry that is exactly `{name}` keeps the sync whole, and one that leaves out `secrets` keeps
-        them; a new sync without a `source` or a `package` is a 400). A `connections` or `storageDestinations` entry that
+        them; a new sync without a `source` or a `package` is a 400). A changed `connections` or
+        `storageDestinations` entry that holds stored secrets the server cannot decrypt must send
+        every one of them, as an update of the connection must, or the request answers 400 naming
+        the fields left out and changes nothing. A `connections` or `storageDestinations` entry that
         carries `syncs` is refused with a 400.
       parameters:
         - name: environmentName
@@ -611,6 +614,10 @@ paths:
       summary: Update an existing database connection
       description: |
         Updates the configuration of an existing database connection.
+        A secret the update leaves out is kept. When the connection holds stored secrets the
+        server cannot decrypt (424 `CONNECTION_SECRET_UNREADABLE` on use), the update must send
+        every one of them, `null` for one no longer needed; otherwise it answers 400 naming the
+        fields it must also send, never a value, and changes nothing.
       parameters:
         - name: environmentName
           in: path
@@ -13095,7 +13102,10 @@ components:
       properties:
         resource:
           type: string
-          description: Resource path to the connection
+          readOnly: true
+          description:
+            Resource path to the connection, derived from its name when the
+            server loads it. A value sent in a request is not stored.
         name:
           type: string
           description:

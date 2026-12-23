@@ -7,9 +7,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
-import { splitSettings, sweepOrphanSecrets, writeSettings } from "../secrets";
+import {
+   joinSettings,
+   rebuildMissingSettings,
+   splitSettings,
+   sweepOrphanSecrets,
+   writeSettings,
+} from "../secrets";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { createDuckDBRepository } from "./DuckDBRepository";
+import { initializeSchema } from "./schema";
 
 const warehouse = (password?: string) => ({
    name: "w",
@@ -76,6 +83,52 @@ describe("splitSettings", () => {
             },
          },
       });
+   });
+});
+
+describe("joinSettings", () => {
+   it("puts back what splitSettings split, without the entry's own columns", () => {
+      const entries: Record<string, unknown>[] = [
+         warehouse("hunter2"),
+         warehouse(),
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  { name: "local", type: "duckdb" },
+                  {
+                     name: "lake",
+                     s3Connection: { accessKeyId: "AK", secretAccessKey: "SK" },
+                  },
+                  null,
+               ],
+            },
+         },
+         {
+            ducklakeConnection: {
+               catalog: { postgresConnection: { password: "p", port: 5 } },
+               storage: { gcsConnection: { keyFileContents: "{}" } },
+            },
+         },
+         // Secret-named keys holding an object, an array and null; arrays
+         // of arrays; objects holding only secrets; empty ones.
+         {
+            password: { a: 1 },
+            nested: { token: [1, { b: 2 }], secretAccessKey: null, empty: {} },
+            grid: [
+               [{ password: "x", host: "h" }, []],
+               [null, { k: 1 }],
+            ],
+            onlySecrets: { password: "y" },
+            list: [],
+         },
+      ];
+      for (const entry of entries) {
+         const { name: _n, type: _t, resource: _r, ...stored } = entry;
+         const { settings, secrets } = splitSettings(entry);
+         expect(joinSettings(settings, secrets)).toEqual(stored);
+      }
    });
 });
 
@@ -236,5 +289,251 @@ describe("settings and secrets beside config", () => {
          JSON.stringify(parsed((await row(conn.id))!.settings)),
       ).not.toContain("hunter2");
       expect(await secretCount()).toBe(1);
+   });
+
+   const configOf = async (table: string, id: string) =>
+      parsed(
+         (await db.get<{ config: unknown }>(
+            `SELECT config FROM ${table} WHERE id = ?`,
+            [id],
+         ))!.config,
+      ) as Record<string, unknown>;
+
+   it("reads an entry from its settings and secret, never from config", async () => {
+      const created = await repo.createConnection({
+         environmentId: envId,
+         name: "w",
+         type: "postgres",
+         config: warehouse("hunter2"),
+      });
+      const dest = await repo.upsertStorageDestination({
+         environmentId: envId,
+         name: "lake",
+         type: "ducklake",
+         config: { ducklakeConnection: { catalog: { password: "p" } } },
+      });
+      // A config no reader of this release looks at any more.
+      await db.run("UPDATE connections SET config = '{}'");
+      await db.run("UPDATE storage_destinations SET config = '{}'");
+      // With its name and type, the row's columns, as a partial update
+      // merges over it; without `resource`, which the store does not keep.
+      const { resource: _r, ...entry } = warehouse("hunter2");
+      expect((await repo.getConnectionById(created.id))!.config).toEqual(entry);
+      expect((await repo.getConnectionByName(envId, "w"))!.config).toEqual(
+         entry,
+      );
+      expect((await repo.listConnections(envId))[0].config).toEqual(entry);
+      expect(
+         (await repo.getStorageDestinationByName(envId, "lake"))!.config,
+      ).toEqual({
+         name: "lake",
+         type: "ducklake",
+         ducklakeConnection: { catalog: { password: "p" } },
+      });
+      expect((await repo.listStorageDestinations(envId))[0].id).toBe(dest.id);
+   });
+
+   it("keeps writing config whole, so the release before reads every write after a rollback", async () => {
+      const created = await repo.createConnection({
+         environmentId: envId,
+         name: "w",
+         type: "postgres",
+         config: warehouse("hunter2"),
+      });
+      expect(await configOf("connections", created.id)).toEqual(
+         warehouse("hunter2"),
+      );
+      await repo.updateConnection(created.id, { config: warehouse("s3cret") });
+      expect(await configOf("connections", created.id)).toEqual(
+         warehouse("s3cret"),
+      );
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            { name: "w", type: "postgres", config: warehouse("rotated") },
+         ],
+         storageDestinations: [
+            {
+               name: "lake",
+               type: "ducklake",
+               config: { ducklakeConnection: { catalog: { password: "p" } } },
+            },
+         ],
+      });
+      expect(await configOf("connections", created.id)).toEqual(
+         warehouse("rotated"),
+      );
+      const [dest] = await repo.listStorageDestinations(envId);
+      expect(await configOf("storage_destinations", dest.id)).toEqual({
+         ducklakeConnection: { catalog: { password: "p" } },
+      });
+   });
+
+   it("rebuilds, at open, the settings and secret of a row stored before the split", async () => {
+      const now = new Date().toISOString();
+      // As a store from before migration 0028 holds them: config alone.
+      await db.run(
+         "INSERT INTO connections (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         [
+            "c1",
+            envId,
+            "w",
+            "postgres",
+            JSON.stringify(warehouse("hunter2")),
+            now,
+            now,
+         ],
+      );
+      await db.run(
+         "INSERT INTO storage_destinations (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         [
+            "d1",
+            envId,
+            "lake",
+            "ducklake",
+            JSON.stringify({
+               ducklakeConnection: { catalog: { password: "p" } },
+            }),
+            now,
+            now,
+         ],
+      );
+      await expect(repo.getConnectionById("c1")).rejects.toThrow(
+         "connections row c1 has no settings",
+      );
+      // The open's schema step runs the rebuild, after the migrations.
+      await initializeSchema(db);
+      expect(await rebuildMissingSettings(db)).toBe(0);
+      expect(
+         (await repo.getConnectionById("c1"))!.config.postgresConnection,
+      ).toMatchObject({ password: "hunter2" });
+      expect(
+         (await repo.getStorageDestinationByName(envId, "lake"))!.config,
+      ).toMatchObject({ ducklakeConnection: { catalog: { password: "p" } } });
+      expect(JSON.stringify(parsed((await row("c1"))!.settings))).not.toContain(
+         "hunter2",
+      );
+   });
+
+   it("refuses a row whose secret is gone, naming the row and no value, and a resend repairs it", async () => {
+      const created = await repo.createConnection({
+         environmentId: envId,
+         name: "w",
+         type: "postgres",
+         config: warehouse("hunter2"),
+      });
+      await db.run("DELETE FROM secrets");
+      const err = (await repo
+         .getConnectionById(created.id)
+         .catch((e: unknown) => e)) as Error;
+      expect(err.message).toContain(`connections row ${created.id}`);
+      expect(err.message).not.toContain("hunter2");
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            { name: "w", type: "postgres", config: warehouse("hunter2") },
+         ],
+      });
+      expect(
+         (await repo.getConnectionById(created.id))!.config.postgresConnection,
+      ).toMatchObject({ password: "hunter2" });
+   });
+
+   it("moves no revision for a resend that differs only in what the store does not keep", async () => {
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            { name: "w", type: "postgres", config: warehouse("hunter2") },
+         ],
+      });
+      const before = (await repo.listConnections(envId))[0].revision;
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            {
+               name: "w",
+               type: "postgres",
+               config: {
+                  ...warehouse("hunter2"),
+                  withheldFields: ["password"],
+               },
+            },
+         ],
+      });
+      expect((await repo.listConnections(envId))[0].revision).toBe(before);
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            { name: "w", type: "postgres", config: warehouse("rotated") },
+         ],
+      });
+      const after = (await repo.listConnections(envId))[0];
+      expect(after.revision).toBe(before + 1);
+      expect(after.config.postgresConnection).toMatchObject({
+         password: "rotated",
+      });
+   });
+
+   it("rewrites only the row it cannot read, moving no other row's revision", async () => {
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            { name: "a", type: "postgres", config: warehouse("pa") },
+            { name: "b", type: "postgres", config: warehouse("pb") },
+         ],
+      });
+      const before = new Map(
+         (await repo.listConnections(envId)).map((c) => [c.name, c]),
+      );
+      await db.run("DELETE FROM secrets WHERE ref = ?", [
+         (await row(before.get("a")!.id))!.secret_ref,
+      ]);
+      await repo.applyEnvironmentChange(envId, {
+         connections: [
+            { name: "a", type: "postgres", config: warehouse("pa") },
+            { name: "b", type: "postgres", config: warehouse("pb") },
+         ],
+      });
+      const after = new Map(
+         (await repo.listConnections(envId)).map((c) => [c.name, c]),
+      );
+      expect(after.get("a")!.revision).toBe(before.get("a")!.revision + 1);
+      expect(after.get("b")!.revision).toBe(before.get("b")!.revision);
+   });
+
+   it("reads an entry with its type, so a partial update merged over it keeps it", async () => {
+      const created = await repo.createConnection({
+         environmentId: envId,
+         name: "w",
+         type: "postgres",
+         config: { postgresConnection: { host: "h", password: "p" } },
+      });
+      const read = (await repo.getConnectionById(created.id))!;
+      const merged: Record<string, unknown> = {
+         ...read.config,
+         postgresConnection: { host: "h2" },
+      };
+      expect(merged).toEqual({
+         name: "w",
+         type: "postgres",
+         postgresConnection: { host: "h2" },
+      });
+   });
+
+   it("opens past a row whose config is not an object, leaving only that row unreadable", async () => {
+      const now = new Date().toISOString();
+      for (const [id, name, config] of [
+         ["bad-null", "a", "null"],
+         ["bad-array", "b", "[1]"],
+         ["good", "c", JSON.stringify(warehouse("hunter2"))],
+      ]) {
+         await db.run(
+            "INSERT INTO connections (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [id, envId, name, "postgres", config, now, now],
+         );
+      }
+      await initializeSchema(db);
+      expect(
+         (await repo.getConnectionById("good"))!.config.postgresConnection,
+      ).toMatchObject({ password: "hunter2" });
+      for (const id of ["bad-null", "bad-array"]) {
+         await expect(repo.getConnectionById(id)).rejects.toThrow(
+            `connections row ${id} has no settings`,
+         );
+      }
    });
 });

@@ -3,9 +3,18 @@
 
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
-import { deleteSecret, writeSettings } from "../secrets";
-import { openConfigLeniently, sealConfig } from "../secret_cipher";
-import { newId, storedJson } from "./rows";
+import {
+   deleteSecret,
+   joinSettings,
+   readEntries,
+   refuseLostSecrets,
+   splitSettings,
+   storedEntry,
+   writeSettings,
+} from "../secrets";
+import { sealConfig } from "../secret_cipher";
+import { unreadableSecretField } from "../sealed_values";
+import { newId } from "./rows";
 import { replaceSyncs } from "./SyncRepository";
 import { canonicalJson } from "../../service/address/digest";
 
@@ -76,17 +85,30 @@ async function replaceList(
    now: string,
    prune: boolean,
 ): Promise<void> {
+   const wantedNames = new Set(next.map((item) => item.name));
    const rows = await tx.all<{
       id: string;
       name: string;
       type: string;
+      settings: unknown;
+      secret_ref: unknown;
       config: unknown;
-   }>(`SELECT id, name, type, config FROM ${table} WHERE environment_id = ?`, [
-      environmentId,
-   ]);
-   const wanted = new Set(next.map((item) => item.name));
+   }>(
+      `SELECT id, name, type, settings, secret_ref, config FROM ${table} WHERE environment_id = ?`,
+      [environmentId],
+   );
+   // What each kept row stores, read as every reader reads it: its settings
+   // and secret, never `config`, which is written for the release before. A
+   // row that cannot be read (its secret is gone) is left out, so it alone is
+   // rewritten, which is how a resend repairs it.
+   const kept = await readEntries(
+      tx,
+      table,
+      rows.filter((row) => wantedNames.has(row.name)),
+      { skipUnreadable: true },
+   );
    for (const row of prune ? rows : []) {
-      if (!wanted.has(row.name)) {
+      if (!wantedNames.has(row.name)) {
          await deleteSecret(tx, table, row.id);
          await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
       }
@@ -107,8 +129,15 @@ async function replaceList(
          await writeSettings(tx, table, id, item.config, now);
       } else if (
          row.type !== item.type ||
-         !sameConfig(table, row, item.config)
+         !kept.has(row.id) ||
+         !sameEntry(kept.get(row.id)!, joinedOf(item.config))
       ) {
+         // A row that cannot be read may still hold a sealed secret in config.
+         refuseLostSecrets(
+            item.name,
+            kept.get(row.id) ?? storedEntry(row.config) ?? {},
+            item.config,
+         );
          const config = configFor(row.id);
          await tx.run(
             `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
@@ -119,39 +148,28 @@ async function replaceList(
    }
 }
 
-/**
- * Whether a stored config, its secrets opened, is `next`. A secret no key
- * opens is compared as its envelope, as a read answers it: an environment
- * writes every entry it holds, and one it only carried through leaves the row,
- * and the only copy of its secret, alone. One that sends a new secret differs.
- */
-function sameConfig(
-   table: string,
-   row: { id: string; config: unknown },
-   next: Record<string, unknown>,
-): boolean {
-   const { config, unreadable } = openConfigLeniently(
-      storedJson(row.config),
-      { table, rowId: row.id },
-      "a stored entry",
-   );
-   return unreadable.length > 0
-      ? canonicalJson(asSent(config)) === canonicalJson(asSent(next))
-      : canonicalJson(config) === canonicalJson(next);
+/** An entry as the store keeps it, and reads it back. */
+function joinedOf(config: Record<string, unknown>): Record<string, unknown> {
+   const { settings, secrets } = splitSettings(config);
+   return joinSettings(settings, secrets);
 }
 
 /**
- * An entry without what the server adds to it as it loads. Writing one of
- * these beside a secret no key opens would be refused, not saved.
+ * Whether two entries, as the store keeps them, are one. Keys sorted: a
+ * resend that orders them another way moves no revision. An environment
+ * writes every entry it holds, so one whose secret no key opens, carried
+ * through unchanged, is left alone with the only copy of its secret; its
+ * `attributes`, which the server adds as it loads, are not a change, since
+ * writing them beside that secret would be refused.
  */
-function asSent(config: Record<string, unknown>): Record<string, unknown> {
-   const {
-      name: _name,
-      type: _type,
-      resource: _resource,
-      attributes: _attributes,
-      withheldFields: _withheldFields,
-      ...sent
-   } = config;
-   return sent;
+function sameEntry(
+   stored: Record<string, unknown>,
+   next: Record<string, unknown>,
+): boolean {
+   if (unreadableSecretField(stored) === undefined) {
+      return canonicalJson(stored) === canonicalJson(next);
+   }
+   const { attributes: _stored, ...before } = stored;
+   const { attributes: _next, ...after } = next;
+   return canonicalJson(before) === canonicalJson(after);
 }

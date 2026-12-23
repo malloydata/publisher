@@ -23,6 +23,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { components } from "../../api";
 import { ConnectionSecretUnreadableError } from "../../errors";
+import {
+   UNREADABLE_SECRET,
+   UNREADABLE_UNNAMED,
+} from "../../storage/sealed_values";
 import { makeKeyring, seal } from "../../storage/secret_cipher";
 import { installSettings } from "../../test_helpers/settings_env";
 import { loadStorageTable } from "../admin/storage_table_load";
@@ -276,6 +280,23 @@ describe("a stored secret the store could not decrypt, attached without a lookup
          );
       });
    }
+
+   it("refuses what the store answers for one: a mark at the field, or one for the whole catalog", async () => {
+      const password = "ducklakeConnection.catalog.postgresConnection.password";
+      await expectRefused("lake", password, () =>
+         onDestination.list!(lake({ password: UNREADABLE_SECRET })),
+      );
+      const unnamed = lake({});
+      await expectRefused("lake", "ducklakeConnection.secrets", () =>
+         onDestination.list!({
+            ...unnamed,
+            ducklakeConnection: {
+               ...unnamed.ducklakeConnection!,
+               secrets: UNREADABLE_UNNAMED,
+            } as ApiConnection["ducklakeConnection"],
+         }),
+      );
+   });
 
    it("refuses a build whose source's password is unreadable", async () => {
       const field = "postgresConnection.password";
