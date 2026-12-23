@@ -66,11 +66,11 @@ It prints a check number and the rows. A result over {max_rows} rows is cut and 
 You may define a source or a field inside the query. You cannot read a table the model does not declare.
 
 Decide two things. Does the query answer the question as it is asked? Is the value right for this data? The query
-gives this value now, so running it again shows nothing, nor does it with another limit, order or column name, nor
-does a query that reads no field and counts no rows. Choose your own checks for what could make this answer
-wrong: rows a join counts twice, duplicate rows, nulls, how a filter's value is spelled in the data, what a distinct
-count counts, the dates covered, whether the parts add up to the total. Try to prove the answer wrong before you
-accept it.
+gives this value now, so running it again shows nothing, nor does it with another order or column name, or with a
+limit that gives no more rows, nor does a query that reads no field and counts no rows. Choose your own checks for
+what could make this answer wrong: rows a join counts twice, duplicate rows, nulls, how a filter's value is spelled
+in the data, what a distinct count counts, the dates covered, whether the parts add up to the total. Try to prove
+the answer wrong before you accept it.
 
 Then reply with one JSON object and nothing after it:
 
@@ -357,14 +357,29 @@ def told(case: dict[str, Any], set_dir: pathlib.Path, query: str, conventions: l
     return {k: v for k, v in out.items() if v}
 
 
+def told_sha(item: dict[str, Any], model: Any) -> str:
+    """The hash of all an agent is given for one golden: what it is told (told), and the served model's hash, or the
+    raw data's files where they stand in for it."""
+    return golden_routes.values.sha({"told": item, "model": model})
+
+
+def answers_now(kept: dict[str, Any], sha: str, by: str | None) -> bool:
+    """Whether what an agent said before (`kept`, confirmation) is used, and nobody is asked: it was given the same as
+    one would be now (told_sha). A call that gave no word on the golden counts only for the run that made it (`by`),
+    so another asks again. The one rule for it, whoever starts the pass."""
+    return kept.get("toldSha") == sha and (kept.get("outcome") not in golden_rules.CONFIRM_ASK_AGAIN
+                                           or by is not None and kept.get("by") == by)
+
+
 def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conventions: list[Any],
-                asking: Callable[[dict[str, Any]], None] = lambda out: None, **call: Any) -> dict[str, Any]:
+                asking: Callable[[dict[str, Any]], None] = lambda out: None, *, again: bool = False,
+                by: str | None = None, **call: Any) -> dict[str, Any]:
     """What came of one golden: the `confirmation` its derivation record keeps, with `outcome` one of
     CONFIRM_OUTCOMES and, when verified, `restsOn`. A disagreement also has `apart`, for the golden. Writes nothing.
-    `asking` is called with what is known so far just before the paid call."""
+    `asking` is called with what is known so far just before the paid call. `again`: ask even where a verdict is kept
+    (answers_now). `by`: the workflow run this pass is for."""
     g, givens, server = case["golden"], case.get("givens"), sides.model
-    out = {"at": golden_routes.now(), "goldenSha": golden_routes.golden_sha(set_dir, case),
-           **({"model": server.pinned} if server else {})}
+    out = {"at": golden_routes.now(), **({"by": by} if by else {}), **({"model": server.pinned} if server else {})}
     why = golden_rules.verified_blocker(g, attestation=None,
                                         definition_problems=verify_goldens.definition_problems(g, conventions))
     if not why and not golden_rules.states_value(golden_rows.key_value(g, set_dir, case["qid"])):
@@ -396,12 +411,13 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
         query = verify_goldens.rewrite_table_refs(query) if sides.raw.rewrite else query
     if rests == "raw":
         out["model"] = None   # it is shown the raw data's files, so nothing it says is of the model
+    item = told(case, set_dir, query, conventions)
+    out["toldSha"] = told_sha(item, files if rests == "raw" else server.pinned)
     kept = confirmation(set_dir, case["qid"])
-    if kept.get("outcome") in golden_rules.CONFIRM_SETTLES and all(
-            kept.get(k) == out.get(k) for k in ("goldenSha", "model")):
-        return kept   # paid for already: a stop came before the golden's status was written (store)
+    if not again and answers_now(kept, out["toldSha"], by):
+        return {**kept, **({"by": by} if by else {})}
     asking(out)
-    got = ask_agent(told(case, set_dir, query, conventions), asked, files, givens=givens, set_dir=set_dir, **call)
+    got = ask_agent(item, asked, files, givens=givens, set_dir=set_dir, **call)
     reply = got["reply"] or {}
     out = {**out, "query": query, **{k: got[k] for k in ("costUsd", "costEstimatedUsd", "error") if got.get(k)},
            **{k: reply[k] for k in ("verdict", "why", "missing", "modelFinding") if reply.get(k)}}
@@ -425,11 +441,12 @@ def confirmation(set_dir: pathlib.Path, qid: str) -> dict[str, Any]:
 
 def keep(set_dir: pathlib.Path, qid: str, c: dict[str, Any]) -> None:
     """Keep a confirmation in the question's derivation record. `n` counts what was kept, so that a reader can tell a
-    new one from the one it saw before. A kill while it writes leaves the record as it was."""
+    new one from the one it saw before: one read back has its `n`, and keeps it. A kill while it writes leaves the
+    record as it was."""
     f = ledger.gold_record(set_dir, qid)
     f.parent.mkdir(parents=True, exist_ok=True)
     had = ledger.read_gold_record(set_dir, qid) or {}
-    n = int((had.get("confirmation") or {}).get("n") or 0) + 1
+    n = c.get("n") or int((had.get("confirmation") or {}).get("n") or 0) + 1
     tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps({**had, "confirmation": {**c, "n": n}}, indent=1, ensure_ascii=False,
@@ -441,14 +458,14 @@ def keep(set_dir: pathlib.Path, qid: str, c: dict[str, Any]) -> None:
 
 def store(set_dir: pathlib.Path, cases: dict[str, dict[str, Any]], done: dict[str, dict[str, Any]]) -> None:
     """Keep each confirmation (keep), and set the status of the goldens it settles. The golden says what it said, so
-    its revision stays. One read back from its record has its `n`, and is not kept again. A pass that asked nobody
-    and learned nothing (`unknown`) does not replace an agent's verdict."""
+    its revision stays. A pass that asked nobody and learned nothing (`unknown`) does not replace what an agent
+    said: only the run that looked (`by`) is noted."""
     changed = {}
     for qid, c in done.items():
         apart = c.get("apart")
-        if "n" not in c and not (c["outcome"] == "unknown" and "costUsd" not in c and
-                                 confirmation(set_dir, qid).get("outcome") in golden_rules.CONFIRM_SETTLES):
-            keep(set_dir, qid, {k: v for k, v in c.items() if k != "apart"})
+        had = confirmation(set_dir, qid) if c["outcome"] == "unknown" and "costUsd" not in c else {}
+        keep(set_dir, qid, {**had, **{k: c[k] for k in ("by",) if k in c}} if "toldSha" in had else
+             {k: v for k, v in c.items() if k != "apart"})
         g = {k: v for k, v in cases[qid]["golden"].items() if k != "needsReviewBecause"}
         if c["outcome"] == "verified":
             changed[qid] = {**g, "status": "verified", "verifiedBy": golden_rules.VERIFIED_BY_CONFIRMED[c["restsOn"]]}
@@ -469,11 +486,16 @@ def approval(set_dir: pathlib.Path, server: Any) -> str:
         server.repo and (golden_routes._git(server.repo, "remote") or "").strip()) else "unknown"
 
 
-def awaiting(cases: dict[str, dict[str, Any]], qids: list[str] | None = None) -> list[str]:
-    """The questions (of `qids`) whose golden holds a value nobody has confirmed. One whose value a person attests
-    is not confirmed by an agent."""
+def awaiting(cases: dict[str, dict[str, Any]], qids: list[str] | None = None, again: bool = False) -> list[str]:
+    """The questions (of `qids`) whose golden holds a value nobody has confirmed. `again`: those an agent settled too,
+    for a second opinion. One whose value a person attests is not confirmed by an agent."""
+    def waits(g: dict[str, Any]) -> bool:
+        st = golden_rules.status_of(g)
+        return st == "provisional" or again and bool(
+            golden_rules.rests_on(g) if st == "verified" else
+            st == "needs_review" and g.get("needsReviewBecause") == golden_rules.UNCHECKED)
     return [q for q in cases if (qids is None or q in qids) and cases[q].get("golden")
-            and golden_rules.status_of(cases[q]["golden"]) == "provisional"
+            and waits(cases[q]["golden"])
             and cases[q]["golden"].get("kind") not in ("criteria", "unanswerable")
             and golden_rules.authority_of(cases[q]["golden"]) != "attested_value"]
 
@@ -497,12 +519,18 @@ def sides_of(set_dir: pathlib.Path, server: Any, raw: argparse.Namespace | None)
     return Sides(server, files, "", raw)
 
 
+class NoCallLeft(Exception):
+    """This golden needs a paid call, and the pass has made all it may (confirm `calls`)."""
+
+
 def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = None, parallel: int = 4, *,
-            raw: argparse.Namespace | None = None, minutes: float | None = None,
-            **call: Any) -> dict[str, dict[str, Any]]:
+            raw: argparse.Namespace | None = None, minutes: float | None = None, calls: int | None = None,
+            again: bool = False, by: str | None = None, **call: Any) -> dict[str, dict[str, Any]]:
     """Confirm the goldens still `awaiting` it (of `qids`), and store what came of each. `raw`: the truth package
     (default: the set's own). No call starts after `minutes`, but the first `parallel` always do: those left out
-    are not in what is returned, and the next call takes them.
+    are not in what is returned, and the next call takes them. Nor are those that would take more than `calls` paid
+    calls. A verdict kept before is used where it still answers (answers_now), and costs nothing. `again` asks all of
+    `qids` anew, those an agent settled included. `by`: the workflow run that asks.
 
     A stop (Ctrl-C, or an error that ends the pass) starts no more calls, keeps what finished, and is raised again. A
     call is on disk at its full limit before it is made, so one that a stop of any kind cuts off is counted as spent."""
@@ -510,7 +538,7 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
     for q in qids or []:
         if q not in cases:
             raise SystemExit(f"Refused: no question {q!r} in {set_dir}.")
-    chosen = awaiting(cases, qids)
+    chosen = awaiting(cases, qids, again)
     if not chosen:
         return {}
     for q in chosen:   # a damaged record is refused before a call is paid for
@@ -530,11 +558,16 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
         def asking(out: dict[str, Any]) -> None:
             if stop.is_set():
                 raise concurrent.futures.CancelledError
-            paying[q] = {**out, "outcome": "unknown", "costUsd": usd, "costEstimatedUsd": usd,
-                         "error": "stopped before the agent's reply was read"}
             with writing:
+                if calls is not None and len(paying) >= calls:
+                    raise NoCallLeft
+                paying[q] = {**out, "outcome": "unknown", "costUsd": usd, "costEstimatedUsd": usd,
+                             "error": "stopped before the agent's reply was read"}
                 keep(set_dir, q, paying[q])
-        return confirm_one(cases[q], set_dir, sides, conventions, asking, stop=stop, **call)
+        try:
+            return confirm_one(cases[q], set_dir, sides, conventions, asking, again=again, by=by, stop=stop, **call)
+        except NoCallLeft:
+            return None
 
     def take(f: concurrent.futures.Future, q: str) -> None:
         # Stored one by one: a stop keeps the calls already paid for.
@@ -580,8 +613,10 @@ def outcome_lines(done: dict[str, dict[str, Any]], held: set[str]) -> list[str]:
     if any(c.get("approval") == "unknown" for c in done.values()):
         out.append("approval unknown: nothing shows a person let this model in, because eval.toml has no [published] "
                    "and the model's repository no git remote")
-    paid = [c for c in done.values() if "costUsd" in c and "n" not in c]   # one with `n` was paid for before (store)
-    return [*out, f"{len(paid)} agent call(s), ${sum(c['costUsd'] or 0 for c in paid):.2f}"]
+    kept = sum(1 for c in done.values() if "n" in c)   # read back from its record (keep): paid for before
+    paid = [c for c in done.values() if "costUsd" in c and "n" not in c]
+    return [*out, f"{len(paid)} agent call(s), ${sum(c['costUsd'] or 0 for c in paid):.2f}"
+            + (f"; {kept} kept verdict(s) used, free (to ask again: --promote --qid <q>)" if kept else "")]
 
 
 def main(argv: list[str] | None = None) -> int:

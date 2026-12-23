@@ -14440,71 +14440,60 @@ def cmd_sample_logs(a) -> int:
 
 def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: float = 0.0) -> list[str]:
     """Verify the goldens of `qids` the one way there is (verify_goldens.py --promote, a paid call for each that holds
-    a value) and charge the run for it. A golden an agent gave a verdict on, as it reads now, is not asked about again;
-    one whose agent gave none (golden_rules.CONFIRM_ASK_AGAIN) is, by another run: a run asks about a golden once.
-    Returns those there was no time, or not yet the budget, to ask about. Each reserves the most it may cost, so a
-    small budget asks a few in each turn. When it cannot pay for one, none is asked, and it says so: they stay
-    unverified. `reserve_usd` is what must be left in the run's budget after it."""
+    a value) and charge the run for it. What an agent said before is used where it still answers, free, and a run asks
+    about a golden once (confirm_golden.answers_now decides both). Returns those there was no time, or not yet the
+    budget, to ask about. Each call reserves the most it may cost, so a small budget asks a few in each turn. When it
+    cannot pay for one, none is asked, and it says so: they stay unverified. `reserve_usd` is what must be left in
+    the run's budget after it."""
     import confirm_golden
     import golden_routes
     from boxes import golden_rules
     cases = {q: c for q, c in golden_routes.cases_by_qid(a.set_dir).items() if q in qids}
+    if not cases:
+        return []
 
     def found(q: str) -> dict:
         return confirm_golden.confirmation(a.set_dir, q)
 
-    def stamp(q: str) -> str:
-        return f"{q}@{golden_routes.golden_sha(a.set_dir, cases[q])}"
-
     def charge() -> None:
         # `goldens_asking`: how many confirmations each golden had when this run went to ask. One kept since is this
         # run's, and is charged here, or by the next turn when this one is cut off.
-        for q, (had, mark) in (st.get("goldens_asking") or {}).items():
+        for q, had in (st.get("goldens_asking") or {}).items():
             c = found(q)
             if c.get("n", 0) > had and "costUsd" in c:
-                st.setdefault("goldens_asked", []).append(mark)
                 st["goldens_asking"] = {k: v for k, v in st["goldens_asking"].items() if k != q}
                 spend(a, st, "confirmed_goldens", c["costUsd"], estimated=c.get("costEstimatedUsd") or 0)
         st["goldens_asking"] = {}
         st.save()
     charge()
-    waits = confirm_golden.awaiting(cases)
-
-    def answered(q: str) -> bool:
-        c = found(q)
-        if c.get("outcome") in golden_rules.CONFIRM_SETTLES:
-            return False   # a stop came before its status was written: done now, and paid for only on another model
-        return stamp(q) in (st.get("goldens_asked") or []) or (
-            "costUsd" in c and c["outcome"] not in golden_rules.CONFIRM_ASK_AGAIN and f"{q}@{c.get('goldenSha')}" == stamp(q))
-    ask, later = [q for q in waits if not answered(q)], []
-    free = [q for q in cases if q not in waits]
+    waits, calls, broke = confirm_golden.awaiting(cases), None, ""
+    each = golden_rules.CONFIRM_USD
     try:
-        if ask:
-            each = golden_rules.CONFIRM_USD
-            budget_refusal(a, st, each + reserve_usd, f"confirming one of {len(ask)} golden(s)"
+        if waits:
+            budget_refusal(a, st, each + reserve_usd, f"confirming one of {len(waits)} golden(s)"
                            + (", with the answers that follow," if reserve_usd else ""))
             if st.get("budget_usd"):
-                n = int((float(st["budget_usd"]) - spent_usd(a, st) - reserve_usd + 1e-9) / each)
-                ask, later = ask[:n], ask[n:]
-    except Refused as exc:
-        print(f"# {len(ask)} golden(s) not confirmed, so not scored: {clip_line(str(exc))}", file=sys.stderr)
-        ask = []
-    if not ask and not free:
-        return []
-    left, before = max(0.0, a.minutes - (time.monotonic() - started) / 60), {q: found(q).get("n", 0) for q in ask}
-    st["goldens_asking"] = {q: [before[q], stamp(q)] for q in ask}
+                calls = int((float(st["budget_usd"]) - spent_usd(a, st) - reserve_usd + 1e-9) / each)
+    except Refused as exc:   # one whose verdict is kept still gets its status: that is free
+        calls, broke = 0, clip_line(str(exc))
+    left = max(0.0, a.minutes - (time.monotonic() - started) / 60)
+    st["goldens_asking"] = {q: found(q).get("n", 0) for q in waits}
     st.save()
     try:
         call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
-              "--set", str(a.set_dir), "--promote", "--minutes", f"{left:.1f}",
-              *(w for q in [*ask, *free] for w in ("--qid", q))], a.env_file)
+              "--set", str(a.set_dir), "--promote", "--for-run", st.wf, "--minutes", f"{left:.1f}",
+              *(["--max-calls", str(calls)] if calls is not None else []),
+              *(w for q in cases for w in ("--qid", q))], a.env_file)
     finally:
         charge()
-    # With none of them looked at it was not the time: it refused, and said why. One whose verdict was kept before
-    # this pass is not kept again.
-    unasked = [q for q in ask if (c := found(q)).get("n", 0) == before[q]
-               and c.get("outcome") not in golden_rules.CONFIRM_SETTLES]
-    return unasked + later if len(unasked) < len(ask) else []
+    unasked = [q for q in confirm_golden.awaiting(golden_routes.cases_by_qid(a.set_dir), waits)
+               if found(q).get("by") != st.wf]
+    if broke:
+        if unasked:
+            print(f"# {len(unasked)} golden(s) not confirmed, so not scored: {broke}", file=sys.stderr)
+        return []
+    # With none of them looked at it was not the time: it refused, and said why.
+    return unasked if len(unasked) < len(waits) else []
 
 
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
@@ -14848,7 +14837,9 @@ def golden_status_to_store(case: dict, confirmation: dict | None = None) -> str 
     g = case.get("golden")
     if not isinstance(g, dict):
         return None
-    if golden_rules.status_of(g) == "provisional" and (confirmation or {}).get("outcome") in golden_rules.CONFIRM_ASK_AGAIN:
+    # `verified` and still provisional: the server gave no answer when that verdict was to be applied.
+    if golden_rules.status_of(g) == "provisional" and (confirmation or {}).get("outcome") in (
+            *golden_rules.CONFIRM_ASK_AGAIN, "verified"):
         return "provisional"
     return "verified" if g.get("status") == "verified" else "needs_review"
 

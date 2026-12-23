@@ -929,6 +929,16 @@ class Promotion(PromoteBase):
                 self.assertEqual(self.promote(self.case(status=status))["promoted"], [])
                 self.assertEqual((self.golden()["status"], self.calls), (status, []))
 
+    def test_a_named_question_is_asked_about_again_and_the_cost_is_said(self):
+        self.promote(self.case())
+        self.verdict = "wrong"
+        for kw, calls, status in (({}, 1, "verified"), ({"qids": {"q1"}, "for_run": "w"}, 1, "verified"),
+                                  ({"qids": {"q1"}}, 2, "needs_review")):
+            with self.subTest(kw=kw), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.promote(quiet=False, **kw)
+                self.assertEqual((len(self.calls), self.golden()["status"]), (calls, status))
+                self.assertEqual("asked about again" in out.getvalue() and "$1.00" in out.getvalue(), calls == 2)
+
     def test_a_refreshed_value_is_the_one_confirmed(self):
         self.raw = self.served = [{"x": 43}]
         r = self.promote(self.case(), refresh=True)
@@ -1096,8 +1106,9 @@ class Attestation(PromoteBase):
         r = self.attest()
         self.assertEqual((r["promoted"], r["attested"], len(self.calls)), (["q1"], [], 1))
         self.verdict = "wrong"
-        (self.tmp / "gold" / "q1.json").unlink()   # or the verdict kept on this same golden is applied
-        self.assertEqual((self.attest()["promoted"], len(self.calls)), ([], 2))
+        self.assertEqual((self.attest()["promoted"], len(self.calls)), (["q1"], 1))   # the same golden: nothing new to ask
+        r = self.promote(self.case(), attest="jane", qids={"q1"})
+        self.assertEqual((r["promoted"], len(self.calls)), ([], 2))
 
     def test_without_attest_the_note_says_what_it_waits_for(self):
         for raw in (None, [{"x": 42}]):

@@ -141,9 +141,12 @@ For a golden with a value it does this:
    capped by `--max-usd-each`). It is given the question, the value, the query and the model's files, and nothing
    the writer reasoned. It looks for what could make the value wrong and runs queries to find out.
 4. The script runs the agent's checks again. One that reads no data, or that is the golden's query with another
-   limit, order or column name, does not count. When they give the same rows and the agent says the value is
+   order, column name or limit, does not count, unless a larger limit gives more rows. When they give the same rows and the agent says the value is
    right, the golden is `verified`. When it says wrong or cannot tell, the golden goes to `needs_review`. What
    it found is in `gold/<qid>.json`, under `confirmation`.
+5. A kept verdict is used again, free, only while the agent would be given the same question, query, value, givens,
+   definitions and model. After any of them changes, the next `--promote` asks again. For a second opinion on a
+   golden an agent settled, name it: `--promote --qid <qid>`. That is a paid call each time.
 
 | Golden | What it also needs |
 |---|---|

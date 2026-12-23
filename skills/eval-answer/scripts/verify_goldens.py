@@ -82,7 +82,10 @@ there is some and it gives another value than the model, the golden goes to a
 person with both values. `verifiedBy` says what it rests on: the model only,
 raw data only, or both. This is PAID: one agent call for each golden. What
 came of each is kept in gold/<qid>.json, and stored as it comes, so a run
-stopped halfway goes on from there. `--minutes` stops starting calls.
+stopped halfway goes on from there: a kept verdict is used, free, for as long
+as the agent would be given the same question, query, value, givens,
+definitions and model (`confirm_golden.told_sha`). Name a question with
+`--qid` to have it asked about again. `--minutes` stops starting calls.
 
 The rest cost nothing. A `criteria` golden is settled by its rubric. So is an
 `unanswerable` one, once the queries it carries ran on the truth server, or
@@ -1393,7 +1396,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            hosted: dict[str, Any] | None = None,
            truth_version: str | None = None,
            show_values: bool = False, minutes: float | None = None,
-           confirm_model: str = "opus", max_usd: float = golden_rules.CONFIRM_USD) -> dict[str, Any]:
+           confirm_model: str = "opus", max_usd: float = golden_rules.CONFIRM_USD,
+           for_run: str | None = None, calls: int | None = None) -> dict[str, Any]:
     """Run every check. Returns a summary; `drifted` is the count that should
     stop a run.
 
@@ -1401,8 +1405,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     falls back to `set.json`'s `targetPackage`, which for a long time was the
     only way to supply it -- and that field is written by nothing and appears
     in no schema, so the guard was dead on every set. Callers that know the
-    package pass it. `minutes`, `confirm_model` and `max_usd` are for the
-    confirming agents (confirm_golden.confirm).
+    package pass it. `minutes`, `confirm_model`, `max_usd`, `calls` and
+    `for_run` are for the confirming agents (confirm_golden.confirm). With
+    `qids` and no `for_run`, a person named them: each is asked about again.
     """
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").exists() else {}
     a = argparse.Namespace(
@@ -1659,12 +1664,16 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                             and golden_rules.authority_of(c["golden"]) == "attested_value"]
     if promote and cases_file == "cases.jsonl":
         import confirm_golden  # noqa: E402  (eval-loop's scripts are on the path; it imports this file)
-        waiting = confirm_golden.awaiting({c["qid"]: c for c in keyed})
+        again = bool(qids) and for_run is None
+        waiting = confirm_golden.awaiting({c["qid"]: c for c in keyed}, again=again)
+        if again and waiting and not quiet:
+            print(f"\n  {len(waiting)} named golden(s) asked about again, even where a verdict is kept: a paid call each, "
+                  f"up to ${max_usd:.2f}", flush=True)
         try:
             confirmed = confirm_golden.confirm(set_dir, qids=waiting, minutes=minutes,
                                                raw=None if server_absent else a, model=confirm_model,
-                                               max_usd=max_usd) if waiting else {}
-            left = f"not asked yet: the {minutes} minute(s) of --minutes were over. Run --promote again"
+                                               max_usd=max_usd, calls=calls, again=again, by=for_run) if waiting else {}
+            left = "not asked yet: the time or the calls this pass may take were used up. Run --promote again"
         except SystemExit as exc:
             left = str(exc).removeprefix("Refused: ")
         for q in waiting:
@@ -1821,7 +1830,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--truth-version", default=None,
                     help="the published version of the truth package to read. "
                          "Default: [truth] version in eval.toml, else latest")
-    ap.add_argument("--qid", action="append", help="verify only these cases")
+    ap.add_argument("--qid", action="append",
+                    help="verify only these cases. With --promote it asks for a second opinion: an agent is asked about "
+                         "each one again (a paid call), even when a verdict on it is kept or already set its status")
     ap.add_argument("--cases", default="cases.jsonl",
                     help="case file to verify, relative to the set dir")
     ap.add_argument("--model", type=pathlib.Path, default=None,
@@ -1845,6 +1856,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--minutes", type=float, default=None,
                     help="with --promote: start no agent call after this many minutes (the first few always "
                          "start). Run it again for the rest")
+    ap.add_argument("--max-calls", type=int, default=None, help="with --promote: start no more agent calls than this")
+    ap.add_argument("--for-run", default=None, metavar="ID",
+                    help="with --promote: the workflow run R makes this pass for. Each golden is then asked about once by "
+                         "that run, and --qid only chooses which: a kept verdict is used where it still answers")
     ap.add_argument("--verify-figures", action="store_true",
                     help="query every figure a criteria golden quotes and print "
                          "the query behind each verdict. Needs --publisher and "
@@ -1922,7 +1937,8 @@ def main(argv: list[str] | None = None) -> int:
                verify_figures_flag=args.verify_figures,
                figure_model=args.figure_model, hosted=hosted,
                truth_version=args.truth_version, show_values=args.show_values,
-               minutes=args.minutes, confirm_model=args.confirm_model, max_usd=args.max_usd_each)
+               minutes=args.minutes, confirm_model=args.confirm_model, max_usd=args.max_usd_each,
+               for_run=args.for_run, calls=args.max_calls)
     if r.get("skipped"):
         print(f"\n{r['skipped']}")
     # Drift and findings both fail: a golden that cannot be re-derived is a

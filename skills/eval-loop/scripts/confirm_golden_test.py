@@ -72,7 +72,7 @@ class Confirm(Base):
         # The truth package, when a test gives the set one: what each query gives there.
         self.raw, self.on_raw = None, {}
         for patch in (mock.patch.object(cg, "SPAWN", self.agent),
-                      mock.patch.object(gr, "SEND", lambda *a: self.answers[cg.bare_query(a[4])]),
+                      mock.patch.object(gr, "SEND", lambda *a, **kw: self.answers[cg.bare_query(a[4])]),
                       mock.patch.object(cg.publisher_rest, "timed_query",
                                         lambda *a, **kw: (self.on_raw if a[2] == "truth" else self.answers)[a[4]]),
                       mock.patch.object(cg.verify_goldens, "truth_rows", lambda a, q, givens=None: (
@@ -108,8 +108,19 @@ class Confirm(Base):
         (self.set / "cases.jsonl").write_text(
             json.dumps({**CASES[0], "golden": {**CASES[0]["golden"], "authority": name}}) + "\n")
 
-    def confirm(self, *qids):
-        return cg.confirm(self.set, self.server, list(qids) or ["rev"], parallel=1, raw=self.raw)
+    def confirm(self, *qids, **kw):
+        return cg.confirm(self.set, self.server, list(qids) or ["rev"], parallel=1, raw=self.raw, **kw)
+
+    def forget(self, qid="rev"):
+        """No record, so nothing said before is used."""
+        (self.set / "gold" / f"{qid}.json").unlink(missing_ok=True)
+
+    def edit(self, golden=None, **case):
+        """The set as `rev` reads after an edit by hand, which leaves it provisional."""
+        now = gr.cases_by_qid(self.set)["rev"]
+        now = {**now, **case, "golden": {**now["golden"], "status": "provisional", **(golden or {})}}
+        now["golden"].pop("needsReviewBecause", None)
+        (self.set / "cases.jsonl").write_text(json.dumps(now) + "\n")
 
     def golden(self, qid="rev"):
         return gr.cases_by_qid(self.set)[qid]["golden"]
@@ -151,6 +162,7 @@ class Confirm(Base):
         for checks in ([], None, "x", [{"n": 9, "shows": "never ran"}], [{"n": 1, "shows": " "}],
                        [{"n": 2, "shows": "the golden's own query"}], [{"n": 3, "shows": "it failed"}]):
             with self.subTest(checks=checks):
+                self.forget()
                 self.said = {**self.said, "checks": checks}
                 self.assertEqual(self.confirm()["rev"]["outcome"], "no_check")
                 self.assertEqual(self.golden()["status"], "provisional")
@@ -161,6 +173,7 @@ class Confirm(Base):
                   "run: order_items -> { aggregate: total_sales; order_by: total_sales desc }",
                   "run: order_items -> {\n  # currency\n  aggregate: x is total_sales, }"):
             with self.subTest(q=q):
+                self.forget()
                 self.answers[q] = self.answers[cg.bare_query(q)] = ok([{"revenue": 10.0}])
                 self.runs = [q]
                 self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("no_check", "provisional"))
@@ -176,7 +189,7 @@ class Confirm(Base):
         for rows, outcome in ((three, "verified"), (three[:2], "no_check"), (three[:1], "no_check")):
             with self.subTest(rows=len(rows)):
                 (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-                (self.set / "gold" / "months.json").unlink(missing_ok=True)   # no verdict kept from the one before
+                self.forget("months")
                 self.runs = [f"{MONTHS[:-2]}; limit: 9 }}"]
                 self.answers[self.runs[0]] = ok(rows)
                 self.assertEqual(self.confirm("months")["months"]["outcome"], outcome)
@@ -198,7 +211,8 @@ class Confirm(Base):
                 done = self.confirm()
                 self.assertEqual((self.golden()["status"], len(self.prompts)), (status, 1))
                 self.assertEqual(cg.confirmation(self.set, "rev"), kept)   # `n` too: a run is charged by it
-                self.assertIn("0 agent call(s), $0.00", cg.outcome_lines(done, set()))
+                self.assertIn("0 agent call(s), $0.00; 1 kept verdict(s) used, free (to ask again: --promote --qid <q>)",
+                              cg.outcome_lines(done, set()))
 
     def test_a_kept_verdict_is_not_applied_once_a_person_must_settle_something(self):
         self.killed_before_the_status()
@@ -220,20 +234,77 @@ class Confirm(Base):
         self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"], len(self.prompts)),
                          ("verified", "verified", 1))
 
-    def test_a_kept_verdict_on_another_golden_or_model_is_not_applied(self):
+    def test_a_kept_verdict_is_used_only_while_the_agent_would_be_told_the_same(self):
+        other = Q.replace("total_sales", "other_sales")
+        meta = json.loads((self.set / "set.json").read_text())
+
+        def convention():
+            means = [{**meta["conventions"][0], "means": "price before discount"}, meta["conventions"][1]]
+            (self.set / "set.json").write_text(json.dumps({**meta, "conventions": means}))
+            self.edit()
+
         def model():
             self.server.content_hash = lambda: "hash-2"
+            self.edit()
+        for name, change, calls in (
+                ("nothing", self.edit, 1),
+                ("a note the agent is not shown", lambda: self.edit({"rubric": {"notes": "x"}}), 1),
+                ("query, same value", lambda: self.edit({"canonicalQuery": other}), 2),
+                ("question", lambda: self.edit(question="Revenue in 2020?"), 2),
+                ("givens", lambda: self.edit(givens={"STORE": "a"}), 2),
+                ("convention", convention, 2), ("model", model, 2)):
+            for before in ("confirmed", "wrong"):
+                with self.subTest(change=name, before=before), mock.patch.object(
+                        cg.publisher_rest, "model_doc", lambda *a: {"givens": [{"name": "STORE"}]}):
+                    Confirm.setUp(self)
+                    self.answers[other] = ok([{"revenue": 10.0}])
+                    self.said["verdict"] = before
+                    self.confirm()
+                    self.said["verdict"] = "wrong" if before == "confirmed" else "confirmed"
+                    change()
+                    self.confirm()
+                    says = before if calls == 1 else self.said["verdict"]
+                    self.assertEqual((len(self.prompts), self.golden()["status"]),
+                                     (calls, "verified" if says == "confirmed" else "needs_review"))
 
-        def golden():
-            text = (self.set / "cases.jsonl").read_text()
-            (self.set / "cases.jsonl").write_text(text.replace('"revenue": 10.0', '"revenue": 10.00001', 1))
-        for change in (model, golden):
-            with self.subTest(change=change.__name__):
-                Confirm.setUp(self)
-                self.killed_before_the_status()
-                change()
-                self.confirm()
-                self.assertEqual(len(self.prompts), 2)
+    def test_a_verdict_on_raw_data_is_kept_while_its_files_are_the_same(self):
+        self.authority("data")
+        self.with_raw(ok([{"revenue": 10.0}]))
+        self.answers[Q] = {"rows": None, "error": "HTTP 400: no source", "httpStatus": 400}
+        text = "source: raw_orders"
+
+        def files(a, into):
+            (into / "m.malloy").write_text(text)
+            return ["m.malloy"]
+        with mock.patch.object(derive_keys, "fetch_truth", files):
+            for text, calls in ((text, 1), (text, 1), ("source: other", 2)):
+                self.edit()
+                self.assertEqual((self.confirm()["rev"]["outcome"], len(self.prompts)), ("verified", calls))
+
+    def test_a_named_golden_is_asked_about_again_whatever_was_kept(self):
+        self.confirm()
+        self.assertEqual(self.confirm(), {})   # verified: nothing waits
+        self.said["verdict"] = "wrong"
+        self.confirm(again=True)
+        self.assertEqual((len(self.prompts), self.golden()["status"]), (2, "needs_review"))
+        self.said["verdict"] = "confirmed"
+        self.confirm(again=True)
+        self.assertEqual((len(self.prompts), self.golden()["status"]), (3, "verified"))
+        self.assertNotIn("needsReviewBecause", self.golden())
+        for other in ({"status": "invalid"}, {"status": "needs_review", "needsReviewBecause": "held"},
+                      {"status": "verified", "verifiedBy": "attested: jane"}):   # a person's word, not an agent's
+            self.edit(other if "needsReviewBecause" not in other else {"status": "needs_review"})
+            self.assertEqual(self.confirm(again=True), {})
+
+    def test_no_more_calls_than_allowed_and_a_kept_verdict_is_none(self):
+        self.confirm("months")
+        cases = [{**c, "golden": {**c["golden"], "status": "provisional"}} for c in CASES[:3]]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        qids = ["rev", "months", "held"]
+        self.assertEqual(sorted(self.confirm(*qids, calls=0)), ["months"])
+        self.assertEqual(sorted(self.confirm(*qids, calls=1)), ["rev"])
+        self.assertEqual(sorted(self.confirm(*qids, calls=1)), ["held"])
+        self.assertEqual(len(self.prompts), 3)
 
     def test_a_damaged_record_is_refused_by_name_and_never_read_as_none(self):
         self.confirm()

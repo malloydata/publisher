@@ -841,8 +841,6 @@ CONFIRM_OUTCOMES = {
 }
 # Those that leave the golden for a person (needs_review). Any other but `verified` leaves it as it was.
 CONFIRM_FOR_A_PERSON = ("wrong", "cannot_tell", "disagreed")
-# Those that are an agent's word on the golden, and so set its status.
-CONFIRM_SETTLES = ("verified", "wrong", "cannot_tell")
 # Those after which an agent is asked again, by another run: none of them is a word on the golden.
 CONFIRM_ASK_AGAIN = ("unknown", "check_again", "unreadable")
 # The most confirming one golden may cost, all its tries together, and so what a budget must have left for it. The

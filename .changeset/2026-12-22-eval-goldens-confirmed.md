@@ -7,6 +7,7 @@ Eval skills: an agent that did not write a golden is now the only thing that ver
 `verify_goldens.py --set <set> --promote` (or `eval.py verify --set <set> --promote`) is the one command. It runs the golden's query, on the model, on the raw data or on both. Then an agent that did not write the golden checks the value with queries of its own, and the script runs those again. A second query by the writer is no longer asked for.
 
 - **This is a paid step:** one agent call for each golden with a value. `--max-usd-each` caps each call and `--minutes` stops the command in time. `R sample-logs keys` and `R measure` make the same calls when they have goldens to verify, and count them in the run's spend.
+- **A verdict is kept and used again, free,** only while the question, query, value, givens, definitions and model are the same. `--promote --qid <qid>` asks for a second opinion on a golden, which is a paid call.
 - **No raw data is needed.** Where there is some and it gives another value than the model, the golden goes to a person with both values.
 - **Every printed score says what its goldens rest on,** for example "9 of 15 goldens rest on the model's definition. For these the score shows the agent uses the model, not that the model is right."
 - A model edit the loop made never approves itself. Where nothing says who approved the model, the approval is recorded as `unknown`.

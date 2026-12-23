@@ -6775,7 +6775,9 @@ class ConfirmBase(Base):
         truth = json.loads((self.set / "set.json").read_text()).get("truthPackage")
         with contextlib.redirect_stdout(sys.stderr):
             verify_goldens.verify(self.set, "http://truth" if truth else "", "e", promote=True, qids=qids,
-                                  minutes=float(words[words.index("--minutes") + 1]))
+                                  minutes=float(words[words.index("--minutes") + 1]),
+                                  for_run=words[words.index("--for-run") + 1],
+                                  calls=int(words[words.index("--max-calls") + 1]) if "--max-calls" in words else None)
         return 0, ""
 
 
@@ -6880,7 +6882,7 @@ class RoutesForKeysTest(ConfirmBase):
     def confirm_in(self, run, qids=("q-dev",), **state):
         """One call of the step in a workflow run of its own; the same name is the same run."""
         self.sts = getattr(self, "sts", {})
-        st = self.sts.setdefault(run, record.State({"target": TARGET, **state}))
+        st = self.sts.setdefault(run, record.State({"target": TARGET, "workflow": run, **state}))
         st.path = self.tmp / run / "state.json"
         a = argparse.Namespace(set_dir=self.set, out=self.tmp / run, minutes=7, env_file=None, workdir=None)
         left = record.confirm_goldens(a, st, list(qids), record.time.monotonic())
@@ -6913,9 +6915,11 @@ class RoutesForKeysTest(ConfirmBase):
     def test_a_turn_cut_off_while_it_asked_is_charged_by_the_next(self):
         import confirm_golden
         self.confirmable("q-dev")
-        mark = "q-dev@" + golden_routes.golden_sha(self.set, golden_routes.cases_by_qid(self.set)["q-dev"])
-        confirm_golden.keep(self.set, "q-dev", {"outcome": "unknown", "costUsd": 1.0, "costEstimatedUsd": 1.0})
-        self.assertEqual(self.confirm_in("w1", goldens_asking={"q-dev": [0, mark]})[1:], (0, 1.0))
+        with mock.patch.object(confirm_golden, "ask_agent", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.confirm_in("w1")
+        del self.sts["w1"]   # the state as a kill leaves it: nothing charged yet
+        self.assertEqual(self.confirm_in("w1", goldens_asking={"q-dev": 0})[1:], (0, 1.0))
         self.assertEqual(self.confirm_in("w1")[1:], (0, 1.0))      # charged once, and asked once by this run
         self.assertEqual(self.confirm_in("w2")[1:], (1, 0.25))
 
@@ -6924,7 +6928,7 @@ class RoutesForKeysTest(ConfirmBase):
         with mock.patch.object(golden_routes, "rewrite_cases", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.confirm_in("w1")
-        self.assertEqual(self.confirm_in("w2"), ([], 1, 0.0))
+        self.assertEqual(self.confirm_in("w2", budget_usd=0.1), ([], 1, 0.0))   # with nothing to pay a call from
         self.assertEqual(golden_routes.cases_by_qid(self.set)["q-dev"]["golden"]["status"], "verified")
         self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
 
@@ -6935,6 +6939,20 @@ class RoutesForKeysTest(ConfirmBase):
             self.confirm_in("w1")
         self.served = "another version"
         self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_question_edited_after_a_verdict_is_asked_about_again(self):
+        """Even by the same run, and with the same value: nobody has checked it as it reads now."""
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_rules, "confirm_outcome", lambda *a: "no_check"):
+            self.assertEqual([self.confirm_in(w) for w in ("w1", "w2")], [([], 1, 0.25), ([], 1, 0.0)])
+        [case] = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text(json.dumps({**case, "question": "how many, in 2020?"}) + "\n")
+        self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_golden_whose_kept_verdict_could_not_be_applied_yet_stays_provisional(self):
+        case = {"golden": {"status": "provisional", "value": {"n": 1}}}
+        self.assertEqual([record.golden_status_to_store(case, {"outcome": o}) for o in ("verified", "wrong", "no_check")],
+                         ["provisional", "needs_review", "needs_review"])
 
     def test_a_damaged_record_stops_it_with_the_file_and_asks_nobody(self):
         self.confirmable("q-dev")
