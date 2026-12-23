@@ -458,11 +458,7 @@ describe('a stored view that refuses live (freshness.fallback="refuse"), on a so
       expect(path?.servedBy).toMatchObject({ via: "served_copy" });
 
       await onTables(/^(?!.*by_region)/, (t) => `DROP TABLE ${t}`);
-      const failed = await run().then(
-         ({ path }) => path?.servedBy,
-         (error: unknown) => error,
-      );
-      expect(failed).toBeInstanceOf(Error);
+      await expect(run()).rejects.toThrow(/does not exist/);
    }, 600_000);
 });
 

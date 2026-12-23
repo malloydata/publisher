@@ -410,13 +410,29 @@ describe("the query pipeline over a fake leg list", () => {
             request = {},
             extra = {},
             next,
+            ownTable,
          }: {
             request?: Record<string, unknown>;
             extra?: Partial<Binding>;
             next?: "proven" | Error;
+            /** `orders` declares a stored table of its own, in this state. */
+            ownTable?: "ready" | "unbuilt";
          } = {},
       ) => {
          const seen: Pinned[] = [];
+         const orders = {
+            type: "table",
+            name: "orders",
+            sourceID: "orders@m",
+            fields: [],
+            ...(ownTable
+               ? { annotations: { notes: [{ text: "#(materialize)\n" }] } }
+               : {}),
+         };
+         const modelDef = {
+            exports: ["orders"],
+            contents: { orders },
+         } as unknown as ModelDef;
          const fake = host(
             [
                // Before the rollup: never tried again.
@@ -431,7 +447,21 @@ describe("the query pipeline over a fake leg list", () => {
                ),
             ],
             {
-               modelDef: () => ({ exports: ["orders"] }) as unknown as ModelDef,
+               modelDef: () => modelDef,
+               snapshot: () =>
+                  makeSnapshot(
+                     ownTable === "ready"
+                        ? [
+                             binding("orders", {
+                                kind: "materialize",
+                                sourceIDs: ["orders@m"],
+                             } as Partial<Binding>),
+                          ]
+                        : [],
+                     {},
+                  ),
+               servingHost: () =>
+                  ({ materializedTables: () => undefined }) as never,
             },
          );
          const requests: Asked[] = [];
@@ -460,7 +490,16 @@ describe("the query pipeline over a fake leg list", () => {
             .governOrLive(
                ctx,
                admitted,
-               prepared,
+               {
+                  ...prepared,
+                  liveRunnable: {
+                     ...runnable("live"),
+                     getPreparedQuery: async () => ({
+                        _query: { structRef: "orders", pipeline: [] },
+                        _modelDef: modelDef,
+                     }),
+                  } as unknown as QueryMaterializer,
+               },
                {
                   leg: "rollup",
                   considered: [
@@ -533,6 +572,27 @@ describe("the query pipeline over a fake leg list", () => {
          ]);
          expect(reported.map((u) => u.leg)).toEqual(["rollup", "served"]);
       });
+
+      it.each([
+         // Its own table is ready, and is the one unproven: the 403.
+         ["ready", unproven, unproven],
+         // It is ready and declined the query: live, as with no rollup.
+         ["ready", undefined, "live"],
+         // It is not ready: on to live, where the 409 is raised.
+         ["unbuilt", unproven, "live"],
+         // It declares none.
+         [undefined, unproven, "live"],
+      ] as const)(
+         "an index query, its own table %s and the served copy answering %p",
+         async (ownTable, next, expected) => {
+            const { outcome } = await governing(unproven, {
+               request: { queryMetadataInput: { queryClass: "index" } },
+               ownTable,
+               next,
+            });
+            expect(outcome).toBe(expected);
+         },
+      );
 
       it("stops at a later leg's own refusal", async () => {
          const refused = AccessDeniedError.forSource("orders", "lock");
