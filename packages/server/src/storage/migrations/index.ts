@@ -39,6 +39,7 @@ import { emptyRetrievalCopies } from "./0035_empty_retrieval_copies";
 import { ownerAndRunColumns } from "./0036_owner_and_run_columns";
 import { storedGenerationMarks } from "./0037_stored_generation_marks";
 import { packageListColumns } from "./0038_package_list_columns";
+import { versionInputChecks } from "./0039_version_input_checks";
 import type { Migration } from "./migration";
 
 /**
@@ -87,4 +88,5 @@ export const MIGRATIONS: readonly Migration[] = [
    ownerAndRunColumns,
    storedGenerationMarks,
    packageListColumns,
+   versionInputChecks,
 ];

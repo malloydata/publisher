@@ -68,6 +68,14 @@ export interface CapturedVersionContract {
    contract: string;
 }
 
+/** What a version's last binding check found, as `version_input_checks` keeps it. */
+export interface StoredVersionInputChecks {
+   /** The content the check was of. */
+   contentHash: string | null;
+   /** JSON (service/inputs/check_state.ts). */
+   checkState: string;
+}
+
 /** The version contract store; a repository without one keeps none. */
 export interface VersionContractStore {
    getVersionContract(
@@ -96,6 +104,18 @@ export interface VersionContractStore {
       environmentId: string,
       packageName: string,
       versionId: string,
+   ): Promise<void>;
+   getVersionInputChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionInputChecks | null>;
+   /** Kept only while the version is registered with `contentHash`. */
+   putVersionInputChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      checks: StoredVersionInputChecks,
    ): Promise<void>;
 }
 
