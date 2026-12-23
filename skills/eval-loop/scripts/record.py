@@ -5745,7 +5745,8 @@ def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) ->
     show). Bytes are compared, line endings included. A package with an index.malloy shows only that, unless
     the server is set to show the files it hides, and a host may withhold a text: such a file is in the
     second list, never the first. A report (a file with an ## artifact tag) is no model, and is in neither
-    when the server does not list it."""
+    when the server does not list it. Nor is a .malloy file the server lists that is not the model's own
+    (config.is_model_file): an eval set's helper, a truth package, a dot folder."""
     import config
     disk = {f.relative_to(repo).as_posix(): f.read_bytes() for f in config.malloy_files(repo)}
     try:
@@ -5755,7 +5756,7 @@ def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) ->
             served = publisher_rest.package_models(base, env, target)
         except (OSError, ValueError):
             served = {}
-    shown = {p: text for p, text in served.items() if text}
+    shown = {p: text for p, text in served.items() if text and config.is_model_file(repo, p)}
     return (sorted(p for p, text in shown.items() if disk.get(p, b"").decode("utf-8", "replace") != text),
             sorted(p for p, text in disk.items()
                    if p not in shown and not domains.ARTIFACT.search(text.decode("utf-8", "replace"))))
@@ -12958,9 +12959,12 @@ def keep_sha(a, st: State, base: str, env: str, tree: str | None, sha: str | Non
         return (f"the server loaded {st.get('target')} and does not serve the files in {repo} "
                 f"({some_paths(differ)} differ(s)): it reads another folder")
     if unseen:
+        import config
         for was, h in seen_shas(st).items():
-            if h == sha and was != tree and (git(repo, "diff-tree", "-r", "--name-only", was, tree, "--",
-                                                 "*.malloy") or "").strip():
+            if h == sha and was != tree and any(
+                    config.is_model_file(repo, p) for p in (git(repo, "diff-tree", "-r", "-z", "--relative",
+                                                                "--name-only", was, tree, "--", "*.malloy")
+                                                            or "").split("\0") if p):
                 return (f"the server loaded {st.get('target')} and did not read the edit in {repo}: a model file "
                         f"changed, and it still serves content {sha[:12]}, so it reads another folder")
         st.setdefault("served_unchecked", {})[tree] = sha

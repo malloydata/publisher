@@ -9524,6 +9524,40 @@ class ServedGuardTest(Base):
             self.assertIn("another folder", msg)
         self.assertEqual((self.answered(), self.state().get("served_shas") or {}), ([], {}))
 
+    def test_a_malloy_file_that_is_not_the_model_s_is_not_compared(self):
+        """The server lists every .malloy file of the package, and config.is_model_file is what the model's own
+        are: a helper of an eval set read as a file missing on disk, so a healthy server was refused as one that
+        reads another folder."""
+        repo = self.edited()
+        now = {"sourceContentSha": "new", "servedRevision": "r2"}
+        self.loads = [now]
+        self.reloads(repo, lambda timeout: {"sourceContentSha": "new"})
+        for path in ("evals/helper.malloy", "evals/truth/truth.malloy", ".draft/m.malloy"):
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text("source: h is d.table('h')")
+            self.served[TARGET][path] = "source: h is d.table('h')"
+        (repo / "evals/truth/publisher.json").write_text("{}")
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual(list(self.state()["served_shas"].values()), ["new"])
+        # A model the server shows and the folder lacks is still another folder's.
+        self.served[TARGET]["other.malloy"] = "source: o is d.table('o')"
+        self.assertIn("other.malloy", self.refused("measure"))
+
+    def test_an_edit_outside_the_model_leaves_the_hash_as_it_was_on_a_package_that_hides_files(self):
+        """Only a model file the server must have read can show that it read another folder."""
+        repo = self.edited()
+        (repo / "index.malloy").write_text("import 'm.malloy'")
+        self.loads = [{"sourceContentSha": "new", "servedRevision": "r2"}]
+        self.reloads(repo, lambda timeout: {"sourceContentSha": "new"})
+        self.served[TARGET] = {"index.malloy": "import 'm.malloy'"}
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        for path in ("evals/helper.malloy", ".draft/m.malloy"):
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text("source: h is d.table('h')")
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        (repo / "m.malloy").write_text("source: s is d.table('y')")
+        self.assertIn("did not read the edit", self.refused("measure"))
+
     def test_a_file_the_server_hides_is_said_not_checked_and_its_hash_is_not_kept_as_checked(self):
         """A package with an index.malloy shows only that file. A healthy run goes on, and says so."""
         repo = self.edited()
