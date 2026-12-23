@@ -7821,7 +7821,8 @@ export class Environment {
    /**
     * `compile`, its result written to the version's row, when it compiled
     * against the version's contract alone. Of any other, only whether it could
-    * read everything is written. A version being published has no row yet: its
+    * read everything is written, and one that compiled every file takes away a
+    * failure recorded before. A version being published has no row yet: its
     * commit writes the result with it.
     */
    private async recordingVersionCompile(
@@ -7844,7 +7845,11 @@ export class Environment {
             ended && ended.result !== "unread"
                ? compiled.compiledAgainstContract()
                   ? ended
-                  : { result: "read", finishedAt: ended.finishedAt }
+                  : {
+                       result: "read",
+                       finishedAt: ended.finishedAt,
+                       compiled: ended.result === "succeeded",
+                    }
                : ended,
          );
          return compiled;
@@ -7860,7 +7865,11 @@ export class Environment {
                fromContract || failed.result === "unread"
                   ? failed
                   : fromContract === false
-                    ? { result: "read", finishedAt: failed.finishedAt }
+                    ? {
+                         result: "read",
+                         finishedAt: failed.finishedAt,
+                         compiled: false,
+                      }
                     : undefined,
             );
          }

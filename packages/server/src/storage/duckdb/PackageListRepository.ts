@@ -67,7 +67,8 @@ export class PackageListRepository {
 
    /**
     * Record a version's compile. A failed read is written beside the last
-    * result; any other outcome clears an earlier one. Changes nothing for a
+    * result; any other outcome clears an earlier one, and one that compiled
+    * every file, though not from the contract, a failure. Changes nothing for a
     * version with no row, or one published again since with other content, or
     * when a later compile is recorded already.
     */
@@ -232,7 +233,8 @@ export function compileColumns(
 /**
  * What `compile` changes on a package's or a version's row. A failed read
  * leaves the last result as it is, never replaces a later one, and is cleared
- * by any later outcome.
+ * by any later outcome. A `read` that compiled every file leaves out an
+ * earlier failure and keeps an earlier success.
  */
 function outcomeUpdate(compile: LastCompile | ReadOutcome): {
    set: string;
@@ -249,7 +251,20 @@ function outcomeUpdate(compile: LastCompile | ReadOutcome): {
    }
    const cleared =
       "last_read_failure_at = CASE WHEN last_read_failure_at > CAST(? AS TIMESTAMP) THEN last_read_failure_at END";
-   if (compile.result === "read") return { set: cleared, values: [at], at };
+   if (compile.result === "read") {
+      const unless = (column: string) =>
+         `${column} = CASE WHEN last_compile_result = 'failed' THEN NULL ELSE ${column} END`;
+      const dropped = [
+         "last_compile_result",
+         "last_compile_at",
+         "last_compile_error",
+      ].map(unless);
+      return {
+         set: [...(compile.compiled ? dropped : []), cleared].join(", "),
+         values: [at],
+         at,
+      };
+   }
    return {
       set: `last_compile_result = ?, last_compile_at = CAST(? AS TIMESTAMP), last_compile_error = CAST(? AS VARCHAR), ${cleared}`,
       values: [...compileColumns(compile), at],

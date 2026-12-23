@@ -8877,12 +8877,16 @@ components:
         files when it has no versions. Added in 0.30.0. Absent when there is no
         result yet. A version's result comes only from a compile against the
         contract it was published with, so a change in the warehouse never
-        changes it. A compile that could not read the database leaves it as it
-        was and sets `lastReadFailure`; a timeout or a cancel records nothing. A
-        package whose first publish failed is listed with its failure; a failed
-        publish of a further version leaves the entry as it was. After a `failed`
-        compile the package may still answer from the model compiled before:
-        `GET /status` says.
+        makes it `failed`. A version compiled any other way, as one bound to a
+        host's manifest is, records none; when every file of it compiles, an
+        earlier `failed` is left out. A build plan that could not be derived is
+        not shown in package lists: read the package itself, whose `warnings`
+        then carry `build-plan-unavailable`. A compile that could not read the
+        database leaves it as it was and sets `lastReadFailure`; a timeout or a
+        cancel records nothing. A package whose first publish failed is listed
+        with its failure; a failed publish of a further version leaves the entry
+        as it was. After a `failed` compile the package may still answer from
+        the model compiled before: `GET /status` says.
       required: [result, finishedAt]
       properties:
         result:

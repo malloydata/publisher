@@ -95,6 +95,10 @@ environment's packages before they answer.
   0.30.0, and for one with no complete input contract: only a compile against the contract counts, so a change in
   the warehouse never makes a published version `failed`. A package with no version has no contract: it compiles
   against the database as it is now, so there a dropped column the model names reads as `failed`.
+- A version bound to a host's manifest no longer compiles against the contract this server captured, so its later
+  compiles are not recorded. When every file of such a version compiles, an earlier `failed` is left out.
+- A build plan that could not be derived is not shown here. Read `GET …/packages/{pkg}`, whose `warnings` then
+  carry `build-plan-unavailable`.
 - `failed` means a mistake in the package. A compile that could not read something from the database sets
   `lastReadFailure` instead and leaves `lastCompile` as it was. That covers a mistyped table or connection name,
   wrong SQL in an `.sql()` source and a broken data file, as well as a refused login or an outage. The database's

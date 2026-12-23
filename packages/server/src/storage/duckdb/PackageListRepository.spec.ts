@@ -260,9 +260,10 @@ describe("the package lists' rows", () => {
          const { lastCompile, lastReadFailureAt } = (await only()).latest;
          return [lastCompile, lastReadFailureAt];
       };
-      const read = (second: number): Compile => ({
+      const read = (second: number, compiled = true): Compile => ({
          result: "read",
          finishedAt: at(second),
+         compiled,
       });
       // One older than the result says nothing of now.
       expect(await record(unread(0))).toEqual([ok(1), null]);
@@ -272,6 +273,12 @@ describe("the package lists' rows", () => {
       expect(await record(read(5))).toEqual([ok(1), null]);
       expect(await record(unread(6))).toEqual([ok(1), at(6)]);
       expect(await record(failed(7))).toEqual([failed(7), null]);
+      // Not from the contract: it is no result, and only drops a failure when
+      // every file compiled, and only one recorded before it.
+      expect(await record(read(6))).toEqual([failed(7), null]);
+      expect(await record(read(8, false))).toEqual([failed(7), null]);
+      expect(await record(read(9))).toEqual([null, null]);
+      expect(await record(ok(10))).toEqual([ok(10), null]);
       expect(await repo.getVersion(envId, "p", "1.0.0")).toEqual(before);
    });
 
