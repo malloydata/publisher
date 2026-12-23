@@ -48,6 +48,65 @@ describe("remotePathHasDotSegment", () => {
          expect(remotePathHasDotSegment(url), url).toBe(false);
       }
    });
+
+   it.each([
+      [
+         "a scheme ends at the last character that may be in one",
+         "x 1s3://h/../o",
+         true,
+      ],
+      ["a scheme has a letter", "x 123://h/../o", false],
+      ["upper case", "S3://H/%2E%2E/O", true],
+      ["a later URL's own path", "s3://h/a az://i/../o", true],
+      [
+         "an earlier URL's path, past a later one",
+         "s3://h/a http://i/b?/../o",
+         true,
+      ],
+      ["a URL as an earlier URL's host", "s3://http://.?", false],
+      ["an HTTP URL's host is another URL", "https://s3://.?", true],
+      ["the host is no path", "s3://../o", false],
+      ["an encoded separator before the path", "s3://h%2F../o", false],
+      ["an encoded separator in the path", "s3://h/a%5C..%2Fo", true],
+      ["HTTP's query ends its path", "https://h/a?/../o", false],
+      ["HTTP's fragment ends a segment", "https://h/..#o", true],
+      ["elsewhere a query is part of a name", "s3://h/..?o", false],
+      ["a path that begins with a query", "s3://h?/../o", true],
+      ["three dots", "s3://h/.../o", false],
+      ["an encoded percent sign", "s3://h/%252e./o", false],
+   ])("%s", (_label, text, found) => {
+      expect(remotePathHasDotSegment(text)).toBe(found);
+   });
+});
+
+describe("a long text is read in linear time", () => {
+   const LENGTH = 200_000;
+   // Each takes well under a second; the limit leaves room for a busy machine.
+   const LIMIT_MS = 5_000;
+   const elapsed = (run: () => unknown) => {
+      const start = performance.now();
+      run();
+      return performance.now() - start;
+   };
+   const fill = (unit: string) => unit.repeat(Math.ceil(LENGTH / unit.length));
+
+   it.each(["x", "a://", "a://b/", "http://a/?", "%2e", "a."])(
+      "a path of repeated %j",
+      (unit) => {
+         expect(
+            elapsed(() => remotePathHasDotSegment(fill(unit))),
+         ).toBeLessThan(LIMIT_MS);
+      },
+   );
+
+   it.each(["'x' ", "a://", "query ", "query/**/", "ducklake_a "])(
+      "a statement of repeated %j",
+      (unit) => {
+         expect(
+            elapsed(() => refusedOnLockedInstance(`SELECT ${fill(unit)}`)),
+         ).toBeLessThan(LIMIT_MS);
+      },
+   );
 });
 
 describe("a locked instance's statement gate", () => {
