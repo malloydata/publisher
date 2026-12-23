@@ -387,6 +387,7 @@ export const ROUTE_REASONS = [
    "COMPARISON_SEMANTICS",
    "STALE",
    "READ_FAILED",
+   "ACCESS_UNPROVEN",
 ] as const satisfies readonly ("NONE" | SkipReason)[];
 export type RouteReason = (typeof ROUTE_REASONS)[number];
 // Every public SkipReason is a route reason (the array above lists no other).
@@ -630,6 +631,14 @@ const queryRouteCounter = lazyCounter(
       "'fallback'). A leg that does not apply to " +
       "the query is not counted; 'live' is counted 'used' when it answered a " +
       "query the router counted a leg for.",
+);
+const answerUnprovenCounter = lazyCounter(
+   "publisher_query_answer_unproven_total",
+   "Stored answers governance could not prove an inherited filter on, whose " +
+      "query another stored table or live then answered, one for each query " +
+      "and leg. " +
+      "Not expected: the package carries a materialization-answer-unproven " +
+      "warning for each. Label: leg ('view'|'query'|'rollup'|'served').",
 );
 const queryRouteDuration = lazyHistogram(
    "publisher_query_route_duration_ms",
@@ -1114,6 +1123,11 @@ export function recordContractCapture(
    outcome: "captured" | "unread",
 ): void {
    contractCaptureCounter().add(1, { tier, outcome });
+}
+
+/** Record a stored answer governance could not prove, whose query another answered. */
+export function recordAnswerUnproven(leg: Leg): void {
+   answerUnprovenCounter().add(1, { leg });
 }
 
 /** Record how long the router took to choose the leg that answered a query. */

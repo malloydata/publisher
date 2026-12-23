@@ -133,6 +133,7 @@ describe("Package serving identity", () => {
                   persistedViewBuilds: () => [],
                   servedCopyProblems: () => [],
                   gateLoadWarnings: () => [],
+                  unprovenAnswers: () => [],
                   physicalTableReads: () => [],
                   storedColumnTypeMismatches: () => [],
                   getModelDef: () => undefined,

@@ -9884,6 +9884,14 @@ components:
             `reroot_not_compiled`, `classification_not_kept`,
             `sql_embed_bare`; an open
             set) (`subject` the source; `warn`).
+            `materialization-answer-unproven`: a query a stored table could
+            answer was answered by another table or live, because a filter
+            the source inherits could not be proven on the stored answer (`model` the file
+            queried; `subject` the exported name the query asked for, absent
+            when its text names none; `reason` the skip's `declineCode`:
+            `rollup_access_unproven`, `view_access_unproven`,
+            `query_access_unproven` or `served_copy_access_unproven`;
+            `warn`). Cleared when the file is compiled again.
             `model-recompile-failed`: a model file that compiled before
             did not compile when the package bound new tables, although
             neither its text nor that of any file it imports changed
@@ -10081,7 +10089,8 @@ components:
             The bounded cause of a finding, so a client branches on it
             rather than on the message (whose wording may change): the
             refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
-            `served-copy-not-served`; `compile_failed` on
+            `served-copy-not-served`; the path report's `declineCode` on
+            `materialization-answer-unproven`; `compile_failed` on
             `model-recompile-failed`; the `UnreadReason` on
             `database-table-unreadable`; the kept table's reason on
             `table-kept`; the serve verdict's reason on a
@@ -13106,7 +13115,10 @@ components:
             query's own filters), `served_copy_result_order_comparison` (over
             what the result groups or orders by),
             `served_copy_row_scope_comparison` (over the source's row scope),
-            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
+            `rollup_filter_comparison`, `view_shape_mismatch`; or, for an
+            `ACCESS_UNPROVEN` skip, `rollup_access_unproven`,
+            `view_access_unproven`, `query_access_unproven` or
+            `served_copy_access_unproven`. Finer than
             `code`, which a `NOT_SERVED` skip of the served copy reports as
             `served_copy` whichever check declined. Always snake_case. An
             open set: treat a code you do not know as a decline like any
@@ -13215,6 +13227,7 @@ components:
         - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
+        - ACCESS_UNPROVEN
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
         this package yet; `NOT_SERVED`, either its serve verdict is `live`,
@@ -13264,7 +13277,13 @@ components:
         chosen but reading it failed at run time and the query was answered
         live: its freshness fallback allowed live, or the failure answers live
         whatever the fallback says (DECIMAL arithmetic past what the
-        destination holds, or a destination catalog missing on the worker).
+        destination holds, or a destination catalog missing on the worker);
+        `ACCESS_UNPROVEN`, a filter the queried source inherits could not be
+        proven on its answer, so the next stored table, or live, was tried, checked
+        again in full, with a `materialization-answer-unproven` package
+        warning. A query sent with `queryClass: index` is not answered live
+        when the unproven table is the source's own: when no other table
+        answers, it keeps the 403 (`INHERITED_FILTER_UNVERIFIED`).
 
 
         A closed list to which codes may be added, so a client treats an

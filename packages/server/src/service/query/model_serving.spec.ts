@@ -7,7 +7,11 @@
  * pinned in is what flows out of the stage and nothing reads a warehouse.
  */
 
-import type { QueryMaterializer, VirtualMap } from "@malloydata/malloy";
+import type {
+   ModelDef,
+   QueryMaterializer,
+   VirtualMap,
+} from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import {
    type Binding,
@@ -159,6 +163,15 @@ interface Stages {
       prepared: unknown,
       answer: Answer,
    ): Promise<{ runnable: unknown; compiledSource: string | undefined }>;
+   governOrLive(
+      ctx: unknown,
+      admitted: unknown,
+      prepared: unknown,
+      answer: Answer,
+      pinned: Pinned,
+      servedCopy: unknown,
+   ): Promise<{ answer: Answer; unproven: readonly unknown[] }>;
+   noteUnproven(ctx: unknown, unproven: unknown): void;
    execute(
       ctx: unknown,
       args: unknown,
@@ -363,10 +376,10 @@ describe("the query pipeline over a fake leg list", () => {
             databaseRead: new Set(),
          };
          await expect(
-            s.govern(ctx, admitted, prepared, routedAnswer),
+            s.governOrLive(ctx, admitted, prepared, routedAnswer, s.pin(), {}),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          await expect(
-            s.govern(ctx, admitted, prepared, LIVE_ANSWER),
+            s.governOrLive(ctx, admitted, prepared, LIVE_ANSWER, s.pin(), {}),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          expect(
             await harness.collectAttributes("publisher_query_route_total"),
@@ -375,6 +388,281 @@ describe("the query pipeline over a fake leg list", () => {
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
       }
+   });
+
+   describe("govern: a stored answer refused, whose query another admits", () => {
+      const unproven = AccessDeniedError.inheritedFilterUnverified(
+         "orders",
+         "unresolved_declaration",
+      );
+      interface Asked {
+         alreadyCounted?: boolean;
+         unfollowedIsRetried?: boolean;
+      }
+      /**
+       * Governs a rollup's answer with `refusal`, on a file exporting
+       * `orders`, over a served copy answering only when `next` is given:
+       * with its own refusal, or `proven`.
+       */
+      const governing = async (
+         refusal: Error,
+         {
+            request = {},
+            extra = {},
+            next,
+            ownTable,
+         }: {
+            request?: Record<string, unknown>;
+            extra?: Partial<Binding>;
+            next?: "proven" | Error;
+            /** `orders` declares a stored table of its own, in this state. */
+            ownTable?: "ready" | "unbuilt";
+         } = {},
+      ) => {
+         const seen: Pinned[] = [];
+         const orders = {
+            type: "table",
+            name: "orders",
+            sourceID: "orders@m",
+            fields: [],
+            ...(ownTable
+               ? { annotations: { notes: [{ text: "#(materialize)\n" }] } }
+               : {}),
+         };
+         const modelDef = {
+            exports: ["orders"],
+            contents: { orders },
+         } as unknown as ModelDef;
+         const fake = host(
+            [
+               // Before the rollup: never tried again.
+               fakeLeg("view", { answers: answer() }, seen),
+               fakeLeg("rollup", { answers: answer() }, seen),
+               fakeLeg(
+                  "served",
+                  next
+                     ? { answers: answer({ runnable: runnable("served") }) }
+                     : {},
+                  seen,
+               ),
+            ],
+            {
+               modelDef: () => modelDef,
+               snapshot: () =>
+                  makeSnapshot(
+                     ownTable === "ready"
+                        ? [
+                             binding("orders", {
+                                kind: "materialize",
+                                sourceIDs: ["orders@m"],
+                             } as Partial<Binding>),
+                          ]
+                        : [],
+                     {},
+                  ),
+               servingHost: () =>
+                  ({ materializedTables: () => undefined }) as never,
+            },
+         );
+         const requests: Asked[] = [];
+         const serving = new ModelServing({
+            ...fake.host,
+            governor: {
+               ...(fake.host.governor as object),
+               // The declared name a renamed export hides.
+               resolveAuthorizeSourceFromRunnable: async () => "orders_raw",
+               govern: async (asked: Asked, target: { runnable: unknown }) => {
+                  requests.push(asked);
+                  const { tag } = target.runnable as { tag: string };
+                  if (tag === "routed") throw refusal;
+                  if (tag === "served" && next instanceof Error) throw next;
+                  return {
+                     runnable: target.runnable,
+                     decision: { grafts: [], enforced: [] },
+                  };
+               },
+            },
+         } as unknown as ModelServingHost);
+         const s = serving as unknown as Stages;
+         const ctx = ctxOf(request);
+         let considered: unknown;
+         const outcome = await s
+            .governOrLive(
+               ctx,
+               admitted,
+               {
+                  ...prepared,
+                  liveRunnable: {
+                     ...runnable("live"),
+                     getPreparedQuery: async () => ({
+                        _query: { structRef: "orders", pipeline: [] },
+                        _modelDef: modelDef,
+                     }),
+                  } as unknown as QueryMaterializer,
+               },
+               {
+                  leg: "rollup",
+                  considered: [
+                     {
+                        kind: "view",
+                        outcome: "skipped",
+                        reason: "not_applicable",
+                     },
+                     { kind: "rollup", outcome: "used" },
+                  ],
+                  answer: answer({
+                     shapeBindings: [binding("orders_raw", extra)],
+                  }),
+                  pastEntryPointGate: false,
+                  runFailed: false,
+                  databaseRead: new Set(),
+               },
+               s.pin(),
+               {},
+            )
+            .then(
+               (decided) => {
+                  for (const u of decided.unproven) s.noteUnproven(ctx, u);
+                  considered = decided.answer.considered.map((c) => [
+                     c.kind,
+                     c.outcome,
+                     c.code ?? c.reason,
+                  ]);
+                  return decided.answer.leg;
+               },
+               (error: unknown) => error,
+            );
+         return {
+            outcome,
+            requests,
+            considered,
+            reported: serving.unprovenAnswers(),
+         };
+      };
+      const flags = (requests: readonly Asked[]) =>
+         requests.map((q) => [q.alreadyCounted, q.unfollowedIsRetried]);
+
+      it("goes on to the next leg, which answers before live does", async () => {
+         const { outcome, requests, considered, reported } = await governing(
+            unproven,
+            { next: "proven" },
+         );
+         expect(outcome).toBe("served");
+         expect(considered).toEqual([
+            ["view", "skipped", "not_applicable"],
+            ["rollup", "skipped", "rollup_access_unproven"],
+            ["served", "used", undefined],
+         ]);
+         expect(flags(requests)).toEqual([
+            [false, true],
+            [true, true],
+         ]);
+         expect(reported).toEqual([{ leg: "rollup", queriedAs: "orders" }]);
+      });
+
+      it("goes live when no leg is left, counting admission once and the last refusal only", async () => {
+         const { outcome, requests, reported } = await governing(unproven, {
+            next: unproven,
+         });
+         expect(outcome).toBe("live");
+         expect(flags(requests)).toEqual([
+            [false, true],
+            [true, true],
+            [true, false],
+         ]);
+         expect(reported.map((u) => u.leg)).toEqual(["rollup", "served"]);
+      });
+
+      it.each([
+         // Its own table is ready, and is the one unproven: the 403.
+         ["ready", unproven, unproven],
+         // It is ready and declined the query: live, as with no rollup.
+         ["ready", undefined, "live"],
+         // It is not ready: on to live, where the 409 is raised.
+         ["unbuilt", unproven, "live"],
+         // It declares none.
+         [undefined, unproven, "live"],
+      ] as const)(
+         "an index query, its own table %s and the served copy answering %p",
+         async (ownTable, next, expected) => {
+            const { outcome } = await governing(unproven, {
+               request: { queryMetadataInput: { queryClass: "index" } },
+               ownTable,
+               next,
+            });
+            expect(outcome).toBe(expected);
+         },
+      );
+
+      it("stops at a later leg's own refusal", async () => {
+         const refused = AccessDeniedError.forSource("orders", "lock");
+         const { outcome, requests } = await governing(unproven, {
+            next: refused,
+         });
+         expect(outcome).toBe(refused);
+         expect(requests).toHaveLength(2);
+      });
+
+      it.each([
+         ["a lock", AccessDeniedError.forSource("orders", "lock")],
+         ["a row filter", AccessDeniedError.forSource("orders", "row_filter")],
+         [
+            "a filter found to read another field",
+            AccessDeniedError.inheritedFilterUnverified(
+               "orders",
+               "redefined_field",
+            ),
+         ],
+         [
+            "a check that itself failed",
+            AccessDeniedError.inheritedFilterUnverified(
+               "orders",
+               "check_failed",
+            ),
+         ],
+         ["a programming error", new TypeError("x is undefined")],
+      ])("stays refused by %s", async (_name, refusal) => {
+         const { outcome, requests, reported } = await governing(refusal);
+         expect(outcome).toBe(refusal);
+         expect(requests).toHaveLength(1);
+         expect(reported).toEqual([]);
+      });
+
+      it("where a table it read refuses live, tries the next leg, and stays refused without one", async () => {
+         const extra = { freshnessFallback: "refuse" } as const;
+         expect(
+            (await governing(unproven, { extra, next: "proven" })).outcome,
+         ).toBe("served");
+         const { outcome, requests, reported } = await governing(unproven, {
+            extra,
+         });
+         expect(outcome).toBe(unproven);
+         // Governed again with nothing to follow it, so the denial counts.
+         expect(flags(requests)).toEqual([
+            [false, true],
+            [true, false],
+         ]);
+         expect(reported).toEqual([]);
+      });
+
+      it("reports the exported name the caller queried, never another", async () => {
+         const reportedFor = async (request: Record<string, unknown>) =>
+            (await governing(unproven, { request })).reported;
+         const named = [{ leg: "rollup", queriedAs: "orders" }] as const;
+         expect(await reportedFor({})).toEqual(named);
+         expect(
+            await reportedFor({
+               query: undefined,
+               sourceName: "orders",
+               queryName: "by_day",
+            }),
+         ).toEqual(named);
+         expect(
+            await reportedFor({
+               query: "source: mine is orders extend {}\nrun: mine -> by_day",
+            }),
+         ).toEqual([{ leg: "rollup" }]);
+      });
    });
 
    it("span: names how a query was served as the metrics do, with what it was measured on", () => {
@@ -439,7 +727,8 @@ describe("the query pipeline over a fake leg list", () => {
          answer: routedAnswer,
          governed: {
             runnable: failing,
-            request: { ceiling: undefined },
+            // As govern() leaves it for a stored answer.
+            request: { ceiling: undefined, unfollowedIsRetried: true },
             decision: { grafts: [], enforced: [] },
             compiledSource: "orders",
          },
@@ -451,7 +740,9 @@ describe("the query pipeline over a fake leg list", () => {
       expect(fake.governed[0]).toMatchObject({
          graftScope: undefined,
          routedPastEntryPointGate: false,
-         bypassAlreadyNoted: true,
+         alreadyCounted: true,
+         // Its refusal is final, so it is counted and logged as a denial.
+         unfollowedIsRetried: false,
       });
    });
 

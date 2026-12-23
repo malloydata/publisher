@@ -71,6 +71,8 @@ import {
    type NativeSchemaNotice,
    nativeSchemaNotices,
 } from "./serve/native_schema_notices";
+import { ACCESS_UNPROVEN_DECLINE } from "./serve/leg";
+import type { Leg } from "./domain/vocabulary";
 import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
@@ -951,6 +953,35 @@ export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
       }
    }
    return warnings;
+}
+
+const LEG_TABLE: Record<Leg, string> = {
+   rollup: "a rollup",
+   view: "a persisted view",
+   query: "a persisted query",
+   served: "a materialized table",
+};
+
+/**
+ * One warning per model, leg and source for a stored answer governance could
+ * not prove, so its query was answered another way.
+ */
+export function unprovenAnswerWarnings(models: Models): ApiPackageWarning[] {
+   return [...models].flatMap(([modelPath, model]) =>
+      model.unprovenAnswers().map(({ leg, queriedAs }) => ({
+         model: modelPath,
+         ...(queriedAs ? { subject: queriedAs } : {}),
+         code: "materialization-answer-unproven",
+         reason: ACCESS_UNPROVEN_DECLINE[leg],
+         severity: "warn" as const,
+         message:
+            `A query${queriedAs ? ` on \`${queriedAs}\`` : ""} could not be answered from ${LEG_TABLE[leg]}: ` +
+            `a filter the source inherits could not be proven on the stored answer. ` +
+            `Another stored table or live answers instead: the rows are right, but this table is not used. ` +
+            `Publisher usually finds the filter when it is declared on a named source in a file of its own that this file imports; a bare \`import\` will do. ` +
+            `The server log names the filter.`,
+      })),
+   );
 }
 
 /**

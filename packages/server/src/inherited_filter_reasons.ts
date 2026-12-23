@@ -18,3 +18,11 @@ export const INHERITED_FILTER_REASONS = [
    "check_failed",
 ] as const;
 export type InheritedFilterReason = (typeof INHERITED_FILTER_REASONS)[number];
+
+/**
+ * The reasons that only say the check could not follow the filter. The other
+ * two are not a missing proof: `redefined_field` found the filter reading
+ * another field, and `check_failed` is the check itself failing.
+ */
+export const UNFOLLOWED_FILTER_REASONS: ReadonlySet<InheritedFilterReason> =
+   new Set(["unrecorded_join", "unresolved_declaration", "resolution_bound"]);

@@ -61,6 +61,7 @@ import {
    type ExtractRefusalReason,
    recordExtractRefusal,
    recordPinExcluded,
+   recordAnswerUnproven,
 } from "../../materialization_metrics";
 import { trace } from "@opentelemetry/api";
 import {
@@ -90,6 +91,10 @@ import {
    PayloadTooLargeError,
    SourceRefusedError,
 } from "../../errors";
+import {
+   type InheritedFilterReason,
+   UNFOLLOWED_FILTER_REASONS,
+} from "../../inherited_filter_reasons";
 import { logger } from "../../logger";
 import {
    accessPathOf,
@@ -120,6 +125,9 @@ import {
    runManifestOf,
    type ServedFrom,
    servedFromOf,
+   type RoutedAnswer,
+   type UnprovenAnswer,
+   unprovenConsidered,
 } from "../materialization/serve/leg";
 import { startsInputRecheck } from "../../relation_errors";
 import {
@@ -203,8 +211,12 @@ import {
    runStatementCount,
 } from "./model_query_compile";
 import { quotedIdentifier } from "../core/malloy_text";
+import { extractRunTargetSourceName } from "../core/query_text";
 import { simulationActive } from "../core/simulation";
-import { unbuiltIndexSource } from "./index_query_guard";
+import {
+   declaresOwnStoredTable,
+   unbuiltIndexSource,
+} from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {
    isAdHocRequest,
@@ -678,6 +690,12 @@ function countedQueryTarget(
    }
 }
 
+/** A stored answer that could not be proven, and why. */
+interface Unproven {
+   readonly leg: Leg["kind"];
+   readonly reason: InheritedFilterReason;
+}
+
 export class ModelServing {
    constructor(private readonly host: ModelServingHost) {}
 
@@ -775,7 +793,16 @@ export class ModelServing {
          } catch (error) {
             throw this.preparationError(ctx, error);
          }
-         const governed = await this.govern(ctx, admitted, prepared, answer);
+         const decided = await this.governOrLive(
+            ctx,
+            admitted,
+            prepared,
+            answer,
+            pinned,
+            servedCopy,
+         );
+         const { governed, unproven, refusesLive } = decided;
+         answer = decided.answer;
          // After the gates, so a denied caller learns nothing of the target.
          if (ctx.viewCall && "refused" in ctx.viewCall) {
             throw ctx.viewCall.refused;
@@ -809,17 +836,22 @@ export class ModelServing {
                   prepared,
                   answer,
                   governed,
+                  refusesLive,
                }),
             );
          const ran: Ran = { ...executed, extractReads };
          try {
-            return await this.report(ctx, {
+            const result = await this.report(ctx, {
                pinned,
                prepared,
                governed,
                ran,
                servedCopy,
             });
+            // Only once the query is answered: live can still refuse the
+            // caller, and a cap the result.
+            for (const passed of unproven) this.noteUnproven(ctx, passed);
+            return result;
          } finally {
             // Emitted with the response's size in report(); here only when report
             // threw first (a cap refused the result), so the statement still has
@@ -1374,9 +1406,15 @@ export class ModelServing {
       pinned: Pinned,
       admitted: Admitted,
       servedCopy: ServedCopyServe,
+      /** Only the legs after this one, for {@link routeAfter}. */
+      after?: Leg["kind"],
    ): Promise<Answer> {
       const runnable = prepared.liveRunnable;
-      const legs = this.host.legs(pinned, servedCopy);
+      const every = this.host.legs(pinned, servedCopy);
+      const legs =
+         after === undefined
+            ? every
+            : every.slice(every.findIndex((l) => l.kind === after) + 1);
       const route = await routeQuery(
          variantsOf(
             legs,
@@ -1413,9 +1451,43 @@ export class ModelServing {
          },
          // A simulated query's route is to tables that do not exist: no
          // route metric counts it (nor, below, its considered legs).
-         { recordMetrics: false, timed: ctx.mode !== "simulated" },
+         // One duration for each query: going on past a leg is not timed.
+         {
+            recordMetrics: false,
+            timed: ctx.mode !== "simulated" && after === undefined,
+         },
       );
       return answerOf(route);
+   }
+
+   /**
+    * Routing gone on past `unproven`, an answer governance could not prove:
+    * the legs after it, or live. The report keeps what was decided of every
+    * leg before.
+    */
+   private async routeAfter(
+      ctx: QueryContext,
+      prepared: Prepared,
+      pinned: Pinned,
+      admitted: Admitted,
+      servedCopy: ServedCopyServe,
+      unproven: RoutedAnswer,
+   ): Promise<Answer> {
+      const before = unprovenConsidered(unproven);
+      let next: Answer;
+      try {
+         next = await this.route(
+            ctx,
+            prepared,
+            pinned,
+            admitted,
+            servedCopy,
+            unproven.leg,
+         );
+      } catch (error) {
+         throw this.preparationError(ctx, error);
+      }
+      return { ...next, considered: [...before, ...next.considered] };
    }
 
    /**
@@ -1567,7 +1639,17 @@ export class ModelServing {
             throw this.preparationError(ctx, error);
          }
          if (answer.leg === "live") return undefined;
-         const governed = await this.govern(ctx, admitted, prepared, answer);
+         const decided = await this.governOrLive(
+            ctx,
+            admitted,
+            prepared,
+            answer,
+            pinned,
+            servedCopy,
+         );
+         const { governed } = decided;
+         answer = decided.answer;
+         if (answer.leg === "live") return undefined;
          const routed = routedRead(
             answer,
             pinned,
@@ -1586,6 +1668,204 @@ export class ModelServing {
    // ---- Stage 4: govern -------------------------------------------------
 
    /**
+    * {@link govern}, and the answer it left standing. A stored answer on
+    * which an inherited filter could not be followed counts as one more leg
+    * that did not answer: routing goes on to the next, each governed in
+    * full, and to live when none is left. So building one table never takes
+    * another, or live, away from a query it answered.
+    *
+    * Every other refusal of a stored answer stands, as does this one where
+    * only live is left and live may not answer ({@link heldFromLive}).
+    * `unproven` names the legs passed over, for {@link noteUnproven} once the
+    * query is answered. `refusesLive` says one of them read a table refusing
+    * live, which holds for the answer that took its place too: if its run
+    * fails, live may not answer.
+    */
+   private async governOrLive(
+      ctx: QueryContext,
+      admitted: Admitted,
+      prepared: Prepared,
+      routed: Answer,
+      pinned: Pinned,
+      servedCopy: ServedCopyServe,
+   ): Promise<{
+      governed: Governed;
+      answer: Answer;
+      unproven: readonly Unproven[];
+      refusesLive: boolean;
+   }> {
+      const unproven: Unproven[] = [];
+      const refused: RoutedAnswer[] = [];
+      let answer = routed;
+      let leg: Leg["kind"] | undefined;
+      try {
+         while (answer.leg !== "live") {
+            leg = answer.leg;
+            try {
+               const governed = await this.govern(
+                  ctx,
+                  admitted,
+                  prepared,
+                  answer,
+                  {
+                     alreadyCounted: refused.length > 0,
+                     unfollowedIsRetried: true,
+                  },
+               );
+               return {
+                  governed,
+                  answer,
+                  unproven,
+                  refusesLive: refused.some((a) =>
+                     this.answerRefusesLive(a, pinned),
+                  ),
+               };
+            } catch (error) {
+               const reason =
+                  error instanceof AccessDeniedError
+                     ? error.inheritedFilter
+                     : undefined;
+               if (
+                  reason === undefined ||
+                  !UNFOLLOWED_FILTER_REASONS.has(reason)
+               ) {
+                  throw error;
+               }
+               unproven.push({ leg, reason });
+               refused.push(answer);
+            }
+            answer = await this.routeAfter(
+               ctx,
+               prepared,
+               pinned,
+               admitted,
+               servedCopy,
+               answer,
+            );
+         }
+         // Governed once more where live may not answer, now with nothing to
+         // follow it: the refusal, counted.
+         const held = await this.heldFromLive(
+            ctx,
+            prepared,
+            pinned,
+            servedCopy,
+            refused,
+         );
+         if (held) leg = held.leg;
+         const standing = held ?? answer;
+         return {
+            governed: await this.govern(ctx, admitted, prepared, standing, {
+               alreadyCounted: refused.length > 0,
+            }),
+            answer: standing,
+            unproven,
+            refusesLive: false,
+         };
+      } catch (error) {
+         // The router's own count of the last leg it chose, since report()
+         // never runs. A simulated query's route counts nothing.
+         if (
+            leg !== undefined &&
+            error instanceof AccessDeniedError &&
+            ctx.mode !== "simulated"
+         ) {
+            recordRouteDenied(leg);
+         }
+         throw error;
+      }
+   }
+
+   /**
+    * The unproven answer whose refusal stands because live may not answer in
+    * its place, or undefined when live may: one that read a table refusing
+    * live (`freshness.fallback="refuse"`); or, for an index query on a source
+    * whose own stored table is ready, that table's. Where the table is not
+    * ready the query goes on to live, for {@link refuseUnbuiltIndexSource} to
+    * say so.
+    */
+   private async heldFromLive(
+      ctx: QueryContext,
+      prepared: Prepared,
+      pinned: Pinned,
+      servedCopy: ServedCopyServe,
+      refused: readonly RoutedAnswer[],
+   ): Promise<RoutedAnswer | undefined> {
+      const refusing = refused.find((a) => this.answerRefusesLive(a, pinned));
+      if (refusing) return refusing;
+      if (ctx.request.queryMetadataInput?.queryClass !== "index") {
+         return undefined;
+      }
+      const own = refused.find((a) => a.leg === "served");
+      if (
+         !own ||
+         !(await declaresOwnStoredTable(
+            prepared.liveRunnable,
+            this.host.modelDef(),
+         )) ||
+         (await this.unbuiltIndexSourceAt(prepared, pinned, servedCopy))
+      ) {
+         return undefined;
+      }
+      return own;
+   }
+
+   /** {@link unbuiltIndexSource} over this package's plan. */
+   private unbuiltIndexSourceAt(
+      prepared: Prepared,
+      pinned: Pinned,
+      servedCopy: ServedCopyServe,
+   ): ReturnType<typeof unbuiltIndexSource> {
+      const catalog = this.host.servingHost(servedCopy).materializedTables();
+      return unbuiltIndexSource({
+         runnable: prepared.liveRunnable,
+         modelDef: this.host.modelDef(),
+         pinned,
+         plan: catalog && {
+            plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
+            refused: (id) => catalog.refused?.has(id) ?? false,
+         },
+      });
+   }
+
+   /** The unproven answers since this model compiled, one per leg and name. */
+   private readonly unproven = new Map<string, UnprovenAnswer>();
+
+   unprovenAnswers(): readonly UnprovenAnswer[] {
+      return [...this.unproven.values()];
+   }
+
+   /**
+    * Say that `leg`'s answer was unproven and another answered: counted for each
+    * query, logged and warned once per leg and name. Only a name the file
+    * exports is said, never the caller's own or a hidden one, so the list is
+    * bounded by the model.
+    */
+   private noteUnproven(ctx: QueryContext, { leg, reason }: Unproven): void {
+      const { sourceName, query, queryName } = ctx.request;
+      const asked =
+         sourceName ?? extractRunTargetSourceName(query) ?? queryName;
+      const queriedAs = this.host
+         .modelDef()
+         ?.exports.find((name) => name === asked);
+      const noted = { leg, ...(queriedAs ? { queriedAs } : {}) };
+      const key = JSON.stringify(noted);
+      if (ctx.mode !== "simulated") recordAnswerUnproven(leg);
+      if (this.unproven.has(key)) return;
+      this.unproven.set(key, noted);
+      logger.warn(
+         "An inherited filter could not be proven on a stored answer; the table was not used",
+         {
+            packageName: this.host.packageName,
+            modelPath: this.host.modelPath,
+            source: queriedAs,
+            leg,
+            reason,
+         },
+      );
+   }
+
+   /**
     * The AUTHORITATIVE governance, on the compiled run target (the early
     * checks cannot resolve named-query, multi-statement or caller-declared
     * forms): the compiled boundary backstop (404) for a "deferred"
@@ -1602,6 +1882,8 @@ export class ModelServing {
       admitted: Admitted,
       prepared: Prepared,
       answer: Answer,
+      /** See {@link GovernRequest}. */
+      { alreadyCounted = false, unfollowedIsRetried = false } = {},
    ): Promise<Governed> {
       const { sourceName, query, givens } = ctx.request;
       const { bypassAuthorize } = ctx.privileges;
@@ -1647,6 +1929,8 @@ export class ModelServing {
          },
          query: {
             bypassAuthorize,
+            alreadyCounted,
+            unfollowedIsRetried,
             boundary:
                admitted.boundary === "deferred"
                   ? { compiledSource, query }
@@ -1661,27 +1945,11 @@ export class ModelServing {
             reprovesGivenTerms: answer.leg === "rollup",
          },
       });
-      let governedQuery: Awaited<ReturnType<QueryGovernor["govern"]>>;
-      try {
-         governedQuery = await governor.govern(
-            governRequest,
-            // The LIVE compile keeps the caller's joins; a routed one does not.
-            { runnable, live: liveRunnable },
-         );
-      } catch (err) {
-         // Governance vetoed the stored answer the router chose: the
-         // router's own count of that leg, since report() never runs. A
-         // simulated query's route counts nothing, as below.
-         if (
-            err instanceof AccessDeniedError &&
-            answer.leg !== "live" &&
-            ctx.mode !== "simulated"
-         ) {
-            recordRouteDenied(answer.leg);
-         }
-         throw err;
-      }
-      const { runnable: governed, decision } = governedQuery;
+      const { runnable: governed, decision } = await governor.govern(
+         governRequest,
+         // The LIVE compile keeps the caller's joins; a routed one does not.
+         { runnable, live: liveRunnable },
+      );
       if (runCount !== undefined && runCount > 1) {
          queryExecutionHistogram().record(
             performance.now() - ctx.startTime,
@@ -1800,18 +2068,11 @@ export class ModelServing {
       // bound, whether or not it routes to one.
       const simulated = ctx.mode === "simulated";
       if (answer.leg !== "live" && !simulated) return;
-      const catalog = this.host
-         .servingHost(args.servedCopy)
-         .materializedTables();
-      const unbuilt = await unbuiltIndexSource({
-         runnable: prepared.liveRunnable,
-         modelDef: this.host.modelDef(),
-         pinned: simulated ? pinNothing(args.pinned.asOf) : args.pinned,
-         plan: catalog && {
-            plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
-            refused: (id) => catalog.refused?.has(id) ?? false,
-         },
-      });
+      const unbuilt = await this.unbuiltIndexSourceAt(
+         prepared,
+         simulated ? pinNothing(args.pinned.asOf) : args.pinned,
+         args.servedCopy,
+      );
       if (!unbuilt) return;
       try {
          // Binds the givens, a grafted gate's among them; no SQL runs. A
@@ -1872,6 +2133,8 @@ export class ModelServing {
          prepared: Prepared;
          answer: Answer;
          governed: Governed;
+         /** A stored answer passed over for this one refuses live. */
+         refusesLive: boolean;
       },
    ): Promise<Ran> {
       const { abortSignal, queryMetadataInput } = ctx.request;
@@ -1972,7 +2235,9 @@ export class ModelServing {
             !canDegradeToLive(failed, error, {
                hasLiveRunnable: !!prepared.liveRunnable,
                aborted: !!abortSignal?.aborted,
-               refusesLive: this.answerRefusesLive(failed, args.pinned),
+               refusesLive:
+                  args.refusesLive ||
+                  this.answerRefusesLive(failed, args.pinned),
             })
          ) {
             this.failQuery(ctx, governed, answer, error);
@@ -2135,7 +2400,9 @@ export class ModelServing {
             ceiling: governRequest.ceiling?.answeredBy
                ? { ...governRequest.ceiling, answeredBy: undefined }
                : undefined,
-            bypassAlreadyNoted: true,
+            alreadyCounted: true,
+            // A refusal here is final: nothing runs after it.
+            unfollowedIsRetried: false,
          },
          { runnable: prepared.liveRunnable, live: prepared.liveRunnable },
       );
@@ -2751,6 +3018,8 @@ function governRequestOf(r: {
       | "boundary"
       | "callerRegion"
       | "callerQueryText"
+      | "alreadyCounted"
+      | "unfollowedIsRetried"
       | "routedPastEntryPointGate"
       | "reprovesGivenTerms"
    >;

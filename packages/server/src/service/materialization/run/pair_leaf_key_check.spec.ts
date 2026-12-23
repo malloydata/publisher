@@ -218,6 +218,7 @@ describe("a pair table's leaf key check, on a build", () => {
          persistedViewBuilds: () => [],
          servedCopyProblems: () => [],
          gateLoadWarnings: () => [],
+         unprovenAnswers: () => [],
          physicalTableReads: () => [],
          storedColumnTypeMismatches: () => [],
          // `segs`, keyed on seg_id, as a bind reads the models' primary keys.

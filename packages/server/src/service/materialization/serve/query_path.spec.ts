@@ -808,6 +808,58 @@ describe("buildQueryPath", () => {
       expect(verdictGated?.grain).toBeUndefined();
    });
 
+   it("names only the tables an answer governance could not prove had read", () => {
+      const daily = storageOf("daily");
+      const orders = storageOf("orders");
+      const served = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")]),
+            storage: { all: [daily, orders], fresh: [daily, orders] },
+            considered: [
+               {
+                  kind: "served",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "served_copy_access_unproven",
+                  tableIds: ["id_daily"],
+               },
+            ],
+         }),
+      );
+      expect(served.servedBy).toEqual({ kind: "live" });
+      expect(served.considered.map((c) => [c.tableId, c.reason])).toEqual([
+         ["id_daily", "ACCESS_UNPROVEN"],
+      ]);
+
+      const rollupOf = (name: string) => ({
+         rollupSourceName: name,
+         baseSourceName: "orders",
+         baseSourceID: "orders@file:///m.malloy",
+         grain: ["region"],
+      });
+      const rollup = buildQueryPath(
+         input({
+            catalog: catalog(
+               [planned("by_region", "rollup"), planned("by_day", "rollup")],
+               { id_by_region: "r_t", id_by_day: "d_t" },
+            ),
+            rollups: [rollupOf("by_region"), rollupOf("by_day")],
+            considered: [
+               {
+                  kind: "rollup",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "rollup_access_unproven",
+                  members: { by_region: { code: "rollup_access_unproven" } },
+               },
+            ],
+         }),
+      );
+      expect(
+         rollup.considered.map((c) => [c.tableId, c.reason, c.grain]),
+      ).toEqual([["id_by_region", "ACCESS_UNPROVEN", undefined]]);
+   });
+
    it("maps a rollup coverage refusal to COUNT_SEMANTICS, or MISSING_FIELD past the rollup's fields", () => {
       const rollup = planned("orders_rollup", "rollup");
       const base = {

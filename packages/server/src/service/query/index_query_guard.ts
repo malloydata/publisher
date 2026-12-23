@@ -156,6 +156,37 @@ function boundAtPin(
 }
 
 /**
+ * The run target's declaration when it declares a stored table of its own
+ * (never one it inherits), or undefined.
+ */
+async function ownStoredTableOf(
+   /** The caller's own (live) compile. */
+   runnable: { getPreparedQuery(): Promise<unknown> },
+   modelDef: ModelDef | undefined,
+): Promise<{ name: string; sourceID: string } | undefined> {
+   if (!modelDef) return undefined;
+   const prepared = await readPreparedQuery(runnable);
+   const struct = resolveStructRefSource<{ sourceID?: unknown; as?: unknown }>(
+      prepared.structRef,
+      prepared.modelDef ?? modelDef,
+   );
+   const declaration = declarationOf(prepared.structRef, struct, modelDef);
+   if (!declaration) return undefined;
+   const { name, def, sourceID } = declaration;
+   return declaresStoredTable(declaredNotes(def, modelDef.contents ?? {}))
+      ? { name, sourceID }
+      : undefined;
+}
+
+/** Whether the run target declares a stored table of its own. */
+export async function declaresOwnStoredTable(
+   runnable: { getPreparedQuery(): Promise<unknown> },
+   modelDef: ModelDef | undefined,
+): Promise<boolean> {
+   return (await ownStoredTableOf(runnable, modelDef)) !== undefined;
+}
+
+/**
  * The refusal for an index query the router sent live, or undefined when it
  * answers live as before: its run target declares no stored table of its
  * own (d), or a table of it is bound and the served copy declined it
@@ -168,19 +199,9 @@ export async function unbuiltIndexSource(args: {
    pinned: Pinned;
    plan: IndexGuardPlan | undefined;
 }): Promise<UnbuiltIndexSource | undefined> {
-   const { modelDef } = args;
-   if (!modelDef) return undefined;
-   const prepared = await readPreparedQuery(args.runnable);
-   const struct = resolveStructRefSource<{ sourceID?: unknown; as?: unknown }>(
-      prepared.structRef,
-      prepared.modelDef ?? modelDef,
-   );
-   const declaration = declarationOf(prepared.structRef, struct, modelDef);
-   if (!declaration) return undefined;
-   const { name, def, sourceID } = declaration;
-   if (!declaresStoredTable(declaredNotes(def, modelDef.contents ?? {}))) {
-      return undefined;
-   }
+   const own = await ownStoredTableOf(args.runnable, args.modelDef);
+   if (!own) return undefined;
+   const { name, sourceID } = own;
    if (boundAtPin(sourceID, args.pinned, args.plan)) return undefined;
    // `building` and `failed` are a run's, which this server's query path
    // does not hold (a host may build elsewhere): never claimed here.

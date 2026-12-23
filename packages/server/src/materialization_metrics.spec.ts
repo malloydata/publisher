@@ -19,6 +19,7 @@ import {
    KEY_CHECK_KINDS,
    KEY_CHECK_OUTCOMES,
    observeSchedules,
+   recordAnswerUnproven,
    recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
@@ -494,6 +495,7 @@ const EMISSIONS: Record<string, () => void> = {
       recordSchedulerFireSkipped(),
    publisher_query_route_total: () =>
       recordQueryRoute("rollup", "used", "NONE"),
+   publisher_query_answer_unproven_total: () => recordAnswerUnproven("rollup"),
    publisher_query_route_duration_ms: () => recordQueryRouteDuration(1, "live"),
    publisher_materialization_key_check_total: () =>
       recordKeyCheck("parent", "not_unique"),
@@ -640,6 +642,7 @@ describe("the routing and bind label vocabularies", () => {
          "COMPARISON_SEMANTICS",
          "STALE",
          "READ_FAILED",
+         "ACCESS_UNPROVEN",
       ]);
    });
 
@@ -1083,6 +1086,8 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,
    "materialization-table-incompatible": SERVE_VERDICT,
+   "materialization-answer-unproven":
+      "a query answered live at run time, not an annotation",
    "materialization-summary": "the summary line `check` prints, not a warning",
    "incremental-late-rows": RUN_CHECK,
    "incremental-merge-key-not-unique": RUN_CHECK,

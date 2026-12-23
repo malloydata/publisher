@@ -900,6 +900,7 @@ describe("service/package/package", () => {
             persistedViewBuilds: () => [],
             servedCopyProblems: () => [],
             gateLoadWarnings: () => [],
+            unprovenAnswers: () => [],
             physicalTableReads: () => [],
             storedColumnTypeMismatches: () => [],
             getModelDef: () => undefined,

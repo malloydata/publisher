@@ -1358,6 +1358,7 @@ export class PackageMaterialization {
          ...this.nativeSchemaWarnings(),
          ...this.binding.databaseTableUnreadWarnings(),
          ...this.servedCopyWarnings(),
+         ...warnings.unprovenAnswerWarnings(this.owner.models()),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
