@@ -150,11 +150,11 @@ describe("a sync's secrets", () => {
       }
    });
 
-   it("are refused, not read as text, when stored under a key this release cannot use", async () => {
+   it("are read as plaintext when a release before encryption wrote plaintext over a sealed row, which keeps its key_id", async () => {
       await seed([sync("a")]);
       await db.run("UPDATE secrets SET key_id = 'k1'");
-      await expect(repository.getSync(environmentId, "a")).rejects.toThrow(
-         /encrypted under key k1/,
+      expect((await repository.getSync(environmentId, "a"))?.secrets).toEqual(
+         sync("a").secrets,
       );
    });
 

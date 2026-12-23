@@ -7,6 +7,7 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import {
    deleteSecrets,
    readSecrets,
+   type SecretsRead,
    secretRef,
    syncRowId,
    writeSecrets,
@@ -17,11 +18,11 @@ const SELECT_SYNCS = "SELECT * FROM syncs WHERE environment_id = ?";
 
 /** The syncs these rows hold, with the secrets their `secret_ref`s name. */
 async function syncsOf(q: CatalogQueries, rows: Row[]): Promise<SyncRecord[]> {
-   const secrets = await readSecrets(
+   const read = await readSecrets(
       q,
       rows.flatMap((row) => (row.secret_ref ? [row.secret_ref as string] : [])),
    );
-   return rows.map((row) => mapToSync(row, secrets));
+   return rows.map((row) => mapToSync(row, read));
 }
 
 // An environment's delete removes its syncs in its own cascade (EnvironmentRepository).
@@ -126,11 +127,28 @@ async function write(
    });
    if (writes.length === 0) return dropped.length > 0;
    const now = new Date().toISOString();
+   // A sync whose stored secret no key opens reads with none; a write that
+   // sends none for the same source keeps the stored row rather than
+   // deleting the only copy, which setting the right key would read again.
+   const keeps = (sync: SyncInput) => {
+      const before = byName.get(sync.name);
+      return (
+         before?.secretsUnreadable === true &&
+         before.source === sync.source &&
+         Object.keys(sync.secrets).length === 0
+      );
+   };
    const owned = writes.map((sync) => ({
       id: syncRowId(environmentId, sync.name),
+      keep: keeps(sync),
       secrets: Object.keys(sync.secrets).length > 0 ? sync.secrets : null,
    }));
-   await writeSecrets(tx, "syncs", owned, now);
+   await writeSecrets(
+      tx,
+      "syncs",
+      owned.filter((entry) => !entry.keep),
+      now,
+   );
    await tx.run(
       `INSERT INTO syncs
           (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at)
@@ -148,7 +166,9 @@ async function write(
          sync.source,
          sync.package,
          JSON.stringify(sync.settings),
-         owned[i].secrets === null ? null : secretRef("syncs", owned[i].id),
+         owned[i].secrets === null && !owned[i].keep
+            ? null
+            : secretRef("syncs", owned[i].id),
          now,
          now,
       ]),
@@ -156,20 +176,16 @@ async function write(
    return true;
 }
 
-function mapToSync(
-   row: Row,
-   secrets: ReadonlyMap<string, Record<string, unknown>>,
-): SyncRecord {
+function mapToSync(row: Row, read: SecretsRead): SyncRecord {
+   const ref = row.secret_ref as string | null;
    return {
       environmentId: row.environment_id as string,
       name: row.name as string,
       source: row.source as string,
       package: row.package_name as string,
       settings: JSON.parse(row.settings as string),
-      secrets: (secrets.get(row.secret_ref as string) ?? {}) as Record<
-         string,
-         string
-      >,
+      secrets: ((ref && read.found.get(ref)) ?? {}) as Record<string, string>,
+      ...(ref && read.unreadable.has(ref) ? { secretsUnreadable: true } : {}),
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

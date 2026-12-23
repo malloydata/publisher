@@ -3,8 +3,27 @@
 
 import fs from "fs";
 import os from "os";
+import { STORE_SECRETS_KEY_PATTERN } from "../../constants";
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
+
+/**
+ * How many of a store secrets key's 32 bytes must differ. Random bytes have
+ * about 30 distinct values, and fewer than 16 less than once in 10^15 keys, so
+ * this refuses a repeated byte or short pattern and never a generated key. It
+ * cannot tell a passphrase from a key.
+ */
+const MIN_DISTINCT_KEY_BYTES = 16;
+
+/** The type of `store.secretsKey` and `store.secretsKeyPrevious`. */
+const storeSecretsKey = string({
+   pattern: STORE_SECRETS_KEY_PATTERN,
+   expected:
+      "32 random bytes, as 64 hex digits or base64, not a repeated byte or pattern (make one with: openssl rand -base64 32)",
+   accepts: (raw) =>
+      new Set(Buffer.from(raw, raw.length === 64 ? "hex" : "base64")).size >=
+      MIN_DISTINCT_KEY_BYTES,
+});
 
 /**
  * The CPUs a cgroup CPU quota allows, unrounded (`250000 100000` is 2.5), from
@@ -222,6 +241,22 @@ export const storage = [
       description:
          "Where the store's records live: duckdb (publisher.db under the server root) or postgres (the database at store.postgresUrl).",
       notes: "`duckdb` (the default) or `postgres`: where the store's records (environments, connections, packages, versions, runs, the theme) live. `duckdb` keeps them in `publisher.db` under the server root, as before, and ignores `store.postgresUrl` if it is set, with a `store_postgres_url_ignored` warning at boot. `postgres` keeps them in the database `store.postgresUrl` names, and startup fails if that is not set. The switch is explicit so that setting a URL alone never moves where the records live. It moves no records: each backend keeps its own, and a server root is meant for one backend for its life (see [local-state.md](local-state.md)). Any other value fails startup.",
+   }),
+   setting({
+      key: "store.secretsKey",
+      type: storeSecretsKey,
+      secret: true,
+      description:
+         "Key that reads connection and destination secrets a later release encrypts in the store (AES-256-GCM); this release stores them as plaintext.",
+      notes: "Reads the secrets a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name) where the next minor release encrypts them at rest in the store. This release writes every secret as plaintext, and a boot with a key set writes any encrypted value it finds back as plaintext, so its store opens on the release before it too. Setting the key before upgrading to the release that encrypts lets a rollback from that release to this one read what it encrypted. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+   }),
+   setting({
+      key: "store.secretsKeyPrevious",
+      type: storeSecretsKey,
+      secret: true,
+      description:
+         "A previous store secrets key, also read: secrets encrypted under it are read while store.secretsKey rotates.",
+      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release writes secrets as plaintext, so a boot with either key set writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.postgresUrl",

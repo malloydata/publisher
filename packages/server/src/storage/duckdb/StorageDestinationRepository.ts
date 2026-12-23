@@ -8,7 +8,8 @@ import {
    deleteSecret,
    writeSettings,
 } from "../secrets";
-import { newId, Row, rowRevision, rowTimestamps } from "./rows";
+import { openConfigLeniently, sealConfig } from "../secret_cipher";
+import { newId, Row, rowRevision, rowTimestamps, storedJson } from "./rows";
 
 /**
  * Persists an environment's storage destinations so they survive a restart, as
@@ -56,7 +57,13 @@ export class StorageDestinationRepository {
          destination.name,
       );
       const now = new Date();
-      const configJson = JSON.stringify(destination.config);
+      const configFor = (rowId: string) =>
+         JSON.stringify(
+            sealConfig(destination.config, {
+               table: "storage_destinations",
+               rowId,
+            }),
+         );
 
       if (existing) {
          await this.db.transaction(async (tx) => {
@@ -64,7 +71,12 @@ export class StorageDestinationRepository {
                `UPDATE storage_destinations
                 SET revision = coalesce(revision, 1) + 1, type = ?, config = ?, updated_at = ?
               WHERE id = ?`,
-               [destination.type, configJson, now.toISOString(), existing.id],
+               [
+                  destination.type,
+                  configFor(existing.id),
+                  now.toISOString(),
+                  existing.id,
+               ],
             );
             await writeSettings(
                tx,
@@ -93,7 +105,7 @@ export class StorageDestinationRepository {
                destination.environmentId,
                destination.name,
                destination.type,
-               configJson,
+               configFor(id),
                now.toISOString(),
                now.toISOString(),
             ],
@@ -154,7 +166,12 @@ function mapToDestination(row: Row): StorageDestination {
       environmentId: row.environment_id as string,
       name: row.name as string,
       type: row.type as string,
-      config: JSON.parse(row.config as string),
+      // Leniently, as a connection is read: only this destination fails.
+      config: openConfigLeniently(
+         storedJson(row.config),
+         { table: "storage_destinations", rowId: row.id as string },
+         `storage destination ${row.name as string}`,
+      ).config,
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

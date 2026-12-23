@@ -136,6 +136,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
    "store.backend": "PUBLISHER_STORE_BACKEND",
    "store.postgresUrl": "PUBLISHER_STORE_POSTGRES_URL",
+   "store.secretsKey": "PUBLISHER_STORE_SECRETS_KEY",
+   "store.secretsKeyPrevious": "PUBLISHER_STORE_SECRETS_KEY_PREVIOUS",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
@@ -1557,9 +1559,13 @@ describe("step 2: the derived names", () => {
          const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
          return { raw: items.join(","), json: items, value: items };
       }
-      const text = ["x", "Acme_Publisher", "sample-token-0123456789"].find(
-         (v) => type.allows(v),
-      )!;
+      const text = [
+         "x",
+         "Acme_Publisher",
+         "sample-token-0123456789",
+         // A store secrets key: 32 bytes, no repeated byte.
+         Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("hex"),
+      ].find((v) => type.allows(v))!;
       return { raw: text, json: text, value: text };
    }
    const named = REGISTRY.filter((entry) => entry.kind !== "structured");

@@ -70,6 +70,7 @@ import {
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../../errors";
+import { unreadableSecretField } from "../../storage/sealed_values";
 import { logAxiosError, logger } from "../../logger";
 import {
    namesSecretConfigValue,
@@ -153,6 +154,7 @@ import {
 } from "./connection_type";
 import { POSTGRES } from "./types/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./types/publisher";
+import { refuseUnreadableSecret } from "./unreadable_secret";
 import { SQLSERVER } from "./types/sqlserver";
 import {
    managedCatalogMessage,
@@ -3150,6 +3152,14 @@ export function buildEnvironmentMalloyConfig(
                   defaultPostgresName ??
                   defaultSqlServerName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
+               // A lookup naming none is the first configured connection's,
+               // so it is refused as that one's is.
+               const opened = name ?? defaultConnectionName;
+               refuseUnreadableSecret(
+                  opened,
+                  getMetadataForLookup(assembled.metadata, opened)
+                     ?.apiConnection,
+               );
                let connection: Connection;
                try {
                   connection = await resolveConnection(name, metadata);
@@ -3192,6 +3202,10 @@ export function buildEnvironmentMalloyConfig(
    const declarations: (() => Promise<void>)[] = [];
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
+         // Its lookup refuses it (ConnectionSecretUnreadableError).
+         if (unreadableSecretField(metadata.apiConnection) !== undefined) {
+            continue;
+         }
          if (metadata.apiConnection.type === SQLSERVER.type) {
             // The connection a lookup will use, built now and joined.
             try {
@@ -3775,9 +3789,11 @@ export function connectionsAsConfigured(
    return async (name) => {
       const metadata = assembled.metadata.get(name);
       // A proxy's dialect and digest are its remote's to give.
-      if (!metadata || metadata.apiConnection.type === PUBLISHER.type) {
-         return undefined;
-      }
+      if (!metadata) return undefined;
+      // As its lookup does: a version's compile from its input contract opens
+      // no connection, and its digest without the secret may not be its own.
+      refuseUnreadableSecret(name, metadata.apiConnection);
+      if (metadata.apiConnection.type === PUBLISHER.type) return undefined;
       let connection = built.get(name);
       if (!connection) {
          connection = build(name, metadata).catch((error: unknown) => {
@@ -3842,6 +3858,18 @@ export function connectionDigestReaders(
          (assembled.pojo.connections[name] as { is?: unknown } | undefined)
             ?.is ?? "unknown",
       );
+      if (unreadableSecretField(m.apiConnection) !== undefined) {
+         // A BigQuery key can name the project its digest hashes: without
+         // it the digest is not known, so it counts as unread.
+         return [
+            {
+               name,
+               family,
+               digest: async () =>
+                  refuseUnreadableSecret(name, m.apiConnection) as never,
+            },
+         ];
+      }
       if (buildsWithMalloyDuckDB(assembled.pojo.connections[name])) {
          // DuckLake, Azure-attached, plain and MotherDuck: the class it is
          // served through, constructed with its open skipped, so no file is

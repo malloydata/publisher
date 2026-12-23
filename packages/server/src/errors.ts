@@ -135,6 +135,9 @@ export type ErrorReason =
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
    | "CONNECTION_AUTH_FAILED"
+   // 424: a connection's stored secret could not be decrypted with the
+   // configured store secrets keys.
+   | "CONNECTION_SECRET_UNREADABLE"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
    // 400: the request crashed its connection's database engine; resending it
@@ -2288,12 +2291,34 @@ export class StorageCatalogNotFoundError extends Error {
  * not the query and not a retry.
  */
 export class ConnectionAuthError extends Error {
-   get kind(): "connection_auth" {
+   get kind(): "connection_auth" | "connection_secret_unreadable" {
       return "connection_auth";
    }
 
    constructor(message: string) {
       super(message);
+   }
+}
+
+/**
+ * A connection (or storage destination) whose stored secret this server
+ * cannot decrypt: no key set, the wrong key, or a value sealed for another
+ * row or field. Only that connection fails; its packages report it in
+ * `loadErrors`. 424 with `reason: CONNECTION_SECRET_UNREADABLE`, since the
+ * fix is configuration. A ConnectionAuthError, so every path that reads a
+ * rejected login as configuration reads this one so too. The message names
+ * the connection, the field and the setting, never the value.
+ */
+export class ConnectionSecretUnreadableError extends ConnectionAuthError {
+   override get kind(): "connection_secret_unreadable" {
+      return "connection_secret_unreadable";
+   }
+
+   constructor(connectionName: string, field: string) {
+      super(
+         `Connection "${connectionName}": its stored secret (${field}) could not be decrypted with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS). Set the key it was encrypted with, or write the connection's secret again.`,
+      );
+      this.name = "ConnectionSecretUnreadableError";
    }
 }
 
@@ -4323,6 +4348,7 @@ interface ErrorByKind {
    storage_destination_not_found: StorageDestinationNotFoundError;
    storage_catalog_not_found: StorageCatalogNotFoundError;
    connection_auth: ConnectionAuthError;
+   connection_secret_unreadable: ConnectionSecretUnreadableError;
    connection_setup_crashed: ConnectionSetupCrashedError;
    storage_access_denied: StorageAccessDeniedError;
    stored_data_missing: StoredDataMissingError;
@@ -4465,6 +4491,7 @@ const ERROR_CLASSES: {
    storage_destination_not_found: StorageDestinationNotFoundError,
    storage_catalog_not_found: StorageCatalogNotFoundError,
    connection_auth: ConnectionAuthError,
+   connection_secret_unreadable: ConnectionSecretUnreadableError,
    connection_setup_crashed: ConnectionSetupCrashedError,
    storage_access_denied: StorageAccessDeniedError,
    stored_data_missing: StoredDataMissingError,
@@ -5299,6 +5326,25 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             "Report that the connection's user, password, key or token needs updating.",
          ],
          log: "Connection credentials rejected",
+      },
+   },
+   // The message names the connection, the field and the settings, never
+   // the value, so it is the answer. warn: the operator's keys to fix.
+   connection_secret_unreadable: {
+      retry: "none",
+      scope: "all",
+      status: 424,
+      reason: "CONNECTION_SECRET_UNREADABLE",
+      log: { summary: "Connection secret unreadable", level: "warn" },
+      mcp: {
+         advice: "fixed",
+         message: (error, { identifier }) =>
+            `${error.message} The query for ${identifier} never ran.`,
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way until the server's store secrets key is fixed.",
+            "Report that the server cannot decrypt this connection's stored secret: the operator sets the key it was encrypted with, or writes the connection's secret again.",
+         ],
+         log: "Connection secret unreadable",
       },
    },
    // The message is fixed and names the connection and the error class only; the retry and restart rule is on ConnectionSetupCrashedError.

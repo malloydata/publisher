@@ -4,7 +4,8 @@
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
 import { deleteSecret, writeSettings } from "../secrets";
-import { newId } from "./rows";
+import { openConfigLeniently, sealConfig } from "../secret_cipher";
+import { newId, storedJson } from "./rows";
 import { replaceSyncs } from "./SyncRepository";
 import { canonicalJson } from "../../service/address/digest";
 
@@ -92,10 +93,13 @@ async function replaceList(
    }
    const byName = new Map(rows.map((row) => [row.name, row]));
    for (const item of next) {
-      const config = JSON.stringify(item.config);
+      // Sealed for the row it lands in: its own id, which a rename keeps.
+      const configFor = (rowId: string) =>
+         JSON.stringify(sealConfig(item.config, { table, rowId }));
       const row = byName.get(item.name);
       if (!row) {
          const id = newId();
+         const config = configFor(id);
          await tx.run(
             `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
             [id, environmentId, item.name, item.type, config, now, now],
@@ -103,9 +107,9 @@ async function replaceList(
          await writeSettings(tx, table, id, item.config, now);
       } else if (
          row.type !== item.type ||
-         // Keys sorted: a resend that orders them another way moves no revision.
-         canonicalJson(stored(row.config)) !== canonicalJson(item.config)
+         !sameConfig(table, row, item.config)
       ) {
+         const config = configFor(row.id);
          await tx.run(
             `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
             [item.type, config, now, row.id],
@@ -115,7 +119,39 @@ async function replaceList(
    }
 }
 
-/** A stored JSON column's value. */
-function stored(value: unknown): unknown {
-   return typeof value === "string" ? JSON.parse(value) : value;
+/**
+ * Whether a stored config, its secrets opened, is `next`. A secret no key
+ * opens is compared as its envelope, as a read answers it: an environment
+ * writes every entry it holds, and one it only carried through leaves the row,
+ * and the only copy of its secret, alone. One that sends a new secret differs.
+ */
+function sameConfig(
+   table: string,
+   row: { id: string; config: unknown },
+   next: Record<string, unknown>,
+): boolean {
+   const { config, unreadable } = openConfigLeniently(
+      storedJson(row.config),
+      { table, rowId: row.id },
+      "a stored entry",
+   );
+   return unreadable.length > 0
+      ? canonicalJson(asSent(config)) === canonicalJson(asSent(next))
+      : canonicalJson(config) === canonicalJson(next);
+}
+
+/**
+ * An entry without what the server adds to it as it loads. Writing one of
+ * these beside a secret no key opens would be refused, not saved.
+ */
+function asSent(config: Record<string, unknown>): Record<string, unknown> {
+   const {
+      name: _name,
+      type: _type,
+      resource: _resource,
+      attributes: _attributes,
+      withheldFields: _withheldFields,
+      ...sent
+   } = config;
+   return sent;
 }
