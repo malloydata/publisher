@@ -43,6 +43,14 @@ failing is a fact about the attempt, not a harness fault. Same request, same
 parse, different contract, so neither caller has to remember which exception to
 swallow.
 
+WHAT AN ANSWER MEANS
+
+A reader that decides something from a query (a golden's status, a route's
+state) asks `outcome(timed_query(...))` before it reads the rows. No rows, a
+refusal, a cut result and no reply are different facts, and `try_query` hands
+three of them back as an empty list. `rows_or_error` is `try_query` for such a
+reader: only a readable, whole result is rows.
+
 One raise crosses both: InsecureToken, from auth_headers, before any request is
 sent. A token that would travel in the clear is a setup fault, not a fact about
 an attempt, so the query functions (`try_query`, `timed_query`, `compiled_sql`
@@ -147,6 +155,11 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
     The field names live in `schema.fields` and the values in `data`,
     positionally -- the envelope does not repeat the names per row.
     """
+    return _read_rows(body) or []
+
+
+def _read_rows(body: Any) -> list[dict[str, Any]] | None:
+    """rows_from_result, or None when the body holds no result this can read, which is not "no rows"."""
     result = body.get("result", body) if isinstance(body, dict) else body
     if isinstance(result, str):
         result = json.loads(result)
@@ -156,8 +169,8 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
         data = result["data"]
         records = (data.get("array_value", []) if isinstance(data, dict)
                    else data)
-        return [uncell(rc, names) for rc in records]
-    return result if isinstance(result, list) else []
+        return [uncell(rc, names) for rc in records] if isinstance(records, list) else None
+    return result if isinstance(result, list) else None
 
 
 class RowCapped(ValueError):
@@ -329,14 +342,66 @@ def timed_query(base: str, environment: str, package: str, model: str,
         return out
     out["roundTripMs"] = round((time.perf_counter() - t0) * 1000, 1)
     try:
-        out["rows"] = rows_from_result(payload)
-    except (ValueError, TypeError) as exc:
+        rows = _read_rows(payload)
+        if rows is None:
+            out["error"] = f"unreadable result: the answer holds no rows and no error: {json.dumps(payload)[:200]}"
+        out["rows"] = rows or []
+    except (ValueError, TypeError, AttributeError) as exc:
         out["error"] = f"unreadable result: {exc}"[:300]
     if isinstance(payload, dict):
         for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"):
             out[k] = payload.get(k)
     out["rowsCapped"] = row_cap(payload, out["rows"])
     return out
+
+
+# What one answer of timed_query is (outcome). Only ROWS, EMPTY and CUT ran.
+ROWS = "rows"                  # every row the query gives
+EMPTY = "no_rows"              # it ran and found nothing
+CUT = "cut"                    # the server's default row limit cut it: `rows` are the first ones
+DENIED = "denied"              # refused for access: this says nothing of the data or the query
+REFUSED = "refused"            # the query does not compile, or is not one the server takes
+NOT_FOUND = "not_found"        # the server has no such package, file or source
+ERROR = "error"                # no usable answer: a timeout, no connection, a server or database fault
+OTHER_SERVER = "other_server"  # it is not the model the caller asked about that answered (held_to)
+# Those that are no evidence, for or against: ask again, or say it is not known.
+UNKNOWN = (DENIED, ERROR, OTHER_SERVER)
+HTTP_ERROR = re.compile(r"HTTP (\d{3})\b")
+HTTP_OUTCOMES = {400: REFUSED, 422: REFUSED, 401: DENIED, 403: DENIED, 404: NOT_FOUND}
+
+
+def outcome(got: dict[str, Any]) -> str:
+    """Which of the outcomes above one answer of timed_query is. Any failure not known to be the query's own
+    is ERROR, so a status this does not name is never read as evidence."""
+    if got.get("otherServer"):
+        return OTHER_SERVER
+    if got.get("error"):
+        m = HTTP_ERROR.match(str(got["error"]))
+        return HTTP_OUTCOMES.get(got.get("httpStatus") or (int(m.group(1)) if m else 0), ERROR)
+    if got.get("rows") is None:
+        return ERROR
+    return CUT if got.get("rowsCapped") else ROWS if got["rows"] else EMPTY
+
+
+def held_to(got: dict[str, Any], asked: str, serves: str | None) -> dict[str, Any]:
+    """`got`, or an OTHER_SERVER answer with no rows when the server no longer serves the model the caller
+    asked about: another server took its port, or the model was loaded again from other files. `asked` and
+    `serves` are the package's `sourceContentSha` before and after the query (package_identity)."""
+    if asked == serves:
+        return got
+    now = f"serves model version {serves[:12]}" if serves else "does not say what it serves"
+    return {**got, "rows": [], "path": None, "otherServer": True,
+            "error": f"the server now {now}, and the query was for {asked[:12]}, so its answer was not read"}
+
+
+def rows_or_error(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 120,
+                  givens: dict[str, Any] | None = None,
+                  version: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    """try_query for a reader that takes "no rows" as evidence: an answer it cannot read is an error too."""
+    got = timed_query(base, environment, package, model, malloy, timeout=timeout, givens=givens, version=version)
+    if outcome(got) == CUT:
+        return [], capped_said(got["rowsCapped"])
+    return got["rows"], got["error"]
 
 
 def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,

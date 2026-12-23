@@ -573,6 +573,72 @@ class Auth(unittest.TestCase):
             os.environ.pop("EVAL_PUBLISHER_TOKEN", None)
             self.assertEqual(publisher_rest.auth_headers("http://box.example/x"), {})
 
+
+class Outcomes(unittest.TestCase):
+    """What one answer is (publisher_rest.outcome), over a real HTTP reply: no two of these read the same."""
+
+    def ask(self, status=200, body=None, timeout=5, wait=0.0, how=None):
+        import http.server
+        import threading
+        import time
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                time.sleep(wait)
+                try:
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(json.dumps(body).encode())
+                except OSError:
+                    pass     # the caller gave up
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return (how or publisher_rest.timed_query)(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                                   "run: x", timeout=timeout)
+
+    def test_each_answer_is_told_apart(self):
+        p = publisher_rest
+        capped = {"result": '[{"n": 1}]', "queryRowLimit": 1, "queryRowLimitSource": "server_default"}
+        for want, status, body in (
+                (p.ROWS, 200, {"result": '[{"n": 1}]'}), (p.EMPTY, 200, {"result": "[]"}), (p.CUT, 200, capped),
+                (p.DENIED, 403, {"reason": "ACCESS_DENIED"}), (p.DENIED, 401, {}),
+                (p.REFUSED, 400, {"message": "'x' is not defined"}), (p.NOT_FOUND, 404, {"message": "no model"}),
+                (p.ERROR, 503, {}), (p.ERROR, 502, {}), (p.ERROR, 504, {}), (p.ERROR, 424, {}), (p.ERROR, 429, {}),
+                # A 200 with no result in it is not "no rows".
+                (p.ERROR, 200, {"message": "signed out"}), (p.ERROR, 200, {"result": None})):
+            with self.subTest(status=status, body=body):
+                self.assertEqual(p.outcome(self.ask(status, body)), want)
+
+    def test_a_timeout_and_a_server_that_is_down_are_errors(self):
+        self.assertEqual(publisher_rest.outcome(self.ask(body={"result": "[]"}, timeout=0.1, wait=0.5)), "error")
+        self.assertEqual(publisher_rest.outcome(publisher_rest.timed_query(
+            "http://127.0.0.1:1", "e", "p", "m.malloy", "run: x", timeout=2)), "error")
+
+    def test_an_answer_from_another_model_holds_no_rows(self):
+        got = {"rows": [{"n": 1}], "error": None, "path": {"query": {}}}
+        self.assertIs(publisher_rest.held_to(got, "aaa", "aaa"), got)
+        for now in ("bbb", None):
+            other = publisher_rest.held_to(got, "aaa", now)
+            self.assertEqual((publisher_rest.outcome(other), other["rows"], other["path"]), ("other_server", [], None))
+            self.assertTrue(other["error"])
+
+    def test_rows_or_error_never_gives_no_rows_for_an_answer_it_cannot_read(self):
+        strict = publisher_rest.rows_or_error
+        self.assertEqual(self.ask(body={"result": "[]"}, how=strict), ([], None))
+        self.assertEqual(self.ask(body={"result": '[{"n": 1}]'}, how=strict), ([{"n": 1}], None))
+        self.assertIn("unreadable", self.ask(body={"message": "signed out"}, how=strict)[1])
+        rows, err = self.ask(body={"result": '[{"n": 1}]', "queryRowLimit": 1,
+                                   "queryRowLimitSource": "server_default"}, how=strict)
+        self.assertEqual((rows, "default row limit" in err), ([], True))
+        self.assertTrue(self.ask(503, {}, how=strict)[1].startswith("HTTP 503"))
+
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))
     unittest.main()
