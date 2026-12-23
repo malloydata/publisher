@@ -294,6 +294,12 @@ Concretely:
   warehouse, its literals, physical table and schema names, and the warehouse's error; only
   credentials (and, on `/status`, storage URLs) are redacted. Restrict `/status` and refusals to
   operators at the gateway ([extracts](extracts.md#findings)).
+- **A package list carries how each package's last compile ended.** `lastCompile.error` (the REST
+  [package lists](api-overview.md#package-lists) and MCP `list_packages`) is the text the failed
+  request was answered with: credentials, storage URLs and server paths are removed, but a compile
+  error can name tables and quote the model. A load that refuses some model files and serves the rest
+  is reported in fixed words that name no file. A gateway whose users may query a package but not read
+  its models withholds `lastCompile.error` from them.
 - **The API is unauthenticated by default.** Unless
   [bearer-token authentication](#bearer-token-authentication) is on, REST on `:4000` and MCP on
   `:4040` ask a caller for nothing: anyone who can reach the port can list packages, compile Malloy,
