@@ -380,6 +380,9 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
 
       // Published whatever phases run: later ones ask them.
       const beforeSandboxes = await memory();
+      // What the allocator holds after a free is no sandbox's own.
+      await x.probe("flush");
+      const flushedBefore = await memory();
       for (const [i, dir] of smallDirs.entries()) {
          await client.publish(`small_${i + 1}`, dir);
       }
@@ -432,6 +435,8 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          const first: (string | undefined)[] = [];
          for (const job of smallJobs) first.push((await job.run()).wrong);
          const after = await memory();
+         await x.probe("flush");
+         const flushedAfter = await memory();
          const together = await load(
             Math.min(32, smallJobs.length),
             roundRobin(smallJobs),
@@ -460,15 +465,26 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                : boxes.settled && boxes.value <= loaded,
             `${boxes.value ?? "?"} sandboxes, ${loaded} versions loaded`,
          );
-         const each =
-            ((held(after) ?? NaN) - (held(beforeSandboxes) ?? NaN)) /
-            (z.sandboxes + 2);
+         const perSandbox = (from: Memory, to: Memory): number =>
+            ((held(to) ?? NaN) - (held(from) ?? NaN)) / (z.sandboxes + 2);
+         const each = perSandbox(beforeSandboxes, after);
+         const own = perSandbox(flushedBefore, flushedAfter);
          checks.add(
             "D1",
             "memory for one more small package, queried once",
             JUDGES_MEMORY ? "reported" : "not judged",
-            `${mibOf(each)} MiB, its compiled model included`,
-            JUDGES_MEMORY ? { "D1 private MiB per sandbox": each / MIB } : {},
+            `${(each / MIB).toFixed(1)} MiB, ${(own / MIB).toFixed(1)} with the allocator flushed, its compiled model included`,
+            JUDGES_MEMORY
+               ? {
+                    "D1 private MiB per sandbox": each / MIB,
+                    "D1 private MiB per sandbox, flushed": own / MIB,
+                    "D1 main heap MiB per sandbox":
+                       ((flushedAfter.mainHeapBytes ?? NaN) -
+                          (flushedBefore.mainHeapBytes ?? NaN)) /
+                       MIB /
+                       (z.sandboxes + 2),
+                 }
+               : {},
          );
       });
 
