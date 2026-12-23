@@ -384,7 +384,7 @@ class JobInputs {
    readonly reads = new ColumnReads();
    /** Why a model's reads could not be walked; the contract then is not captured. */
    readError?: string;
-   /** A read the load's enforced contract does not hold, or refused to answer. */
+   /** A read the load's contract does not hold, or refused to answer. */
    readPastContract = false;
 
    /** Add one compiled model's reads; a failure is recorded, never thrown. */

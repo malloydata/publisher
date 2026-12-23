@@ -184,6 +184,36 @@ describe("a published package's list entry", () => {
       expect(after.lastCompile?.result).toBe("succeeded");
    });
 
+   // Whether drift refuses does not change what a compile is answered from.
+   it("is recorded with refuseOnDrift off as with it on", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_REFUSE_ON_DRIFT: "false" },
+      });
+      try {
+         await publish(await newEnvironment(), source("1.0.0"));
+         const version = path.join(envPath, PKG, "1.0.0");
+         fs.writeFileSync(path.join(version, "data", "t.csv"), "id\n1\n");
+         const old = "2026-01-01T00:00:00.000Z";
+         await db.run(
+            "UPDATE versions SET last_compile_at = CAST(? AS TIMESTAMP)",
+            [old],
+         );
+         const drifted = await newEnvironment();
+         expect((await entry(drifted)).lastCompile?.finishedAt).toBe(old);
+         expect((await load(drifted)).refusedInputCount()).toBe(0);
+         const { lastCompile } = await entry(drifted);
+         expect(lastCompile?.result).toBe("succeeded");
+         expect(lastCompile?.finishedAt).not.toBe(old);
+
+         fs.writeFileSync(path.join(version, "model.malloy"), BROKEN);
+         const broken = await newEnvironment();
+         await load(broken).catch(() => undefined);
+         expect((await entry(broken)).lastCompile?.result).toBe("failed");
+      } finally {
+         restore();
+      }
+   });
+
    it("records nothing for a load that did not compile from the version's contract", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       const before = await entry(await newEnvironment());
