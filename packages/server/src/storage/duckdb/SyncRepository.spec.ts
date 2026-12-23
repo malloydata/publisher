@@ -103,6 +103,18 @@ describe("a sync's secrets", () => {
       expect(await secretRows()).toHaveLength(0);
    });
 
+   it("are read only through the sync's own ref, never one pointed at another row's", async () => {
+      await seed([sync("a", "made-up-a"), sync("b", "made-up-b")]);
+      await db.run("UPDATE syncs SET secret_ref = ? WHERE name = 'b'", [
+         `syncs/${environmentId}/a`,
+      ]);
+      const [a, b] = await syncRepository.list(environmentId);
+      expect(a.secrets).toEqual({ account_sid: "made-up-a" });
+      expect(a.secretsUnreadable).toBeUndefined();
+      expect(b.secrets).toEqual({});
+      expect(b.secretsUnreadable).toBe(true);
+   });
+
    it("are kept by the orphan sweep for a live sync, and removed for one whose row is gone", async () => {
       await seed([sync("live")]);
       await db.run(

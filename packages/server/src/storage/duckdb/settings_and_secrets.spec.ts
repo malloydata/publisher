@@ -185,6 +185,28 @@ describe("settings and secrets beside config", () => {
       ).toMatchObject({ password: "hunter2" });
    });
 
+   it("stores nothing of a secretFields a request sends, and names what its own secret holds", async () => {
+      const sent = { note: "sent-note", token: "sent-token" };
+      for (const password of [undefined, "hunter2"]) {
+         const created = await repo.createConnection({
+            environmentId: envId,
+            name: password ?? "none",
+            type: "postgres",
+            config: { ...warehouse(password), secretFields: sent },
+         });
+         const stored = parsed((await row(created.id))!.settings);
+         expect(stored.secretFields).toEqual(
+            password ? { postgresConnection: { password: true } } : undefined,
+         );
+         const kept = JSON.stringify([
+            stored,
+            await db.all("SELECT ciphertext FROM secrets"),
+            await repo.getConnectionById(created.id),
+         ]);
+         expect(kept).not.toContain("sent-");
+      }
+   });
+
    it("drops the secret when an update takes the password away", async () => {
       const created = await repo.createConnection({
          environmentId: envId,

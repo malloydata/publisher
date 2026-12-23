@@ -3,6 +3,7 @@
 
 import { logger } from "../logger";
 import { isSecretFieldName } from "../redaction";
+import { canonicalJson } from "../service/address/digest";
 import type { CatalogDriver, CatalogQueries } from "./catalog_driver";
 import {
    configSecretState,
@@ -38,8 +39,15 @@ const FIELDS = "secretFields";
 /** A table whose rows carry settings and a secret: docs/publisher-v1.md. */
 type SettingsTable = "connections" | "storage_destinations" | "syncs";
 
-// The entry's own columns, and what only the API answers with.
-const NOT_SETTINGS = new Set(["name", "type", "resource", "withheldFields"]);
+// The entry's own columns, what only the API answers with, and the store's own
+// key, which a request does not set.
+const NOT_SETTINGS = new Set([
+   "name",
+   "type",
+   "resource",
+   "withheldFields",
+   FIELDS,
+]);
 
 /**
  * A connection or destination entry as the store splits it: its
@@ -161,7 +169,7 @@ class UnreadableEntryError extends Error {
  * before, and never read. A row with no settings, or whose secret
  * is gone, is refused with an UnreadableEntryError rather than read without
  * it, or, with `skipUnreadable`, left out of the answer. One whose secret no
- * key opens is answered with a mark at each secret's field
+ * key opens, or whose `secret_ref` is another row's, is answered with a mark at each secret's field
  * ({@link unreadableSecrets}), so only that entry is refused, when it is used,
  * and a write must replace every one ({@link refuseLostSecrets}).
  */
@@ -175,10 +183,7 @@ export async function readEntries(
    }[],
    options: { skipUnreadable?: boolean } = {},
 ): Promise<Map<string, Record<string, unknown>>> {
-   const secrets = await readSecrets(
-      q,
-      rows.flatMap((row) => (row.secret_ref ? [row.secret_ref as string] : [])),
-   );
+   const secrets = await readOwnSecrets(q, table, rows);
    const entries = new Map<string, Record<string, unknown>>();
    for (const row of rows) {
       let problem: string | undefined;
@@ -186,12 +191,13 @@ export async function readEntries(
       if (row.settings === null || row.settings === undefined) {
          problem = `${table} row ${row.id} has no settings: its stored config could not be split`;
       } else if (row.secret_ref) {
-         const ref = row.secret_ref as string;
-         secret = secrets.unreadable.has(ref)
-            ? unreadableSecrets(
-                 jsonColumn(row.settings) as Record<string, unknown>,
-              )
-            : (secrets.found.get(ref) ?? null);
+         const read = secrets.get(row.id) ?? null;
+         secret =
+            read === "unreadable"
+               ? unreadableSecrets(
+                    jsonColumn(row.settings) as Record<string, unknown>,
+                 )
+               : read;
          if (secret === null) {
             problem = `${table} row ${row.id} names secret ${row.secret_ref as string}, which the store does not hold`;
          }
@@ -318,11 +324,12 @@ export async function rebuildMissingSettings(
 }
 
 /**
- * Name the secret's fields in the settings of every connection and destination
- * row that has a secret and does not ({@link FIELDS}): one the release before
- * wrote. Run at every open, while the secret can be read: once a later release
- * seals it and its key is lost, nothing can tell. A row whose secret does not
- * open is left as it is. No revision moves.
+ * Bring the names of the secret's fields ({@link FIELDS}) in the settings of
+ * every connection and destination row to what its secret holds: the release
+ * before writes none, and keeps a `secretFields` a request sent as if it were
+ * a setting. Run at every open, while the secret can be read: once a later
+ * release seals it and its key is lost, nothing can tell. A row whose secret
+ * does not open is left as it is. No revision moves.
  */
 export async function nameSecretFields(db: CatalogDriver): Promise<void> {
    await db.transaction(async (tx) => {
@@ -334,21 +341,21 @@ export async function nameSecretFields(db: CatalogDriver): Promise<void> {
          }>(
             `SELECT id, settings, secret_ref FROM ${table} WHERE settings IS NOT NULL AND secret_ref IS NOT NULL`,
          );
-         const unnamed = rows.flatMap((row) => {
+         const read = await readOwnSecrets(tx, table, rows);
+         for (const row of rows) {
             const settings = storedEntry(row.settings);
-            return settings === undefined || Object.hasOwn(settings, FIELDS)
-               ? []
-               : [{ ...row, settings }];
-         });
-         const { found } = await readSecrets(
-            tx,
-            unnamed.map((row) => row.secret_ref),
-         );
-         for (const row of unnamed) {
-            const secrets = found.get(row.secret_ref);
-            if (secrets === undefined) continue;
+            const secrets = read.get(row.id);
+            if (
+               settings === undefined ||
+               secrets === undefined ||
+               secrets === "unreadable"
+            ) {
+               continue;
+            }
+            const named = withFields(settings, secrets);
+            if (canonicalJson(named) === canonicalJson(settings)) continue;
             await tx.run(`UPDATE ${table} SET settings = ? WHERE id = ?`, [
-               JSON.stringify(withFields(row.settings, secrets)),
+               JSON.stringify(named),
                row.id,
             ]);
          }
@@ -356,13 +363,14 @@ export async function nameSecretFields(db: CatalogDriver): Promise<void> {
    });
 }
 
-/** A row's settings, naming the fields of its secret, if it has one. */
+/** A row's settings, naming the fields of its secret, if it has one, and no others. */
 function withFields(
    settings: Record<string, unknown>,
    secrets: Record<string, unknown> | null,
 ): Record<string, unknown> {
+   const { [FIELDS]: _sent, ...rest } = settings;
    const fields = namedSecretFields(secrets);
-   return fields === undefined ? settings : { ...settings, [FIELDS]: fields };
+   return fields === undefined ? rest : { ...rest, [FIELDS]: fields };
 }
 
 /** A sync has no id column: its secret is derived from its environment's id and its name. */
@@ -429,8 +437,45 @@ export async function writeSecrets(
    );
 }
 
+/**
+ * {@link readSecrets} of rows of `table`, each only through its own ref. An
+ * envelope is bound to its ref, not to the row that names it, so a row whose
+ * `secret_ref` was pointed at another's would otherwise read that one's secret
+ * and could send it to its own host. Every writer sets the row's own ref, so
+ * any other is unreadable, and never read. Answers by row id: the secret,
+ * `"unreadable"`, or nothing for a row that names none or one that is gone.
+ */
+export async function readOwnSecrets(
+   q: CatalogQueries,
+   table: SettingsTable,
+   rows: readonly { id: string; secret_ref: unknown }[],
+): Promise<Map<string, Record<string, unknown> | "unreadable">> {
+   const named = rows.filter((row) => row.secret_ref);
+   const isOwn = (row: { id: string; secret_ref: unknown }) =>
+      row.secret_ref === secretRef(table, row.id);
+   const { found, unreadable } = await readSecrets(
+      q,
+      named.filter(isOwn).map((row) => row.secret_ref as string),
+   );
+   const read = new Map<string, Record<string, unknown> | "unreadable">();
+   for (const row of named) {
+      if (isOwn(row)) {
+         const ref = row.secret_ref as string;
+         const secret = unreadable.has(ref) ? "unreadable" : found.get(ref);
+         if (secret !== undefined) read.set(row.id, secret);
+         continue;
+      }
+      read.set(row.id, "unreadable");
+      logger.error(
+         "A stored row names a secret that is not its own, which is not read; send the row's secrets again",
+         { table, id: row.id, ref: row.secret_ref },
+      );
+   }
+   return read;
+}
+
 /** What {@link readSecrets} read: each opened secret by ref, and the refs no key opens. */
-export interface SecretsRead {
+interface SecretsRead {
    found: Map<string, Record<string, unknown>>;
    unreadable: Set<string>;
 }
