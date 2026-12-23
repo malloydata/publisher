@@ -673,7 +673,8 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
 
     def write_case(self, status="verified", ids=("measure:s:m",),
                    verification=None, authority="data"):
-        g = {"status": status, "kind": "scalar", "value": {"v": 1}, "authority": authority}
+        g = {"status": status, "kind": "scalar", "value": {"v": 1}, "authority": authority,
+             "canonicalQuery": "run: s -> v"}
         if verification:
             g["verification"] = verification
         (self.tmp / "cases.jsonl").write_text(json.dumps(
@@ -736,7 +737,7 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         # Nor are two derivations of a value the golden no longer holds.
         for v in (2, 1):
             (self.tmp / "gold" / "q1.json").write_text(json.dumps(
-                {"truthRows": [{"v": v}], "verifyRows": [{"v": float(v)}]}))
+                {"truthQuery": "run: s -> v", "truthRows": [{"v": v}], "verifyRows": [{"v": float(v)}]}))
             if v == 2:
                 self.assertEqual(verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
                                         promote=True)["promoted"], [])
@@ -754,7 +755,7 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         self.write_ledger(**{"measure:s:m": "agrees"})
         (self.tmp / "gold").mkdir()
         (self.tmp / "gold" / "q1.json").write_text(json.dumps(
-            {"truthRows": [{"v": 1}], "verifyRows": [{"v": 1.0}]}))
+            {"truthQuery": "run: s -> v", "truthRows": [{"v": 1}], "verifyRows": [{"v": 1.0}]}))
         r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led, promote=True)
         self.assertEqual(r["promoted"], [])
         self.assertIn("no stored route on the model reproduces", r["promotionNotes"][0])
@@ -788,7 +789,8 @@ class Promotion(unittest.TestCase):
     def case(self, **golden):
         # The data is the authority unless a test says otherwise: two raw
         # derivations that agree verify it (golden_rules.verified_blocker).
-        g = {"status": "provisional", "kind": "scalar", "value": {"x": 42}, "authority": "data"}
+        g = {"status": "provisional", "kind": "scalar", "value": {"x": 42}, "authority": "data",
+             "canonicalQuery": "run: t -> x"}
         g.update(golden)
         return {"qid": "q1", "question": "x", "golden": g}
 
@@ -817,10 +819,56 @@ class Promotion(unittest.TestCase):
     SECOND = {"verification": {"primaryAxis": "day", "variesAxis": "region",
                                "verifyQuery": "run: t -> other_route"}}
 
-    def write_record(self, truth, second):
+    def write_record(self, truth, second, query="run: t -> x"):
         (self.tmp / "gold").mkdir(exist_ok=True)
         (self.tmp / "gold" / "q1.json").write_text(json.dumps(
-            {"truthRows": truth, "verifyRows": second}))
+            {**({"truthQuery": query} if query else {}), "truthRows": truth, "verifyRows": second}))
+
+    def test_a_stored_record_is_evidence_only_of_the_whole_value_from_the_golden_s_own_query(self):
+        ohio = {"state": "Ohio", "n": 7, "r": 1.5}
+        for name, value, stored, query, why in (
+                ("a column the record lacks", [{"state": "Ohio"}], {"region": "Texas"}, "run: t -> x", "another value"),
+                ("a renamed count, another number", [ohio], {"state": "Ohio", "count": 9, "r": 1.5}, "run: t -> x",
+                 "another value"),
+                ("from another query", [ohio], ohio, "run: t -> old", "current canonicalQuery"),
+                ("from a query nobody recorded", [ohio], ohio, None, "current canonicalQuery"),
+                ("the whole value, from its own query", [ohio], ohio, "run: t -> x", None)):
+            with self.subTest(name):
+                self.write_record([stored], [stored], query)
+                got = promotion_blocker(self.case(kind="rows", value=value), self.tmp)
+                self.assertIn(why, got or "") if why else self.assertIsNone(got)
+                self.assertNotIn("Texas", got or "")
+                self.write(self.case(kind="rows", value=value))
+                with unittest.mock.patch.object(verify_goldens, "try_query", return_value=(value, None)):
+                    r = verify(self.tmp, "http://truth", "samples", promote=True, quiet=True)
+                self.assertEqual(r["promoted"], [] if why else ["q1"])
+
+    def test_the_audit_passes_over_a_column_the_query_lacks_and_not_over_all_of_them(self):
+        for row, want in (({"rank": 1, "x": 42}, "ok"), ({"rank": 1}, "diff")):
+            got = verify_goldens.value_against(self.case(kind="rows", value=[row]), [{"x": 42}], self.tmp)[0]
+            self.assertEqual(got, want, row)
+
+    def test_a_held_out_question_is_counted_in_print_and_never_named(self):
+        cases = [{**self.case(**g), "qid": q, "split": split} for q, split, g in (
+            ("q-ok", "dev", self.SECOND), ("q-held-ok", "holdout", self.SECOND),
+            ("q-alone", "dev", {}), ("q-held-alone", "test", {}),
+            ("q-held-rubric", "holdout", {"kind": "criteria", "rubric": "says so", "value": None}),
+            ("q-held-bare", "holdout", {"kind": "criteria", "value": None}),
+            ("q-moved", "dev", {"value": {"x": 41}}), ("q-held-moved", "test", {"value": {"x": 41}}))]
+        def run(**kw):
+            (self.tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+            shutil.rmtree(self.tmp / "held-out", ignore_errors=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                    unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"x": 42}], None)):
+                verify(self.tmp, "http://truth", "samples", promote=True, refresh=True, **kw)
+            return out.getvalue()
+        said = run()
+        self.assertNotIn("q-held", said)
+        for line in ("held out: diff 1, ok 2, skipped 2", "promoted 3 golden(s) to verified: q-ok, 2 held out",
+                     "refreshed 2 golden(s): q-moved, 1 held out", "q-alone"):
+            self.assertIn(line, said)
+        self.assertIn("q-held-ok", run(show_values=True))   # a person asked to read them
 
     def test_a_verification_note_with_no_query_and_no_rows_does_not_promote(self):
         # It names the axes of a second route nobody ran. It used to count.
@@ -910,7 +958,7 @@ class Promotion(unittest.TestCase):
     def test_derivations_of_the_value_before_a_refresh_do_not_promote(self):
         case = self.case(status="verified", canonicalQuery="run: t -> a")
         self.write(case)
-        self.write_record([{"x": 42}], [{"x": 42}])
+        self.write_record([{"x": 42}], [{"x": 42}], "run: t -> a")
         with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"x": 43}], None)):
             verify(self.tmp, "http://truth", "samples", refresh=True, quiet=True)
             r = verify(self.tmp, "http://truth", "samples", promote=True, quiet=True)
@@ -953,7 +1001,7 @@ class Promotion(unittest.TestCase):
         # A record an earlier run stored of the two being the same is refused too.
         self.write_record([{"x": 42}], [{"x": 42}])
         rec = json.loads((self.tmp / "gold" / "q1.json").read_text())
-        rec.update(truthQuery="run: t -> x", verifyQuery="run:  t -> x")
+        rec.update(verifyQuery="run:  t -> x")
         (self.tmp / "gold" / "q1.json").write_text(json.dumps(rec))
         self.assertEqual(promotion_blocker(self.case(**self.SECOND), self.tmp), verify_goldens.SAME_QUERY)
 
@@ -992,7 +1040,7 @@ class Promotion(unittest.TestCase):
         # The older evidence: gold/<qid>.json with verifyRows and no verifyQuery.
         (self.tmp / "gold").mkdir()
         (self.tmp / "gold" / "q1.json").write_text(json.dumps(
-            {"truthRows": [{"rev": 1.5}], "verifyRows": [{"revenue": 1.5}]}))
+            {"truthQuery": "run: t -> x", "truthRows": [{"rev": 1.5}], "verifyRows": [{"revenue": 1.5}]}))
         why = promotion_blocker(self.case(value={"rev": 1.5}), self.tmp)
         self.assertIn("gold/q1.json does not show agreement", why)
         self.assertIn("value column(s) rev", why)

@@ -69,6 +69,19 @@ class RoundTrip(unittest.TestCase):
         sl = json.loads((self.tmp / "b" / "slices.json").read_text())
         self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
 
+    def test_a_record_of_another_query_comes_back_saying_so(self):
+        """The record's truthQuery was dropped when stored and read back as the golden's current one, so a record of
+        an older query came back as evidence of the new one (verify_goldens.promotion_blocker)."""
+        for query in ("run: older", None):
+            make_set(self.tmp / "a")
+            rec = {k: v for k, v in {**RECORD, "truthQuery": query}.items() if v is not None}
+            (self.tmp / "a" / "gold" / "t-scalar.json").write_text(json.dumps(rec))
+            set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00"),
+                                self.tmp / "b")
+            back = json.loads((self.tmp / "b" / "gold" / "t-scalar.json").read_text())
+            self.assertEqual(back.get("truthQuery"), query)
+            shutil.rmtree(self.tmp / "a"), shutil.rmtree(self.tmp / "b")
+
     def test_a_stored_qid_that_would_leave_the_set_is_refused(self):
         make_set(self.tmp / "a")
         rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")

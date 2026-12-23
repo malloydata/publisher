@@ -275,10 +275,12 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
     return value_against(case, rows, getattr(a, "set_dir", None))
 
 
-def value_against(case: dict[str, Any], rows: list[dict[str, Any]], set_dir: pathlib.Path | None
-                  ) -> tuple[str, str, list[dict[str, Any]]]:
+def value_against(case: dict[str, Any], rows: list[dict[str, Any]], set_dir: pathlib.Path | None,
+                  every_column: bool = False) -> tuple[str, str, list[dict[str, Any]]]:
     """(ok | diff | error, detail, rows): whether rows its canonicalQuery returned, now or when a derivation
-    was stored, give the value the golden holds now."""
+    was stored, give the value the golden holds now. A column of a rows golden that the rows lack is passed over,
+    as a rank or a label written by hand is, unless they lack them all. With `every_column` it is a difference:
+    rows that say nothing of a column are no evidence of it."""
     g = case.get("golden") or {}
     want = g.get("value")
     if g.get("kind") == "rows" and want is None and g.get("path"):
@@ -303,6 +305,8 @@ def value_against(case: dict[str, Any], rows: list[dict[str, Any]], set_dir: pat
         for i, wrow in enumerate(want):
             for k, v in wrow.items():
                 if k not in rows[i]:
+                    if every_column or not wrow.keys() & rows[i].keys():
+                        return "diff", f"golden names {k!r}, row {i} of the query has no such column", rows
                     continue  # presentation-only key (rank, label)
                 if not close_enough(v, rows[i][k], places):
                     return "diff", f"row {i} {k}: golden {v!r}, query {rows[i][k]!r}", rows
@@ -773,7 +777,8 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
       cleanly. Caller's job; this function is told.
     - A second, differently shaped derivation must have been run and agree:
       gold/<qid>.json holds both derivations' rows (`has_second_derivation`),
-      and they give the value the golden holds now.
+      its truthQuery is the golden's canonicalQuery as it reads now, and its
+      rows give every column the golden states, with the golden's value.
       One query agreeing with itself is not agreement, and `verifiedBy:
       authored_query` is the author's own query, which is why
       `skill:eval-import` keeps that case provisional even when the number
@@ -793,6 +798,14 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
         return f"kind {g.get('kind')!r} holds no value to re-derive"
     if g.get("value") is None and not g.get("path"):
         return "holds no value to re-derive"
+    return evidence_blocker(case, set_dir)
+
+
+def evidence_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None:
+    """Why gold/<qid>.json is no evidence of the value the golden holds now, or None when it is: two different
+    queries' rows that agree, the first of them the golden's current canonicalQuery, giving every column the golden
+    states. Read by promotion and by a run's account of what its goldens rest on (verify_definitions.case_basis)."""
+    g = case.get("golden") or {}
     if not has_second_derivation(case, set_dir):
         return ("no second derivation: a golden is verified only after two "
                 "differently shaped derivations have been run and agree "
@@ -815,9 +828,13 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     if not ok:
         return f"gold/{case['qid']}.json does not show agreement: {note}"
     # Of each other is not enough: both may be of a value the golden held before a refresh or a repair.
-    if value_against(case, truth, set_dir)[0] != "ok":
-        return (f"gold/{case['qid']}.json holds two derivations of another value than the golden's. Fix: derive it "
-                f"again (a golden.verification.verifyQuery runs both this time)")
+    again = "Fix: derive it again (a golden.verification.verifyQuery runs both this time)"
+    ran = str(rec.get("truthQuery") or "").strip()
+    if not ran or ran != str(g.get("canonicalQuery") or "").strip():
+        return f"gold/{case['qid']}.json is not from the golden's current canonicalQuery (its truthQuery). {again}"
+    if value_against(case, truth, set_dir, every_column=True)[0] != "ok":
+        return (f"gold/{case['qid']}.json holds two derivations of another value than the golden's, or lacks a "
+                f"column the golden states. {again}")
     return None
 
 
