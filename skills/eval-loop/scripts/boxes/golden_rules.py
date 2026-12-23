@@ -13,6 +13,7 @@ changes a status by itself.
 from __future__ import annotations
 
 import decimal
+import itertools
 import json
 import re
 from typing import Any, Iterable
@@ -1117,6 +1118,20 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
         why = rows_disagreement(want, rows, cols)
         return ("differs", why) if why else ("reproduces", "")
     return "differs", "the golden holds no value a route can reproduce"
+
+
+def only_names_differ(want: Any, rows: list[dict[str, Any]] | None) -> bool:
+    """Whether a route gives the golden's value and only names a column otherwise: with its other columns named as
+    the golden's missing ones, in some order, it reproduces the golden (route_state)."""
+    first = next((r for r in (want if isinstance(want, list) else [want]) if isinstance(r, dict)), {})
+    if not rows or not first:
+        return False
+    missing, other = [k for k in first if k not in rows[0]], [k for k in rows[0] if k not in first]
+    if not missing or len(missing) > 3:
+        return False
+    return any(route_state(want, [{dict(zip(names, missing)).get(k, k): v for k, v in r.items()} for r in rows],
+                           None, every_column=True)[0] == "reproduces"
+               for names in itertools.permutations(other[:8], len(missing)))
 
 
 # ---------------------------------------------------------------- where a route came from

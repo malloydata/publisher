@@ -213,6 +213,21 @@ class Check(Base):
         self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]),
                          ({"revenue": 10.0}, [{"revenue": 12.0}]))
 
+    def test_a_route_that_only_names_a_column_otherwise_leaves_a_verified_golden_alone(self):
+        """Wrong figures, and figures under each other's names or rows, still go to review."""
+        for value, rows, want in (({"revenue": 10.0}, [{"rev": 10.0}], "verified"),
+                                  ({"revenue": 10.0}, [{"rev": 12.0}], "needs_review"),
+                                  ([{"m": "a", "r": 1.5}, {"m": "b", "r": 2.5}], [{"mon": "a", "r": 1.5}, {"mon": "b", "r": 2.5}], "verified"),
+                                  ([{"m": "a", "r": 1.5}, {"m": "b", "r": 2.5}], [{"mon": "b", "r": 1.5}, {"mon": "a", "r": 2.5}], "needs_review"),
+                                  ([{"m": "a", "r": 1.5}, {"m": "b", "r": 2.5}], [{"m": "a", "r": 2.5}, {"m": "b", "r": 1.5}], "needs_review")):
+            with self.subTest(rows=rows):
+                cases = [json.loads(line) for line in (self.set / "cases.jsonl").read_text().splitlines()]
+                cases[1]["golden"].update(kind="rows" if isinstance(value, list) else "scalar", value=value, status="verified")
+                (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+                self.answers[self.MONTHS] = answer(rows, measures=["total_sales"])
+                gr.check(self.set, self.reply(rev=[self.MONTHS]), self.server)
+                self.assertEqual({c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"]["status"], want)
+
     MONTHS = "run: order_items -> { group_by: m; aggregate: revenue is total_sales }"
 
     def settled_with_the_model(self, rows, value, kind="rows", **more):

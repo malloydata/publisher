@@ -1128,6 +1128,9 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
                                   "person decides whether its term is defined (the golden is not changed)")
         # Every row the first route gave, for the golden (mark_disagreed_in_set); its line keeps the first ones.
         whole = agent[0] if agent else {}
+        gives_another = bool(agent) and all(
+            r["state"] == "differs" and not golden_rules.only_names_differ(
+                golden_rules.reading_value(g, r.get("reading")), r.get("rows")) for r in agent)
         agent = [{**r, "rows": r["rows"][:golden_rules.MODEL_VALUE_SHOWN]} if "rows" in r else r for r in agent]
         if qid in (*out["moved"], *out["undefined"]):
             # Written before its line, as a disagreement is below: a run stopped between the two asks again.
@@ -1164,7 +1167,7 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
         # must give another value: one that does not run says nothing of the golden.
         waits_for_route = (golden_rules.status_of(g) == "provisional"
                            and golden_rules.authority_of(g) == "model_definition")
-        if (mark and agent and all(r["state"] == "differs" for r in agent) and not golden_rules.undefined_terms(g)
+        if (mark and gives_another and not golden_rules.undefined_terms(g)
                 and (golden_rules.status_of(g) in golden_rules.SCORED or waits_for_route)):
             disagreed.append(qid)
             # Marked before its line is written: a run stopped between the two never scores a golden its
