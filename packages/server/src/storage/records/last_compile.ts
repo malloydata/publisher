@@ -28,7 +28,7 @@ export interface PackageListRecord {
    neverPublished: boolean;
 }
 
-export interface ListedFacts {
+interface ListedFacts {
    description: string | null;
    location: string | null;
    lastCompile: LastCompile | null;

@@ -8888,7 +8888,11 @@ components:
           properties:
             message:
               type: string
-              description: What failed. It names no server path or credential.
+              description: >-
+                What failed, as the request that failed was answered, cut after
+                4000 characters. It names no server path or credential. When a
+                load refused some model files and serves the rest, it says so in
+                fixed words that name none of them.
             codes:
               type: array
               items:

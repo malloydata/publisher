@@ -161,7 +161,7 @@ describe("a published package's list entry", () => {
       await load(env).catch(() => undefined);
       const { lastCompile } = await entry(env);
       expect(lastCompile?.result).toBe("failed");
-      expect(lastCompile?.error?.message).toContain("model.malloy");
+      expect(lastCompile?.error?.codes).toEqual(["load-model-refused"]);
    });
 
    it("is unchanged by a failed publish of another version", async () => {

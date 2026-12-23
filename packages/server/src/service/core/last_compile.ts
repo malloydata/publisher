@@ -10,14 +10,16 @@
 import type { components } from "../../api";
 import { withheldFatalText } from "../../duckdb_fatal";
 import {
+   answeredMessage,
+   ConnectionAuthError,
    InputsRefusedError,
    internalErrorToHttpError,
    VersionLoadRefusedError,
 } from "../../errors";
+import { findingWording } from "../../finding_wording";
 import { withoutAbsolutePaths } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
 import { databaseFailureClass } from "../../transient_database_errors";
-import { errMessage } from "../../utils";
 import { codedLine, codesOfLines } from "./annotations/annotation_reader";
 
 export interface FailedCompile {
@@ -34,46 +36,70 @@ export function callerVisibleMessage(text: string): string {
    return withoutAbsolutePaths(withheldFatalText(text) ?? text);
 }
 
+/** The most of a failed compile's text that is stored, in characters: a list returns every package's. */
+export const MAX_COMPILE_ERROR_LENGTH = 4000;
+
+/** Codes kept from the part of a text that is cut. */
+const MAX_CUT_CODES = 20;
+
+/** `text` cut at {@link MAX_COMPILE_ERROR_LENGTH}, with the codes of what was cut. */
+function boundedCompileError(text: string): string {
+   if (text.length <= MAX_COMPILE_ERROR_LENGTH) return text;
+   // By code point, so no character is halved.
+   const head = Array.from(text.slice(0, MAX_COMPILE_ERROR_LENGTH + 1))
+      .slice(0, -1)
+      .join("");
+   const kept = `${head}... (cut)`;
+   const keptCodes = new Set(codesOfLines(kept));
+   const cutCodes = codesOfLines(text)
+      .filter((code) => !keptCodes.has(code) && code.length <= 100)
+      .slice(0, MAX_CUT_CODES);
+   return [kept, ...cutCodes.map((code) => codedLine("Also", code))].join("\n");
+}
+
 /** The statuses a fault in the package's own content answers with. */
 const CONTENT_STATUSES: ReadonlySet<number> = new Set([400, 422, 424]);
 
 /**
  * What `error`, thrown by a compile or by the checks that follow it, says
  * of the package; undefined when it says nothing: a database that did not
- * answer, a timeout, a cancel, memory back-pressure or a fault of this
+ * answer or refused the login, a timeout, a cancel, memory back-pressure or a fault of this
  * server's, after any of which the earlier result stands. Drift is not the
  * compile's either (`inputFindings` and the 409 report it).
  */
 export function failedCompileOf(error: unknown): FailedCompile | undefined {
    if (!(error instanceof Error)) return undefined;
    if (error instanceof InputsRefusedError) return undefined;
+   if (error instanceof ConnectionAuthError) return undefined;
    if (databaseFailureClass(error) !== undefined) return undefined;
    const { status } = internalErrorToHttpError(error, { log: false });
    if (!CONTENT_STATUSES.has(status)) return undefined;
    return failedCompile(
       error instanceof VersionLoadRefusedError
          ? findingLines(error.findings)
-         : errMessage(error),
+         : answeredMessage(error),
    );
 }
 
-/** A failed compile that ended now, its message as a caller may read it. */
+/** A failed compile that ended now, its message as a caller may read it, cut to a fixed length. */
 export function failedCompile(message: string): FailedCompile {
    return {
       result: "failed",
       finishedAt: new Date(),
-      error: callerVisibleMessage(redactSecrets(message)),
+      error: boundedCompileError(callerVisibleMessage(redactSecrets(message))),
    };
 }
 
-/** Each finding's sentence and its cause, ending with its code. */
-export function findingLines(
-   findings: readonly { message: string; why?: string; code: string }[],
-): string {
-   return findings
-      .map((f) =>
-         codedLine([f.message, f.why].filter(Boolean).join(" "), f.code),
-      )
+/**
+ * The findings that refused model files, one line per code, in the words
+ * `/status` uses (`statusFinding`): no model file is named or quoted.
+ */
+export function findingLines(findings: readonly { code: string }[]): string {
+   return [...new Set(findings.map((f) => f.code))]
+      .map((code) => {
+         const { message, why } = findingWording(code);
+         return codedLine(`${message} ${why}`, code);
+      })
       .join("\n");
 }
 
