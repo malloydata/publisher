@@ -17,11 +17,12 @@ export type LastCompile =
  * A compile that gave no result of the package. `unread`: it could not read
  * something from the database, which is kept beside the last result. `read`:
  * it read everything, though not from the version's contract, so it only
- * clears an earlier `unread`.
+ * clears an earlier `unread`, and, when `compiled` (every file did), an
+ * earlier `failed`, which is no longer so. It never becomes the result.
  */
 export type ReadOutcome =
    | { result: "unread"; finishedAt: Date }
-   | { result: "read"; finishedAt: Date };
+   | { result: "read"; finishedAt: Date; compiled: boolean };
 
 /** What a package list reads of one package, in one statement. */
 export interface PackageListRecord {

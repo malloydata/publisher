@@ -324,6 +324,11 @@ export interface VersionHost<P> {
     */
    onVersionCached?(packageName: string, versionId: string, loaded: P): void;
    /**
+    * `loaded` serves the version, and no bind that could still be refused is
+    * running: it was cached outside one, or serves now that one ended.
+    */
+   onVersionSettled?(packageName: string, versionId: string, loaded: P): void;
+   /**
     * A write to the package's version rows or its `latest` settled (or
     * failed). Awaited before the write returns, so what the host reads then
     * is what the write left. Must not throw.
@@ -732,7 +737,7 @@ export class VersionService<P = unknown> {
       versionId: string,
       loaded: P,
    ): void {
-      this.host?.onVersionCached?.(packageName, versionId, loaded);
+      this.noteCached(packageName, versionId, loaded);
       void this.latestOf(packageName).then(
          (latest) => {
             // Still the one served: an archive or a delete may have
@@ -751,6 +756,13 @@ export class VersionService<P = unknown> {
                error,
             }),
       );
+   }
+
+   private noteCached(packageName: string, versionId: string, loaded: P): void {
+      this.host?.onVersionCached?.(packageName, versionId, loaded);
+      if (!this.pendingRebinds.has(versionKeyOf(packageName, versionId))) {
+         this.host?.onVersionSettled?.(packageName, versionId, loaded);
+      }
    }
 
    /** The loaded `latest` of a package, without loading or reading anything. */
@@ -2741,6 +2753,14 @@ export class VersionService<P = unknown> {
                      );
                   } finally {
                      this.pendingRebinds.delete(key);
+                     const served = this.cache.peek(packageName, versionId);
+                     if (served) {
+                        this.host?.onVersionSettled?.(
+                           packageName,
+                           versionId,
+                           served,
+                        );
+                     }
                   }
                },
             );
@@ -3846,7 +3866,7 @@ export class VersionService<P = unknown> {
       this.cache.put(packageName, versionId, loaded);
       // Cached, unless a copy already was (put released this one).
       if (this.cache.peek(packageName, versionId) === loaded) {
-         this.host?.onVersionCached?.(packageName, versionId, loaded);
+         this.noteCached(packageName, versionId, loaded);
       }
    }
 
