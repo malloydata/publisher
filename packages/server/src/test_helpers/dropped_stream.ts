@@ -6,14 +6,17 @@ import * as jsc from "bun:jsc";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { installDuckDBHardClose } from "../service/duckdb/duckdb_hard_close";
+import {
+   installDuckDBHardClose,
+   pendingDuckDBReleases,
+} from "../service/duckdb/duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "../service/duckdb/duckdb_instance_sharing";
 import { installDuckDBStatementGate } from "../service/duckdb/duckdb_statement_gate";
 
-// The dropped-stream drop of duckdb_hard_close.spec.ts, and a probe that
-// repeats it in a process of its own to say what holds the wrapper. The probe
-// takes a heap snapshot, which crashes Bun on a heap the size of a test
-// shard's, so it only ever runs as this file's main, never in a test process.
+// The dropped-stream probe of duckdb_hard_close.spec.ts: it drops a stream
+// unfinished and says whether the wrapper is collected, and what holds it if
+// not. It only ever runs as this file's main, in a process of its own, never
+// in a test process (see `probeInChild`).
 
 type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
 
@@ -22,12 +25,10 @@ class DroppedStreamWrapper extends DuckDBConnection {}
 
 /**
  * Open a connection on the instance of `dir`, read one row of a stream, and
- * close it with the stream unfinished. Returns its instance and a weak
- * reference to the wrapper: nothing else keeps it reachable.
+ * close it with the stream unfinished. Returns its instance: nothing keeps
+ * the wrapper reachable.
  */
-export async function dropUnfinishedStream(
-   dir: string,
-): Promise<{ activeDB: ActiveDB; wrapper: WeakRef<DuckDBConnection> }> {
+async function dropUnfinishedStream(dir: string): Promise<ActiveDB> {
    const connection = new DroppedStreamWrapper({
       name: "duckdb",
       databasePath: ":memory:",
@@ -42,7 +43,7 @@ export async function dropUnfinishedStream(
       [Symbol.asyncIterator]();
    await stream.next();
    await connection.close();
-   return { activeDB, wrapper: new WeakRef(connection) };
+   return activeDB;
 }
 
 /** Count the `closeSync` calls an instance gets, and run them. */
@@ -61,12 +62,20 @@ type Probe = "dropped" | "planted" | "on-the-stack";
 
 /**
  * Run a probe in a fresh process, for at most 30 s, and return what it says of
- * the wrapper: `dropped` repeats the drop, and the other two hold a wrapper on
- * purpose, on a global or only on a stack frame.
+ * the wrapper: `dropped` drops a stream unfinished, and the other two hold a
+ * wrapper on purpose, on a global or only on a stack frame.
+ *
+ * JSC's optimizing compiler is off there, because its worklist is a GC root:
+ * when the drop itself started a compile, the worklist held the wrapper until
+ * the code ran again, which after the last drop is never. In a process warm
+ * enough to compile it, the wrapper so outlived any wait (#2936). A process of
+ * its own also keeps the heap small: a snapshot crashes Bun on one the size of
+ * a test shard's.
  */
 export function probeInChild(probe: Probe): string {
    const child = Bun.spawnSync([process.execPath, import.meta.path, probe], {
       timeout: 30_000,
+      env: { ...process.env, BUN_JSC_useDFGJIT: "0" },
    });
    const said = /<probe>([^]*)<\/probe>/.exec(child.stdout.toString())?.[1];
    if (child.exitCode === 0 && said !== undefined) return said;
@@ -79,7 +88,7 @@ export function probeInChild(probe: Probe): string {
  * steps; null when the object is alive but no root in the heap graph reaches
  * it (it is held from outside the graph, as by a conservatively scanned
  * stack word); undefined when no such object is alive (the snapshot's own
- * collection freed it). Only for a small heap: see the top of this file.
+ * collection freed it). Only for a small heap: see `probeInChild`.
  */
 function strongPathTo(className: string): string[] | null | undefined {
    // Bun's own heap snapshot of the GC graph, which bun:jsc's types omit.
@@ -168,18 +177,22 @@ async function probeDrop(): Promise<string> {
    installDuckDBHardClose();
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dropped-stream-"));
    try {
-      const { activeDB } = await new Promise<
-         Awaited<ReturnType<typeof dropUnfinishedStream>>
-      >((resolve, reject) =>
+      // Dropped from a task of its own, so no frame of this stack points at
+      // the wrapper.
+      const activeDB = await new Promise<ActiveDB>((resolve, reject) =>
          setImmediate(() => dropUnfinishedStream(dir).then(resolve, reject)),
       );
       const closes = countCloses(activeDB);
+      // Each round yields to a timer, so the FinalizationRegistry's cleanup (a
+      // task JSC queues after a collection) runs.
       const deadline = Date.now() + 5_000;
       while (closes.calls === 0 && Date.now() < deadline) {
          Bun.gc(true);
          await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      if (closes.calls > 0) return "collected, and its instance closed";
+      if (closes.calls > 0) {
+         return `collected, its instance closed ${closes.calls === 1 ? "once" : `${closes.calls} times`}, ${pendingDuckDBReleases()} releases pending`;
+      }
       const state = wrapperState();
       return state === "collected"
          ? "collected, but its instance not closed"
