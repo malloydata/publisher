@@ -9748,6 +9748,46 @@ class ServedGuardTest(Base):
         self.assertEqual((len(asked), len(self.answered())), (1, 1))
         self.assertEqual(list(self.state()["served_shas"].values()), ["new"])
 
+    def test_a_dropped_reload_is_asked_for_again_and_refused_only_on_what_the_server_says(self):
+        """One dropped connection had R refuse a healthy server for 20 minutes, without asking it anything."""
+        import http.client
+        repo = self.edited()
+        idle = {"sourceContentSha": "old", "servedRevision": "r1", "status": {"loading": False}}
+        self.loads = [idle]
+        drops = [ConnectionResetError("reset by peer"), http.client.RemoteDisconnected("closed without response"),
+                 http.client.IncompleteRead(b"{"), urllib.error.HTTPError("u", 502, "Bad Gateway", {}, None),
+                 urllib.error.URLError(ConnectionResetError("reset by peer"))]
+        fails: list = []
+
+        def answer(timeout):
+            if fails:
+                raise fails.pop(0)
+            self.loads = [{"sourceContentSha": "new", "servedRevision": f"r{len(asked) + 1}", "status": {"loading": False}}]
+            return {"sourceContentSha": "new"}
+        asked = self.reloads(repo, answer)
+        st = record.State.load(self.out)
+        ask = lambda: record.ask_reload(st, "http://box", "box", "t1")  # noqa: E731
+        for drop in drops:
+            with self.subTest(drop=repr(drop)):
+                fails[:], asked[:], self.loads = [drop], [], [idle]
+                self.assertEqual((ask(), len(asked), st.get("reload_open")), ("new", 2, None))
+        # Loading still: waited for, and its load is the answer. It is not asked twice.
+        fails[:], asked[:] = [drops[0]], []
+        busy = {**idle, "status": {"loading": True}}
+        self.loads = [idle] + [busy] * 6 + [{"sourceContentSha": "new", "servedRevision": "r9"}]
+        self.assertEqual((ask(), len(asked)), ("new", 1))
+        # Dropped twice: refused, and the next call asks again at once.
+        fails[:], asked[:], self.loads = [drops[0], drops[1]], [], [idle]
+        self.assertRaises(record.ReloadUnanswered, ask)
+        self.assertEqual((ask(), len(asked)), ("new", 3))
+        # A reload with no answer in time is not sent again while the server says it is loading, and is once it is not.
+        fails[:], asked[:], self.loads = [TimeoutError("timed out")], [], [idle]
+        self.assertRaises(record.ReloadUnanswered, ask)
+        self.loads = [busy]
+        self.assertRaises(record.ReloadUnanswered, ask)
+        self.loads = [idle]
+        self.assertEqual((ask(), len(asked)), ("new", 2))
+
     def test_a_long_load_after_a_save_is_waited_for_past_the_minute(self):
         repo = self.edited()
         now = {"sourceContentSha": "new", "servedRevision": "r2"}

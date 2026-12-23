@@ -217,6 +217,7 @@ import csv
 import io
 import datetime
 import hashlib
+import http.client
 import json
 import math
 import pathlib
@@ -13058,46 +13059,87 @@ class ReloadUnanswered(Exception):
     """R asked for a reload and the server has not said how it ended. It may still be running."""
 
 
+def says_loading(base: str, env: str, target: str) -> bool | None:
+    """Whether the server says it is loading the package now. None when it does not say: it did not answer, or it
+    is an older one."""
+    try:
+        d = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}/status")
+    except Exception:  # noqa: BLE001
+        return None
+    said = (d.get("status") or {}).get("loading") if isinstance(d, dict) else None
+    return said if isinstance(said, bool) else None
+
+
 def ask_reload(st: State, base: str, env: str, tree: str | None) -> str | None:
     """Ask the server to reload the target, and return the content hash of the files it read. It waits
     RELOAD_WAIT_S for the reply. With none, the reload is kept in the state (`reload_open`) and is not sent
     again while it may still run: a load the server made since is that reload's, so its hash is the one of
-    the files, when they are the same tree. Raises ReloadUnanswered while there is no such load, and what
-    urllib raises when the server refused the reload (an HTTPError: a model that does not compile, say) or
-    could not be reached."""
+    the files, when they are the same tree. A connection that drops says nothing of the reload, so the server
+    is asked how it stands: a load under way is waited for, and with none the reload is sent once more. Raises
+    ReloadUnanswered while there is no such load, and what urllib raises when the server refused the reload
+    (an HTTPError: a model that does not compile, say) or could not be reached."""
     target = st.get("target")
 
     def closed() -> None:
         st.pop("reload_open")
         st.save()  # also when the caller refuses next: the reload ended
-    now_ = publisher_rest.package_identity(base, env, target) or {}
+
+    def newer(open_: dict) -> dict | None:
+        """What is served, when it is another load than the one served as the reload was asked for."""
+        now_ = publisher_rest.package_identity(base, env, target) or {}
+        return now_ if now_.get("servedRevision") not in (None, open_.get("revision")) else None
     open_ = st.get("reload_open") or {}
     if open_:
-        new = now_.get("servedRevision") not in (None, open_.get("revision"))
-        ago = time.time() - open_["at"]
+        new, ago = newer(open_), time.time() - open_["at"]
+        # Refuse on what the server says. One that does not say may still be loading, unless the connection dropped.
         if not new and ago < 2 * RELOAD_WAIT_S:
-            raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for {ago:.0f} s ago, "
-                                   f"and still serves the load from before it")
+            loading = says_loading(base, env, target)
+            if loading or (loading is None and not open_.get("dropped")):
+                raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for {ago:.0f} s "
+                                       f"ago, and still serves the load from before it")
         closed()
         if new and open_.get("revision") and open_.get("tree") == tree:
-            return now_.get("sourceContentSha")
-    st["reload_open"] = {"tree": tree, "revision": now_.get("servedRevision"), "at": time.time()}
-    st.save()
-    print(f"# asking the server to load {target}'s files again: waiting for its answer, {RELOAD_WORDS}",
-          file=sys.stderr)
-    try:
-        got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true",
-                                      timeout=RELOAD_WAIT_S)
-    except Exception as exc:  # noqa: BLE001
-        cause = exc if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "reason", None) or exc
-        if getattr(cause, "code", None) in (502, 504) or isinstance(cause, (TimeoutError, ConnectionError)) \
-                and not isinstance(cause, ConnectionRefusedError):
-            raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for ({cause}). That "
-                                   f"says nothing of whether the model compiles: the load may still be running") from exc
+            return new.get("sourceContentSha")
+    for sent in (1, 2):
+        open_ = st["reload_open"] = {
+            "tree": tree, "at": time.time(),
+            "revision": (publisher_rest.package_identity(base, env, target) or {}).get("servedRevision")}
+        st.save()
+        print(f"# asking the server to load {target}'s files again: waiting for its answer, {RELOAD_WORDS}",
+              file=sys.stderr)
+        try:
+            got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true",
+                                          timeout=RELOAD_WAIT_S)
+        except Exception as exc:  # noqa: BLE001
+            cause = exc if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "reason", None) or exc
+            slow = isinstance(cause, TimeoutError) or getattr(cause, "code", None) == 504
+            dropped = getattr(cause, "code", None) == 502 or isinstance(
+                cause, (ConnectionError, http.client.HTTPException)) and not isinstance(cause, ConnectionRefusedError)
+            if not slow and not dropped:
+                closed()
+                raise
+            unanswered = ReloadUnanswered(
+                f"the server has not answered the reload of {target} R asked for ({cause}). That says nothing of "
+                f"whether the model compiles: the load may still be running")
+            if slow:
+                raise unanswered from exc
+            open_["dropped"] = True
+            st.save()
+            until, loading = time.monotonic() + RELOAD_WAIT_S, True
+            while loading and time.monotonic() < until:
+                time.sleep(WATCH_ADOPT_PAUSE_S)
+                new = newer(open_) if open_.get("revision") else None
+                if new:
+                    closed()
+                    return new.get("sourceContentSha")
+                loading = says_loading(base, env, target)
+            if loading or sent == 2:
+                raise unanswered from exc
+            print(f"# the connection dropped ({cause}) and {target} is not loading: asking once more", file=sys.stderr)
+            continue
         closed()
-        raise
-    closed()
-    return got.get("sourceContentSha") if isinstance(got, dict) else None
+        return got.get("sourceContentSha") if isinstance(got, dict) else None
+    return None
 
 
 def reload_read(a, st: State, base: str, env: str, tree: str | None) -> str | None:
