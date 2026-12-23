@@ -113,6 +113,8 @@ const DECIDED: Record<Flag, DialectName[]> = {
    nativeQueryTag: ["snowflake", "standardsql"],
    orphanStatements: ["duckdb", "postgres", "snowflake", "standardsql"],
    stampsWithCreate: ["postgres"],
+   // Fenced in place only where the epoch commits with the write (fence.ts).
+   inPlaceFence: ["duckdb", "postgres"],
    displayName: ["standardsql"],
 };
 

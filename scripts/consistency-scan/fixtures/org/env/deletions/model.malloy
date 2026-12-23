@@ -12,9 +12,7 @@ source: base is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
 #(materialize) -storage
 source: deleted is base -> { group_by: a }
 
-#(materialize) name="t"
-#(materialize) -name
-#(materialize) name="u"
+#(materialize) -name name="u"
 source: reset is base -> { group_by: a }
 
 #(materialize) -sharing
@@ -27,9 +25,7 @@ source: unknown is base -> { group_by: a }
 #@ -name
 source: persisted is base -> { group_by: a }
 
-#(materialize) freshness.window="1h"
-#(materialize) -freshness
-#(materialize) freshness.window:="2h"
+#(materialize) freshness.fallback="live" -freshness freshness.window:="2h"
 source: regrouped is base -> { group_by: a }
 
 source: charts is base extend {

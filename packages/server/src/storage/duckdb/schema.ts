@@ -72,12 +72,9 @@ export async function createCatalogTables(db: CatalogDriver): Promise<void> {
  * Holds every table in ENGINE_TABLES (retrieval/index/catalog_store.ts).
  */
 export const RETRIEVAL_CACHE_TABLES = [
-   "catalog_nodes",
-   "catalog_edges",
    "doc_parts",
    "node_questions",
    "catalog_embeddings",
-   "dimension_values",
    "value_embeddings",
    "dimension_value_reads",
    "source_summaries",

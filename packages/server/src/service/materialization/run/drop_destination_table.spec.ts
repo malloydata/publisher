@@ -60,6 +60,7 @@ function run(
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
       metadata: { mode: "auto" },
+      mode: "auto",
       error: null,
       createdAt: new Date(
          Date.parse("2026-12-01T00:00:00Z") + Number(id) * 1000,

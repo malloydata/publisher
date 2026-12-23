@@ -24,6 +24,8 @@
  * Effects: the delta's SQL in the warehouse; logs and counts each step.
  */
 
+import { transactsInScriptingBlock } from "./warehouse_sql";
+import { fenceStaleOf, withFenceFirst } from "./fence_in_place";
 import { STORED_ADDRESS_SCHEME } from "../../address/stored_address";
 import { stampAddress } from "./table_mark_sql";
 import type { BoundBuild } from "../domain/types";
@@ -1166,14 +1168,20 @@ export async function applyIncrementalStep(params: {
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary
    // as they were; the next run recomputes the same range.
+   // A fenced run's epoch, checked and raised in the delta's transaction.
+   const fence = transactsInScriptingBlock(target.dialect)
+      ? undefined
+      : await target.fence?.();
    try {
       await applyDeltaScript(
          target.runner,
          target.dialect,
-         step.statements,
+         withFenceFirst(target.dialect, step.statements, fence),
          target.abortSignal,
       );
    } catch (err) {
+      const stale = fence && fenceStaleOf(err, lineage.physicalTableName);
+      if (stale) throw stale;
       if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
          throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
       }

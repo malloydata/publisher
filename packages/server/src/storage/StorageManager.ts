@@ -23,7 +23,10 @@ import {
    recordStoreBackend,
 } from "./postgres/catalog_health";
 import { sweepOrphanSecrets } from "./secrets";
-import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
+import {
+   PostgresCatalogDriver,
+   StoreLockUnavailableError,
+} from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
    type: "duckdb";
@@ -222,6 +225,7 @@ export class StorageManager {
             // update's new pod does until the old one stops.
             if (await remote.holdStoreLock()) {
                await initializeSchema(remote, reinit);
+               remote.opened();
                return;
             }
             if (!toldLocked) {
@@ -232,7 +236,12 @@ export class StorageManager {
                );
             }
          } catch (error) {
-            if (!isConnectionFailure(error) || this.closing) throw error;
+            // The lock lost part way, to another process or to this one's own
+            // old session: wait for it as above.
+            const waits =
+               isConnectionFailure(error) ||
+               error instanceof StoreLockUnavailableError;
+            if (!waits || this.closing) throw error;
          }
          // A close ends the wait at once: the shutdown has seconds, the
          // wait up to 30.
@@ -274,11 +283,15 @@ export class StorageManager {
       return !this.usesRemoteCatalog();
    }
 
-   /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
+   /**
+    * Whether the catalog can serve: always, for the DuckDB file; for Postgres,
+    * its last query or ping answered and this process still holds the store's
+    * lock.
+    */
    catalogReachable(): boolean {
       const remote = this.catalog ?? this.opening;
       return remote instanceof PostgresCatalogDriver
-         ? remote.reachability.reachable
+         ? remote.reachability.reachable && remote.holdsStore
          : true;
    }
    private repository: ResourceRepository | null = null;
@@ -328,6 +341,7 @@ export class StorageManager {
       if (this.config.postgresUrl) {
          remote = new PostgresCatalogDriver(this.config.postgresUrl);
          const opened = remote;
+         opened.onTakenOver = () => this.storeTakenOver();
          recordStoreBackend("postgres", () => opened.reachability.reachable);
          try {
             await this.initializeRemoteCatalog(opened, reinit);
@@ -441,6 +455,7 @@ export class StorageManager {
    ): void {
       this.closing = false;
       this.stopLeaseSweep?.();
+      if (this.takenOver) return;
       const every =
          this.leases.every ??
          ((ms: number, fn: () => Promise<void>) => {
@@ -473,8 +488,8 @@ export class StorageManager {
               );
          sweeping = tick
             .catch((error: unknown) => {
-               // A tick the store's close overtook is no failed sweep.
-               if (this.closing) return;
+               // A tick the store's close or loss overtook is no failed sweep.
+               if (this.closing || this.takenOver) return;
                interruptedRunSweepFailureCounter().add(1);
                logger.error("Could not sweep the materialization runs", {
                   code: errorCodeOf(error),
@@ -511,6 +526,26 @@ export class StorageManager {
          throw new Error("Storage not initialized. Call initialize() first.");
       }
       return this.repository;
+   }
+
+   /**
+    * Call `listener` once if another process takes, or has taken, the Postgres store after
+    * this one lost its lock: the store, and every run in it, is then that
+    * process's.
+    */
+   onStoreTakenOver(listener: () => void): void {
+      if (this.takenOver) listener();
+      else this.takenOverListeners.push(listener);
+   }
+
+   private takenOver = false;
+   private readonly takenOverListeners: (() => void)[] = [];
+
+   private storeTakenOver(): void {
+      this.takenOver = true;
+      // The sweep would be refused, and say so, at every tick.
+      this.stopLeaseSweep?.();
+      for (const listener of this.takenOverListeners.splice(0)) listener();
    }
 
    private sweptListener?: SweptRunsListener;

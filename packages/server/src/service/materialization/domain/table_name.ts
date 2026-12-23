@@ -431,6 +431,33 @@ export function isPlainNamePath(path: string): boolean {
 }
 
 /**
+ * Why a `name=` as written can name no table: a
+ * value that is not quoted text (`name=123`), an empty one (`name=""`), or
+ * one with more than three dot-separated segments, more than any warehouse
+ * reads (`catalog.schema.table`). An omitted `name=` gets the readable
+ * default, so it is never a problem here.
+ */
+export function writtenNameProblem(
+   tag: {
+      has(key: string): boolean;
+      scalarType(key: string): string | undefined;
+   },
+   name: string | undefined,
+): string | undefined {
+   if (!tag.has("name")) return undefined;
+   if (tag.scalarType("name") !== "string") {
+      return 'its name= is not quoted text; write the table name in quotes, as name="orders_daily", or leave name= out for the default name';
+   }
+   if (name === undefined || name === "") {
+      return 'its name= is empty; write the table name, as name="orders_daily", or leave name= out for the default name';
+   }
+   if (name.split(".").length > 3) {
+      return `its name= "${name}" has more than three dot-separated segments; write at most catalog.schema.table, as name="analytics.orders_daily"`;
+   }
+   return undefined;
+}
+
+/**
  * Why an author's exact table `name=` (`#(materialize)` or `#@ persist`) is
  * invalid, or undefined: it is not a {@link isPlainNamePath} (it is inlined
  * into DDL), or its table segment ends the way Publisher names its own

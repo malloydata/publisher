@@ -105,8 +105,8 @@ Decision 4:
 - **Network isolation.** A runner reaches only its origins, its destinations and the host.
 - **An image variant.** A runner image without the serving surface (no Console, no MCP).
 - **Pipeline children.** An ingest runs dlt, and a dbt run runs Apache dbt-core, each as a
-  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source the
-  operator installed, or a built-in one; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
+  [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source
+  Publisher ships; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
   Relayed, to confirm: it runs only in a per-build runner ([dbt §9](dbt.md#9-hosted));
   the child's identity holds only its target connection's credential, with no lake key; its egress
   reaches the warehouse only (its query hosts, and the authentication, certificate-status, staging
@@ -141,7 +141,7 @@ nothing is kept per database.
 ## 8. Which builds move here
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
-rollups, ingest (planned for 0.28.0, #2687), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
+rollups, ingest (planned for 0.30.0), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
 runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
@@ -261,14 +261,17 @@ holds a warehouse credential, not a lake-only identity, until dbt writes into th
 ([dbt, future work](dbt.md#future-work)).
 
 *Proposed (by the ingest design's authors; see
-[ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):*
+[ingest Appendix A](ingest-design.md#appendix-a-decisions), D25, and
+[§10](ingest-design.md#10-open-questions-for-the-maintainers-review), item 9):*
 
 - **Credentials.** The floor is the environment's connections, a lake credential no wider than the
   storage of the tenant the build belongs to (a host's narrowest unit may hold several
-  environments), and the catalog's own role; narrowing the lake credential toward the destination
-  is the next step. A build resolves its origins by name when its plan runs, so a host
-  cannot mint credentials scoped to its origins before the run, and it cannot narrow a warehouse
-  credential at all. A runner holds no cloud identity of its own.
+  environments), and the catalog login of the build's own destination, which an ingest's commit
+  uses too ([ingest Appendix D](ingest-design.md#appendix-d-contract-fields)). That login does not
+  narrow the storage key; narrowing the key toward the destination is the next step. A build
+  resolves its origins by name when its plan runs, so a host cannot mint credentials scoped to its
+  origins before the run, and it cannot narrow a warehouse credential at all. A runner holds no
+  cloud identity of its own.
 - **Network.** Origins are warehouses at public hosts whose addresses move, so the runner reaches
   public addresses plus the private destinations the host names; an egress host allowlist is the
   path to narrowing it to its origins and destinations.
