@@ -39,14 +39,17 @@ win a tie.
 `--base` names a set folder to start from. A row of it that storage has never
 held is an edit a person made there, so it is the newest and is named in the
 output (`edited_in_base`); any other gives way to the newest stored row. Its
-slices.json and its routes come too. Its set.json is used when none is stored.
+slices.json, its routes and the rows files its goldens name (`path`) come too, a held-out question's to the
+sealed folder; a golden whose rows file is in neither folder is counted in `rows_files_missing`. Its set.json is used when none is stored.
 What the folder has differently and the pull does not apply (a question or a
 golden it lacks, a split, set.json) is named in `not_applied_from_base`, with
-what to do instead.
+what to do instead. The history package version its eval.toml pins ([truth] version) is read when `--out` pins
+none; `version_from` in the output says which one was used.
 
 The stored routes come too (`routes.jsonl`, a held-out question's in the sealed
-folder), each model version's newest, when they were checked against the golden
-the set now holds. So a run does not pay the golden agent for them again: on a
+folder), when they were checked against the golden the set now holds: for each
+model version the ones checked last, whether `--out`, `--base` or storage holds
+them. Two that differ and were checked at the same time stop the pull. So a run does not pay the golden agent for them again: on a
 newer model version, the next baseline runs them there first, for free.
 
 It writes the set in the shape every eval script reads: `cases.jsonl`,
@@ -58,7 +61,9 @@ only; no golden value is printed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
+import datetime
 import json
 import pathlib
 import re
@@ -72,6 +77,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
+import golden_rows  # noqa: E402
+import ledger  # noqa: E402
 import set_store  # noqa: E402
 import record  # noqa: E402
 from boxes.collect_rules import may_move  # noqa: E402
@@ -202,28 +209,76 @@ def not_applied(base: pathlib.Path, rows: dict[str, list[dict]], mine: dict[str,
     return out
 
 
+def moment(text: Any) -> str:
+    """A time as one spelling, so two can be compared: rows hold it with a space or a "T", with or without the zone."""
+    try:
+        t = datetime.datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return str(text or "")
+    return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc).isoformat()
+
+
+def carry_rows_files(base: pathlib.Path | None, set_dir: pathlib.Path) -> dict[str, Any]:
+    """Bring the rows file each golden names by `path` (golden_rows.py) from the `base` folder: a held-out
+    question's into the sealed folder, never the working one, and a working question's never from the sealed
+    one. Storage holds the path and not the file, so a golden whose file is in neither folder is counted: nothing
+    can score its question until the file is put there.
+    Refuses when the two folders hold different rows for one golden: nothing says which is right."""
+    copied, missing = 0, []
+    for c in set_store.read_cases(set_dir):
+        g = c.get("golden") if isinstance(c.get("golden"), dict) else {}
+        rel = g.get("path")
+        if not isinstance(rel, str) or not rel or g.get("value") is not None:
+            continue
+        held = ledger.is_held_out(c)
+        name = "a held-out question" if held else str(c["qid"])
+        root = set_dir / ledger.SEALED if held else set_dir
+        dst = root / rel
+        if not dst.resolve().is_relative_to(root.resolve()):
+            raise SystemExit(f"The rows file of {name} is outside the set folder. Fix: keep it under the set and give "
+                             f"its path relative to it.")
+        inside = lambda f: f.is_file() and f.resolve().is_relative_to(base.resolve())  # noqa: E731
+        src = next((f for f in (base / rel, *([base / ledger.SEALED / rel] if held else [])) if inside(f)),
+                   None) if base else None
+        if base and not src and not held and not dst.is_file() and inside(base / ledger.SEALED / rel):
+            raise SystemExit(f"The rows file of {name} is only in {base / ledger.SEALED}, which holds the held-out "
+                             f"questions' goldens, and {name} is a working question. Fix: if these rows are its own, "
+                             f"copy the file to {base / rel}; else write its rows there. Then pull again.")
+        if src and dst.is_file() and src.read_bytes() != dst.read_bytes():
+            raise SystemExit(f"The rows file of {name} differs between {base} and {set_dir}, and nothing says which "
+                             f"is right. Fix: delete the wrong one, then pull again.")
+        if src and not dst.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            copied += 1
+        if not dst.is_file():
+            missing.append(None if held else name)
+    out: dict[str, Any] = {"rows_files": copied} if copied else {}
+    if missing:
+        out["rows_files_missing"] = {"questions": [q for q in missing if q], "held_out": missing.count(None)}
+    return out
+
+
 def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path,
                  base: pathlib.Path | None = None) -> int:
-    """The set's routes files: the `base` folder's lines, then the stored routes over them, the oldest first, so a
-    question has its newest for each model version. A line is left out when its golden's fixed part has changed
-    since. A held-out question's go to the sealed file. Returns how many questions have one."""
+    """The set's routes files: for each question and model version the routes checked last, whether this folder,
+    the `base` folder or storage holds them. A line is left out when its golden's fixed part has changed since. A
+    held-out question's go to the sealed file. Refuses when two that differ were checked at the same time. Returns
+    how many questions have one."""
     import golden_routes
     from boxes import golden_rules, store
     cases = golden_routes.cases_by_qid(set_dir)
-    sha = {q: golden_routes.golden_sha(c) for q, c in cases.items()}
-    done = set()
-    # A line the set folder already has for this golden may be newer than the base's.
-    here = {(x["qid"], x.get("model"), x.get("goldenSha")) for x in golden_routes.read_routes(set_dir)}
-    for line in golden_routes.read_routes(base) if base else []:
-        q = line["qid"]
-        if sha.get(q) and line.get("goldenSha") == sha[q]:
-            if (q, line.get("model"), sha[q]) not in here:
-                golden_routes.write_line(set_dir, cases[q], line)
-            done.add(q)
-    # What a line says beside its routes has no stored column, so a stored route written over it keeps it.
-    beside = {(x["qid"], x.get("model")): {k: x[k] for k in (
-        golden_rules.DATA_HOLDS, golden_rules.DERIVATION, golden_rules.STILL_UNDEFINED) if k in x}
-              for x in golden_routes.read_routes(set_dir) if x.get("goldenSha") == sha.get(x["qid"])}
+    sha = {}
+    for q, c in cases.items():
+        with contextlib.suppress(golden_rows.GoldenRowsError):   # counted by carry_rows_files; no line is of it
+            sha[q] = golden_routes.golden_sha(set_dir, c)
+    # Per question and model version: (when it was checked, when it was stored, where it is from, its line).
+    found: dict[tuple, list[tuple[str, str, str, dict]]] = {}
+    for where, d in ((str(set_dir), set_dir), (str(base), base)):
+        for line in golden_routes.read_routes(d) if d else []:
+            if sha.get(line["qid"]) and line.get("goldenSha") == sha[line["qid"]]:
+                found.setdefault((line["qid"], line.get("model")), []).append(
+                    (moment(line.get("checkedAt")), "", where, line))
     # The same row can come from storage and from --local. A CSV holds its numbers as text.
     by_id: dict[str, dict[tuple, dict]] = {}
     number = lambda v: None if v in (None, "") else int(v)  # noqa: E731
@@ -231,20 +286,50 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
         seq = number(r.get("seq")) or 0
         by_id.setdefault(str(r["routes_id"]), {})[(str(r["qid"]), seq)] = {
             **r, "seq": seq, "reading": number(r.get("reading"))}
-    heads = [h for h in rows.get("routes") or [] if str(h.get("target") or "") == target]
-    # A time is written with a space or a "T" before the hour, by where the row was read from.
-    for h in sorted(heads, key=lambda h: str(h.get("at") or "").replace(" ", "T")):
+    for h in rows.get("routes") or []:
+        if str(h.get("target") or "") != target:
+            continue
         for it in store.route_items(list(by_id.get(str(h["routes_id"]), {}).values())):
-            q = it["qid"]
+            q, stored_at = it["qid"], str(h.get("at") or "")
             if sha.get(q) and it["golden_sha"] == sha[q]:
-                golden_routes.write_line(set_dir, cases[q], {
+                # Routes stored before the record kept when they were checked have only when they were stored.
+                checked = it.get("checked_at") or stored_at
+                found.setdefault((q, h["content_hash"]), []).append((moment(checked), moment(stored_at), "storage", {
                     "qid": q, "model": h["content_hash"], "goldenSha": it["golden_sha"],
-                    "checkedAt": str(h.get("at") or ""), "by": f"the stored record, run {h.get('workflow_run_id') or '?'}",
-                    "routes": it["routes"], "missing": it["missing"], "state": it["state"],
-                    **beside.get((q, h["content_hash"]), {golden_rules.STILL_UNDEFINED: "the stored record says so"}
-                                 if it["missing"] else {})})
-                done.add(q)
-    return len(done)
+                    "checkedAt": checked, "by": f"the stored record, run {h.get('workflow_run_id') or '?'}",
+                    "routes": it["routes"], "missing": it["missing"], "state": it["state"]}))
+    # What a set line and a stored one both hold, read the same way.
+    said = lambda x: json.dumps(store.route_items(store.route_rows([{  # noqa: E731
+        "qid": x["qid"], "routes": x.get("routes"), "missing": x.get("missing"), "state": x.get("state")}], {})),
+        sort_keys=True)
+    newest: list[tuple[str, str, dict]] = []
+    unsettled: list[tuple[str, str]] = []
+    for (q, model), lines in found.items():
+        last = max(x[0] for x in lines)
+        # Of the stored ones checked at that time, the one stored last.
+        tied = [x for x in lines if x[0] == last and x[2] != "storage"]
+        tied += sorted((x for x in lines if x[0] == last and x[2] == "storage"), key=lambda x: x[1])[-1:]
+        if len({said(x[3]) for x in tied}) > 1:
+            unsettled.append((q, " and ".join(x[2] for x in tied)))
+        # What a line says beside its routes has no stored column, so a stored one keeps what a folder's says. A
+        # folder's own line has its own, or none: an older line's are of other routes.
+        beside = {k: x[3][k] for x in sorted(lines, key=lambda x: x[0]) for k in (
+            golden_rules.DATA_HOLDS, golden_rules.DERIVATION, golden_rules.STILL_UNDEFINED)
+            if k in x[3]} if tied[0][2] == "storage" else {}
+        if all(x[2] == "storage" for x in lines) and tied[0][3]["missing"]:
+            beside[golden_rules.STILL_UNDEFINED] = "the stored record says so"
+        newest.append((last, q, {**beside, **tied[0][3]}))
+    if unsettled:
+        held = [w for q, w in unsettled if ledger.is_held_out(cases[q])]
+        told = [f"{q} ({w})" for q, w in unsettled if not ledger.is_held_out(cases[q])]
+        told += [f"{len(held)} held-out question(s) ({'; '.join(sorted(set(held)))})"] if held else []
+        raise SystemExit(f"Different routes for the same question and model were checked at the same time, so nothing "
+                         f"says which is newer: {', '.join(told)}. The set is written and its routes are not. Fix: "
+                         f"delete the question's line from the wrong folder's routes.jsonl, then pull again.")
+    # The oldest first: the last line of a question is the newest (golden_routes.latest_routes).
+    for _, q, line in sorted(newest, key=lambda x: x[:2]):
+        golden_routes.write_line(set_dir, cases[q], line)
+    return len({q for _, q, _ in newest})
 
 
 def rest_runner(url: str, environment: str, package: str, model: str,
@@ -352,7 +437,7 @@ def main(argv: list[str]) -> int:
     # latest, so the newest history model can sit behind an older latest. Name it.
     ap.add_argument("--version", default=None,
                     help="the history package version to read (default: [truth] version in "
-                         "<out>/eval.toml, else its latest)")
+                         "<out>/eval.toml, then in <base>/eval.toml, else its latest)")
     ap.add_argument("--base", type=pathlib.Path, default=None,
                     help="a set folder to start from, such as the one a package ships")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
@@ -367,14 +452,18 @@ def main(argv: list[str]) -> int:
         ap.error("name one place to read from: --publisher URL --environment E, or --csv DIR")
     if a.publisher and not a.environment:
         ap.error("--publisher needs --environment")
-    version = a.version or eval_toml_version(a.out)
+    # A new --out has no eval.toml of its own: the base folder's pins the version then.
+    version, pinned_by = next(((v, by) for v, by in (
+        (a.version, "--version"), (eval_toml_version(a.out), f"{a.out}/eval.toml"),
+        (eval_toml_version(a.base) if a.base else None, f"{a.base}/eval.toml")) if v), (None, "its latest"))
     run = rest_runner(a.publisher, a.environment, a.package or HISTORY_PACKAGE, a.model,
                       version) if a.publisher else None
     if a.answers:
         if not run:
             ap.error("--answers reads through the history package's model: pass --publisher URL")
         n = write_answers(run, a.target, a.answers, a.rows_out)
-        print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest"}))
+        print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest",
+                          "version_from": pinned_by}))
         return 0
     every = {**SOURCES, **ROUTE_SOURCES}
     stored = from_model(run, a.target) if run else from_csv(a.csv, every)
@@ -387,12 +476,16 @@ def main(argv: list[str]) -> int:
             a.out.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(a.base / "slices.json", a.out / "slices.json")
     counts = set_store.write_set(a.target, rows, a.out)
+    counts.update(carry_rows_files(a.base, a.out))
+    if counts.get("rows_files_missing"):
+        print("# storage holds no rows file, so a golden that names one has none here until it is put at its `path` "
+              "(--base <a folder that has it> brings it)", file=sys.stderr)
     counts["routes"] = write_routes(a.target, rows, a.out, a.base)
     if a.base:
         counts["edited_in_base"], counts["not_applied_from_base"] = edited, left
     counts["local_rows"] = sum(len(v) for v in local.values())
     if a.publisher:
-        counts["version"] = version or "latest"
+        counts["version"], counts["version_from"] = version or "latest", pinned_by
     print(json.dumps({"set": str(a.out), **counts}))
     return 0
 

@@ -155,7 +155,7 @@ import ledger  # noqa: E402
 import slices  # noqa: E402
 import publisher_rest  # noqa: E402
 from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
-                            package_version, served_model_path,
+                            package_version, served_model_bytes,
                             served_package_dir)
 from score_retrieval import (  # noqa: E402
     cascade, coverage_report_summary, load_coverage_report, score_case,
@@ -1048,6 +1048,13 @@ def skill_lines(skill_uses: dict | None, _unused: int | None = None) -> list[str
     return lines
 
 
+def some(qids: list[str], held: set[str]) -> str:
+    """The first eight questions a line may name, then how many are held out."""
+    from golden_routes import named
+    may = [q for q in qids if q not in held]
+    return named([*may[:8], *(["..."] if len(may) > 8 else []), *(q for q in qids if q in held)], held)
+
+
 def evidence_lines(evidence: dict | None) -> list[str]:
     """What the pass rate rests on, or nothing when no ledger was read.
 
@@ -1152,9 +1159,9 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   by_tag: dict[str, tuple[int, int]] | None = None,
                   split: dict | None = None,
                   not_scored: dict[str, str] | None = None,
-                  held_out: Iterable[str] = (),
-                  conducted: bool = False) -> list[str]:
-    """The end-of-run report, in three layers.
+                  conducted: bool = False, held: Iterable[str] = ()) -> list[str]:
+    """The end-of-run report, in three layers. `held`: the held-out questions,
+    counted in it and never named.
 
     `conducted`: the run is one step of a workflow R conducts (`--conducted`,
     which R measure and R decide pass). Its conductor reads the run through R
@@ -1163,8 +1170,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     says of it, which depends on the question's other tries.
 
     `not_scored`: {qid: golden status} for the questions with no scorable
-    golden, answered or not, named beside the score; `held_out` ones are only
-    counted.
+    golden, answered or not, named beside the score.
 
     A run produces four different kinds of fact and they used to arrive in one
     flat stream, interleaved: the headline number, two alarms that are about
@@ -1203,6 +1209,9 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # attempt it is still withheld.
     incomplete = (0 if left_out and not aborted
                   else len(trunc) + len(contam) + len(fail) + bool(aborted))
+    from golden_routes import named
+    held = set(held)
+    who = lambda qids: named(sorted(qids), held)  # noqa: E731
     rate, note = None, ""
     if left_out and (trunc or contam or fail) and not aborted:
         note = (f"  -- {len(trunc) + len(contam) + len(fail)} voided after a second attempt, "
@@ -1220,7 +1229,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # The questions of the set this run was about: the ones answered, and the ones left out unanswered.
     not_scored = not_scored or {}
     total = attempted + max(len(not_scored) - unscorable, 0)
-    left = golden_rules.not_scored_words(not_scored, total, held_out)
+    left = golden_rules.not_scored_words(not_scored, total, held)
     easy = loop_rules.too_easy_words(passed, decided)
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
@@ -1246,11 +1255,11 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
              f"  unreadable    {len(unparseable or [])} (the judge's reply "
              f"could not be parsed, after retries)"]
     if unparseable:
-        lines += [f"                {', '.join(sorted(unparseable))}"]
+        lines += [f"                {who(unparseable)}"]
     if unjudged:
         lines += [f"  no verdict    {len(unjudged)} (the judge call failed, or a rebuild found "
                   f"no saved verdict; left out of the rate, --rejudge judges again)",
-                  f"                {', '.join(sorted(unjudged))}"]
+                  f"                {who(unjudged)}"]
     # The two harness-owned exclusions, each naming what to do about it. Both
     # were invisible before: a truncated attempt was judged as a wrong answer,
     # and a contaminated one left the denominator with nothing printed at all,
@@ -1259,7 +1268,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         cap = f" at --max-turns {max_turns}" if max_turns else ""
         lines += [f"  truncated     {len(trunc)} (hit the turn cap{cap}; not "
                   f"judged, and not evidence about the model)",
-                  f"                {', '.join(sorted(trunc))}",
+                  f"                {who(trunc)}",
                   *([f"                answer them again in place, at double "
                      f"the cap:",
                      f"                  eval.py run --set {set_dir} --label "
@@ -1270,7 +1279,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     if contam:
         lines += [f"  contaminated  {len(contam)} (isolation breached; the "
                   f"judge's verdict is kept as judge_verdict and withheld)",
-                  f"                {', '.join(sorted(contam))}"]
+                  f"                {who(contam)}"]
         for reason, n in sorted((contamination_reasons or {}).items(),
                                 key=lambda kv: (-kv[1], kv[0])):
             lines += [f"                {n}x {reason}"]
@@ -1278,7 +1287,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         lines += [f"  failed        {len(fail)} (the environment failed under the "
                   f"answer: an error, or the server was not there; not judged, "
                   f"and not evidence about the model)",
-                  f"                {', '.join(sorted(fail))}",
+                  f"                {who(fail)}",
                   *([f"                answer them again in place:",
                      f"                  eval.py run --set {set_dir} --label "
                      f"{out.name} --rebuild --recover"
@@ -1286,11 +1295,11 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     if unfinished:
         lines += [f"  unfinished    {len(unfinished)} ended the turn on a promise to answer and wrote none. Counted "
                   f"as not right,",
-                  f"                and not failures of the model: {', '.join(unfinished)}"]
+                  f"                and not failures of the model: {who(unfinished)}"]
     if recovered:
         lines += [f"  recovered     {len(recovered)} answered a second time "
                   f"(first attempts kept under voided/)",
-                  f"                {', '.join(sorted(recovered))}"]
+                  f"                {who(recovered)}"]
     if by_tag and not incomplete:
         # Per tag, so a slice's movement shows against the kind of question it
         # targets. Withheld with the headline on an incomplete arm, for the
@@ -1314,7 +1323,12 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         # doubts (in one live run, the golden's date window), and this console is
         # the conductor's, which must never see a golden. The note stays on the
         # score event in events.jsonl, a key file, for the repair agent.
+        sealed = sum(q in held for q, _, _ in doubted)
+        if sealed:
+            lines += [f"    {sealed} held out"]
         for qid, status, declared_by in doubted:
+            if qid in held:
+                continue
             whose = ("the set declares" if declared_by == "set"
                      else "the judge says")
             lines += [f"    {status:15s} {qid}  ({whose})"]
@@ -1331,7 +1345,12 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         lines += ["", f"! {len(vetoed)} answer(s) used a field the golden "
                       f"forbids (golden.mustNotUse).",
                   "  Scored no_match by the script, not the judge:"]
+        sealed = sum(q in held for q, _ in vetoed)
+        if sealed:
+            lines += [f"    {sealed} held out"]
         for qid, hits in vetoed:
+            if qid in held:
+                continue
             lines += [f"    {qid}: {'; '.join(hits)}"]
 
     if source == "logs":
@@ -1491,8 +1510,8 @@ def routes_lint(cases: list[dict[str, Any]], set_dir: pathlib.Path,
         return without, []
     return without, [f"  ! {len(without)} of {len(scored)} question(s) have no route that reproduces "
                      f"their golden on this model version ({content_sha[:12]}), so their route is not "
-                     f"checked and their search is not scored: {', '.join(without[:8])}"
-                     f"{' ...' if len(without) > 8 else ''}",
+                     f"checked and their search is not scored: "
+                     + some(without, {c["qid"] for c in scored if ledger.is_held_out(c)}),
                      f"      {score_rules.NO_ROUTES}"]
 
 
@@ -1841,8 +1860,8 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         "promote what agrees --\n"
         "      python3 verify_goldens.py --set <set> --publisher <truth> "
         "--promote\n"
-        "    (`--refresh` rewrites a drifted VALUE; it does not change a "
-        "golden's status.)\n"
+        "    (`--refresh` rewrites a drifted VALUE; it does not verify a "
+        "golden.)\n"
         "  - No truth package? Validate the definitions the goldens rest on "
         "instead --\n"
         "      python3 verify_definitions.py --model <model> --publisher "
@@ -2163,6 +2182,7 @@ def attempt_event(c: dict[str, Any], att: dict[str, Any], phase: str | None,
         cache_read_tokens=att.get("cache_read_tokens"),
         cache_write_tokens=att.get("cache_write_tokens"),
         cost_usd=att.get("cost_usd"),
+        **({"cost_estimated_usd": att["cost_estimated_usd"]} if att.get("cost_estimated_usd") else {}),
         num_turns=att.get("num_turns"),
         wall_seconds=att.get("wall_seconds"),
         answer_text=att.get("answer_text"),
@@ -2578,12 +2598,13 @@ def main(argv: list[str] | None = None) -> int:
             ids = sorted(skipped_unscorable)
             print(f"  skipped {len(ids)} case(s) whose golden cannot be scored ("
                   + ", ".join(f"{n} {why.removeprefix('golden_')}" for why, n in sorted(by_why.items()))
-                  + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
+                  + f"): {some(ids, held_out)}. "
                   f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
             # Golden's fix for each kind, named once, on its first question.
             for why in sorted(set(skipped_unscorable.values()) - {"golden_missing"}):
-                first = min(q for q, w in skipped_unscorable.items() if w == why)
-                print(f"    {golden_rules.unscorable_message(first, why.removeprefix('golden_'))}")
+                first = min((q for q, w in skipped_unscorable.items() if w == why), key=lambda q: (q in held_out, q))
+                print("    " + golden_rules.unscorable_message("a held-out question" if first in held_out else first,
+                                                               why.removeprefix("golden_")))
     # `is not None`: see diagnose.py's select_cases. 0 means zero cases,
     # not every case -- this one spawns a fresh answerer per case, so the
     # fail-open reading was the most expensive of the three.
@@ -2676,12 +2697,11 @@ def main(argv: list[str] | None = None) -> int:
                             + f"{len(hard)} other finding(s), over {scope}")
             print(f"  {golden_check}")
         if r["drifted"] or hard:
-            for f in r["findings"]:
-                if not f.startswith("review "):
-                    print(f"    {f}")
+            verify_goldens.print_places(hard, False, indent="    ",
+                                        held={c["qid"] for c in cases if ledger.is_held_out(c)})
             raise SystemExit(
                 "the golden check found problems; fix or refresh the goldens "
-                "(verify_goldens.py --refresh) or pass --skip-golden-check to "
+                "(verify_goldens.py --refresh, then --promote) or pass --skip-golden-check to "
                 "run anyway and have run.json say so")
     elif a.skip_golden_check:
         golden_check = "skipped by --skip-golden-check"
@@ -2758,13 +2778,13 @@ def main(argv: list[str] | None = None) -> int:
               "answer text and the golden alone")
     else:
         snap = a.out / "model.malloy"
-        served = served_model_path(a.publisher, a.environment, a.package,
-                                   a.model_path)
-        served_sha = sha256(served.read_bytes()) if served else None
+        served = served_model_bytes(a.publisher, a.environment, a.package,
+                                    a.model_path)
+        served_sha = sha256(served) if served else None
         if snap.exists():
             model_src, pinned_sha = snap.read_text(), sha256(snap.read_bytes())
         elif served:
-            shutil.copyfile(served, snap)
+            snap.write_bytes(served)
             model_src, pinned_sha = snap.read_text(), served_sha
         else:
             model_src, pinned_sha = "", None
@@ -2775,7 +2795,7 @@ def main(argv: list[str] | None = None) -> int:
                    f"pinned to (served {str(served_sha)[:12]}, pinned "
                    f"{str(pinned_sha)[:12]})"
                    if served_sha and pinned_sha else
-                   "the served model could not be located")
+                   "the served model is unknown (said above)")
             print(f"  ! not re-executing predictions: {why}")
 
     # Lint the set's routes before a dollar is spent: a question with no
@@ -2812,8 +2832,7 @@ def main(argv: list[str] | None = None) -> int:
     if unscorable_goldens:
         print(f"  ! {len(unscorable_goldens)} of {len(cases)} cases will take "
               f"no verdict (no established golden): "
-              f"{', '.join(unscorable_goldens[:8])}"
-              f"{' ...' if len(unscorable_goldens) > 8 else ''}")
+              + some(unscorable_goldens, {c["qid"] for c in cases if ledger.is_held_out(c)}))
         if derivable:
             print(f"    {len(derivable)} of those have no golden at all, which "
                   f"is what this run is for: their answers are what keys get "
@@ -2990,6 +3009,9 @@ def main(argv: list[str] | None = None) -> int:
                       for e in (ledger.read_jsonl(a.out / "events.jsonl")
                                 if (a.out / "events.jsonl").exists() and not a.from_run else [])
                       if e.get("kind") == "score" and e.get("judge_cost_usd")}
+    old_judge_guess = {e.get("qid"): e.get("judge_cost_estimated_usd")
+                       for e in (ledger.read_jsonl(a.out / "events.jsonl") if old_judge_cost else [])
+                       if e.get("kind") == "score"}
 
     verdicts: dict[str, dict[str, Any]] = {}
     a.previous_outcomes = previous_outcomes(a, cases)
@@ -3012,16 +3034,20 @@ def main(argv: list[str] | None = None) -> int:
                     verdicts[c["qid"]] = {"verdict": None,
                                           "reason": f"judge_error: {e}"[:200],
                                           "confidence": None}
-                print(f"  [{i}/{len(cases)}] {c['qid']} "
-                      f"{verdicts[c['qid']].get('verdict')}", flush=True)
+                print(f"  [{i}/{len(cases)}] " + (
+                    "a held-out question: judged" if ledger.is_held_out(c) else
+                    f"{c['qid']} {verdicts[c['qid']].get('verdict')}"), flush=True)
 
     # A run that stopped after judging and before it wrote its ledger has no old ledger: what each
     # verdict cost is kept beside the judge's saved replies (score_answer.saved_judge_cost).
     for q in reused:
         if q in verdicts and not verdicts[q].get("judge_cost_usd"):
-            paid = old_judge_cost.get(q) or score_answer.saved_judge_cost(art / q)
+            paid, guess = ((old_judge_cost[q], old_judge_guess.get(q)) if old_judge_cost.get(q) else
+                           score_answer.saved_judge_costs(art / q))
             if paid:
                 verdicts[q]["judge_cost_usd"] = paid
+            if guess:
+                verdicts[q]["judge_cost_estimated_usd"] = guess
 
     events: list[dict[str, Any]] = []
     vetoed: list[tuple[str, list[str]]] = []
@@ -3073,6 +3099,7 @@ def main(argv: list[str] | None = None) -> int:
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
     # The judge's doubts, and the goldens the set itself says are wrong.
+    from golden_routes import named
     doubted = sorted((q, v.get("judge_doubt"), "judge") if v.get("judge_doubt") in score_rules.DOUBTED
                      else (q, v.get("golden_status"), "set")
                      for q, v in verdicts.items() if score_rules.golden_doubted(v))
@@ -3081,7 +3108,8 @@ def main(argv: list[str] | None = None) -> int:
     if unknown_doubts:
         print("! the judge wrote a judge_doubt outside its four words (verified, verified_benign, "
               "suspect, verified_wrong), so none was recorded: "
-              + ", ".join(f"{q} ({w})" for q, w in unknown_doubts))
+              + named([f"{q} ({w})" for q, w in unknown_doubts],
+                      {f"{q} ({w})" for q, w in unknown_doubts if q in held_out}))
 
     # Retrieval was always recorded and never read: the entity IDs go onto every
     # tool_call event, but scoring them only happened in build_run_package, so a
@@ -3202,8 +3230,8 @@ def main(argv: list[str] | None = None) -> int:
             not_scored={**{q: w.removeprefix("golden_") for q, w in skipped_unscorable.items()},
                         **{q: v["reason"].removeprefix("golden_") for q, v in verdicts.items()
                            if (v.get("reason") or "").startswith("golden_")}},
-            held_out=held_out,
-            answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted):
+            answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted,
+            held=held_out):
         print(line)
 
     # Recorded, not only printed. The next command is usually diagnose, and a

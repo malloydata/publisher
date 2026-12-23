@@ -177,7 +177,7 @@ class PullTest(unittest.TestCase):
         rows["case"].append({**rows["case"][0], "qid": "q-new", "key": "t|q-new", "question": "new?"})
         case = next(c for c in set_store.read_cases(base) if c["qid"] == "t-scalar")
         case["golden"]["value"] = {"n": 4}
-        sha = golden_routes.golden_sha(case)
+        sha = golden_routes.golden_sha(self.tmp, case)
         route = {"query": "run: s -> v", "reading": 0, "source": "s", "view": "v", "joins": [], "fields": [],
                  "needs": ["s"], "state": "reproduces", "note": ""}
         from boxes import store
@@ -256,7 +256,7 @@ class PullTest(unittest.TestCase):
         for q, sha, query in (("t-scalar", None, "run: s -> base"), ("t-gap", None, "run: s -> sealed"),
                               ("t-rows", "another golden", "run: s -> stale")):
             golden_routes.write_line(base, cases[q], {
-                "qid": q, "model": "m1", "goldenSha": sha or golden_routes.golden_sha(cases[q]),
+                "qid": q, "model": "m1", "goldenSha": sha or golden_routes.golden_sha(self.tmp, cases[q]),
                 "dataHolds": "seasons from 2020", "state": "reproduces", "missing": [], "routes": [{"query": query, "state": "reproduces"}]})
         (base / "slices.json").write_text('{"mine": {"qids": ["t-scalar"]}}')
         _, counts = self.pull_on(self.stored, base)
@@ -288,7 +288,7 @@ class PullTest(unittest.TestCase):
     def route_rows(self, routes_id, case, *queries):
         import golden_routes
         from boxes import store
-        return store.route_rows([{"qid": case["qid"], "golden_sha": golden_routes.golden_sha(case), "state": "reproduces",
+        return store.route_rows([{"qid": case["qid"], "golden_sha": golden_routes.golden_sha(self.tmp, case), "state": "reproduces",
                                   "routes": [{"query": q, "reading": 1, "state": "reproduces"} for q in queries]}],
                                 {"routes_id": routes_id, "target": "t"})
 
@@ -305,6 +305,88 @@ class PullTest(unittest.TestCase):
         pull_set.write_routes("t", {"routes": [{**head, "routes_id": "r0", "at": "2026-12-01T08:00:00Z"}, head],
                                     "route": older + rows}, self.tmp / "src")
         self.assertEqual(golden_routes.routes_for(self.tmp / "src", "m1")["t-scalar"]["routes"], got)
+
+    def test_the_routes_checked_last_win_wherever_they_are(self):
+        """Storage's always replaced the folder's, so a route checked on December 1 took the place of one from
+        December 3; and a route stored again long after its check read as new."""
+        import golden_routes
+        base, case = self.tmp / "src", self.cases("src")["t-scalar"]
+        line = lambda query, at: golden_routes.write_line(base, case, {  # noqa: E731
+            "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
+            "state": "reproduces", "missing": [], "routes": [{"query": query, "reading": 1, "state": "reproduces"}]})
+        head = {"routes_id": "r1", "target": "t", "content_hash": "m1"}
+        for folder_at, stored_at, checked_at, wins in (
+                ("2026-12-03T09:00:00Z", "2026-12-01 09:00:00", "", "folder"),
+                ("2026-12-03T09:00:00Z", "2026-12-04 09:00:00", "", "stored"),
+                ("2026-12-03T09:00:00Z", "2026-12-04 09:00:00", "2026-12-01T09:00:00Z", "folder")):
+            with self.subTest(stored_at=stored_at, checked_at=checked_at):
+                line("run: s -> folder", folder_at)
+                self.pull_on({**self.stored, "routes": [{**head, "at": stored_at}], "route": [
+                    {**r, "checked_at": checked_at} for r in self.route_rows("r1", case, "run: s -> stored")]}, base)
+                got = golden_routes.routes_for(self.tmp / "out", "m1")["t-scalar"]
+                self.assertEqual(got["routes"][0]["query"], f"run: s -> {wins}")
+                self.assertEqual(got["checkedAt"], folder_at if wins == "folder" else stored_at)
+        # At the same time and different, nothing says which is newer.
+        tie = {**self.stored, "routes": [{**head, "at": "2026-12-03 09:00:00"}],
+               "route": self.route_rows("r1", case, "run: s -> stored")}
+        with self.assertRaisesRegex(SystemExit, r"t-scalar \(.*src and storage\).*Fix: delete"):
+            self.pull_on(tie, base)
+        line("run: s -> stored", "2026-12-03T09:00:00Z")
+        self.pull_on(tie, base)
+
+    def test_the_rows_file_a_golden_names_comes_from_the_folder(self):
+        """A pulled golden kept its `path` and not the file, so its question could not be scored."""
+        import golden_rows
+        base, out = self.tmp / "src", self.tmp / "out"
+        for q, f, split in (("t-scalar", "rows/dev.csv", "dev"), ("t-gap", "rows/sealed.csv", "holdout")):
+            (base / "rows").mkdir(exist_ok=True)
+            (base / f).write_text("n\n3\n")
+            self.edit(base, q, lambda c: (c.update(golden={"kind": "rows", "status": "verified", "path": f}, split=split),
+                                          c.pop("keySealed", None)))
+        self.stored["case"] = [{**r, "split": "holdout"} if r["qid"] == "t-gap" else r for r in self.stored["case"]]
+        got, counts = self.pull_on(self.stored, base)
+        self.assertEqual(counts["rows_files"], 2)
+        self.assertNotIn("rows_files_missing", counts)
+        self.assertEqual([str(f.relative_to(out)) for f in sorted(out.rglob("*.csv"))],
+                         ["held-out/rows/sealed.csv", "rows/dev.csv"])
+        for q in ("t-scalar", "t-gap"):
+            self.assertEqual(golden_rows.load_rows(got[q]["golden"], out, q), [{"n": 3}])
+        # From a folder that sealed it already, too; and what no folder holds is counted, not left to be found.
+        self.assertEqual(pull_set.carry_rows_files(out, out), {})
+        (out / "held-out/rows/sealed.csv").unlink()
+        (out / "rows/dev.csv").unlink()
+        self.assertEqual(pull_set.carry_rows_files(None, out),
+                         {"rows_files_missing": {"questions": ["t-scalar"], "held_out": 1}})
+        (out / "rows/dev.csv").write_text("n\n4\n")
+        with self.assertRaisesRegex(SystemExit, "rows file of t-scalar differs"):
+            pull_set.carry_rows_files(base, out)
+
+    def test_a_working_question_s_rows_are_never_taken_from_the_sealed_folder(self):
+        base, out = self.tmp / "src", self.tmp / "out"
+        (base / "held-out" / "rows").mkdir(parents=True, exist_ok=True)
+        (base / "held-out" / "rows" / "k.csv").write_text("n\n99\n")
+        out.mkdir()
+        (out / "cases.jsonl").write_text(json.dumps({"qid": "t-scalar", "question": "How many?", "split": "dev",
+                                                     "golden": {"kind": "rows", "path": "rows/k.csv"}}) + "\n")
+        with self.assertRaisesRegex(SystemExit, "rows file of t-scalar is only in .*held-out.*Fix: "):
+            pull_set.carry_rows_files(base, out)
+        self.assertEqual(list(out.rglob("*.csv")), [])
+
+    def test_a_folder_s_newer_route_line_takes_no_note_from_an_older_one(self):
+        """`derivation` and `dataHolds` say how that line's own routes were made. Only a stored line, which has no
+        column for them, keeps a folder's."""
+        import golden_routes
+        base, out, case = self.tmp / "src", self.tmp / "out", self.cases("src")["t-scalar"]
+        self.pull_on(self.stored, base)
+        for d, at, more in ((out, "2026-12-09T00:00:00Z", {}),
+                            (base, "2026-12-02T00:00:00Z", {"derivation": [{"query": "old"}], "dataHolds": "only 2020"})):
+            golden_routes.write_line(d, case, {
+                "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
+                "state": "reproduces", "missing": [], "routes": [{"query": "run: s -> a", "state": "reproduces"}], **more})
+        pull_set.write_routes("t", {}, out, base)
+        got = golden_routes.routes_for(out, "m1")["t-scalar"]
+        self.assertEqual((got["checkedAt"], got.get("derivation"), got.get("dataHolds")),
+                         ("2026-12-09T00:00:00Z", None, None))
 
     def test_what_the_folder_changed_and_the_pull_does_not_apply_is_named(self):
         base = self.tmp / "src"
@@ -337,6 +419,28 @@ class PullTest(unittest.TestCase):
         f = self.tmp / "set" / "cases.jsonl"
         f.write_text(f.read_text().replace('"n": 3', '"n": 4'))
         self.assertNotEqual(sha("src"), sha("set"))
+
+    def test_the_version_the_base_folder_pins_is_read_when_out_pins_none(self):
+        import contextlib
+        import io
+        pin = lambda d, v: ((self.tmp / d).mkdir(exist_ok=True), (self.tmp / d / "eval.toml").write_text(  # noqa: E731
+            f'[truth]\nversion = "{v}"\n'))
+
+        def pull(*more):
+            out = io.StringIO()
+            with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(self.stored)) as runner, \
+                    contextlib.redirect_stdout(out):
+                pull_set.main(["--target", "t", "--out", str(self.tmp / "new"), "--base", str(self.tmp / "src"),
+                               "--publisher", "u", "--environment", "e", "--local", str(self.tmp / "none"), *more])
+            said = json.loads(out.getvalue())
+            self.assertEqual(runner.call_args.args[-1], None if said["version"] == "latest" else said["version"])
+            return said["version"], said["version_from"]
+        self.assertEqual(pull(), ("latest", "its latest"))
+        pin("src", "1.2.0")
+        self.assertEqual(pull(), ("1.2.0", f"{self.tmp / 'src'}/eval.toml"))
+        pin("new", "1.3.0")
+        self.assertEqual(pull(), ("1.3.0", f"{self.tmp / 'new'}/eval.toml"))
+        self.assertEqual(pull("--version", "1.4.0"), ("1.4.0", "--version"))
 
     def test_a_name_that_could_break_the_query_is_refused(self):
         with self.assertRaises(SystemExit):

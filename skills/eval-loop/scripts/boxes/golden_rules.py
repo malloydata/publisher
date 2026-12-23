@@ -1027,10 +1027,12 @@ def reading_value(golden: dict[str, Any], reading: int | None) -> Any:
 
 
 def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
-                data_holds: str | None = None) -> tuple[str, str]:
+                data_holds: str | None = None, every_column: bool = False) -> tuple[str, str]:
     """(the route's state, why) for what one run of it returned against the
     value it should reproduce. A scalar value names its columns; the route
-    must return them under the same names. Rows go by rows_disagreement.
+    must return them under the same names. Rows go by rows_disagreement,
+    which needs the value columns alone; with `every_column`, for a route
+    that can verify the golden, it needs each column the golden states.
     With `data_holds` (the line's DATA_HOLDS) and no value to reproduce, a
     route that runs is `runs`: the golden expects an answer that says what
     the data holds, and the route names the fields such an answer reads."""
@@ -1049,7 +1051,14 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
         bad = [k for k in cols if not close_enough(want[k], rows[0][k], written=False)]
         return ("differs", f"{', '.join(bad)} differ") if bad else ("reproduces", "")
     if isinstance(want, list):
-        why = rows_disagreement(want, rows, value_columns(want, rows))
+        cols = value_columns(want, rows)
+        if every_column:
+            cols = list(dict.fromkeys(k for r in want if isinstance(r, dict) for k in r)) or cols
+            missing = [k for k in cols if rows and k not in rows[0]]
+            if missing:
+                return "differs", (f"it does not return the golden's column(s) {', '.join(missing)}. Fix: alias the "
+                                   f"column to the same name")
+        why = rows_disagreement(want, rows, cols)
         return ("differs", why) if why else ("reproduces", "")
     return "differs", "the golden holds no value a route can reproduce"
 

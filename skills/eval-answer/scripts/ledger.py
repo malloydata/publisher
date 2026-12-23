@@ -71,6 +71,9 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "input_tokens", "output_tokens", "cache_read_tokens",
                      "cache_write_tokens", "skills_invoked",
                      "cost_usd", "num_turns", "wall_seconds", "run_error",
+                     # How much of cost_usd is an estimate: a call that was
+                     # cut off reports no cost (agent_harness.run_cli).
+                     "cost_estimated_usd",
                      "recovered_from",
                      # The turn ended on a promise to answer (measure_rules.unfinished).
                      "unfinished",
@@ -166,6 +169,8 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # was expensive -- and a case that spent its whole turn
                      # budget without producing a verdict is the one worth
                      # finding.
+                     # How much of it is an estimate (a judge call cut off).
+                     "judge_cost_estimated_usd",
                      "judge_cost_usd", "at",
                      # Which earlier messages of the conversation the question
                      # needs (1-based), when the case carried any.
@@ -410,6 +415,18 @@ def filled(fields: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v not in (None, "", [], {})}
 
 
+# Starts every hash of a set, so one made another way (a bare hash: of the files' bytes) is told from the hash
+# of a set that changed. Change it when dataset_sha reads a set differently.
+SET_HASHING = "v2-"
+HASHING_CHANGED = "the way sets are hashed changed"
+
+
+def same_hashing(a: str | None, b: str | None) -> bool:
+    """Whether two set hashes were made the same way, so that a difference between them means the set changed.
+    A missing hash says nothing against it."""
+    return not a or not b or a.startswith(SET_HASHING) == b.startswith(SET_HASHING)
+
+
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
     held-out goldens read back in.
@@ -422,6 +439,10 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     another machine is the same set, and a run resumed there must not record a
     second version of it.
 
+    Rows a golden keeps in a file (`path`) are part of it, so a changed file is
+    a changed set. One that cannot be read is said so here and refused where
+    the set is pinned (boxes/pin.workload).
+
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
     edit to the model -- which is exactly the distinction an A/B rests on.
@@ -431,6 +452,7 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     score event has to be able to say WHICH key it compared against in a form a
     person can talk about.
     """
+    import golden_rows  # it imports this module
     f = set_dir / "set.json"
     meta = json.loads(f.read_text()) if f.exists() else None
     cases = []
@@ -442,11 +464,17 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
                 g["verification"] = filled(g["verification"])
             if g.get("status") == "provisional":
                 del g["status"]
+            try:
+                rows = golden_rows.rows_sha(g, set_dir, str(c.get("qid")))
+            except golden_rows.GoldenRowsError:
+                rows = "unreadable"
+            if rows:
+                g["rowsSha"] = rows
             case["golden"] = {**filled(g), **({"value": g["value"]} if g.get("value") is not None else {})}
         cases.append(case)
     cases.sort(key=lambda c: str(c.get("qid")))
     text = json.dumps([meta, cases], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()
+    return SET_HASHING + hashlib.sha256(text.encode()).hexdigest()
 
 
 def now() -> str:

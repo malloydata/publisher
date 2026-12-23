@@ -163,6 +163,9 @@ def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
     rec = record or {}
     agreement = rec.get("agreement") or {}
     rows = {k: v for k, v in rec.items() if k not in RECORD_SKIP}
+    # A record of another query, or of one nobody wrote down, says so: read back, it is no evidence of this golden.
+    rows.update({k: rec.get(k) for k, now in (("truthQuery", g.get("canonicalQuery")), ("verifyQuery", verify_query))
+                 if rows and (rec.get(k) or "") != (now or "")})
     st = status or g.get("status") or "provisional"
     if st not in GOLDEN_STATUSES:
         raise ValueError(f"Invalid golden status on '{c.get('qid')}': expected one of "
@@ -341,6 +344,7 @@ def record_of(g: dict) -> dict | None:
     if g.get("verify_query"):
         rec["verifyQuery"] = g["verify_query"]
     rec.update(loads(g["record_json"]) or {})
+    rec = {k: v for k, v in rec.items() if v is not None}
     agree = truthy(g.get("agree"))
     if agree is not None or g.get("agreement_note"):
         rec["agreement"] = {"agree": agree, "note": g.get("agreement_note") or ""}

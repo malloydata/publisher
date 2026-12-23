@@ -580,7 +580,7 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
                       "1 of 20 not scored: its golden is not verified (q7)\n", body)
         self.assertIn("18 of 19 pass, so this set is too easy", body)
         # A held-out question is counted, never named; one answered anyway is not counted twice.
-        body = self.summary(attempted=10, unscorable=2, not_scored={"h1": "invalid", "q2": "missing"}, held_out=["h1"])
+        body = self.summary(attempted=10, unscorable=2, not_scored={"h1": "invalid", "q2": "missing"}, held=["h1"])
         self.assertIn("2 of 10 not scored: it has no golden (q2); a person found the golden or the question wrong "
                       "(1 held out)\n", body)
         self.assertNotIn("h1", body)
@@ -793,10 +793,10 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertIn("check_coverage.py", msg)
 
     def test_the_refusal_does_not_send_anyone_to_refresh(self):
-        # `--refresh` rewrites a drifted VALUE and never touches status, so
+        # `--refresh` rewrites a drifted VALUE and verifies nothing, so
         # naming it here was an instruction that could not work.
         msg = self.refuse({"status": "provisional", "value": 1})
-        self.assertIn("does not change a golden's status", msg)
+        self.assertIn("does not verify a golden", msg)
 
     def test_a_scorable_set_is_not_refused(self):
         self.assertIsNone(self.refuse({"status": "verified", "value": 1}))
@@ -1156,6 +1156,15 @@ class RunSummary(unittest.TestCase):
 
     def index_of(self, lines, needle):
         return next(i for i, l in enumerate(lines) if needle in l)
+
+    def test_a_held_out_question_is_counted_in_the_report_and_never_named(self):
+        both = ["q-dev", "q-held"]
+        said = "\n".join(self.lines(
+            unparseable=both, unjudged=both, truncated=both, contaminated=both, failed=both, recovered=both,
+            doubted=[(q, "suspect", "judge") for q in both], vetoed=[(q, ["x"]) for q in both], held={"q-held"}))
+        self.assertNotIn("q-held", said)
+        self.assertEqual(said.count("q-dev, 1 held out"), 6)
+        self.assertEqual(said.count("    1 held out"), 2)
 
     def test_by_tag_counts_decided_verdicts_under_every_tag(self):
         cases = [{"qid": "a", "tags": ["join"]}, {"qid": "b", "tags": ["join", "rank"]},
@@ -1824,13 +1833,25 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         ev.append({"kind": "candidate", "qid": "b", "id": "i1"})
         (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
-    def main(self, *flags):
+    def main(self, *flags, said=None):
         # A port nothing listens on: a rebuild asks the server what it serves, and
         # the set's default port (config.py, 4811) may be a person's own server.
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(said or io.StringIO()):
             return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
                             "--environment", "e", "--package", "p", "--publisher", CLOSED,
                             "--mcp-url", f"{CLOSED}/mcp", *flags])
+
+    def test_a_run_names_no_held_out_question_in_what_it_prints(self):
+        cs = [json.loads(l) for l in (self.set / "cases.jsonl").read_text().splitlines()]
+        for c in cs:
+            c.update(split="dev" if c["qid"] == "a" else "holdout")
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.main("--rebuild", said=out)
+        self.assertRegex(out.getvalue(), r"\] a match")
+        self.assertIn("1 held out", out.getvalue())   # c, cut off
+        self.assertNotRegex(out.getvalue(), r"(?m)(^|\s)[bc]\b(?!:|/)")
 
     def state(self):
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]

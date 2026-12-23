@@ -235,9 +235,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       is an answer candidate by its kind.
       Any other kind is a search candidate while the phase is open, unless
       `--skip-search "<why>"` says search cannot see it (it changes only a
-      guide or a convention). The count of questions the first search
-      found is a headline beside the count of right answers: `R show` and
-      `R end` say both, at the start of the run and now.
+      guide or a convention). `R show` and `R end` head with right
+      answers, those answers' own first calls, and this phase's last
+      replay with the model it measured, at the start and now.
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
       edits kept at search. An edit that changed the model's fields still

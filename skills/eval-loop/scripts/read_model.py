@@ -471,7 +471,7 @@ def ask(set_dir: pathlib.Path, work: pathlib.Path, model: str = "opus",
               skills_root=agent_harness.skills_roots(), model=model, mcp_url=mcp_url,
               tools=TOOLS, builtins=BUILTINS,
               blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL, *mcp_denied(mcp_url)),
-              cwd=work, turns=30, timeout=900, save_transcript=keep)
+              cwd=work, turns=30, timeout=900, save_transcript=keep, estimate_usd=READ_USD)
     held = agent_harness.held_tools(getattr(r, "events", None) or [])
     call = {"cost_usd": getattr(r, "cost_usd", None), "turns": getattr(r, "num_turns", None),
             "transcript": str(keep.relative_to(record_dir)) if keep is not None and keep.is_file() else None,

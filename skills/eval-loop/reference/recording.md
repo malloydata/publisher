@@ -116,7 +116,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `option` | `simulation_id` and `option` | 44 |  |
 | `option_query` | `simulation_id` and `option` and `query_id` | 15 |  |
 | `review` | `target` and `qid` and `revision` | 10 |  |
-| `route` | `routes_id` and `qid` and `seq` | 22 |  |
+| `route` | `routes_id` and `qid` and `seq` | 23 |  |
 | `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
@@ -130,7 +130,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `target` | `environment` and `target` | 9 |  |
 | `verdict` | `scorecard_id` and `qid` | 50 |  |
 | `workflow` | `workflow_run_id` | 84 |  |
-| `workflow_event` | kind and the kind's key | 56 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
+| `workflow_event` | kind and the kind's key | 57 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
 

@@ -445,6 +445,10 @@ def export(run: pathlib.Path, set_dir: pathlib.Path, out: pathlib.Path) -> dict[
     n_cases = len(case_list)
     index_row = next((r for r in index_runs(run.parent.parent, n_cases) if r["run"] == run.name), {})
     sha = ledger.dataset_sha(set_dir)
+    if not ledger.same_hashing(meta.get("datasetSha"), sha):
+        raise SystemExit(
+            f"run {run.name} was scored before {ledger.HASHING_CHANGED}, so nothing shows that the set at {set_dir} "
+            f"is the one it scored, whatever commit is checked out. Fix: start a new run of the set and export that one.")
     if meta.get("datasetSha") and sha != meta["datasetSha"]:
         raise SystemExit(
             f"the set at {set_dir} is not the one this run scored: datasetSha {sha} on disk, "

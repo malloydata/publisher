@@ -1890,7 +1890,7 @@ class PiecesTest(record_test.Base):
                                           "--response", str(d / "resp.json"), "--transcript", str(d / "t.jsonl")])
                 self.assertEqual(rc, 0)
                 self.assertEqual(json.loads((d / "resp.json").read_text()),
-                                 {"action": "stop", "why": "w", "cost_usd": 0.5})
+                                 {"action": "stop", "why": "w", "cost_usd": 0.5, "cost_estimated_usd": 0.0})
         (edit, ek), (explain, xk), (repair, rk) = seen
         for kw, role in ((ek, "conductor-edit"), (xk, "conductor-explain"), (rk, "repair")):
             self.assertEqual((list(kw["skills"]), kw["files"], kw["model"]), ([], agent_harness.role_files(role), "sonnet"))

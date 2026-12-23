@@ -1436,6 +1436,11 @@ test('the headline is first → latest, each the questions right on every try, w
   assert.equal(runChange(rq, 'a', 'quality'), 'answers right 74 → 82 of 88')
   assert.equal(runTries(rq, 'a'), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74, then 84 and 83.')
   assert.equal(runChange(rq, 'b', 'quality'), null)
+  // Another run's check between this run's two is what the later one is compared with: this run's own before stands.
+  const mixed = [{ workflow_run_id: 'A', check_key: 'A1', answers: 12, right_every: 3, right_tries: '3, 4' }, { workflow_run_id: 'B', check_key: 'B1', compared_with: 'A1', answers: 12, right_every: 5, right_tries: '5, 5' }, { workflow_run_id: 'A', check_key: 'A2', compared_with: 'B1', answers: 12, right_every: 9, right_tries: '9, 9' }]
+  assert.equal(runChange(mixed, 'A', 'quality'), 'answers right 3 → 9 of 12')
+  assert.equal(runChange(mixed, 'B', 'quality'), 'answers right 5 of 12')
+  assert.match(runTries(mixed, 'A'), /3 and 4, then 9 and 9\.$/)
   const rl = [{ workflow_run_id: 'b', p50_ms: 25, p95_ms: 2017 }, { workflow_run_id: 'b', p50_ms: 26, p95_ms: 823 }]
   assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 823 ms')
 })
@@ -1443,7 +1448,7 @@ test('the headline is first → latest, each the questions right on every try, w
 // ---- The guides (guide.js): which question and which query they follow ----
 const { pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps } = await import('./guide.js')
 const FIRST = { open_run_id: 'q-1a', right_every: 74, answers: 88, right_tries: '81, 74' }
-const LATEST = { open_run_id: 'q-9a', right_every: 86, answers: 88, right_tries: '87, 86' }
+const LATEST = { open_run_id: 'q-9a', right_every: 86, answers: 88, right_tries: '87, 86', state_n: 4, edit_between: true }
 const QMARKERS = [{ kind: 'quality', candidate_id: 'c1', change_n: 1, candidate_name: 'Quality change 1: species totals' }, { kind: 'quality', candidate_id: 'c3', change_n: 3, candidate_name: 'Quality change 2: sites with cats' }, { kind: 'latency', candidate_id: 'c2', change_n: 2, candidate_name: 'Latency change 1: tables' }]
 const ans = (qid, outcome, extra = {}) => ({ key: `run|${qid}|0`, qid, outcome, verdict: outcome === 'right' ? 'match' : 'no_match', question: `Q ${qid}?`, ...extra })
 const aim = (qid, candidate_id, bf, cf) => ({ qid, candidate_id, is_target: true, base_failed: bf, base_attempts: 5, candidate_failed: cf, candidate_attempts: 5 })
@@ -1527,6 +1532,18 @@ test('with nothing to find, the bubble says the model did not define the term, a
   assert.match(qualitySteps({ ...pick, lacks: [] })[3].say, /^The model did not define a term the question rests on,/)
   // A search miss still names the field search did not return.
   assert.match(qualitySteps({ ...pick, nothing: false, missed: { need: 'n', name: 'site_count', kind: 'measure', source: 'observations' } })[3].say, /needed `site_count`.*Search did not return it/)
+})
+test('the guide credits only a change kept between its two measurements', () => {
+  const base = { markers: QMARKERS, firstAnswers: [ans('a', 'wrong'), ans('b', 'wrong')], latestAnswers: [ans('a', 'right'), ans('b', 'right')], evidence: [aim('a', 'c1', 5, 0), aim('b', 'c3', 5, 0)] }
+  const pick = (from, to, edit_between = true) => pickQuestion({ ...base, first: { ...FIRST, state_n: from }, latest: { ...LATEST, state_n: to, edit_between } })
+  // Both models have change 1, so it did not move the answer: only change 3 was kept between the two.
+  assert.equal(pick(1, 3).candidateId, 'c3')
+  assert.equal(pick(null, 1).candidateId, 'c1')
+  // The same model measured twice: an answer moved, and no change did it.
+  assert.equal(pick(3, 3, false), null)
+  // Only the latency change was kept between them, or the record does not say yet which model was measured.
+  assert.equal(pick(1, 2), null)
+  assert.equal(pick(null, null, null), null)
 })
 test('no question qualifies: the quality guide is hidden', () => {
   const base = { first: FIRST, latest: LATEST, markers: QMARKERS }

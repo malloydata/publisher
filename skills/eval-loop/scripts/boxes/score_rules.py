@@ -1074,6 +1074,24 @@ def _names_a_value(text: str) -> bool:
     return any(ch.isalpha() for ch in text)
 
 
+_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|(.))", re.S)
+_ESCAPED = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def text_literal(token: str) -> str | None:
+    """The text a quoted Malloy string stands for, as the server reads it: `\\uXXXX`, the five letters JSON
+    escapes, and any other escaped character as itself. None for an escape that is not whole (`\\u00`), which
+    the server drops in silence: what was meant is not known. A test asks a real server the same."""
+    inner = token[1:-1]
+    if re.search(r"\\u(?![0-9A-Fa-f]{4})", re.sub(r"\\[^u]", "", inner, flags=re.S)):
+        return None
+    out = _ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else _ESCAPED.get(m[2], m[2]), inner)
+    try:     # two escapes can be the halves of one character
+        return out.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeDecodeError:
+        return None
+
+
 def _filter_terms(tokens: list[tuple[str, str]], at: int) -> tuple[list[list[tuple[str, str]]], int]:
     """The terms of the `where:` whose first token is `at`, split at each comma, `and` and `or`, and where it
     ends. A bracket that only groups is dropped; a function call is one `call` token holding its own text."""
@@ -1145,8 +1163,13 @@ def filter_values(route: dict[str, Any]) -> list[dict[str, str]] | None:
                     or not re.fullmatch(r"path (=|!=|\?) text( \| text)*", form):
                 return None
             for k, x in term[1:]:
-                value = {"field": need, "value": re.sub(r"\\(.)", r"\1", x[1:-1])}
-                if k == "text" and _names_a_value(x) and value not in out:
+                if k != "text":
+                    continue
+                read = text_literal(x)
+                if read is None:
+                    return None
+                value = {"field": need, "value": read}
+                if _names_a_value(read) and value not in out:
                     out.append(value)
     return out
 
@@ -1175,8 +1198,10 @@ def _value_state(field: str, value: str, route: dict[str, Any], calls: list[dict
             unknown = True
         here = [pair for x in ids for pair in (c.get("values") or {}).get(x) or []]
         if any(v == cut(value) for v, _ in here):
-            if value != cut(value):
-                # The record keeps a value's first MAX_VALUE_CHARS characters, so two long values can look alike.
+            if value != cut(value) or len(value) == measure_rules.MAX_VALUE_CHARS \
+                    and any(x in (c.get("values_clipped") or ()) for x in ids):
+                # The record keeps a value's first MAX_VALUE_CHARS characters, so two long values can look alike,
+                # and a kept one that was clipped may only start as this value does.
                 unknown = True
                 continue
             return {"state": "returned", "call": k, "got": [], "looked_for": [], "not_checked": False}
@@ -1199,7 +1224,7 @@ def value_reading(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None
     stored value.
 
     `calls`, `routes` and `joins` are `search_outcome`'s; a call also says the values it returned per field
-    (`values`, None when its record was made before they were kept; `values_cut`, `values_not_checked`) and,
+    (`values`, None when its record was made before they were kept; `values_cut`, `values_clipped`, `values_not_checked`) and,
     per field, the values the searches it came back for were looking for (`asked_values`).
 
     A question with several routes is read by one: of the routes the calls came closest to (the fewest

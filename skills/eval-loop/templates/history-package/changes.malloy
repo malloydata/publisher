@@ -137,12 +137,12 @@ source: quality_verdicts is measurement extend {
     when workflow_run_id is not null and check_n is not null else run_id
 }
 
-#(doc) Each question of each check, with whether it could be scored. It could not when its golden was missing or not established: the run left it out, so it has no row here, or it was answered and no try has a verdict for that reason (verdict.no_golden). A question with no verdict because its tries failed could be scored: a failed try is not a change in what is scored.
+#(doc) Each question of each check, with whether it could be scored. It could not when its golden was missing or not established: the run left it out, so it has no row here, or it was answered and no try has a verdict for that reason (verdict.no_golden). Nor could it when the judge found its golden wrong (outcome_now not_counted) and no try has a verdict that counts. A question with no verdict because its tries failed could be scored: a failed try is not a change in what is scored.
 source: check_questions is quality_verdicts -> {
   group_by: check_key, qid is v.qid
   aggregate:
-    could_be_scored is v.count() { where: (v.outcome_now ?? 'none') != 'none' } > 0
-      or v.count() { where: v.no_golden ?? false } = 0
+    could_be_scored is v.count() { where: v.outcome_now = 'pass' | 'fail' | 'unsure' } > 0
+      or v.count() { where: (v.no_golden ?? false) or (v.outcome_now ?? 'none') = 'not_counted' } = 0
 }
 
 #(doc) The questions each check could score: how many, and which.

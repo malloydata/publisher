@@ -97,6 +97,7 @@ def calls_of(events: list[dict[str, Any]], errored: bool = False) -> list[dict[s
              # before they were kept.
              "values": (e.get("rankedSummary") or {}).get("values"),
              "values_cut": (e.get("rankedSummary") or {}).get("values_cut") or 0,
+             "values_clipped": (e.get("rankedSummary") or {}).get("values_clipped") or [],
              "values_not_checked": (e.get("rankedSummary") or {}).get("values_not_checked") or [],
              "asked_values": fields_asked_for_a_value(e)}
             for n, e in enumerate(events, 1) if e.get("tool") == "get_context" and (errored or not e.get("error"))]
