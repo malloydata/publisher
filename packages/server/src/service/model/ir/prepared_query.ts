@@ -680,8 +680,9 @@ export interface QueryStages {
  * on its chain, through a join its stages reach, or in a `%{ … }` of an
  * `.sql()` source. Each computes in its own stages' zone, which the caller's
  * query never shows. `gateNames` are the names the entry point's gates read,
- * which reach a join too; undefined (gates that cannot be read) takes every
- * join, as a stage that records no join usage does.
+ * which reach a join too, in the caller's query or in one of these;
+ * undefined (gates that cannot be read) takes every join, as a stage that
+ * records no join usage does.
  */
 export function queriesRun(
    view: PreparedQueryView,
@@ -717,7 +718,7 @@ export function queriesRun(
                pipeline: rest.pipeline,
                modelDef: v.modelDef,
             },
-            new Set(),
+            gates,
          );
       };
       const relation = (struct: Obj): void => {

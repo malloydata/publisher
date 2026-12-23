@@ -149,6 +149,7 @@ import {
    readsRerootedTables,
    readZonesOf,
    stageReadsOf,
+   tablesReached,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
@@ -885,7 +886,8 @@ export class ServedCopyServe {
       const { runnable, virtualMap, prepared, decline } = attempt;
       await this.checkSourceDeclines(attempt, "chain");
       const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
-      await checkGateColumnsKept(attempt, tablesRead);
+      const reached = await tablesReached(attempt, tablesRead);
+      await checkGateColumnsKept(attempt, reached);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
       const pairsRead = await pairsReadPerTable(
@@ -912,14 +914,14 @@ export class ServedCopyServe {
          decline,
       });
       await checkPairTables(attempt, pairsRead);
-      await this.checkTimeZone(attempt, tablesRead);
-      await checkZonedColumns(attempt, tablesRead);
+      await this.checkTimeZone(attempt, reached);
+      await checkZonedColumns(attempt, reached);
       return {
          runnable,
          virtualMap,
          bindings: compiled.rerooted,
          tablesRead,
-         gateTablesRead: tablesRead,
+         gateTablesRead: reached,
          rerootedSourceIDs: compiled.rerootedSourceIDs ?? new Set(),
          graftScope: {
             modelDef: compiled.modelDef as ModelDef,
