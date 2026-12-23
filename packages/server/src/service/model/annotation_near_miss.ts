@@ -288,6 +288,12 @@ interface ScannedNote extends PlacedNote {
     */
    accessOnly?: true;
    /**
+    * On a `type:` or on a field it declares, where nothing is read off the
+    * type itself: a source written over it copies the fields' notes, and
+    * those are read on the source.
+    */
+   onType?: "type" | "field";
+   /**
     * Not a note: the walk ran out of budget at `subject`, so its fields and
     * every field after them are unread (`annotation-walk-incomplete`).
     */
@@ -586,12 +592,15 @@ function unquotedProse(text: string): string {
  * the outputs of a query-shaped source or a named query. On a field declared
  * inside a query (`accessOnly`), `#(classification)` is read off a dimension
  * or a measure, and `#(carries)` off a join, when a query is held to a
- * `#(carries)`; nothing is read off a view there.
+ * `#(carries)`; nothing is read off a view there. A `type:` field's
+ * `#(classification)` is read on the sources written over the type.
  */
 function readsGovernance(route: string, note: ScannedNote): boolean {
    if (note.output) {
       return route === "classification" && note.sourceShaped === true;
    }
+   if (note.onType)
+      return route === "classification" && note.onType === "field";
    if (note.placement === undefined) return true;
    if (note.accessOnly && note.placement === "view") return false;
    if (note.accessOnly && note.placement === "join") return route === "carries";
@@ -691,7 +700,11 @@ function accessNearMiss(
       unreadIn ??
       (note.output
          ? "on a query's output"
-         : `on ${listed(note.placement ? [note.placement] : [])}${note.accessOnly ? " inside a query" : ""}`);
+         : note.onType
+           ? note.onType === "type"
+              ? "on a `type:`"
+              : "on a field of a `type:`"
+           : `on ${listed(note.placement ? [note.placement] : [])}${note.accessOnly ? " inside a query" : ""}`);
    const gate = gateNearMissRoute(note.text);
    const loose = gate ?? looseGovernanceRoute(note.text);
    if (loose === undefined) {
@@ -1774,6 +1787,7 @@ export function authoredNotes(
          output?: true;
          sourceShaped?: true;
          accessOnly?: true;
+         onType?: "type" | "field";
          statement?: NoteStatement;
       },
    ) => {
@@ -2123,6 +2137,23 @@ export function authoredNotes(
             accessOnly.push({ owner: subject, fields: field.fields });
             addInsideQuerySource(field, subject);
          }
+      }
+   }
+   // Last too: a field's note is judged on a source this file writes over
+   // the type, when there is one.
+   for (const [name, obj] of Object.entries(modelDef.contents)) {
+      if (obj.type !== "userType") continue;
+      add(ownLevelNotes(obj.annotations), {
+         subject: name,
+         onType: "type",
+         ...only,
+      });
+      for (const field of obj.fields) {
+         add(ownLevelNotes(field.annotations), {
+            subject: `${name}.${field.name}`,
+            onType: "field",
+            ...only,
+         });
       }
    }
    return out;

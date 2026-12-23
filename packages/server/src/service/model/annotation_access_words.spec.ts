@@ -647,6 +647,65 @@ describe("on a query's output", () => {
       }
    });
 
+   describe("on a `type:`", () => {
+      const V = "##! experimental { virtual_source }\n";
+      const type = (note: string) =>
+         `${V}${note}\ntype: t is { a :: number }\n`;
+      const field = (note: string) =>
+         `${V}type: t is {\n  ${note}\n  a :: number\n}\n`;
+      const OVER = "source: s is duckdb.virtual('t')::t\n";
+
+      it("a route or a word warns, on the type and on its fields", async () => {
+         for (const [where, model] of [
+            ["on a `type:`", type],
+            ["on a field of a `type:`", field],
+         ] as const) {
+            for (const [note, route] of [
+               ["#(authorize) false", "authorize"],
+               ["#(access_filter) a in $L", "access_filter"],
+               ["#(secure)", "secure"],
+               ['#(carries) ["none"]', "carries"],
+            ] as const) {
+               const found = await findings(model(note));
+               expect(
+                  found.map((f) => [f.codes, f.outcome, f.rewrite]),
+               ).toEqual([
+                  [
+                     ACCESS_CODES,
+                     "unservable",
+                     `write it on ${HOMES[route]}, or remove it`,
+                  ],
+               ]);
+               expect(found[0].message).toContain(`is written ${where}`);
+            }
+            for (const note of ["#(private)", '#(clasification) "x"']) {
+               const found = await findings(model(note));
+               expect(found.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+            }
+         }
+         const found = await findings(type('#(classification) "phi.x"'));
+         expect(found.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+      });
+
+      it("a field's #(classification) is read on a source over the type, and does not warn", async () => {
+         const model = `${field('#(classification) "phi.x"')}#(carries) ["none"]\n${OVER}run: s -> { group_by: a }\n`;
+         expect(await findings(model)).toEqual([]);
+         const def = await modelDef(model);
+         expect(ceilingRefusal(def, def.queryList.at(-1))).toContain("phi.x");
+      });
+
+      it("a field's note is judged once, on the source this file writes over the type", async () => {
+         const word = await findings(`${field("#(private)")}${OVER}`);
+         expect(word.map((f) => [f.codes, f.subject])).toEqual([
+            [ACCESS_CODES, "s.a"],
+         ]);
+         const misplaced = await findings(`${field("#(secure)")}${OVER}`);
+         expect(misplaced.map((f) => [f.code, f.outcome])).toEqual([
+            ["secure-invalid", "malformed"],
+         ]);
+      });
+   });
+
    it("in a view inside a query's extend, a route is refused when a run: runs it and warns when none does", async () => {
       const query = (note: string) =>
          `query: q is ${RAW} extend {\n  view: x is {\n    ${note}\n    group_by: a\n  }\n} -> { group_by: a }\n`;
