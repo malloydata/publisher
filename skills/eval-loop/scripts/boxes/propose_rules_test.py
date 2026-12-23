@@ -320,6 +320,10 @@ class ProposedDefinitions(unittest.TestCase):
                 "  dimension: a is x\n    b is y\n}\n")
         doc, add = "\n  #(doc) paid: seen in 90 days", "\n  measure: paid is count() { where: status = 'paid' }"
 
+        block = {"m.malloy": body.replace("#(doc) all", "#|(doc) all\n  of them\n  |#")}
+        self.assertIn("description", pr.definition_edit([{"file": "m.malloy", "old": "  measure: n is", "new":
+                                                          doc.lstrip("\n") + add + "\n  measure: n is"}], block)[1])
+
         def edit(after, text):
             return pr.definition_edit([{"file": "m.malloy", "old": after, "new": after + text}], {"m.malloy": body})
         for after, text in (("extend {", doc + add), ("  measure: n is count()", doc + add),

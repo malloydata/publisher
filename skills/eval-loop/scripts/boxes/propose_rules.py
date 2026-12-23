@@ -867,7 +867,8 @@ def changes_answers(before: str, added: str, after: str) -> str | None:
                 f"definition. It may add only `dimension:` and `measure:`")
     if not _FIELD_STATEMENT.match(code):
         return "what it adds must start with `dimension:` or `measure:`"
-    if _last_line(before).startswith("#") or _last_line(added).startswith("#"):
+    # A description may also be a block, which ends in `|#`.
+    if _last_line(before).startswith("#") or _last_line(before).endswith("|#") or _last_line(added).startswith("#"):
         return "it comes between a field and its description"
     if not _STATEMENT.match(_code(after)) or re.search(r"(?:\b(?:public|internal|private)|:)\s*\Z", _code(before), re.I):
         return "it is put in the middle of a statement of the model"
