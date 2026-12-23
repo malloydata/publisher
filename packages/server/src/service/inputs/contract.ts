@@ -1184,6 +1184,13 @@ export interface PackageLoadInputs {
     * the files they read. Absent: none was kept, and they fold its id.
     */
    versionFiles?: VersionFiles;
+   /**
+    * Called when the load's compile ended with no failed read, whatever it
+    * found. `fromContract`: it read `contract` alone, so its result, a
+    * failure included, is the version's own. Not called by a load that
+    * stopped before it compiled.
+    */
+   onCompiled?: (fromContract: boolean) => void;
 }
 
 /**

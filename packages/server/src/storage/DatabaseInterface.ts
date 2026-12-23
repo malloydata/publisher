@@ -9,6 +9,11 @@ import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
 import type { EnvironmentRecord } from "./records/environment";
+import type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "./records/last_compile";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
 import type { SyncInput, SyncRecord } from "./records/sync";
@@ -22,6 +27,11 @@ import type {
 // callers.
 export type { ConnectionRecord } from "./records/connection";
 export type { EnvironmentRecord } from "./records/environment";
+export type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "./records/last_compile";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
 export type { SyncInput, SyncRecord } from "./records/sync";
@@ -133,6 +143,47 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    ensurePackage(environmentId: string, name: string): Promise<void>;
 
+   // Package lists (PackageListRepository)
+   /** What every package list answers: each package's row and its latest version's. */
+   listPackageEntries(environmentId: string): Promise<PackageListRecord[]>;
+   /** Record how a version's compile ended, for the content it compiled. */
+   recordVersionCompile(
+      environmentId: string,
+      packageName: string,
+      version: { versionId: string; contentHash: string },
+      compile: LastCompile | ReadOutcome,
+   ): Promise<void>;
+   /**
+    * Record how a compile of a package with no version ended, holding its
+    * lock. A success creates its row if it has none; a failure of a package
+    * with no row is kept as a failed first publish.
+    */
+   recordPackageCompile(
+      environmentId: string,
+      packageName: string,
+      compile: LastCompile | (ReadOutcome & { result: "unread" }),
+      facts?: { location?: string; description?: string },
+   ): Promise<void>;
+   /**
+    * Record that a package's first publish failed, on the row it has or as a
+    * failed first publish; nothing when it has versions.
+    */
+   recordFailedFirstPublish(
+      environmentId: string,
+      packageName: string,
+      compile: (LastCompile | ReadOutcome) & { result: "failed" | "unread" },
+      location: string | null,
+   ): Promise<void>;
+   /**
+    * Forget a failed first publish of a package with no row. `within` runs on
+    * the same transaction, after the delete.
+    */
+   deleteFailedFirstPublish(
+      environmentId: string,
+      packageName: string,
+      within?: (tx: CatalogQueries) => Promise<void>,
+   ): Promise<void>;
+
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
    getPackageById(id: string): Promise<PackageRecord | null>;
@@ -205,7 +256,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     * `capturedContract`, when given, is the contract the publish's load
     * captured, for the version's content, written in the same transaction:
     * a version never serves with no baseline, which its next load would
-    * capture from the warehouse as it is then.
+    * capture from the warehouse as it is then. The version's `lastCompile`
+    * is written with its row, and a failed first publish of the package is
+    * forgotten in the same transaction.
     */
    commitPublish(
       version: NewVersion,

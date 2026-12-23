@@ -31,6 +31,9 @@ import {
 } from "../inputs/binding_check";
 import type {
    CapturedVersionContract,
+   LastCompile,
+   ReadOutcome,
+   ResourceRepository,
    StoredVersionContract,
    VersionContractStore,
 } from "../../storage/DatabaseInterface";
@@ -95,10 +98,7 @@ import { logger } from "../../logger";
 import { externalEnv } from "../../settings/external";
 import { errorCodeOf } from "../../error_code";
 import { syncDirectory, writeFileDurably } from "../core/durable_file";
-import {
-   withoutAbsolutePaths,
-   withPackageRelativeErrors,
-} from "../../package_relative_text";
+import { withPackageRelativeErrors } from "../../package_relative_text";
 import { redactLocation, redactSecrets } from "../../redaction";
 import {
    isTransientDatabaseError,
@@ -127,7 +127,6 @@ import {
 } from "../versions/version_owner";
 import { packageKeyOf, type PackageKey } from "../core/registry_keys";
 import { retireDuckDBFile } from "../duckdb/duckdb_instance_sharing";
-import { withheldFatalText } from "../../duckdb_fatal";
 import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
@@ -222,6 +221,13 @@ import {
    refuseUnderSimulation,
    simulationActive,
 } from "../core/simulation";
+import {
+   callerVisibleMessage,
+   compileFailureOf,
+   type FailedCompile,
+   type UnreadCompile,
+} from "../core/last_compile";
+import { type PackageListEntry, packageListEntryOf } from "./package_list";
 import {
    PackageLifecycle,
    type PackageInfo,
@@ -873,6 +879,12 @@ export interface EnvironmentUpdate {
    storageDestinations?: ApiConnection[];
 }
 
+/** What the package lists read and each compile's result writes. */
+type PackageListStore = Pick<
+   ResourceRepository,
+   "listPackageEntries" | "recordPackageCompile" | "recordVersionCompile"
+>;
+
 /** What only the store knows about an environment's row: {@link Environment.bindVersions}. */
 export interface VersionRowHooks {
    downloaderFor(
@@ -997,6 +1009,17 @@ export class Environment {
       ownerExcludesRunStore: (pkg) =>
          !ownerPolicy(this.copyOwner(pkg)).bindingSources.has("run_store"),
       replan: (pkg) => this.replanIfContainersAppeared(pkg, { bind: true }),
+      // A load records its own copy's compile, once it serves.
+      recompiled: async (pkg) => {
+         if (pkg.getVersionId() !== undefined || !this.isLoadedCopy(pkg)) {
+            return;
+         }
+         await this.recordPackageCompile(
+            pkg.getPackageName(),
+            pkg.getLastCompile(),
+            pkg,
+         );
+      },
       simulationActive,
       logError: (message, fields) => logger.error(message, fields),
       strictSourceKinds: externalEnv("NODE_ENV") === "test",
@@ -2521,6 +2544,35 @@ export class Environment {
          logger.error("Error listing packages", { error });
          throw error;
       }
+   }
+
+   /**
+    * Every package of this environment as the package lists answer it, by
+    * name: the stored record alone, whatever is in memory, a package that does
+    * not compile included. Empty for an environment with no row.
+    */
+   public async packageEntries(): Promise<PackageListEntry[]> {
+      return (await this.packageRecords()).map(({ entry }) => entry);
+   }
+
+   /**
+    * {@link packageEntries}, each with whether the package ever published: one
+    * that never did has nothing to serve.
+    */
+   public async packageRecords(): Promise<
+      { entry: PackageListEntry; neverPublished: boolean }[]
+   > {
+      const environmentId = this.boundEnvironmentId;
+      if (environmentId === null || !this.packageLists) return [];
+      const records = await this.packageLists.listPackageEntries(environmentId);
+      return records.map((record) => ({
+         entry: packageListEntryOf(
+            this.environmentName,
+            record,
+            this.isLive(record.name),
+         ),
+         neverPublished: record.neverPublished,
+      }));
    }
 
    /**
@@ -5084,6 +5136,7 @@ export class Environment {
          return this.versionService;
       }
       this.boundEnvironmentId = environmentId;
+      this.packageLists = registry;
       this.contractStore = hooks.contracts;
       this.versionHooks = hooks;
       if (this.versionService) {
@@ -5273,6 +5326,17 @@ export class Environment {
                loaded.getInputContract() !== undefined &&
                loaded.getLoadedContractLocation() === undefined,
             capturedContractOf: (loaded) => this.capturedContractOf(loaded),
+            lastCompileOf: (loaded) => {
+               const compile = loaded.getLastCompile();
+               return loaded.compiledAgainstContract() &&
+                  compile?.result !== "unread"
+                  ? compile
+                  : undefined;
+            },
+            compileFailureOf: (error) =>
+               error instanceof Error
+                  ? this.failedVersionCompiles.get(error)
+                  : undefined,
             discardVersionContract: async (packageName, versionId) => {
                const store = this.contractStore;
                if (!store) return;
@@ -5396,6 +5460,8 @@ export class Environment {
    }
 
    private boundEnvironmentId: string | null = null;
+   /** The rows the package lists read, and each compile's result writes. */
+   private packageLists: PackageListStore | undefined;
    /** The store's hooks for the bound row ({@link bindVersions}). */
    private versionHooks: VersionRowHooks | undefined;
    /** Where this server keeps its versions' input contracts; none without a store. */
@@ -7218,26 +7284,32 @@ export class Environment {
             const startedUnder = this.peekSlot(packageName, version.versionId)
                ?.inputs.appliedGeneration;
             const ownerUnder = ownerOf();
-            const compiled = await this.compileVersionCopy(
+            const compiled = await this.recordingVersionCompile(
                packageName,
-               versionPath,
                version,
-               refreshSchemas,
-               {
-                  ...inputs.load,
-                  // An accepted version with no copy serving here (or a new
-                  // one a non-strict placement names) refuses a file that
-                  // does not compile, with its importers, and serves the
-                  // rest. A strict publish's load fails (docs/inputs.md, §5,
-                  // decided item 27).
-                  ...(accepted ? { refuseFailedModels: true } : {}),
-                  ...(this.peekSlot(packageName, version.versionId)?.inputs
-                     .recheck?.byQuery
-                     ? { phase: "query" as const }
-                     : {}),
-               },
-               manifest,
-               stored,
+               (onCompiled) =>
+                  this.compileVersionCopy(
+                     packageName,
+                     versionPath,
+                     version,
+                     refreshSchemas,
+                     {
+                        ...inputs.load,
+                        // An accepted version with no copy serving here (or a new
+                        // one a non-strict placement names) refuses a file that
+                        // does not compile, with its importers, and serves the
+                        // rest. A strict publish's load fails (docs/inputs.md, §5,
+                        // decided item 27).
+                        ...(accepted ? { refuseFailedModels: true } : {}),
+                        ...(this.peekSlot(packageName, version.versionId)
+                           ?.inputs.recheck?.byQuery
+                           ? { phase: "query" as const }
+                           : {}),
+                        onCompiled,
+                     },
+                     manifest,
+                     stored,
+                  ),
             );
             const slot = this.stateSlot(packageName, version.versionId);
             const ownerChanged = ownerOf() !== ownerUnder;
@@ -7394,6 +7466,139 @@ export class Environment {
          }
          return loaded;
       });
+   }
+
+   /**
+    * A version's failed compiles, by the error each threw, for a first publish
+    * to keep (VersionHost.compileFailureOf): an error thrown outside the
+    * compile, such as one that refuses the request, is not here.
+    */
+   private readonly failedVersionCompiles = new WeakMap<
+      Error,
+      FailedCompile | UnreadCompile
+   >();
+
+   /**
+    * `compile`, its result written to the version's row, when it compiled
+    * against the version's contract alone. Of any other, only whether it could
+    * read everything is written. A version being published has no row yet: its
+    * commit writes the result with it.
+    */
+   private async recordingVersionCompile(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      compile: (
+         onCompiled: (fromContract: boolean) => void,
+      ) => Promise<Package>,
+   ): Promise<Package> {
+      // Unset while nothing was compiled, which leaves the row as it is.
+      let fromContract: boolean | undefined;
+      try {
+         const compiled = await compile((alone) => {
+            fromContract = alone;
+         });
+         const ended = compiled.getLastCompile();
+         await this.recordVersionCompile(
+            packageName,
+            version,
+            ended && ended.result !== "unread"
+               ? compiled.compiledAgainstContract()
+                  ? ended
+                  : { result: "read", finishedAt: ended.finishedAt }
+               : ended,
+         );
+         return compiled;
+      } catch (error) {
+         const failed = loadCancelledByClient()
+            ? undefined
+            : compileFailureOf(error);
+         if (failed && error instanceof Error) {
+            this.failedVersionCompiles.set(error, failed);
+            await this.recordVersionCompile(
+               packageName,
+               version,
+               fromContract || failed.result === "unread"
+                  ? failed
+                  : fromContract === false
+                    ? { result: "read", finishedAt: failed.finishedAt }
+                    : undefined,
+            );
+         }
+         throw error;
+      }
+   }
+
+   /** Never throws: a result that cannot be written is logged, and the next compile writes its own. */
+   private async recordVersionCompile(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      compile: LastCompile | ReadOutcome | undefined,
+   ): Promise<void> {
+      const environmentId = this.boundEnvironmentId;
+      const { versionId, contentHash } = version;
+      if (!compile || environmentId === null || contentHash === undefined) {
+         return;
+      }
+      try {
+         await this.packageLists!.recordVersionCompile(
+            environmentId,
+            packageName,
+            { versionId, contentHash },
+            compile,
+         );
+      } catch (error) {
+         logger.warn("Could not record how a version's compile ended", {
+            environmentName: this.environmentName,
+            packageName,
+            versionId,
+            code: errorCodeOf(error),
+            error: errMessage(error),
+         });
+      }
+   }
+
+   /**
+    * Record how a compile of a package with no version ended, with what its
+    * list entry names. The caller holds the package's lock, so a delete never
+    * finds the row written back. Never throws, as {@link recordVersionCompile}.
+    */
+   private async recordPackageCompile(
+      packageName: string,
+      compile: LastCompile | UnreadCompile | undefined,
+      loaded?: Package,
+      /** Where a failed install came from. */
+      installedFrom?: string | null,
+   ): Promise<void> {
+      const environmentId = this.boundEnvironmentId;
+      if (!compile || environmentId === null) return;
+      const metadata = loaded?.getPackageMetadata();
+      const location =
+         installedFrom ??
+         metadata?.location ??
+         this.liveRoots.get(packageName) ??
+         this.configuredLocations.get(packageName);
+      try {
+         await this.packageLists!.recordPackageCompile(
+            environmentId,
+            packageName,
+            compile,
+            {
+               ...(location
+                  ? { location: redactLocation(location, { recorded: true }) }
+                  : {}),
+               ...(metadata?.description
+                  ? { description: metadata.description }
+                  : {}),
+            },
+         );
+      } catch (error) {
+         logger.warn("Could not record how a package's compile ended", {
+            environmentName: this.environmentName,
+            packageName,
+            code: errorCodeOf(error),
+            error: errMessage(error),
+         });
+      }
    }
 
    /** One compile of a published version's copy, for {@link loadVersionPackage}. */
@@ -8574,6 +8779,11 @@ export class Environment {
                },
             );
             logger.debug(`Successfully loaded package ${packageName}`);
+            await this.recordPackageCompile(
+               packageName,
+               _package.getLastCompile(),
+               _package,
+            );
 
             return _package;
          } catch (error) {
@@ -8601,6 +8811,7 @@ export class Environment {
                   this.transition(packageName, { type: "restored" });
                   throw error;
                }
+               await this.recordPackageCompileFailure(packageName, error);
                const message = redactSecrets(errMessage(error));
                // A reload that only ran out of time found nothing wrong with
                // the files: reported, but it refuses no build, unless an
@@ -8622,10 +8833,26 @@ export class Environment {
                this.dropResident(packageName);
                this.transition(packageName, { type: "unregister" });
                this.noteFirstLoadFailure(packageName, error);
+               await this.recordPackageCompileFailure(packageName, error);
             }
             throw error;
          }
       });
+   }
+
+   /** {@link recordPackageCompile} for a load that threw. */
+   private async recordPackageCompileFailure(
+      packageName: string,
+      error: unknown,
+      installedFrom?: string | null,
+   ): Promise<void> {
+      if (loadCancelledByClient()) return;
+      await this.recordPackageCompile(
+         packageName,
+         compileFailureOf(error),
+         undefined,
+         installedFrom,
+      );
    }
 
    /**
@@ -8883,9 +9110,15 @@ export class Environment {
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
+            await this.recordPackageCompile(
+               packageName,
+               addedPackage.getLastCompile(),
+               addedPackage,
+            );
          } catch (error) {
             logLoadFailure("Error adding package", { error });
             this.transition(packageName, { type: "unregister" });
+            await this.recordPackageCompileFailure(packageName, error);
             throw error;
          }
          return this.resident(packageName);
@@ -9423,6 +9656,11 @@ export class Environment {
          });
          // The package it would have replaced keeps serving, its stored
          // tables within their bound (docs/inputs.md, §5).
+         await this.recordPackageCompileFailure(
+            packageName,
+            err,
+            options.update?.location,
+         );
          throw err;
       }
 
@@ -9471,6 +9709,11 @@ export class Environment {
             );
          }
       }
+      await this.recordPackageCompile(
+         packageName,
+         newPackage.getLastCompile(),
+         newPackage,
+      );
 
       return newPackage;
    }
@@ -11373,6 +11616,12 @@ export class Environment {
          await _package.relintReports();
       }
 
+      // Its list entry names the description this may have changed.
+      await this.recordPackageCompile(
+         packageName,
+         _package.getLastCompile(),
+         _package,
+      );
       return _package.getPackageMetadata();
    }
 
@@ -11389,9 +11638,17 @@ export class Environment {
     * or the database) before it is loaded: it is listed, not serving, and its
     * first request loads it (listing never loads).
     */
-   public registerConfiguredPackage(packageName: string): void {
+   public registerConfiguredPackage(
+      packageName: string,
+      /** Where it was placed from, when the caller knows: what its list entry names. */
+      location?: string,
+   ): void {
+      if (location) this.configuredLocations.set(packageName, location);
       this.transition(packageName, { type: "configure" });
    }
+
+   /** See {@link registerConfiguredPackage}. */
+   private readonly configuredLocations = new Map<string, string>();
 
    /**
     * Package copies held in memory whose sandbox a lookup has built but whose
@@ -12772,7 +13029,9 @@ export class Environment {
             name,
             type,
          })),
-         packages: await this.listPackages(options),
+         packages: options.operational
+            ? await this.listPackages(options)
+            : await this.packageEntries(),
       };
    }
 
@@ -12932,11 +13191,6 @@ function callerVisibleFindings(
             : {}),
       })),
    };
-}
-
-/** `text` naming no server path, with DuckDB's INTERNAL or FATAL text withheld. */
-function callerVisibleMessage(text: string): string {
-   return withoutAbsolutePaths(withheldFatalText(text) ?? text);
 }
 
 /** The finding codes of a stored table a host's bound manifest does not bind. */

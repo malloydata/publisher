@@ -609,6 +609,12 @@ export interface LoadPackageResult {
    refused?: LoadRefusal;
    /** See {@link LoadInputsResult}; present when the request asked about inputs. */
    inputs?: LoadInputsResult;
+   /**
+    * Every schema the compile read came from the contract the request carried:
+    * what the compile found is then the version's own, never the warehouse's
+    * as it is now. Absent otherwise.
+    */
+   compiledFromContract?: true;
 }
 
 /**

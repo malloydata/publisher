@@ -11,6 +11,7 @@ import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import type { RunLeasePolicy } from "./run_lease";
+import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
 import { VersionContractRepository } from "./VersionContractRepository";
@@ -29,6 +30,7 @@ export function createDuckDBRepository(
 ): ResourceRepository {
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
+   const packageLists = new PackageListRepository(db);
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
    const connections = new ConnectionRepository(db);
@@ -88,6 +90,40 @@ export function createDuckDBRepository(
          ),
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
+
+      listPackageEntries: (environmentId) => packageLists.list(environmentId),
+      recordVersionCompile: (environmentId, packageName, version, compile) =>
+         packageLists.recordVersionCompile(
+            environmentId,
+            packageName,
+            version,
+            compile,
+         ),
+      recordPackageCompile: (environmentId, packageName, compile, facts) =>
+         packageLists.recordPackageCompile(
+            environmentId,
+            packageName,
+            compile,
+            facts,
+         ),
+      recordFailedFirstPublish: (
+         environmentId,
+         packageName,
+         compile,
+         location,
+      ) =>
+         packageLists.recordFailedFirstPublish(
+            environmentId,
+            packageName,
+            compile,
+            location,
+         ),
+      deleteFailedFirstPublish: (environmentId, packageName, within) =>
+         packageLists.deleteFailedFirstPublish(
+            environmentId,
+            packageName,
+            within,
+         ),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),

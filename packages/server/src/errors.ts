@@ -2452,9 +2452,20 @@ export class ModelCompilationError extends Error {
       return "model_compilation";
    }
 
+   /**
+    * The compiler's diagnostics, when the error it wraps has them: they say
+    * which failures were of a read and which of the model's text.
+    */
+   declare readonly problems?: readonly { code?: string; message?: string }[];
+
    // Any message-bearing object, so callers can add context and keep the 424.
    constructor(error: { message: string }) {
       super(error.message);
+      const { problems } = error as { problems?: unknown };
+      if (Array.isArray(problems)) {
+         // Not enumerable: a log line or a body never prints them.
+         Object.defineProperty(this, "problems", { value: problems });
+      }
    }
 }
 
