@@ -37,7 +37,11 @@ const NOT_THE_REPOS_COPY: Record<string, string[]> = {
   ".changeset/README.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/authorize.md": ["scripts/release/merge-when-green.spec.ts"],
   "docs/givens.md": ["scripts/release/merge-when-green.spec.ts"],
-  "docs/security-posture.md": ["scripts/release/merge-when-green.spec.ts"],
+  "docs/security-posture.md": [
+    "scripts/release/merge-when-green.spec.ts",
+    // Names it as a listed path; reads only workflows.
+    "scripts/release/security-paths.spec.ts",
+  ],
 };
 
 /** Test files tracked in the repository, except this directory's, whose inputs name docs on purpose. */
