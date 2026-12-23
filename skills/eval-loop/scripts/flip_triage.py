@@ -53,7 +53,7 @@ import agent_harness  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
-from boxes import decide, diagnose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
 
 OWNERS = {**diagnose_rules.FLIP_OWNER, "": ""}
 classify = diagnose_rules.flip_class
@@ -242,7 +242,7 @@ def main(argv: list[str]) -> int:
         print(f"{r['qid']:<48} {r['split'] or '':<8} {r['verdict_a'] or '-':>10} -> {r['verdict_b'] or '-':<10} "
               f"{r['class'] or 'unclassified':<19} {r['owner']}")
     if held:
-        print(f"{decide.names_of(sorted(held), held)} moved too: never named, and neither verdict nor class is shown")
+        print(f"{decide_rules.names_of(sorted(held), held)} moved too: never named, and neither verdict nor class is shown")
     print(f"Wrote {a.b / 'flips.jsonl'}.", file=sys.stderr)
     return 0
 

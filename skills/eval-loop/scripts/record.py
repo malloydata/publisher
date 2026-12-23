@@ -2969,7 +2969,8 @@ def cmd_show(a) -> int:
                       + (f" (went past with a reason: {c['reach_why']})" if c.get("reach_why") else "")
                       if c.get("reach") else "")
                    + (f"; failed {', '.join(c['failed_rules'])}" if c["failed_rules"] else "")
-                   + "".join(f"; held for repair {q}: {repair_words(st, q)}" for q in c["held_for_repair"])
+                   + "".join(f"; held for repair {named_questions(a, [q])}: {repair_words(st, q)}"
+                             for q in c["held_for_repair"])
                    + (f"; can be decided again ({'; '.join(c['reopen'])}): R candidate --reopen {c['id']}"
                       if c["reopen"] else ""))
         if c.get("tries"):
@@ -8038,8 +8039,8 @@ def settled_repairs(st: State) -> set[str]:
             | {r.get("qid") for r in st.get("repairs") or [] if r.get("qid")})
 
 
-def doubted_unsettled(a, st: State) -> tuple[list[str], int]:
-    """(working questions, held-out count) whose golden the judge doubted in
+def doubted_unsettled(a, st: State) -> tuple[list[str], list[str]]:
+    """(working questions, held-out ones, which are counted and never printed) whose golden the judge doubted in
     the baseline check, counted as R check counts them (split_doubts: a doubt
     is not counted where a run of the check matched that golden), and that
     no repair of this run settled yet."""
@@ -8047,17 +8048,17 @@ def doubted_unsettled(a, st: State) -> tuple[list[str], int]:
     o = st.get("origin") or {}
     labels = rejudged(st, list(o.get("a") or []) + list(o.get("b") or []))
     if not labels:
-        return [], 0
+        return [], []
     try:
         doubted = doubted_in(a, labels, st.get("rows_dir"))
         runs = [side_verdicts(a, [lab], st.get("rows_dir")) for lab in labels]
     except (Refused, SystemExit):
-        return [], 0
+        return [], []
     matched = {q for r in runs for q, v in r.items() if score_rules.outcome(v) == "pass"}
     left = sorted(doubted - matched - settled_repairs(st))
     splits = case_splits(a.set_dir)
     work = [q for q in left if splits.get(q, "") in WORKING_SPLITS]
-    return work, len(left) - len(work)
+    return work, [q for q in left if q not in work]
 
 
 REPAIR_CHANGED = {"key": "its golden changed", "rubric": "its rubric changed", "question": "the question was reworded"}
@@ -8091,8 +8092,7 @@ def held_unsettled(a, st: State) -> dict[str, str]:
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
         if c.get("kind") != "quality" or c.get("last") == "open" or not c.get("rounds") and not c.get("check"):
             continue
-        r = read_result(a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json")
-        for q in held_goldens(r):
+        for q in held_goldens(read_result(decision_file(a, c))):
             if q not in done:
                 out.setdefault(q, c["id"])
     return out
@@ -8104,10 +8104,27 @@ def repair_dir(a, qid: str) -> pathlib.Path:
     return a.out / "repair" / slug(qid)
 
 
-def repair_request(a, qids: list[str]) -> str:
+def repair_request(a, qids: list[str], listed: str = "") -> str:
     """What the conductor hands the repair agent for each question: its id
-    and the folder for its files (reference/repair-agent.md)."""
-    return "; ".join(f"{q}, files in {repair_dir(a, q)}" for q in qids)
+    and the folder for its files (reference/repair-agent.md). A held-out
+    question is counted: `listed` is where the agent, which may know its id,
+    reads it itself."""
+    splits = case_splits(a.set_dir)
+    work = [q for q in qids if splits.get(q, "") in WORKING_SPLITS]
+    n = len(qids) - len(work)
+    return "; ".join([*(f"{q}, files in {repair_dir(a, q)}" for q in work),
+                      *([f"{n} held out, whose ids the agent reads itself in {listed} and you do not, files in "
+                         f"{a.out / 'repair'}/<id>"] if n else [])])
+
+
+def decision_file(a, c: dict) -> pathlib.Path:
+    """The keep rule's result behind candidate c's last decision (eval.py accept --result)."""
+    return a.out / "accept" / f"{c['id']}_{int(c.get('rounds') or 0)}.json"
+
+
+def held_in(a, c: dict) -> str:
+    """Where a decision's held goldens are listed by id, for the repair agent (held_goldens)."""
+    return f"{decision_file(a, c)} (heldForRepair, doubtedGoldens)"
 
 
 def judging_unsettled(a, st: State) -> list[str]:
@@ -8130,15 +8147,17 @@ def repair_steps(a, st: State) -> list[str]:
     work, held_out = doubted_unsettled(a, st)
     if work or held_out:
         out.append(f"the repair agent for each golden the judge doubted in the baseline check, not settled yet ("
-                   + ", ".join(work + ([f"{held_out} held out, named by R check"] if held_out else []))
+                   + ", ".join(work + ([f"{len(held_out)} held out"] if held_out else []))
                    + f"): start it if it is not running (reference/repair-agent.md), handing it "
-                   + (repair_request(a, work) if work else "each question's id and its folder under "
-                      f"{a.out / 'repair'}") + ", then carry on")
+                   + repair_request(a, work + held_out, "the run.json of each run of the baseline check "
+                                    "(doubtedGoldens)") + ", then carry on")
     held = held_unsettled(a, st)
     for c in dict.fromkeys(held.values()):
         qs = [q for q, x in held.items() if x == c]
-        out.append(f"the repair agent for each golden {c}'s decision held for repair ({', '.join(qs)}): start it if "
-                   f"R decide did not (reference/repair-agent.md), handing it {repair_request(a, qs)}, then carry on")
+        out.append(f"the repair agent for each golden {c}'s decision held for repair ({named_questions(a, qs)}): "
+                   f"start it if R decide did not (reference/repair-agent.md), handing it "
+                   f"{repair_request(a, qs, held_in(a, {str(x['id']): x for x in st.cands().values()}[c]))}, "
+                   f"then carry on")
     seen = {*work, *held}
     flaky = [q for q in judging_unsettled(a, st) if q not in seen] if st.get("baseline_check") else []
     if flaky:
@@ -10750,27 +10769,22 @@ def route_unstable(flips: list[dict], judge_mixed: set[str]) -> list[str]:
         else:
             out.append(f"# unstable {q}: not classified. Read both answers, then sort it by hand")
     if held:
-        out.append(f"# unstable: {golden_routes.named(held, held)}, never diagnosed and never named; R check named "
-                   f"the working questions on their patterns")
+        out.append(f"# unstable: {golden_routes.named(held, held)}, never diagnosed and never named")
     return out
 
 
-def held_out_failures(set_dir: pathlib.Path, runs: list[dict]) -> list[str]:
-    """How many holdout and test questions failed on any run, the working
-    questions that share their patterns, and their patterns and pairs no
-    working question has (reference/measurement.md, "Held-out questions"). None is named. Reads the set's
-    tags only, never the question's answer, key or failure reason: the
-    verdicts give pass or fail, and nothing else is read."""
+def held_out_failures(set_dir: pathlib.Path, runs: list[dict]) -> int:
+    """Say how many holdout and test questions failed on any run (reference/measurement.md, "Held-out
+    questions"), and nothing more: a failed one's patterns, or the working questions that share them, can
+    say which it is. The set audit lists every held-out pattern no working question has, whatever passed."""
     import flip_table
-    import set_audit
-    tags = set_audit.read_tags(set_dir)
-    split = {t["qid"]: t.get("split") for t in tags}
-    failed = sorted({q for v in runs for q, x in v.items()
-                     if split.get(q) in ("holdout", "test") and flip_table.passed(x) is False})
-    lines = set_audit.neighbour_lines([set_audit.working_neighbours(tags, q) for q in failed])
-    for line in lines:
-        print(line, file=sys.stderr)
-    return lines
+    split = case_splits(set_dir)
+    failed = {q for v in runs for q, x in v.items()
+              if split.get(q) in decide_rules.HELD_OUT_SPLITS and flip_table.passed(x) is False}
+    if failed:
+        print(f"# {len(failed)} held out failed: counted, never named or diagnosed. What the loop can learn from is "
+              f"the set audit's list of patterns no working question has (reference/sizing-a-set.md)", file=sys.stderr)
+    return len(failed)
 
 
 def repaired_keys(set_dir: pathlib.Path) -> list[str]:
@@ -12064,7 +12078,7 @@ def reopen_changes(a, st: State, c: dict) -> list[str]:
         changed.append(f"the keep rule changed (version {ver} decided it; it is {accept.KEEP_RULE_VERSION} now)")
     repaired = repaired_since(a, c, at)
     if repaired:
-        changed.append(f"key repaired after the decision: {', '.join(repaired)}")
+        changed.append(f"key repaired after the decision: {named_questions(a, repaired)}")
     return changed
 
 
@@ -12511,13 +12525,16 @@ def cmd_decide(a) -> int:
     explain = fired if d["reason"] != "lost_with_search_edits" else {}
     if d["reason"] == "needs_reason":
         sc = r.get("score") or {}
+        splits = case_splits(a.set_dir)
+        flipped = {"a held-out question" if splits.get(q, "") not in WORKING_SPLITS else q: how
+                   for q, how in flips.items()}
         # A lot of movement hands over every question gained and lost (the
         # owner's ruling Q1); the other triggers name at most 20.
         told = "; ".join(f"{decide_rules.TRIGGER_WORDS[k]}: " + (
             f"gained {', '.join(sc.get('gained') or []) or 'none'}; lost {', '.join(v)}"
-            if k == "movement" else ', '.join(v[:20]) + (f" and {len(v) - 20} more" if len(v) > 20 else ""))
+            if k == "movement" else named_questions(a, v[:20]) + (f" and {len(v) - 20} more" if len(v) > 20 else ""))
             for k, v in explain.items())
-        told += "".join(f"; {q} was {how}" for q, how in flips.items())
+        told += "".join(f"; {q} was {how}" for q, how in flipped.items())
         short = (a.explain or "").strip()
         raise Refused(f"the keep rule would keep {c['id']} (gained {len(sc.get('gained') or [])}, lost "
                       f"{len(sc.get('lost') or [])}, net {sc.get('net', 0):+d}), but it asks for your judgement "
@@ -12745,12 +12762,12 @@ def held_goldens(r: dict) -> list[str]:
 
 def after_decision(a, st: State, c: dict, r: dict) -> None:
     """Once a candidate is decided, name each golden the keep rule held or
-    halted on. Decide only decides: repairing a golden is the Golden step's
+    halted on (a held-out one is counted). Decide only decides: repairing a golden is the Golden step's
     (repair_held), which the loop that called R decide asks for next."""
     doubted = held_goldens(r)
     if doubted:
-        print(f"# held for repair: {', '.join(doubted)}. Start the repair agent for each "
-              f"(reference/repair-agent.md), handing it {repair_request(a, doubted)}.", file=sys.stderr)
+        print(f"# held for repair: {named_questions(a, doubted)}. Start the repair agent for each "
+              f"(reference/repair-agent.md), handing it {repair_request(a, doubted, held_in(a, c))}.", file=sys.stderr)
 
 
 def repair_held(a, cid: str) -> None:
@@ -13445,8 +13462,9 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     golden past the per-run limit is held for a person without starting the
     agent."""
     from boxes.golden_rules import MAX_REPAIRS_PER_RUN, REPAIR_DERIVATIONS_AUTOMATIC
+    who = named_questions(a, [qid])
     if qid in (st.get("repaired") or []) or qid in (st.get("held") or []):
-        print(f"# {qid}: already repaired or held in this run; not repaired again", file=sys.stderr)
+        print(f"# {who}: already repaired or held in this run; not repaired again", file=sys.stderr)
         return "nothing"
     done = st.get("repaired") or []
     if max(len(done), int(st.get("repair_n", 0))) >= MAX_REPAIRS_PER_RUN:
@@ -13479,7 +13497,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
                 # needs; when it does not, they stay as they were, and R says so.
                 needs = resp.get("needs")
                 if not needs:
-                    print(f"# {qid}: the repair agent named no needs, so they are kept as they were; "
+                    print(f"# {who}: the repair agent named no needs, so they are kept as they were; "
                           f"check them before the pull request", file=sys.stderr)
                 r_verb(a, "repair", "--qid", qid, "--golden", str(g), "--record", str(rf), "--reason", reason,
                        "--derivations", str(REPAIR_DERIVATIONS_AUTOMATIC),
@@ -13494,12 +13512,12 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
     if outcome == "hold":
         r_verb(a, "repair", "--qid", qid, "--hold", "--reason", reason)
         return "held"
-    print(f"# {qid}: the repair agent found nothing to repair ({outcome})", file=sys.stderr)
+    print(f"# {who}: the repair agent found nothing to repair ({outcome})", file=sys.stderr)
     if outcome == "nothing" and qid in doubted_in(a, rejudged(st, base_labels_now(st)), st.get("rows_dir")):
         try:
             r_verb(a, "repair", "--qid", qid, "--clear", "--reason", reason)
         except Refused as exc:
-            print(f"# {qid}: the doubt stays: {str(exc).splitlines()[0][:200]}", file=sys.stderr)
+            print(f"# {who}: the doubt stays: {str(exc).splitlines()[0][:200]}", file=sys.stderr)
     return "nothing"
 
 
@@ -13830,7 +13848,7 @@ def confirm_undecided(a, st: State, cf: dict, kept: list[dict], d: dict) -> int:
     most MAX_RERUN_ROUNDS rounds. Still unread after that, or unread for a reason more tries cannot clear,
     it is undecided: nothing is recorded as decided, the kept edits stay kept and not confirmed, so no
     pull request carries them (confirm_due), and the reason says what evidence is missing. Held-out
-    questions are named by id and counted, never shown."""
+    questions are counted, never named."""
     want = (d.get("rerun") or {}).get("baseline") or {}
     rounds = int(cf.get("rounds") or 0)
     cannot_serve = False

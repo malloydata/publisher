@@ -103,13 +103,14 @@ fail (`R repair --still-wrong`, `repair-agent.md`). Never reword the question.
 
 A holdout or test question that changes result is never diagnosed: the loop
 must not read its answer, golden or failure. Its coverage is checked from tags
-only. After every check, `R check` prints how many held-out questions failed on
-either run, the working questions that share their patterns, and each pattern
-or pair of patterns no working question has, with the fix "add a working
-question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
-surface"). It never names a failed one, and neither do flip triage, `R
-judge-check` or diagnose: they print how many were held out. Which held-out
-question failed, passed or changed is for a person to look up. The set audit refuses a set with such a pair before the next run.
+only, before a run and whatever passed: the set audit lists each held-out
+pattern and pair of patterns no working question has, with the fix "add a
+working question on A + B" (`sizing-a-set.md`, "Growing a set from the model's
+surface"), and refuses the set until it is fixed. After every check, `R check`
+prints how many held-out questions failed on either run and nothing else: a
+failed question's patterns can say which it is. Flip triage, `flip_table.py`,
+`R judge-check`, `R decide` and diagnose count them too, and name none. Which
+held-out question failed, passed or changed is for a person to look up.
 
 ## Voided answers
 

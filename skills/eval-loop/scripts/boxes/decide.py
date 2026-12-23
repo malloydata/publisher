@@ -169,16 +169,6 @@ def rerouted(c: values.Comparison, i: dict[str, Any]) -> bool:
         and a not in spec.found and b not in spec.found
 
 
-def names_of(qids: list[str], hidden: frozenset[str] | set[str] = frozenset(), each=str) -> str:
-    """Items by name, for a reason a person or the agent running the loop reads: one in `hidden` (a held-out
-    question) is counted and never named. `each` says one shown item (its id, or its id and what it moved
-    between)."""
-    shown = [each(q) for q in qids if q not in hidden]
-    n = len(qids) - len(shown)
-    held = f"{n} held out" if n else ""
-    return ", ".join(shown) + (f" and {held}" if shown and held else held)
-
-
 def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tuple[bool | None, str]:
     o = cond["otherwise"]
     ok, detail = total_check(c, o["total"], o["op"])
@@ -247,14 +237,14 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         mine = [q for q in aims if q in up]
         if aims and not mine:
             # Kept all the same when nothing got worse: it helped. The decision says what it was kept on.
-            return True, (f"search outcome got better on questions it did not aim at: {names_of(up, hidden)}; its "
+            return True, (f"search outcome got better on questions it did not aim at: {decide_rules.names_of(up, hidden)}; its "
                           f"aimed questions stayed the same{said}")
-        return True, (f"{len(up)} question(s) got a better search outcome: {names_of(up, hidden)}"
+        return True, (f"{len(up)} question(s) got a better search outcome: {decide_rules.names_of(up, hidden)}"
                       + (f" ({len(mine)} of the {len(aims)} it aimed at)" if aims else "") + said)
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
-            return None, f"{len(one)} item(s) judged on one side only: {names_of(one, hidden)}; measure that side again"
+            return None, f"{len(one)} item(s) judged on one side only: {decide_rules.names_of(one, hidden)}; measure that side again"
         return True, "every item judged on both sides or neither"
     if check == "no_move":
         def now(i: dict[str, Any]) -> str | None:
@@ -264,7 +254,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         said, why = cond.get("said") or {}, cond.get("why") or {}
         if hit:
             # Each item under the reason for the status it moved to, in the order `to` gives.
-            named = "; ".join(f"{why.get(s, s)}: {names_of([i['qid'] for i in hit if now(i) == s], hidden)}"
+            named = "; ".join(f"{why.get(s, s)}: {decide_rules.names_of([i['qid'] for i in hit if now(i) == s], hidden)}"
                               for s in cond["to"] if any(now(i) == s for i in hit))
             return False, f"{len(hit)} {said.get('failed') or f'item(s) went from {frm} to {to}'}: {named}"
         return True, said.get("held") or f"no item went from {frm} to {to}"
@@ -274,7 +264,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         said = cond.get("said") or {}
         if hit:
             by = {i["qid"]: i for i in hit}
-            which = names_of(list(by), hidden, lambda q: f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})")
+            which = decide_rules.names_of(list(by), hidden, lambda q: f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})")
             return False, f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {which}"
         return True, said.get("held") or "no item got worse"
     if check == "total_above":
@@ -289,7 +279,7 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         words = " or ".join(cond["statuses"])
         if hit:
             return (None if cond.get("found") == "unread" else False), \
-                f"{len(hit)} item(s) {words} on the candidate: {names_of(hit, hidden)}"
+                f"{len(hit)} item(s) {words} on the candidate: {decide_rules.names_of(hit, hidden)}"
         return True, f"no item {words} on the candidate"
     if check == "no_slower":
         # A score here is minus a time in ms (score_replay, score_simulation),
@@ -323,11 +313,11 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
     Comparison when the caller already holds it (accept.py writes it into its
     result beside the Comparison): the answer conditions are then read from
     it, not worked out again (keep_answer.read). It changes nothing else.
-    `hidden` are the items a reason must not name (the held-out questions): a
-    reason counts them. The Decision's `lost` still holds every lost item.
+    `hidden` are the items a reason must not name, beside the Comparison's own
+    held-out questions (their split): a reason counts them. The Decision's `lost` still holds every lost item.
     Refuses (ValueError) a rule of another instrument, and a Comparison that
     is of another Candidate than `candidate_id` (decide_rules.candidate_refusal)."""
-    hidden = frozenset(hidden)
+    hidden = frozenset(hidden) | {i["qid"] for i in c.items if i.get("split") in decide_rules.HELD_OUT_SPLITS}
     if rule.get("instrument") != c.instrument:
         raise ValueError(f"Refused: rule {rule.get('name')!r} is for the {rule.get('instrument')} instrument, "
                          f"and the comparison is of {c.instrument}.")
@@ -356,7 +346,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         result = "dropped" if first["held"] is False else "undecided"
         reason = f"{result}: {first['detail']}"
         if result == "dropped" and lost:
-            reason += f"; items lost ({len(lost)}): {names_of(lost, hidden)}"
+            reason += f"; items lost ({len(lost)}): {decide_rules.names_of(lost, hidden)}"
     elif rule.get("in_order"):
         result = "kept"
         reason = "kept: " + "; ".join(x["detail"] for x in conds)
@@ -367,7 +357,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         result = "dropped"
         reason = "dropped: " + "; ".join(x["detail"] for x in conds if x["held"] is False)
         if lost:
-            reason += f"; items lost ({len(lost)}): {names_of(lost, hidden)}"
+            reason += f"; items lost ({len(lost)}): {decide_rules.names_of(lost, hidden)}"
     elif any(x["held"] is None for x in conds):
         result = "undecided"
         reason = "undecided: " + "; ".join(x["detail"] for x in conds if x["held"] is None)

@@ -456,6 +456,20 @@ KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, e
 LATENCY_HELD = "latency_rule_held"
 
 
+# The splits whose questions the agent conducting a run is never told by name, only how many.
+HELD_OUT_SPLITS = ("holdout", "test")
+
+
+def names_of(qids: list[str], hidden: frozenset[str] | set[str] = frozenset(), each=str) -> str:
+    """Items by name, for a reason a person or the agent running the loop reads: one in `hidden` (a held-out
+    question) is counted and never named. `each` says one shown item (its id, or its id and what it moved
+    between)."""
+    shown = [each(q) for q in qids if q not in hidden]
+    n = len(qids) - len(shown)
+    held = f"{n} held out" if n else ""
+    return ", ".join(shown) + (f" and {held}" if shown and held else held)
+
+
 def reason_missing(explain: dict[str, list[str]], explanation: str | None) -> str | None:
     """What a written reason still lacks before a candidate a trigger fired on
     is kept; None when it is enough. Every trigger asks for a sentence of
@@ -580,8 +594,8 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool, aims: Iterable[str]
         n = len(void)
         return {"result": "undecided", "reason": "held_out_unmeasured",
                 "detail": (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and got no verdict "
-                           f"on any try with the edits, so nothing says {'it' if n == 1 else 'they'} held "
-                           f"({', '.join(void)}): an agent reads why each try was void, then the confirm check is "
+                           f"on any try with the edits, so nothing says {'it' if n == 1 else 'they'} held: "
+                           f"an agent reads why each try was void, then the confirm check is "
                            f"measured again")}
     if held is not True:
         short = {q: int(n) for q, n in (r.get("heldOutShort") or {}).items()}
@@ -591,7 +605,7 @@ def confirm_quality(r: dict[str, Any], *, search_kept: bool, aims: Iterable[str]
         said = (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and failed with the edits, "
                 f"and had too few tries before to say {'it' if n == 1 else 'they'} always passed: {tries} more "
                 f"{'try' if tries == 1 else 'tries'} of {'it' if n == 1 else 'them'} on the model before the edits "
-                f"would settle it ({', '.join(sorted(short))})" if short else held_why)
+                f"would settle it" if short else held_why)
         return {"result": "undecided", "reason": "held_out_short", "detail": said,
                 **({"rerun": {"baseline": short}} if short else {})}
     if search_kept:

@@ -363,7 +363,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "skillsRoot", "harnessVersion",
                 "judgeSkills",
                 "improverManifest", "doubtedGoldens",
-                "packageSha", "servedRevision", "datasetSha",
+                "packageSha", "servedRevision", "datasetSha", "heldOut",
                 # Which start of the server answered (GET /api/v0/status).
                 "bootId",
                 # A latency replay's workload file, hashed: what it timed.

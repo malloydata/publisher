@@ -56,7 +56,7 @@ sys.path.insert(0, str(HERE))
 import run_baseline as rb  # noqa: E402
 from boxes import score_answer  # noqa: E402
 import ledger  # noqa: E402
-from boxes import decide, measure_rules, score_rules  # noqa: E402
+from boxes import decide_rules, measure_rules, score_rules  # noqa: E402
 
 DEFAULT_JUDGE = "sonnet"
 VERDICTS = score_rules.JUDGE_VERDICTS
@@ -263,7 +263,7 @@ def judge_sample(a: argparse.Namespace) -> int:
                   f"  (judge spend so far ${cost:.2f})")
     again = [r["qid"] for r in rows if r["qid"] in held]
     if again:
-        print(f"  {decide.names_of(again, held)} judged again too: never named, counted in the totals below")
+        print(f"  {decide_rules.names_of(again, held)} judged again too: never named, counted in the totals below")
     errors = sum(r["errors"] for r in rows)
     # An answer every judgement of which failed tells nothing about the judge.
     rows_judged = [r for r in rows if r["errors"] < len(r["got"])]
@@ -286,7 +286,7 @@ def judge_sample(a: argparse.Namespace) -> int:
         a.out.write_text(json.dumps(report, indent=2))
     if not_judged:
         print(f"\nstopped at the cost cap: the judge has cost ${cost:.2f}, at or over --max-cost-usd {cap:g}, "
-              f"so {len(not_judged)} answer(s) were not judged again: {decide.names_of(not_judged, held)}. Fix: R judge-check "
+              f"so {len(not_judged)} answer(s) were not judged again: {decide_rules.names_of(not_judged, held)}. Fix: R judge-check "
               f"--again with a larger --max-cost-usd", file=sys.stderr)
         return 1
     if not rows_judged:

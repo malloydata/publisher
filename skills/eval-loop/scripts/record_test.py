@@ -3805,10 +3805,10 @@ class SearchFirstTest(Base):
         self.assertIn("box.py diagnose --record", said["R show in the search phase"])
         self.assertIn("and 1 held out", said["R show in the search phase"])
 
-    def test_r_check_still_names_the_working_questions_on_a_failed_sealed_question_s_patterns(self):
+    def test_r_check_counts_the_sealed_questions_that_failed_and_shows_no_pattern(self):
         said = self.sealed_run()
-        self.assertRegex(said["R check"], r"# \d+ held out failed\. Working questions on their patterns: ")
-        self.assertNotIn("held-out q3", said["R check"])
+        self.assertRegex(said["R check"], r"# \d+ held out failed: counted, never named or diagnosed\.")
+        self.assertNotIn("their patterns", said["R check"])
 
     def test_r_measure_says_what_search_returned_as_the_record_reads_it(self):
         """Paid run 7, item 10: the run printed one search share and the app another, with no word on why. R
@@ -6209,9 +6209,10 @@ class RepairWordsTest(unittest.TestCase):
 
 
 class HeldOutFailuresTest(unittest.TestCase):
-    """After a check, a failing holdout question is matched to working ones by tags only."""
+    """After a check, the held-out questions that failed are counted, and nothing else is said of them."""
 
-    def test_a_failing_holdout_is_counted_names_working_questions_and_reads_no_key(self):
+    def test_a_failing_holdout_is_counted_and_its_patterns_are_not_shown(self):
+        """A failed question's patterns, or the working questions that share them, can say which it is."""
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         rows = [{"qid": "d-a", "split": "dev", "family": "fa", "patterns": ["rank", "season"],
@@ -6222,14 +6223,15 @@ class HeldOutFailuresTest(unittest.TestCase):
         (d / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            lines = record.held_out_failures(d, [{"h-x": "no_match", "h-y": "match", "d-a": "no_match"},
-                                                 {"h-x": "match", "h-y": "match"}])
-        self.assertEqual(lines, [
-            "# 1 held out failed. Working questions on their patterns: d-a (rank)",
-            "#   no working question has threshold. Fix: add a working question on threshold",
-            "#   no working question has rank + threshold. Fix: add a working question on rank + threshold"])
-        self.assertNotIn("h-x", err.getvalue())
-        self.assertNotIn("SECRET", err.getvalue())
+            n = record.held_out_failures(d, [{"h-x": "no_match", "h-y": "match", "d-a": "no_match"},
+                                             {"h-x": "match", "h-y": "match"}])
+        self.assertEqual(n, 1)
+        self.assertEqual(err.getvalue(), "# 1 held out failed: counted, never named or diagnosed. What the loop can "
+                                         "learn from is the set audit's list of patterns no working question has "
+                                         "(reference/sizing-a-set.md)\n")
+        with contextlib.redirect_stderr(io.StringIO()) as none:
+            self.assertEqual(record.held_out_failures(d, [{"h-x": "match", "d-a": "no_match"}]), 0)
+        self.assertEqual(none.getvalue(), "")
 
 
 class RouteUnstableTest(unittest.TestCase):
@@ -6246,8 +6248,7 @@ class RouteUnstableTest(unittest.TestCase):
                  {"qid": "o", "split": "dev", "class": "question_or_rubric", "dimension": "period"}]
         lines = record.route_unstable(flips, {"j"})
         got = {line.split()[2].rstrip(":"): line for line in lines}
-        self.assertEqual(lines[-1], "# unstable: 2 held out, never diagnosed and never named; R check named the "
-                                    "working questions on their patterns")
+        self.assertEqual(lines[-1], "# unstable: 2 held out, never diagnosed and never named")
         self.assertNotIn("held-", "".join(lines))
         self.assertIn("Start the repair agent", got["k"])
         self.assertIn("graded inconsistently", got["j"])
@@ -11011,16 +11012,23 @@ class DecideDoesNotRepair(unittest.TestCase):
     the Golden step (repair_held), never inside R decide."""
 
     def test_a_held_golden_is_named_and_not_repaired_by_decide(self):
-        r = {"result": "undecided", "reason": "doubted_golden", "doubtedGoldens": ["q7"], "heldForRepair": ["q3"]}
+        r = {"result": "undecided", "reason": "doubted_golden", "doubtedGoldens": ["q7"], "heldForRepair": ["q3", "h1"]}
         err = io.StringIO()
+        set_dir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, set_dir, True)
+        (set_dir / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "split": s}) + "\n" for q, s in (
+            ("q3", "dev"), ("q7", "dev"), ("h1", "holdout"))))
         with mock.patch.object(record, "agent_command", lambda a: ["fake-agent"]), \
                 mock.patch.object(record, "auto_repair", lambda *a, **k: self.fail("Decide started a repair")), \
                 contextlib.redirect_stderr(err):
-            record.after_decision(mock.Mock(out=pathlib.Path("/o")), None, {"id": "c1"}, r)
+            record.after_decision(mock.Mock(out=pathlib.Path("/o"), set_dir=set_dir), None, {"id": "c1"}, r)
         # Paid run 5: the repair agent wrote its files beside the conductor's folder. Its request names its folder.
-        self.assertEqual(err.getvalue(), "# held for repair: q3, q7. Start the repair agent for each "
+        # The conductor is not told which held-out question it is: the repair agent, which may know, reads the id.
+        self.assertEqual(err.getvalue(), "# held for repair: q3, q7, 1 held out. Start the repair agent for each "
                                          "(reference/repair-agent.md), handing it q3, files in /o/repair/q3; q7, "
-                                         "files in /o/repair/q7.\n")
+                                         "files in /o/repair/q7; 1 held out, whose ids the agent reads itself in "
+                                         "/o/accept/c1_0.json (heldForRepair, doubtedGoldens) and you do not, files "
+                                         "in /o/repair/<id>.\n")
 
     def test_the_golden_step_repairs_each_held_golden_inside_the_limits(self):
         out = pathlib.Path(tempfile.mkdtemp())
@@ -12442,6 +12450,18 @@ class JudgementTest(Base):
 
     def test_a_lost_stable_pass_asks_for_an_explanation(self):
         self.lost("easy_lost")
+
+    def test_a_held_out_question_that_went_unsure_asks_for_an_explanation_and_is_not_named(self):
+        held = "q9"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**json.loads(x), **({"split": "holdout"} if json.loads(x)["qid"] == held else {})}) + "\n"
+            for x in (self.set / "cases.jsonl").read_text().splitlines()))
+        self.baseline()
+        self.decide_one()
+        self.fake.accept_explain = {"easy_neither": ["q3", held]}
+        msg = self.refused("decide")
+        self.assertIn(": q3, 1 held out", msg)
+        self.assertNotIn(held, no_temp_names(msg))
 
     def test_a_lost_critical_question_asks_for_an_explanation(self):
         self.lost("critical_lost")

@@ -1049,6 +1049,20 @@ def skill_lines(skill_uses: dict | None, _unused: int | None = None) -> list[str
     return lines
 
 
+def rerun_qids(ap: argparse.ArgumentParser, a: argparse.Namespace) -> str:
+    """--rerun: the questions the acceptance check's result asks to run again on one side, as --only takes them."""
+    if not (a.rerun and a.rerun_side) or a.only or a.slice or a.tag:
+        ap.error("--rerun RESULT and --rerun-side baseline|candidate go together, without --only, --slice or --tag")
+    try:
+        qids = list(json.loads(a.rerun.read_text())["rerunTries"][a.rerun_side])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        ap.error(f"--rerun: {a.rerun} is not an acceptance check's result ({type(exc).__name__}). Fix: name the "
+                 f"file eval.py accept printed")
+    if not qids:
+        ap.error(f"--rerun: {a.rerun} asks for no rerun on the {a.rerun_side} side")
+    return ",".join(qids)
+
+
 def some(qids: list[str], held: set[str]) -> str:
     """The first eight questions a line may name, then how many are held out."""
     from golden_routes import named
@@ -2418,6 +2432,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--only", default=None, help="comma-separated qids")
+    ap.add_argument("--rerun", type=pathlib.Path, default=None, metavar="RESULT",
+                    help="answer the questions an acceptance check asked to rerun (eval.py accept writes RESULT): "
+                         "the held-out ones among them are taken from the file and never named")
+    ap.add_argument("--rerun-side", choices=("baseline", "candidate"), default=None,
+                    help="with --rerun: the model that is served, whose reruns these are")
     ap.add_argument("--include-unscorable", action="store_true",
                     help="also answer the cases whose golden cannot be scored (no golden, "
                          "or one that is provisional, invalid, ambiguous or waiting for "
@@ -2474,6 +2493,8 @@ def main(argv: list[str] | None = None) -> int:
     a.rerun_flags = rerun_flags(ap, a)
     cfg = resolve_config(a)
     imply_flags(a)
+    if a.rerun or a.rerun_side:
+        a.only = rerun_qids(ap, a)
     # A slice becomes `--only` here, before anything reads `a.only` (the
     # coverage check, the rebuild, the case list), and run.json records it.
     a.slice_used = (slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir))
@@ -2965,6 +2986,9 @@ def main(argv: list[str] | None = None) -> int:
         # Content hash of the set, beside the human-readable version. A golden
         # repair moves this without anyone remembering to bump anything.
         datasetSha=ledger.dataset_sha(a.set_dir),
+        # The held-out questions it answered: what compares this run later (flip_table.py) counts them and
+        # names none, with no set at hand.
+        heldOut=sorted(c["qid"] for c in cases if ledger.is_held_out(c)),
         # What the SERVER says it served, taken rather than recomputed.
         # packageSha covers every model path, skill and agent in the package, so
         # an edit to an imported file moves it where a sha of --model-path does not.

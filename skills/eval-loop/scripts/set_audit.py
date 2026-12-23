@@ -199,47 +199,6 @@ def read_tags(set_dir: pathlib.Path) -> list[dict]:
     return out
 
 
-def working_neighbours(tags: list[dict], qid: str) -> dict:
-    """For one held-out question, from tags only: the working questions that
-    share a pattern with it, most shared first, and its pattern pairs no
-    working question has. A held-out failure is never diagnosed; this says
-    where the loop can learn the same thing."""
-    me = next((t for t in tags if t.get("qid") == qid), None)
-    if not me:
-        return {"qid": qid, "patterns": [], "working": [], "missing_pairs": []}
-    mine = set(me.get("patterns") or [])
-    work = [t for t in measured(tags) if t.get("split") == "dev"]
-    shared = sorted(((len(mine & set(t.get("patterns") or [])), t["qid"],
-                      sorted(mine & set(t.get("patterns") or []))) for t in work), key=lambda x: (-x[0], x[1]))
-    pairs_seen = set().union(*(pattern_pairs(t.get("patterns")) for t in work)) if work else set()
-    return {"qid": qid, "patterns": sorted(mine),
-            "working": [{"qid": q, "shared": ps} for n, q, ps in shared if n],
-            "missing_pairs": [list(x) for x in sorted(pattern_pairs(me.get("patterns")) - pairs_seen)]}
-
-
-def neighbour_lines(ns: list[dict], limit: int = 5) -> list[str]:
-    """`working_neighbours` of every held-out question that failed, in one account for the conductor: how many
-    failed, the working questions on their patterns, and each pattern and pair of patterns no working question
-    has. No failed question is named, and no pattern is said to be one question's."""
-    from boxes.decide import names_of
-    if not ns:
-        return []
-    failed = [n["qid"] for n in ns]
-    shared: dict[str, set[str]] = {}
-    for n in ns:
-        for w in n["working"]:
-            shared.setdefault(w["qid"], set()).update(w["shared"])
-    ws = sorted(shared.items(), key=lambda x: (-len(x[1]), x[0]))
-    out = [f"# {names_of(failed, set(failed))} failed. "
-           + ("Working questions on their patterns: " + "; ".join(f"{q} ({' + '.join(sorted(ps))})" for q, ps in ws[:limit])
-              + (f"; and {len(ws) - limit} more" if len(ws) > limit else "") if ws else
-              "No working question shares a pattern with them")]
-    lacking = sorted({p for n in ns for p in n["patterns"]} - {p for ps in shared.values() for p in ps})
-    pairs = sorted({tuple(x) for n in ns for x in n["missing_pairs"]})
-    return out + [f"#   no working question has {p}. Fix: add a working question on {p}"
-                  for p in [*lacking, *(f"{a} + {b}" for a, b in pairs)]]
-
-
 def one_group(counts: dict[str, int]) -> bool:
     return not counts.get("holdout") and not counts.get("test")
 

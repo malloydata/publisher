@@ -134,8 +134,9 @@ app's page of a holdout or test question. Never pass `--show-values`. The
 judge's reasons reach you through diagnose and the repair agent.
 
 The app's other pages hold to the same rule, so you can read a run's page
-and a change's. They name a held-out question "Held-out question <qid>",
-with no text. They count the held-out questions of a finding and of the
+and a change's as text, with the command below. The app names a held-out
+question "Held-out question <qid>", with no text, for a person; the command
+leaves the id out, so never open those pages another way. They count the held-out questions of a finding and of the
 routes written for a change, and list none of their routes, the reasons a
 route is stale, or the query of an answer. A finding stores none of that
 for a held-out question either.
