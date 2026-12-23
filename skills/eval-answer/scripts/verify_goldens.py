@@ -100,8 +100,9 @@ too, which also needs its two stored derivations.
 With no truth package it is promoted from the model alone, when the model is
 merged (golden_routes.unmerged) and the golden agent says its words are
 settled, and `verifiedBy` says no raw data check was made.
-An `unanswerable` golden is settled by its rubric, after the queries it
-carries are run on the truth server (`refusal_check`).
+An `unanswerable` golden is settled by its rubric, once the queries it
+carries ran on the truth server, or with none on the served model, and gave
+usable answers over sources that hold rows (`refusal_check`).
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -168,14 +169,14 @@ import sys
 import tempfile
 import traceback
 import urllib.parse
-from typing import Any, Iterable, NamedTuple
+from typing import Any, Callable, Iterable, NamedTuple
 
 import config
 from check_must_not_use import candidate as must_not_use_candidate
 from json_scan import json_objects  # noqa: E402
 import golden_rows
 import ledger
-from publisher_rest import access_refusal, get_json, givens_taken  # the direct paths to a Publisher
+from publisher_rest import access_refusal, capped_said, get_json, givens_taken  # the direct paths to a Publisher
 # Under the name the tests replace. The strict reader: no rows is evidence here (refusal_check).
 from publisher_rest import rows_or_error as try_query
 
@@ -257,31 +258,74 @@ def expects_nothing(result: Any) -> bool:
         return bool(SAID_EMPTY.search(text))
 
 
-def refusal_check(g: dict[str, Any], a: argparse.Namespace | None, givens: Any = None) -> tuple[str | None, str]:
-    """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
-    `a` is None with no truth server.
+Ask = Callable[[str], tuple[list[dict[str, Any]], str | None]]
+RUN_FROM = re.compile(r"\brun:\s*(`[^`]+`|\w+)\s*(?=->|\+|extend\b)")
 
-    The one rule for a contradiction: a query meant to find nothing found something. A `canonicalQuery`
-    looks for what the golden says is missing, so it is meant to find nothing; an evidence query is when its
-    recorded `result` says so. Any other evidence query (the range the data covers) only has to run.
+
+def no_data_behind(q: str, ask: Ask) -> str | None:
+    """Why a query that found nothing shows no gap, or None: the source it reads must hold rows. A package that
+    loaded no data finds nothing for any question."""
+    q = rewrite_table_refs(q)
+    runs = list(RUN_FROM.finditer(q))
+    if not runs:
+        return "found nothing and names no source whose rows could be counted, so the data may not be loaded"
+    source = runs[-1].group(1)
+    rows, err = ask(f"{q[:runs[-1].start()]}run: {source} -> {{ aggregate: rows__ is count() }}")
+    if err:
+        return f"found nothing, and the rows of {source.strip('`')} could not be counted: {err[:160]}"
+    return (f"found nothing because {source.strip('`')} holds no rows at all. Fix: load the data"
+            if found_nothing(rows) else None)
+
+
+def model_asker(set_dir: pathlib.Path, givens: Any = None) -> tuple[Ask | None, str]:
+    """How a set with no truth package runs a refusal's queries: on the model served, where its deriver ran them.
+    (None, why) when it is not a model a person let in, or cannot be asked."""
+    import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+    try:
+        server = golden_routes.Server(set_dir)
+        why = golden_routes.unmerged(set_dir, server)
+    except (SystemExit, OSError, ValueError) as exc:
+        return None, (str(exc).splitlines() or [type(exc).__name__])[0]
+    if why:
+        return None, why
+    golden_routes.pin_server(server)
+
+    def ask(q: str) -> tuple[list[dict[str, Any]], str | None]:
+        got = golden_routes.send(server, golden_routes.route_path(server), q, givens)
+        return got.get("rows") or [], got.get("error") or (capped_said(got["rowsCapped"]) if got.get("rowsCapped") else None)
+    return ask, ""
+
+
+def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> tuple[str | None, str]:
+    """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
+    `ask` runs one query; None when no server can, with why in `unasked`.
+
+    Each query must give a usable answer, and two rules hold for one that finds nothing. The source it reads
+    holds rows (no_data_behind). And a query meant to find nothing did: a `canonicalQuery` looks for what the
+    golden says is missing, so it is; an evidence query is when its recorded `result` says so. Any other
+    evidence query (the range the data covers) only has to run.
     """
     queries = [("canonicalQuery", str(g["canonicalQuery"]), True)] if str(g.get("canonicalQuery") or "").strip() else []
     queries += [(f"evidence query {i}", str(e["query"]), expects_nothing(e.get("result")))
                 for i, e in enumerate(g.get("evidence") or [], 1)
                 if isinstance(e, dict) and str(e.get("query") or "").strip()]
     if not queries:
-        return None, "nothing was run: it carries no query"
-    if a is None:
-        return None, f"nothing was run: it carries {len(queries)} query(s) and no truth server is given"
+        return ("it carries no query that shows the gap, so nothing confirms it. Fix: give it `evidence`, two "
+                "queries with what each returned (eval-import's deriving-a-golden.md)"), ""
+    if ask is None:
+        return f"its {len(queries)} query(s) could not be run, so the gap is not confirmed: {unasked}", ""
     for name, q, empty in queries:
-        rows, err = truth_rows(a, q, givens)
+        rows, err = ask(q)
         if err:
-            return f"its {name} failed on the truth package, so the gap is not confirmed: {err[:160]}", ""
+            return f"its {name} failed, so the gap is not confirmed: {err[:160]}", ""
         if empty and not found_nothing(rows):
             return (f"its {name} should find nothing and returned {len(rows)} row(s) with a value, which "
                     f"contradicts that the data cannot answer it. Fix: derive a golden with a value, or correct "
                     f"the query"), ""
-    return None, f"its {len(queries)} query(s) ran on the truth package and none contradicts it"
+        why = no_data_behind(q, ask) if found_nothing(rows) else None
+        if why:
+            return f"its {name} {why}", ""
+    return None, f"its {len(queries)} query(s) ran and none contradicts it"
 
 
 def check_value(case: dict[str, Any], a: argparse.Namespace
@@ -1771,7 +1815,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     continue
                 ran = ""
                 if g["kind"] == "unanswerable":
-                    why, ran = refusal_check(g, None if server_absent else a, c.get("givens"))
+                    ask, unasked = (lambda q: truth_rows(a, q, c.get("givens")), "") if not server_absent \
+                        else model_asker(set_dir, c.get("givens"))
+                    why, ran = refusal_check(g, ask, unasked)
                     if why:
                         promotion_notes.append(f"{c['qid']}: not promoted, {why}")
                         continue

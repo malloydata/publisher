@@ -593,13 +593,14 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
         self.assertNotIn("golden", stored[1])
 
-    def test_an_unanswerable_set_promotes_with_no_server(self):
+    def test_an_unanswerable_golden_no_query_confirms_stays_provisional(self):
         self.write({"status": "provisional", "kind": "unanswerable",
                     "rubric": "Correct if it says the data ends in 2025."})
         r = verify(self.tmp, None, "samples", promote=True, quiet=True)
-        self.assertEqual(r["promoted"], ["q0"])
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("carries no query that shows the gap", r["promotionNotes"][0])
         stored = json.loads((self.tmp / "cases.jsonl").read_text())
-        self.assertEqual(stored["golden"]["status"], "verified")
+        self.assertEqual(stored["golden"]["status"], "provisional")
 
     def test_a_value_free_key_with_no_rubric_stays_provisional_and_says_why(self):
         # With no rubric the judge has nothing to hold an answer to.
@@ -616,7 +617,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
             self.assertIn("Fix: write each one's rubric", out.getvalue())
 
     def test_a_value_free_key_with_no_status_promotes_like_a_provisional_one(self):
-        self.write({"kind": "unanswerable", "rubric": "names the gap"},
+        self.write({"kind": "criteria", "rubric": "names the gap"},
                    {"kind": "criteria"})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -625,24 +626,27 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
         self.assertEqual(stored[0]["golden"]["status"], "verified")
         self.assertNotIn("status", stored[1]["golden"])   # no rubric: left as it was
-        self.assertIn("q0: unanswerable, settled by its rubric (no value to re-derive); it had no "
+        self.assertIn("q0: criteria, settled by its rubric (no value to re-derive); it had no "
                       "status, read as provisional", out.getvalue())
         self.assertIn("no golden.rubric: q1", out.getvalue())
 
     def test_a_promoted_value_free_key_says_why(self):
-        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap"})
+        self.write({"status": "provisional", "kind": "criteria", "rubric": "names the gap"})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             verify(self.tmp, None, "samples", promote=True)
-        self.assertIn("q0: unanswerable, settled by its rubric", out.getvalue())
+        self.assertIn("q0: criteria, settled by its rubric", out.getvalue())
 
-    def refuse(self, answers, server=True, **golden):
-        """Promote one unanswerable golden; `answers` maps a query to (rows, error)."""
+    def refuse(self, answers, server=True, loaded=5, **golden):
+        """Promote one unanswerable golden; `answers` maps a query to (rows, error). Every source holds
+        `loaded` rows."""
         (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
         self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", **golden})
         out, ran = io.StringIO(), []
 
         def fake(base, env, pkg, model, q, **kw):
+            if q.endswith("-> { aggregate: rows__ is count() }"):
+                return ([{"rows__": loaded}], None)
             ran.append(q)
             return answers[q]
         with unittest.mock.patch.object(verify_goldens, "try_query", fake), \
@@ -652,14 +656,14 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         return r["promoted"], ran, out.getvalue()
 
     RANGE = {"query": "run: range", "result": '[{"first": 1950, "last": 2017}]'}
-    GAP = {"query": "run: y2019", "result": "no rows"}
+    GAP = {"query": "run: y2019 -> n", "result": "no rows"}
 
     def test_a_refusal_s_queries_are_run_and_a_gap_that_holds_promotes(self):
         promoted, ran, said = self.refuse(
-            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019": ([{"n": 0}], None)},
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019 -> n": ([{"n": 0}], None)},
             evidence=[self.RANGE, self.GAP])
-        self.assertEqual((promoted, ran), (["q0"], ["run: range", "run: y2019"]))
-        self.assertIn("2 query(s) ran on the truth package and none contradicts it", said)
+        self.assertEqual((promoted, ran), (["q0"], ["run: range", "run: y2019 -> n"]))
+        self.assertIn("2 query(s) ran and none contradicts it", said)
 
     def test_an_answer_with_no_result_in_it_does_not_confirm_a_gap(self):
         """A sign-in page's JSON, say, answered 200: it read as "no rows", which verified the golden."""
@@ -679,7 +683,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
 
     def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
         promoted, _, said = self.refuse(
-            {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019": ([{"n": 162}], None)},
+            {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019 -> n": ([{"n": 162}], None)},
             evidence=[self.RANGE, self.GAP])
         self.assertEqual(promoted, [])
         self.assertIn("evidence query 2 should find nothing and returned 1 row(s)", said)
@@ -690,15 +694,53 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
     def test_a_refusal_whose_query_fails_is_held_back(self):
         promoted, _, said = self.refuse({"run: range": ([], "HTTP 400: no such field")}, evidence=[self.RANGE])
         self.assertEqual(promoted, [])
-        self.assertIn("evidence query 1 failed on the truth package", said)
+        self.assertIn("evidence query 1 failed", said)
 
-    def test_a_refusal_with_no_query_or_no_server_says_nothing_was_run(self):
+    def test_a_refusal_with_no_query_or_no_server_is_held_back(self):
+        """Both were promoted, saying "nothing was run"."""
         promoted, ran, said = self.refuse({})
-        self.assertEqual((promoted, ran), (["q0"], []))
-        self.assertIn("nothing was run: it carries no query", said)
+        self.assertEqual((promoted, ran), ([], []))
+        self.assertIn("carries no query that shows the gap", said)
         promoted, ran, said = self.refuse({}, server=False, evidence=[self.GAP])
-        self.assertEqual((promoted, ran), (["q0"], []))
-        self.assertIn("nothing was run: it carries 1 query(s) and no truth server", said)
+        self.assertEqual((promoted, ran), ([], []))
+        self.assertIn("could not be run", said)
+
+    def test_a_source_with_no_rows_does_not_confirm_a_gap(self):
+        """A truth package that loaded no data finds nothing for any question, so it confirmed every gap."""
+        found_none = {"run: y2019 -> { select: * }": ([], None), "run: `y2019` -> { aggregate: n }": ([{"n": 0}], None),
+                      "run: other.table('x') -> { select: * }": ([], None)}
+        for q, loaded, held, why in (("run: y2019 -> { select: * }", 0, True, "y2019 holds no rows at all"),
+                                     ("run: `y2019` -> { aggregate: n }", 0, True, "y2019 holds no rows at all"),
+                                     ("run: y2019 -> { select: * }", 5, False, "none contradicts it"),
+                                     ("run: other.table('x') -> { select: * }", 5, True, "names no source")):
+            with self.subTest(q=q, loaded=loaded):
+                promoted, _, said = self.refuse(found_none, loaded=loaded, evidence=[{"query": q, "result": "no rows"}])
+                self.assertEqual(promoted, [] if held else ["q0"])
+                self.assertIn(why, said)
+
+    def test_with_no_truth_package_a_refusal_s_queries_run_on_the_model(self):
+        """Such a set's deriver ran them there. The model must be one a person let in, as for a value."""
+        import golden_routes
+        gap = {"query": "run: y2019 -> { aggregate: n }", "result": "no rows"}
+
+        class Server:
+            model_path, publisher, environment, package = "m.malloy", "http://m", "e", "p"
+            def __init__(self, set_dir): pass
+            def content_hash(self): return "sha"
+        sent = []
+
+        def answer(base, env, pkg, model, q, **kw):
+            sent.append(q)
+            return {"rows": [{"rows__": 7}] if "rows__" in q else [], "error": None}
+        for unmerged, promoted in ((None, ["q0"]), ("the eval loop made the model served", [])):
+            self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", "evidence": [gap]})
+            with unittest.mock.patch.object(golden_routes, "Server", Server), \
+                 unittest.mock.patch.object(golden_routes, "SEND", answer), \
+                 unittest.mock.patch.object(golden_routes, "unmerged", return_value=unmerged):
+                r = verify(self.tmp, None, "samples", promote=True, quiet=True)
+            self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+        self.assertEqual(sent, ["run: y2019 -> { aggregate: n }", "run: y2019 -> { aggregate: rows__ is count() }"])
+        self.assertIn("the eval loop made the model served", r["promotionNotes"][0])
 
     def test_what_a_recorded_result_says_was_found(self):
         for said, nothing in (("no rows", True), ("0 rows", True), ("[]", True), ('[{"n": 0}]', True),
@@ -1327,16 +1369,8 @@ class RequiredAndAcceptableOverlap(unittest.TestCase):
 
 
 class VerifiedOnArrival(Promotion):
-    """unanswerable and criteria goldens hold no value; the importer marks
-    them verified on arrival, and the promoter refused them, so a set that
-    imported them provisional could never score its refusal cases."""
-
-    def test_an_unanswerable_golden_promotes(self):
-        r, stored = self.run_promote(
-            self.case(kind="unanswerable", value=None, rubric="decline", canonicalQuery=None),
-            value_status="skipped")
-        self.assertEqual(r["promoted"], ["q1"])
-        self.assertEqual(stored["golden"]["verifiedBy"], "authored_criteria")
+    """A criteria golden holds no value; the promoter refused it, so a set that
+    imported one provisional could never score it."""
 
     def test_a_criteria_golden_promotes(self):
         r, stored = self.run_promote(
