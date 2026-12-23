@@ -10846,6 +10846,17 @@ class ReopenTest(Base):
         names = lambda f: [pathlib.Path(acc[i + 1]).name for i, w in enumerate(acc) if w == f]  # noqa: E731
         self.assertEqual(names("--run"), [f"q-{wf}-2a-ro1", f"q-{wf}-2b-ro1"])
         self.assertEqual(names("--baseline"), [f"q-{wf}-1a-rp1", f"q-{wf}-1b-rp1"])
+        # The line says how each working question did, and only counts a held-out one.
+        with mock.patch.object(record, "rejudge_runs", lambda *_: {"q1": (0, 2, 2), "q9": (2, 0, 2)}), \
+                mock.patch.object(record, "case_splits", lambda d: {"q1": "dev", "q9": "holdout"}):
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                record.rejudge_reopened(record.argparse.Namespace(set_dir=self.set), record.State.load(self.out),
+                                        self.state()["candidates"]["1"], ["q1", "q9"], 2)
+        self.assertIn("q1 passed 0 of 2 before, 2 of 2 after", said.getvalue())
+        self.assertIn("1 held-out", said.getvalue())
+        self.assertNotIn("q9", said.getvalue())
+        self.assertNotIn("2 of 2 before", said.getvalue())
         # A repair before the decision is no reason.
         self.R("candidate", "--targets", "q2", "--title", "t2")
         self.R("measure"), self.R("measure"), self.R("check")

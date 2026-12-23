@@ -11990,8 +11990,8 @@ def rejudge_reopened(a, st: State, c: dict, qids: list[str], n: int) -> None:
     labels = [*(cck.get("a") or []), *(cck.get("b") or []), *reruns.get("candidate", []),
               *(r for r in reruns.get("baseline", []) if r not in mapped)]
     got = rejudge_runs(a, st, labels, qids, f"ro{n}")
-    print(f"# {c['id']}: its runs judged again on {', '.join(qids)} under the repaired golden: "
-          + "; ".join(f"{q} passed {b} of {k} before, {f} of {k} after" for q, (b, f, k) in got.items()),
+    how = {q: f"{q} passed {b} of {k} before, {f} of {k} after" for q, (b, f, k) in got.items()}
+    print(f"# {c['id']}: its runs judged again under the repaired golden: {named_questions(a, qids, say=lambda q: how.get(q, q))}",
           file=sys.stderr)
 
 
