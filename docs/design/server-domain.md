@@ -396,7 +396,7 @@ conditions 1 and 3 only (SD-HO-K12).
 ### 1.5 The VersionSlot's runtime state and the binding
 
 Status: built in part. The VersionSlot's fields and `VersionPhase` are on `main` (SD-P3, #2697, `version_slot.ts`),
-and so are the bind-policy table and coordinator (SD-P6 5a, #2702, `service/binding/`) and one guard set for every bind
+and so are the bind-policy table and coordinator (SD-P6 5a, #2702, now `service/environment/binding/`) and one guard set for every bind
 (5b/5c, #2703). A `VersionSlot` object is made lazily by its `PackageNode` and dropped once it holds no lock and no
 state, so it is not one object for the version's whole life;
 SD-K-D3's move of the binding to the VersionSlot is in the first minor after v1's `/api/v1` ships, once v1's B3 has landed. On `main` the per-version state is the `Environment`
@@ -475,7 +475,7 @@ A reload beside the served copy is not a phase event; `/status`'s `loading` and 
 `PackageLoadTracker`. `LEGAL_FROM` is strict under test, and production logs a violation (SD-N3). A version slot is `forget`-ed
 when it dies, timers included.
 
-**The binding belongs to the VersionSlot (SD-K-D3).** Today its facts are split three ways: per copy (`BindingLifecycle`),
+**The binding belongs to the VersionSlot (SD-K-D3).** The rule is in [bindings](bindings.md). Today its facts are split three ways: per copy (`BindingLifecycle`),
 per version in `Environment`, and in the row. Two copies of one version slot can disagree. In the target the VersionSlot's
 Binding holds what is bound (database entries, extract generations, URI, digest, status, revision) with one
 writer, and each Copy holds only the immutable `Snapshot` it compiled over, so a draining retired copy reads what

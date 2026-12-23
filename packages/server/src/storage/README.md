@@ -11,7 +11,8 @@ The catalog store (`publisher.db`, or a Postgres catalog): environments, package
 versions, materializations and their runs, secrets. It owns its port and its drivers; the domain
 reaches it through the port, never a driver. What the store holds is
 [`docs/local-state.md`](../../../../docs/local-state.md); its migrations,
-[`docs/migrations.md`](../../../../docs/migrations.md).
+[`docs/migrations.md`](../../../../docs/migrations.md). A stored row never decides whether a table still
+serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md).
 
 ## Interface
 

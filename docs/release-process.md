@@ -299,8 +299,10 @@ release (section 3).
    fixes until no major finding remains; CodeRabbit is advisory and not waited for. **The reviewer, not the
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
-   module's own spec; and the specs that import a changed module, one hop out (a static scan of
-   their imports). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
+   module's own spec; the specs that import a changed module, one hop out (a static scan of
+   their imports); the golden specs that reach one through test helpers; and the specs that compare
+   a changed materialization golden (`scripts/release/golden-specs.mjs`, for a head whose tree has
+   that file). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
@@ -688,9 +690,11 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   cancelled run included), and a pass at an older head counts for nothing. The label, the check's name and its verdict on one commit are `markers.mjs`'s
   (`PLATFORM_LABEL`, `PLATFORM_CHECK`, `platformAtHead`, through the shared `checksVerdict`). A
   fork's branch cannot be dispatched: push its head to a branch here first.
-- **A release branch.** A push run whose coalesced diff, from the last push run's commit, the rule
-  matches also runs the macOS and Windows suites. The landing's platform run on the tip is
-  dispatched by hand (section 3).
+- **A release branch.** A push run whose diff, from the commit of the last push run that passed, the
+  rule matches also runs the macOS and Windows suites, as does one with no passed run before it. A
+  run that missed only Macs that never started counts as passed here, unless a job it missed failed
+  the last time it ran.
+  The landing's platform run on the tip is dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
 and the specs. It flags a `path.relative`, `path.join`, `path.resolve`, `path.dirname` or

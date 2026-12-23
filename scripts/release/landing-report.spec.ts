@@ -1206,6 +1206,64 @@ describe("landing-report", () => {
     expect(r.out).not.toContain("Landing dry run");
   });
 
+  it("never reads the open landing PR's runs as the tip's CI, passed, skipped or failed", () => {
+    const at = (
+      event: string,
+      conclusion: string,
+      createdAt: string,
+      headBranch = "release/0.30",
+    ) => ({
+      databaseId: 91,
+      workflowName: "Build",
+      event,
+      headBranch,
+      status: conclusion ? "completed" : "in_progress",
+      conclusion,
+      url: "https://example.test/run/91",
+      createdAt,
+    });
+    const report = (...runs: unknown[]) =>
+      run(
+        ["0.30"],
+        io(
+          release(syncPr("**clean merge, no review needed.**"), {
+            runs,
+            gateRuns: fixture("runs-green.json").filter(
+              (r: { workflowName: string }) =>
+                r.workflowName === "Release gates",
+            ),
+          }),
+        ).io,
+      );
+    const EARLY = "2026-12-20T11:00:00Z";
+    const LATE = "2026-12-20T14:00:00Z";
+    // The PR's newer run never hides the push run's failure, or that it is going.
+    for (const pushed of ["failure", ""])
+      for (const pr of [
+        at("pull_request", "skipped", LATE),
+        at("pull_request", "success", LATE),
+        at("dynamic", "success", LATE, "refs/pull/7/head"),
+      ]) {
+        const r = report(at("push", pushed, EARLY), pr);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(
+          `not green (Build: ${pushed || "in_progress"})`,
+        );
+      }
+    // Nor does its failure, by design until the upgrade guide is assembled, count.
+    expect(
+      report(at("push", "success", EARLY), at("pull_request", "failure", LATE))
+        .code,
+    ).toBe(0);
+    // A dispatch on the branch still replaces its push run.
+    expect(
+      report(
+        at("push", "success", EARLY),
+        at("workflow_dispatch", "failure", LATE),
+      ).code,
+    ).toBe(1);
+  });
+
   it("says when the release gates have not been dispatched for the tip, and never counts a gate run as CI", () => {
     const world = () =>
       release(syncPr("**clean merge, no review needed.**"), { statuses: [] });
@@ -1595,7 +1653,10 @@ describe("landing-report", () => {
     it("counts only from a member with write access, and a malformed newest one voids the older", () => {
       const text = formatBatchRecord(RECORD);
       const outside = world(null);
-      outside.comments![102] = [...REVIEWS[102], by(text, { author: { login: "stranger" } })];
+      outside.comments![102] = [
+        ...REVIEWS[102],
+        by(text, { author: { login: "stranger" } }),
+      ];
       expect(report(outside).code).toBe(1);
       expect(report(outside).err).not.toContain("batch record refused");
       const broken = world(null);
