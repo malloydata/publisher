@@ -130,7 +130,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         answers = iter([{"golden": CASES[0]["golden"]}, {"golden": CASES[1]["golden"]}])
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps(next(answers))
             return r
         served = {"api/v0/environments/demo/packages/t-opt/models": [{"path": "truth/truth.malloy"}],
