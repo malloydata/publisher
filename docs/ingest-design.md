@@ -1007,8 +1007,13 @@ object is its last value, as JSON parsers read it.
 decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of memory as ordinary rows and 4 GiB as tiny
 objects. A single file larger than that belongs to `url`, as a top-level array or newline-delimited JSON: it reads no
 wrapper object. A repeated next link, cursor or page, more than 1,000 pages in a row with no rows, and a stop while
-`has_more_path` reads true each fail `source-error`. So does an empty page that `total_path` says is not the end.
-`maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so.
+`has_more_path` reads true each fail `source-error`. So does an empty page before the end that the newest `total_path`
+gave, whether or not that page repeats it. `maximum_page` and `maximum_offset` cut a pull short, and it passes without
+saying so.
+
+**`total_path` counts the whole range, not this page:** rows under `offset`, pages under `page_number`. A total below
+what is already read fails `source-error`, since it would end the pull short. One that counts this page's rows can match
+them, and can't be told from a pull that is done.
 
 **`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
 deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
@@ -1022,10 +1027,10 @@ has one. Else sort by what never changes, such as the created time or the id, an
 `paginator="cursor" paginator.cursor_path="data[-1].id" paginator.cursor_param="starting_after"
 paginator.has_more_path="has_more"`.
 
-**Under `offset`,** set `limit` to the API's documented maximum, and give `total_path` or `has_more_path`: without them
-a page the API caps can read as the end. A page under `limit` that comes before any full one, with more rows after it,
-fails `source-error`, so `offset` can't read an API that filters after paging. After a full page, a short one is taken
-as rows the API hid.
+**Under `offset`,** a first `offset` of 1 means that the API counts from 1, and a larger one skips rows. Set `limit` to
+the API's documented maximum, and give `total_path` or `has_more_path`: without them a page the API caps can read as the
+end. A page under `limit` that comes before any full one, with more rows after it, fails `source-error`, so `offset`
+can't read an API that filters after paging. After a full page, a short one is taken as rows the API hid.
 
 **Writing it as a tag.** A name that is not an identifier takes backticks (``headers.`Notion-Version`="…"``). The tag
 has the annotation's 8,192-character limit, a body cannot say `null` or `{}`, and a backslash inside `"""` is an escape.

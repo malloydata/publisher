@@ -39,7 +39,9 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 ## `rest_api`
 
-A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short. A page holds at most 128 MiB decoded. A page or cursor the API repeats, more than 1,000 empty pages in a row, and an empty page that `total_path` says is not the last, fail it. `total_path` counts rows under `offset`, and pages under `page_number`.
+A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short. A page holds at most 128 MiB decoded. A page or cursor the API repeats, more than 1,000 empty pages in a row, and an empty page before the end that `total_path` gave, on that page or an earlier one, fail it. `total_path` counts rows under `offset`, and pages under `page_number`, over the whole range and not this page. A total below what is already read fails the pull; one that counts this page's rows can match them, and then ends the pull after that page with nothing to show it.
+
+`paginator.offset: 1` means that the API counts rows from 1. A larger one skips the rows before it.
 
 **`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
 

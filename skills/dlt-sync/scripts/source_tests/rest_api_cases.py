@@ -69,11 +69,11 @@ class RestApiTests(Support):
         mock.headers = []
         return mock
 
-    def offset_api(self, total, *, cap=None, hidden=()):
-        """An offset API over ids below `total`: at most `cap` rows a page, less the `hidden` ids it drops after paging."""
+    def offset_api(self, total, *, cap=None, hidden=(), first=0):
+        """An offset API over ids below `total`, the first at offset `first`: at most `cap` rows a page, less the `hidden` ids it drops after paging."""
 
         def respond(query, headers, mock):
-            offset, limit = int(query["offset"]), int(query["limit"])
+            offset, limit = int(query["offset"]) - first, int(query["limit"])
             kept = range(total)[offset : offset + min(limit, cap or limit)]
             return page(rows(*(i for i in kept if i not in hidden)), total=total)
 
@@ -94,12 +94,16 @@ class RestApiTests(Support):
         rest_api.plan(settings)
         return list(rest_api.pull(dlt_sync_support.PullRequest(settings, columns, window, send_end, preview, session=session)))
 
-    def code_of(self, settings, **over):
-        """The child's code for the failure of a pull that must fail, with the message of its cause."""
+    def cause_of(self, settings, **over):
+        """The child's code for the failure of a pull that must fail, with its cause."""
         with self.assertRaises(Exception) as failed:
             self.pull(settings, **over)
         *_, cause = dlt_sync_support.causes(failed.exception, context=False)
-        return dlt_sync.child_code(failed.exception), str(cause)
+        return dlt_sync.child_code(failed.exception), cause
+
+    def code_of(self, settings, **over):
+        code, cause = self.cause_of(settings, **over)
+        return code, str(cause)
 
     def refused(self, settings) -> str:
         """The message of the refusal the manifest or the plan gives, before any request."""
@@ -247,11 +251,9 @@ class RestApiTests(Support):
             [page(rows(1, 2), total=2)],
             [page(rows(1, 2), total="2")],
             [page(rows(1, 2, 3, 4, 5), total=7), page(rows(6, 7), total=7)],
-            [page(rows(1, 2, 3, 4, 5), total=12), page([], total=None)],
-            [page(rows(1, 2, 3, 4, 5), total=12), page([], total="")],
         ],
     )
-    def test_a_total_that_is_reached_or_says_nothing_on_the_last_page_ends_the_pull(self, answers):
+    def test_a_total_that_is_reached_ends_the_pull(self, answers):
         mock = self.pages(*answers)
         found = self.pull(self.settings(mock, {"type": "offset", "limit": 5, "total_path": "total"}))
         self.assertEqual(found, [row for answer in answers for row in json.loads(answer[2])["items"]])
@@ -306,6 +308,66 @@ class RestApiTests(Support):
             mock = self.pages(*answers)
             self.assertEqual(self.pull(self.settings(mock, paginator)), rows(1) if len(answers) == 2 else [])
 
+    @parametrize("first", [0, 1])
+    def test_offset_reads_the_last_row_whether_the_api_counts_from_0_or_1(self, first):
+        for total, limit in ((5, 2), (8, 4), (9, 4), (11, 4), (3, 1), (1, 4), (4, 4)):
+            with self.subTest(total=total, limit=limit):
+                mock = self.offset_api(total, first=first)
+                self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": limit, "offset": first, "total_path": "total"})), rows(*range(total)))
+                self.assertEqual(len(mock.lines), -(-total // limit))
+
+    def test_an_offset_past_1_skips_that_many_rows_and_reads_to_the_total(self):
+        mock = self.offset_api(6)
+        self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": 2, "offset": 2, "total_path": "total"})), rows(2, 3, 4, 5))
+        self.assertEqual(len(mock.lines), 2)
+
+    @parametrize("total", [3, 5])
+    def test_an_api_that_counts_from_1_and_caps_a_page_fails_naming_the_limit_to_set(self, total):
+        mock = self.offset_api(total, cap=2, first=1)
+        code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 5, "offset": 1, "total_path": "total"}))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("the API returned 2 rows for limit=5; set paginator.limit to 2", message)
+
+    @parametrize("paginator", [{"type": "offset", "limit": 5}, {"type": "page_number"}])
+    @parametrize("last", [page([], total=None), page([], total=""), page([]), (200, {}, b"{}"), (204, {}, b"")])
+    def test_an_empty_page_with_no_total_is_held_to_the_newest_total_the_api_sent(self, paginator, last):
+        first = page(rows(1, 2, 3, 4, 5), total=2)
+        for answers, total, read in (
+            ([page(rows(1, 2, 3, 4, 5), total=12), last], 12, 5),
+            ([page(rows(1, 2, 3, 4, 5), total=10), page(rows(6, 7, 8, 9, 10), total=12), last], 12, 10),
+        ):
+            with self.subTest(total=total, read=read):
+                mock = self.pages(*answers)
+                code, message = self.code_of(self.settings(mock, {**paginator, "total_path": "total"}, missing_is_empty=True))
+                self.assertEqual(code, "source-error", message)
+                self.assertIn("total_path says there are more", message)
+                self.assertIn(f"({total} in all, after {read} rows)", message)
+                self.assertIn("run again", message)
+                self.assertNotIn("stop_after_empty_page", message)  # off, the page would fail for the total it lacks
+                self.assertEqual("pages, not of rows" in message, paginator["type"] == "page_number", message)
+        if paginator["type"] == "page_number":
+            self.assertEqual(self.pull(self.settings(self.pages(first, last), {**paginator, "total_path": "total"}, missing_is_empty=True)), rows(1, 2, 3, 4, 5))
+
+    @parametrize(
+        "paginator, answers",
+        [
+            ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=-1)]),
+            ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=0)]),
+            ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=1)]),
+            ({"type": "offset", "limit": 2, "offset": 1}, [page(rows(1, 2), total=1)]),
+            ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=5), page(rows(3, 4), total=5), page(rows(5, 6), total=5)]),  # 10 rows, counted as pages
+            ({"type": "page_number"}, [page(rows(1), total=-1)]),
+            ({"type": "page_number", "base_page": 1}, [page(rows(1), total=0)]),
+        ],
+    )
+    def test_a_total_below_what_is_already_read_fails(self, paginator, answers):
+        mock = self.pages(*answers)
+        code, cause = self.cause_of(self.settings(mock, {**paginator, "total_path": "total"}))
+        self.assertEqual(code, "source-error", cause)
+        self.assertIn("so it probably points at the wrong field", str(cause))
+        self.assertIn(f"the count of all the range's {'rows' if paginator['type'] == 'offset' else 'pages'}, or run again", cause.fix)
+        self.assertEqual(len(mock.lines), len(answers))
+
     # --- rows that move while they are paged
 
     @parametrize("paginator", [{"type": "offset", "limit": 1}, {"type": "page_number"}])
@@ -322,6 +384,14 @@ class RestApiTests(Support):
         self.assertIn("total_path fell from 4 to 3", self.code_of(self.settings(mock, settings))[1])
         mock = self.pages(page(rows(1), n=3), page(rows(2), n=2))  # a total it was not told of
         self.assertEqual(self.pull(self.settings(mock, paginator)), rows(1, 2))
+
+    def test_a_page_number_total_that_falls_on_an_empty_page_may_count_rows_and_says_so(self):
+        for answers, counts_rows in (([page(rows(1), total=10), page([], total=0)], True), ([page(rows(1), total=10), page(rows(2), total=9)], False)):
+            mock = self.pages(*answers)
+            code, cause = self.cause_of(self.settings(mock, {"type": "page_number", "total_path": "total"}))
+            self.assertEqual(code, "source-error", cause)
+            self.assertIn("total_path fell from 10 to ", str(cause))
+            self.assertEqual("a count of pages, not of rows" in cause.fix, counts_rows, cause.fix)
 
     def test_totals_are_compared_within_one_range_only(self):
         mock = self.pages(page(rows(1), total=1), page([], total=0))
@@ -620,13 +690,20 @@ class RestApiTests(Support):
         *_, cause = dlt_sync_support.causes(failed.exception, context=False)
         self.assertIn("missing_is_empty", cause.fix)
 
-    @parametrize("paginator", ["single_page", "page_number", "cursor", "json_link", "header_link", {"type": "offset", "limit": 1, "total_path": "total"}])
+    @parametrize("paginator", ["single_page", "page_number", "cursor", "json_link", "header_link", {"type": "offset", "limit": 1, "total_path": "total"}, {"type": "cursor", "has_more_path": "more"}])
     def test_missing_is_empty_reads_a_204_as_an_empty_page(self, paginator):
         for selector in ("items", "data.items[*]", "$", "$[*]", "results[0].hits"):
             with self.subTest(selector):
                 mock = self.pages((204, {}, b""))
                 self.assertEqual(self.pull(self.settings(mock, paginator, data_selector=selector, missing_is_empty=True)), [])
                 self.assertEqual(len(mock.lines), 1)
+
+    def test_a_204_after_a_page_ends_a_cursor_and_fails_a_count_told_to_go_past_empty_pages(self):
+        answers = [page(rows(1), more=True, cursors={"next": "b"}), (204, {}, b"")]
+        self.assertEqual(self.pull(self.settings(self.pages(*answers), {"type": "cursor", "has_more_path": "more"}, missing_is_empty=True)), rows(1))
+        code, message = self.code_of(self.settings(self.pages(*answers), {"type": "page_number", "has_more_path": "more", "stop_after_empty_page": False}, missing_is_empty=True))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("paginator.has_more_path finds no true or false in a page", message)
 
     @parametrize(
         "selector, body",
