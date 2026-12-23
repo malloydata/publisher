@@ -396,8 +396,8 @@ jobs:
         run: >-
           uv run --with-requirements ../requirements.lock.txt --with pydantic==2.14.4 --with pandas==3.1.2
           python -m unittest dlt_child_contract_test dlt_credentials_test dlt_run_test dlt_builtin_sources_test dlt_check_test dlt_behavior_test dlt_sync_test dlt_lock_test
-      # A source's settings lean on the defaults they leave out, so none may change under them.
-      - name: No setting's default changed
+      # A source's settings lean on the defaults they leave out, so none may change under them, and a setting or source may not go.
+      - name: No setting's default changed, and no setting or source is gone
         if: github.event_name == 'pull_request'
         working-directory: skills/dlt-sync/scripts
         env:
@@ -406,7 +406,7 @@ jobs:
           manifest=skills/dlt-sync/scripts/sources/manifest.json
           base="$(git merge-base HEAD "origin/$BASE_REF")"
           if git cat-file -e "$base:$manifest" 2>/dev/null; then
-            git show "$base:$manifest" | python3 -c 'import json, sys, dlt_sync_support; changed = dlt_sync_support.changed_defaults(json.load(sys.stdin), json.load(open("sources/manifest.json"))); sys.exit(f"setting defaults changed: {changed}" if changed else 0)'
+            git show "$base:$manifest" | python3 -c 'import json, sys, dlt_sync_support; changed = dlt_sync_support.changed_defaults(json.load(sys.stdin), json.load(open("sources/manifest.json"))); sys.exit(f"settings or their defaults changed: {changed}" if changed else 0)'
           fi
   # Smoke-tests the built server under two invocation scenarios.
   #

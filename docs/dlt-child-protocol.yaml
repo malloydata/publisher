@@ -381,16 +381,19 @@ components:
     ChildCode:
       description: >-
         An open set. The host maps each code to the `ingest-` code of the same name. Not retryable:
-        `credential-rejected` (the source refused the secret, or one is missing), `source-inaccessible` (a 403 or 404 from
-        the source; a 403 with `Retry-After` or a `*-ratelimit-remaining` of 0 is a rate limit, so `source-error`; or a
-        `POST` redirected other than by 307 or 308), `source-address-refused` (the source's address is not public),
+        `credential-rejected` (a 401 from the source; a 400, 401 or 403 from an `oauth2_client_credentials` token endpoint,
+        or a 2xx with no access token; or a secret that is missing), `source-inaccessible` (a 403 or 404 from the source, or
+        a 404 from the token endpoint; from either, a 403 with `Retry-After` or a `*-ratelimit-remaining` of 0 is a rate
+        limit, so `source-error`; or a `POST` redirected other than by 307 or 308), `source-address-refused` (the source's
+        address is not public),
         `credential-host-refused` (a request the run's checks refuse: to a host outside the credential's `hosts` or off
         `base_url`, over unverified or plain HTTP with a credential, or redirected to another host with one),
         `secret-in-rows` (a row the source sent holds the secret), `stream-unknown`,
         `stream-too-large` (the stream's data, or the memory to read it, is past what one run takes) and
-        `type-mismatch`. Retryable: `source-error` (anything else about the source or the request, a setting the manifest
-        refuses included) and `staging-full`. Any other code is `ingest-source-error`. Codes the host decides itself
-        (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
+        `type-mismatch`. Retryable: `source-error` (anything else about the source or the request: a setting the manifest
+        refuses, and a 401 on an issued access token once a request with that token got any other answer in the same pull,
+        since the next pull asks for a new token) and `staging-full`. Any other code is `ingest-source-error`. Codes the
+        host decides itself (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
       type: string
       pattern: "^[a-z][a-z0-9-]{0,63}$"
     RunEvent:

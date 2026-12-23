@@ -30,6 +30,7 @@ import dlt_sync_support
 
 Refusal = dlt_sync_support.Refusal
 TOKEN_TIMEOUT = (10, 60)
+TOKEN_MAX_BYTES = 1 << 20
 MAX_TOKEN_LIFE = 10**9
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # What `accessTokenRequestData` may not set: dlt spreads it over the grant.
@@ -49,7 +50,8 @@ def secret_forms(kind: str | None, secrets: Mapping[str, str]) -> set[str]:
         values = list(secrets.values())
         if kind == "url":  # as the request sends it, which is all a connection error prints
             with contextlib.suppress(requests.RequestException, ValueError):
-                values.append(requests.Request("GET", secrets["url"]).prepare().path_url)
+                sent = requests.Request("GET", secrets["url"]).prepare().path_url
+                values += [sent, dlt_sync_support.lower_hex(sent)]
     return {form for value in values for form in dlt_sync_support.encodings(value)}
 
 
@@ -118,11 +120,11 @@ class CheckedAdapter(HTTPAdapter):
     """The one place every request passes, url.py's own calls of the adapter included: it judges the prepared url and raises `Refusal`, which nothing retries.
 
     `hosts` are the credential's (host, port) pairs, None without one; `origin` the only (scheme, host, port) a source allows; `only` the one prepared url a token request goes to;
-    `page_max` the most a response may hold once decoded, for a source that parses one whole."""
+    `page_max` the most a response may hold once decoded, for one that is parsed whole; `issued` the auth whose issued token the requests carry."""
 
-    def __init__(self, hosts: frozenset[tuple[str, int]] | None = None, origin: tuple[str, str, int] | None = None, only: str | None = None, retries: Mapping[str, Any] | None = None, page_max: int | None = None) -> None:
+    def __init__(self, hosts: frozenset[tuple[str, int]] | None = None, origin: tuple[str, str, int] | None = None, only: str | None = None, retries: Mapping[str, Any] | None = None, page_max: int | None = None, issued: _ClientCredentials | None = None) -> None:
         super().__init__(max_retries=_Retry(**(retries or {"total": 0, "read": False})))
-        self.hosts, self.origin, self.only, self.page_max = hosts, origin, only, page_max
+        self.hosts, self.origin, self.only, self.page_max, self.issued = hosts, origin, only, page_max, issued
 
     def send(self, request: requests.PreparedRequest, stream: bool = False, timeout: Any = None, verify: Any = True, cert: Any = None, proxies: Any = None) -> requests.Response:
         try:
@@ -153,8 +155,12 @@ class CheckedAdapter(HTTPAdapter):
             if target != where or self.only is not None:  # to another host, listed or not; a token request is never redirected
                 response.close()
                 raise _not_allowed("a redirect of a request that carries a credential to another host is refused", target)
+        if self.issued is not None:
+            self.issued.judge(response, request.headers.get("Authorization"))
         if self.page_max is not None:
-            _read_capped(response, self.page_max)  # here, as dlt decodes a whole body before its first response hook
+            over = f"is over {self.page_max >> 20} MiB decoded"
+            page = Refusal(f"a page {over}", "ask for fewer rows a page, or read a file that large with url", "stream-too-large")
+            _read_capped(response, self.page_max, page if self.only is None else Refusal(f"the token answer {over}"))  # here, as dlt decodes a whole body before its first response hook
         return response
 
 
@@ -174,14 +180,14 @@ def _require_the_end(raw: HTTPResponse) -> None:
     raw.stream = whole
 
 
-def _read_capped(response: requests.Response, most: int) -> None:
-    """The body, refused past `most` bytes as it is decoded, so a compressed one is never inflated whole."""
+def _read_capped(response: requests.Response, most: int, over: Refusal) -> None:
+    """The body, failed as `over` past `most` bytes as it is decoded, so a compressed one is never inflated whole."""
     chunks, size = [], 0
     for chunk in response.iter_content(1 << 20):
         size += len(chunk)
         if size > most:
             response.close()
-            raise Refusal(f"a page is over {most >> 20} MiB decoded", "ask for fewer rows a page, or read a file that large with url", "stream-too-large")
+            raise over
         chunks.append(chunk)
     response._content = b"".join(chunks)
 
@@ -198,13 +204,25 @@ def _mounted(session: requests.Session, auth: Any, adapter: CheckedAdapter) -> r
 class _ClientCredentials(OAuth2ClientCredentials):
     """dlt's client credentials grant, with a failed or tokenless answer refused: dlt would send the token "None"."""
 
+    accepted = None  # the Authorization header last answered with anything but a 401
+
+    def judge(self, response: requests.Response, sent: str | None) -> None:
+        """Fails a 401 on a token the API took earlier in this run: the token ended early, and the client that asked for it was not refused."""
+        if response.status_code != 401:
+            self.accepted = sent
+        elif sent == self.accepted:
+            response.close()
+            raise Refusal("the source answered 401 to a token it accepted earlier in this pull", "run again: the next pull asks for a new token")
+
     def obtain_token(self) -> None:
         response = self.session.post(self.access_token_url, timeout=TOKEN_TIMEOUT, **self.build_access_token_request())
         rejected = Refusal("the token request did not give an access token", "check the credential's client id, secret and accessTokenUrl", "credential-rejected")
-        if 400 <= response.status_code < 500 and response.status_code != 429:
-            raise rejected
-        if not 200 <= response.status_code < 300:
-            raise Refusal(f"the token request failed with {response.status_code}")
+        status = response.status_code
+        if not 200 <= status < 300:
+            code = dlt_sync_support.http_code(status, response.headers)
+            if code == "credential-rejected" or status == 400 or (status == 403 and code == "source-inaccessible"):  # a token endpoint refuses the client itself with a 400 or 403 too
+                raise rejected
+            raise Refusal(f"the token request failed with {status}", "check the credential's accessTokenUrl" if status == 404 else None, code)
         try:
             body = response.json()
             token = body["access_token"]
@@ -244,7 +262,7 @@ def _auth_of(kind: str, auth: Mapping[str, Any], secrets: Mapping[str, str], for
         if overridden := sorted(GRANT_KEYS & data.keys()):
             raise Refusal(f"the credential's accessTokenRequestData may not set {', '.join(overridden)}")
         url = auth["accessTokenUrl"]
-        session = _mounted(requests.Session(), None, CheckedAdapter(only=requests.Request("POST", url).prepare().url))
+        session = _mounted(requests.Session(), None, CheckedAdapter(only=requests.Request("POST", url).prepare().url, page_max=TOKEN_MAX_BYTES))
         made = _ClientCredentials(access_token_url=url, client_id=secrets["clientId"], client_secret=secrets["clientSecret"], access_token_request_data=data, session=session)
         made.forms = forms
     return made.resolve()
@@ -277,5 +295,5 @@ class CredentialSession:
         """`session`, or a new one, with the credential's auth and a `CheckedAdapter` on it.
 
         `origin` is a url whose scheme, host and port are then the only ones reached; `retries` are urllib3 `Retry` arguments, none by default; `page_max` is `CheckedAdapter`'s."""
-        adapter = CheckedAdapter(self._hosts, origin_of(origin) if origin else None, retries=retries, page_max=page_max)
+        adapter = CheckedAdapter(self._hosts, origin_of(origin) if origin else None, retries=retries, page_max=page_max, issued=self._auth if self.kind == "oauth2_client_credentials" else None)
         return _mounted(session or requests.Session(), self._auth, adapter)

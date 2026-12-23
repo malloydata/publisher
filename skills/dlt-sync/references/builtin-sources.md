@@ -11,6 +11,8 @@
 
 `url` takes a `url` credential; `rest_api` takes `bearer`, `api_key`, `http_basic` or `oauth2_client_credentials`. The credential holds how its secret is sent and which hosts it reaches.
 
+An `oauth2_client_credentials` token is asked for once a pull, and again when it nears its end. The token endpoint's `400`, `401` or `403`, or an answer with no token, is `credential-rejected`; its `404` is `source-inaccessible`; a rate limit, any other failure and an answer over 1 MiB are `source-error`. A `401` from the API is `source-error` once it has taken that token in the same pull, since the next pull asks for a new one.
+
 Only the declared columns are staged, each converted to its type (`contract.md`, Types); a preview stages every field. No zone is guessed: declare a time with an offset `timestamptz` and one without `timestamp`. An Excel time has none.
 
 ## `url`
@@ -39,11 +41,11 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short. A page holds at most 128 MiB decoded. A page or cursor the API repeats, more than 1,000 empty pages in a row, and an empty page that `total_path` says is not the last, fail it. `total_path` counts rows under `offset`, and pages under `page_number`.
 
-**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
+**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Under `page_number` the total counts pages, so it falls only when a whole page goes. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
 
 **A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
 
-**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it, and the child drops the rows outside the range. A pull whose rows all lack a cursor value is `type-mismatch`.
+**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it, and the child drops the rows outside the range. A pull with no boundary whose rows all lack a cursor value is `type-mismatch`.
 
 Appendix L says how to choose `data_selector`, the paginator and the cursor.
 
@@ -51,7 +53,7 @@ Appendix L says how to choose `data_selector`, the paginator and the cursor.
 
 A file `scripts/sources/<name>.py` is `builtin:<name>` (`[a-z][a-z0-9_]*`). `url.py` and `rest_api.py` are the examples. It defines:
 
-- `MANIFEST`: `auth`, the credential types it takes; `settings`, a rule per key (`type` and `required`, then as needed `enum`, `pattern`, `maxLength`, `minimum`, `properties`, `additionalProperties`, `propertyNames`, `valueKey`, `default` or `defaults`, `role`); `secrets`, each with `required`; `streams`, exactly one, with `name`, `mode`, `key` and `cursor`; and optionally `atLeastOne`. One setting has `role: "address"`.
+- `MANIFEST`: `auth`, the credential types it takes; `settings`, a rule per key (`type` and `required`, then as needed `enum`, `pattern`, `maxLength`, `minimum`, `properties`, `additionalProperties`, `propertyNames`, `valueKey`, `default` or `defaults`, `role`), whose `pattern` must match the whole value; `secrets`, each with `required`; `streams`, exactly one, with `name`, `mode`, `key` and `cursor`; and optionally `atLeastOne`. One setting has `role: "address"`.
 - `plan(settings)`: a `dlt_sync_support.StreamPlan(mode, key, cursor, ends)`, refusing settings that only fail together. `plan({})` answers the manifest's stream.
 - `pull(request)`: yields the rows, as dicts or Arrow batches. `request` has `settings`, `columns` (name to type), `window` (`[from, to)`, or None), `send_end`, `preview` and `session`. Make every request through `request.session.open(...)`, which adds the credential and holds it to its hosts.
 

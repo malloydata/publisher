@@ -1526,6 +1526,8 @@ class ChildCodeTests(unittest.TestCase):
             (403, {"X-RateLimit-Requests-Remaining": "0"}, "source-inaccessible"),
             (404, {"Retry-After": "60"}, "source-inaccessible"),
             (400, {}, "source-error"),
+            (408, {}, "source-error"),
+            (425, {}, "source-error"),
             (429, {}, "source-error"),
             (500, {}, "source-error"),
             (302, {}, "source-error"),
@@ -1614,7 +1616,7 @@ class ScrubTests(unittest.TestCase):
 
     def test_a_secret_is_masked_percent_encoded_in_base64_and_as_repr_writes_it(self):
         secret = "k3y 0123/+&='abc\""
-        written = (quote(secret), quote(secret, safe=""), quote_plus(secret), base64.b64encode(secret.encode()).decode(), repr(secret), str(KeyError(secret)), repr("it's " + secret))
+        written = (quote(secret), quote(secret, safe=""), quote_plus(secret), "k3y%200123%2f%2b%26%3d%27abc%22", quote(quote(secret, safe=""), safe=""), base64.b64encode(secret.encode()).decode(), repr(secret), str(KeyError(secret)), repr("it's " + secret))
         for text in written:
             self.assertRegex(dlt_sync.scrub(text, [secret]), r"^['\"]?(it\\'s )?\*\*\*.{0,4}$", text)
 
@@ -1888,11 +1890,20 @@ class ChangedDefaultsTests(unittest.TestCase):
         for value, other in ((False, 0), (None, 0)):
             self.assertEqual(changed(manifest(case(value, "offset")), manifest(case(other, "offset"))), ["api.p"])
 
-    def test_a_setting_or_source_that_is_new_or_gone_changes_no_default(self):
+    def test_a_setting_or_source_that_is_new_is_no_change(self):
         older = self.manifest()
         self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(extra={"new": {"type": "string", "default": "a"}})), [])
-        self.assertEqual(dlt_sync.support.changed_defaults(older, {"schema": 1, "builtins": []}), [])
         self.assertEqual(dlt_sync.support.changed_defaults({"schema": 1, "builtins": []}, older), [])
+
+    def test_a_setting_or_source_that_is_gone_is_named_once_whether_or_not_it_had_a_default(self):
+        older = self.manifest(extra={"sheet": {"type": "string"}})
+        changed = lambda newer: dlt_sync.support.changed_defaults(older, newer)
+        self.assertEqual(changed({"schema": 1, "builtins": []}), ["url (gone)"])
+        self.assertEqual(changed(self.manifest()), ["url.sheet (gone)"])
+        without = self.manifest(extra={"sheet": {"type": "string"}, "options": {"type": "object", "properties": {"header": {"type": "boolean", "default": True}}}})
+        self.assertEqual(changed(without), ["url.options.skip (gone)"])
+        del without["builtins"][0]["settings"]["options"]
+        self.assertEqual(changed(without), ["url.options (gone)"])
 
 
 def stream_input(name="orders", columns=(("id", "number"), ("updated_at", "timestamptz")), **over):

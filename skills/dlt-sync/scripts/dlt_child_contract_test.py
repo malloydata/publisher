@@ -1472,15 +1472,18 @@ class ChildContractTests(unittest.TestCase):
         for name in (stream["name"], stream["type"]["items"]["properties"]["name"]):
             self.assertEqual(name["pattern"], dlt_sync.IDENTIFIER.pattern)
 
-    def test_a_pull_whose_rows_all_lack_the_cursor_fails_naming_it(self):
+    def test_a_pull_with_no_boundary_whose_rows_all_lack_the_cursor_fails_naming_it(self):
         cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
         columns = [("id", "number"), ("at", "timestamptz")]
         for nulls in ([{"id": 1, "stamp": "2000-01-03T00:00:00Z"}], [{"id": 1, "at": None}, {"id": 2}]):
-            for stream in ({}, {"boundary": "2000-02-29T00:00:00Z", "cursorType": "timestamptz"}):
-                mock = self.api(lambda *_: (200, {}, {"items": nulls}))
-                events, stderr = self.rest_run(mock, cursor, columns, **stream)
-                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
-                self.assertIn("no row has a value for the cursor at", stderr)
+            mock = self.api(lambda *_: (200, {}, {"items": nulls}))
+            events, stderr = self.rest_run(mock, cursor, columns)
+            self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
+            self.assertIn("no row has a value for the cursor at", stderr)
+            # With a boundary, rows with no cursor may be all that a quiet hour holds.
+            events, stderr = self.rest_run(mock, cursor, columns, boundary="2000-02-29T00:00:00Z", cursorType="timestamptz")
+            self.assert_clean(events, stderr)
+            self.assertEqual(self.rows_and_codes(events)[0], [{"id": float(row["id"]), "at": None} for row in nulls])
         # One value in one range of eight is enough, and so is no row at all.
         for items in ([{"id": 1, "at": "2000-01-03T00:00:00Z"}, {"id": 2}], []):
             mock = self.api(lambda query, *_: (200, {}, {"items": items if len(mock.lines) == 1 else items[1:]}))
@@ -1563,6 +1566,45 @@ class ChildContractTests(unittest.TestCase):
                         self.assert_clean(events, stderr)
                         self.assertEqual(len(self.rows_and_codes(events)[0]), 2)
                         self.assert_not_said(stderr, secrets)
+
+    def test_a_secret_percent_encoded_in_lower_case_hex_or_twice_fails_in_a_row_and_is_masked_in_a_404s_url(self):
+        secrets = {"token": "cs-0123456789+/abcdef"}
+        columns, paginator = [("id", "number"), ("note", "string")], {"paginator": {"type": "json_link", "next_url_path": "next"}}
+        for form in ("cs-0123456789%2b%2fabcdef", "cs-0123456789%252B%252Fabcdef", "cs-0123456789%252b%252fabcdef"):
+            mock = self.api(lambda _query, _headers, mock: (404, {}, {}) if "/gone" in mock.lines[-1] else (200, {}, {"items": [{"id": 1, "note": mock.note}], "next": f"/gone?after={form}"}))
+            for mock.note, code in ((f"to {form}.", "secret-in-rows"), ("n", "source-inaccessible")):
+                with self.subTest(form, code=code):
+                    events, stderr = self.rest_run(mock, paginator if mock.note == "n" else {}, columns, credential={"type": "bearer"}, secrets=secrets)
+                    self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
+                    self.assertNotIn(form, stderr)
+                    if mock.note == "n":
+                        self.assertIn("/gone?after=***", stderr, "the error did not quote the link, so this proves nothing")
+
+    def test_a_401_on_an_issued_token_taken_earlier_in_the_pull_is_source_error_and_any_other_credential_rejected(self):
+        oauth = ("oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"})
+        bearer = ("bearer", {"token": TOKEN})
+        cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
+        for label, (kind, secrets), settings, refused, code in (
+            ("the first request", oauth, {}, 1, "credential-rejected"),
+            ("the next page", oauth, {}, 2, "source-error"),
+            ("the next range", oauth, cursor, 2, "source-error"),
+            ("a fixed key's next page", bearer, {}, 2, "credential-rejected"),
+        ):
+            with self.subTest(label):
+
+                def respond(_query, _headers, mock):
+                    if mock.lines[-1].startswith("POST /token"):
+                        return 200, {}, {"access_token": ISSUED, "expires_in": 3600}
+                    if len([line for line in mock.lines if line.startswith("GET")]) >= refused:
+                        return 401, {}, {}
+                    return 200, {}, {"items": [{"id": 1, "at": "2000-01-03T00:00:00Z"}], "next": None if settings else "/data?page=2"}
+
+                mock = self.api(respond)
+                auth = {"type": kind, **({"accessTokenUrl": f"{mock.base}/token"} if kind != "bearer" else {})}
+                events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link", "next_url_path": "next"}, **settings}, [("id", "number"), ("at", "timestamptz")], credential=auth, secrets=secrets)
+                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], [code], stderr)
+                self.assertEqual("a token it accepted earlier in this pull" in stderr, code == "source-error", stderr)
+                self.assertEqual((len(mock.bodies), len(mock.lines) - len(mock.bodies)), (1 if kind != "bearer" else 0, refused), mock.lines)
 
     # --- a credential's secret, in what a run stages and what it says
 

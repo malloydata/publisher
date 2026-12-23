@@ -39,9 +39,21 @@ def escapes(text: str) -> set[str]:
     return {json.dumps(text, ensure_ascii=False)[1:-1], json.dumps(text)[1:-1], repr(text)[1:-1], repr('"' + text)[2:-1]}
 
 
+def lower_hex(quoted: str) -> str:
+    """Percent-encoded text with its hex pairs, and nothing else, in lower case."""
+    return re.sub(r"%[0-9A-F]{2}", lambda pair: pair[0].lower(), quoted)
+
+
+def quotings(text: str) -> set[str]:
+    """`text` percent-encoded each way, its hex pairs in either case."""
+    quoted = {quote(text), quote(text, safe=""), quote_plus(text)}
+    return quoted | {lower_hex(form) for form in quoted}
+
+
 def encodings(value: str) -> set[str]:
-    """`value` as a row or a message may hold it: raw, percent-encoded, as `escapes` writes any of those once or twice, and within the base64 a binary value is staged as."""
-    texts = {value, quote(value), quote(value, safe=""), quote_plus(value)}
+    """`value` as a row or a message may hold it: raw, percent-encoded once or twice, as `escapes` writes any of those once or twice, and within the base64 a binary value is staged as."""
+    once = quotings(value)
+    texts = {value, *once}.union(*map(quotings, once))
     for _ in range(2):  # JSON text inside a nested value is escaped again when that value is staged
         texts |= {escaped for text in texts for escaped in escapes(text)}
     data = value.encode()
@@ -298,7 +310,7 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
 
 
 def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
-    """Each setting, nested ones included, that both manifests have and whose default the current one changes, drops or adds, as `<source>.<setting>`.
+    """Each setting, nested ones included, whose default the current manifest changes, drops or adds, as `<source>.<setting>`, and each source or setting it no longer has, as `<path> (gone)`.
 
     A `default` moved into `defaults` is reported, as a condition can be unset; a case added to a setting that has some is no change."""
 
@@ -313,12 +325,11 @@ def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> li
 
     def defaults(manifest: Mapping[str, Any]) -> dict[str, dict[tuple, str]]:
         found: dict[str, dict[tuple, str]] = {}
-        pending = [(entry["name"], entry.get("settings", {})) for entry in manifest["builtins"]]
+        pending = [(entry["name"], {"properties": entry.get("settings", {})}) for entry in manifest["builtins"]]
         while pending:
-            path, settings = pending.pop()
-            for name, rule in settings.items():
-                found[f"{path}.{name}"] = defaults_of(rule)
-                pending.append((f"{path}.{name}", rule.get("properties", {})))
+            path, rule = pending.pop()
+            found[path] = defaults_of(rule)
+            pending += [(f"{path}.{name}", inner) for name, inner in rule.get("properties", {}).items()]
         return found
 
     def kept(old: dict[tuple, str], new: dict[tuple, str]) -> bool:
@@ -327,4 +338,6 @@ def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> li
         return all(new.get(key) == value for key, value in old.items())
 
     before, after = defaults(older), defaults(current)
-    return sorted(path for path, found in before.items() if path in after and not kept(found, after[path]))
+    changed = [path for path, found in before.items() if path in after and not kept(found, after[path])]
+    gone = [f"{path} (gone)" for path in before.keys() - after.keys() if (parent := path.rpartition(".")[0]) in after or not parent]
+    return sorted(changed + gone)

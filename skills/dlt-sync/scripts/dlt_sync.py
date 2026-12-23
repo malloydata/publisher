@@ -1317,14 +1317,19 @@ ARROW_TYPES = {
 }
 
 
-def holds_secret(column: Any, pattern: str) -> bool:
-    """Whether a text or binary value of the column matches `pattern`; a type that cannot be read as bytes raises, so none is staged unread."""
+def holds_secret(column: Any, forms: Collection[str]) -> bool:
+    """Whether a text or binary value of the column holds one of `forms`; a type that cannot be read as bytes raises, so none is staged unread."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
-    if pa.types.is_primitive(column.type) or pa.types.is_decimal(column.type) or pa.types.is_null(column.type):  # numbers, booleans and times
+    if not forms or pa.types.is_primitive(column.type) or pa.types.is_decimal(column.type) or pa.types.is_null(column.type):  # numbers, booleans and times
         return False
-    return pc.any(pc.match_substring_regex(column.cast(pa.large_binary()), pattern)).as_py() is True
+    values = column.cast(pa.large_binary())
+
+    def found(texts: Iterable[str]) -> bool:
+        return pc.any(pc.match_substring_regex(values, "|".join(map(re.escape, sorted(texts))))).as_py() is True
+
+    return found({form[:64] for form in forms}) and found(forms)  # the starts first: arrow's regex is up to 100 times slower over long texts
 
 
 def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapping[str, str] | None = None, partial: bool = False, secrets: Collection[str] = ()) -> Staged:
@@ -1354,7 +1359,6 @@ def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapp
         return pa.field(name, ARROW_TYPES[declared[name]](pa), True)
 
     out_schema = pa.schema([field_of(name) for name in keep])
-    pattern = "|".join(map(re.escape, secrets))
     with pq.ParquetWriter(target, out_schema) as writer:
         for batch in source.iter_batches(batch_size=REWRITE_BATCH_ROWS, columns=keep):
             columns = []
@@ -1364,7 +1368,7 @@ def rewrite_file(path: str, json_columns: set[str], target: Path, declared: Mapp
                     column = pa.ExtensionArray.from_storage(pa.json_(), column)
                 elif column.type != out_schema.field(name).type:
                     raise mismatch(f"column {name!r} holds a {column.type}, not a {declared[name]}")
-                if pattern and holds_secret(column, pattern):
+                if holds_secret(column, secrets):
                     raise Refusal(f"a value of column {name!r} holds the sync's secret", None, "secret-in-rows")
                 columns.append(column)
             writer.write_batch(pa.RecordBatch.from_arrays(columns, schema=out_schema))
@@ -1726,7 +1730,7 @@ class CursorRows:
         return self.far and not self.near
 
     def none_valued(self) -> bool:
-        """The source gave rows and not one has a cursor value, so nothing held them to a range and the next pull has no boundary."""
+        """The source gave rows and not one has a cursor value, so nothing held them to a range and the next pull has no boundary either."""
         return self.null and not self.valued
 
 
@@ -1771,7 +1775,6 @@ def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Coll
             return pa.array([convert_value(value, kind, True, name) for value in values], ARROW_TYPES[kind](pa))
         return convert_column(values, kind, name, True)
 
-    pattern = "|".join(map(re.escape, forms))  # read after the rows, since a token is issued mid-run
     columns: dict[str, Any] = {}
     kinds: dict[str, str] = {}
     omitted: set[str] = set()
@@ -1791,7 +1794,7 @@ def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Coll
             nested = values.type == pa.json_()
             text = pa.types.is_string(values.type) or pa.types.is_large_string(values.type) or pa.types.is_string_view(values.type)
             scanned = values
-        if pattern and holds_secret(scanned, pattern):  # before any conversion, which a declared type the secret does not fit would fail
+        if holds_secret(scanned, forms):  # before any conversion, which a declared type the secret does not fit would fail
             omitted.add(name)
         elif name in declared:
             columns[name], kinds[name] = as_kind(values, declared[name], name), declared[name]
@@ -2015,9 +2018,10 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
                 if found.facts is None and (run.preview or not found.ends or (stream.boundary is None and index == len(ranges) - 1)):
                     asked = replace(found, resource=functools.partial(found.resource, send_end=False))
             staged = pull(asked, window, f"{stream.name}.r{index}")
-            if index == len(ranges) - 1 and stream.boundary is None and found.held and found.held.none_in_reach():
+            whole = index == len(ranges) - 1 and stream.boundary is None and found.held  # with a boundary, a few late or undated rows are all a pull may find
+            if whole and found.held.none_in_reach():
                 raise mismatch(f"every {spec.cursor} is more than a year after asOf, so the cursor is not in unix seconds")
-            if index == len(ranges) - 1 and found.held and found.held.none_valued():
+            if whole and found.held.none_valued():
                 raise Refusal(f"no row has a value for the cursor {spec.cursor}", "point that column at the field that holds it", "type-mismatch")
             objects = check_range(run, stream, spec, staged)
             left_out = {"omitted": found.omitted} if run.preview else {}

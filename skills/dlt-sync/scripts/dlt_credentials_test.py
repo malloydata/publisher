@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import subprocess
+import tracemalloc
 import unittest
 import zlib
 from collections.abc import Callable, Iterator
@@ -16,6 +17,7 @@ from urllib.parse import parse_qsl, quote, quote_plus
 from dlt_builtin_testing import AT_PINS, Support, builtin, parametrize
 
 if AT_PINS:
+    import pyarrow
     import requests
     from dlt.sources.helpers import requests as dlt_requests
     from dlt.sources.rest_api.config_setup import create_auth
@@ -87,6 +89,31 @@ class SecretFormTests(Transport):
         texts = [value, quote(value), quote(value, safe=""), quote_plus(value), json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(quote(value))[1:-1]]
         for text in texts:
             self.assertIn(text, forms)
+
+    def test_a_value_percent_encoded_with_lower_case_hex_or_twice_is_a_form_and_its_own_letters_keep_their_case(self):
+        value = "cs-0123456789+/ABCdef\u00e9%2B x"
+        forms = credentials.secret_forms("bearer", {"token": value})
+        lower, twice = "cs-0123456789%2b%2fABCdef%c3%a9%252B%20x", "cs-0123456789%252B%252FABCdef%25C3%25A9%25252B%2520x"
+        for text in (lower, lower.replace("%20", "+"), lower.replace("%2f", "/"), twice, twice.replace("%252B%252F", "%252b%252f").replace("%25C3%25A9", "%25c3%25a9")):
+            with self.subTest(text):
+                self.assertIn(text, forms)
+        self.assertFalse(self.held(forms, lower.lower()))
+        plain = {"token": TOKEN}
+        self.assertEqual([form for form in credentials.secret_forms("bearer", plain) if "%" in form], [])
+
+    def test_a_url_secrets_path_and_query_is_a_form_with_lower_case_hex_too(self):
+        forms = credentials.secret_forms("url", {"url": "https://api.acme.com/file?sig=aB%2BcD%2Fef"})
+        for text in ("/file?sig=aB%2bcD%2fef", "%2ffile%3fsig%3daB%252bcD%252fef"):
+            self.assertIn(text, forms)
+
+    def test_a_long_secret_is_found_whole_in_a_column_and_neither_its_start_nor_ordinary_text_is_taken_for_it(self):
+        value = "".join(f"{i:03x}+/" for i in range(200))  # longer than the start that a column is first searched for
+        forms = credentials.secret_forms("bearer", {"token": value})
+        ordinary = [None, "", "a%2Fb%2fc%252F", "2026-01-01T00:00:00Z", base64.b64encode(bytes(range(90))).decode()]
+        for form in (value, dlt_sync_support.lower_hex(quote(value, safe="")), quote(quote(value, safe=""), safe="")):
+            for held, text in ((False, form[:-1]), (False, form[1:]), (True, f"a {form} b")):
+                for kind in (pyarrow.string(), pyarrow.binary()):
+                    self.assertEqual(dlt_sync.holds_secret(pyarrow.array([*ordinary, text], pyarrow.string()).cast(kind), forms), held, text[:20])
 
     def test_a_value_inside_a_binary_value_is_found_in_the_base64_it_is_staged_as_at_any_offset(self):
         for value in ("tok-0123456789abcdef", "tok-0123456789abcde", "tok-0123456789abcd"):
@@ -353,6 +380,61 @@ class TokenTests(Transport):
         self.assertEqual(sent, ["1", "1", "2"])
         self.assertIn(f"{ISSUED}-2", forms)
 
+    def answers(self, *statuses, expires_in=3600, reissued=False):
+        """Each request's outcome, in turn, from an API that answers `statuses`: the status, or the refusal's code. Each opens its own session, as each range's pull does."""
+        auth, secrets = auth_of("oauth2_client_credentials")
+        issued, left = [0], list(statuses)
+
+        def send(adapter, request, **_):
+            response = requests.Response()
+            response.status_code, response.url, response.request, response.raw = 200, request.url, request, io.BytesIO(b"{}")
+            if "login." in request.url:
+                issued[0] += 1
+                response.raw = io.BytesIO(json.dumps({"access_token": ISSUED if reissued else f"{ISSUED}-{issued[0]}", "expires_in": expires_in}).encode())
+            else:
+                response.status_code = left.pop(0)
+            return response
+
+        self.monkeypatch().setattr(requests.adapters.HTTPAdapter, "send", send)
+        made = credentials.CredentialSession({"hosts": HOSTS, "auth": auth}, secrets)
+
+        def ask():
+            try:
+                return dlt_sync_support.http_code(status, {}) if (status := made.open().get("https://api.acme.com/items").status_code) == 401 else status
+            except dlt_sync_support.Refusal as refusal:
+                self.assertNotIn(ISSUED, f"{refusal} {refusal.fix}")
+                return refusal.code
+
+        return ask
+
+    @parametrize(
+        ("statuses", "outcomes"),
+        [
+            ((401, 401), ["credential-rejected"] * 2),
+            ((200, 401, 401), [200, "source-error", "source-error"]),
+            ((404, 401), [404, "source-error"]),
+            ((503, 401), [503, "source-error"]),
+        ],
+    )
+    def test_a_401_on_an_issued_token_the_api_took_earlier_in_the_pull_is_no_rejection(self, statuses, outcomes):
+        ask = self.answers(*statuses)
+        self.assertEqual([ask() for _ in statuses], outcomes)
+
+    def test_a_401_on_the_first_request_with_a_new_token_is_a_rejection_unless_it_is_the_one_taken_before(self):
+        for reissued, last in ((False, "credential-rejected"), (True, "source-error")):
+            at = self.clock()
+            ask = self.answers(200, 401, reissued=reissued)
+            first = ask()
+            at(3600)
+            self.assertEqual([first, ask()], [200, last])
+            self.doCleanups()
+
+    @parametrize("kind", ["bearer", "api_key", "http_basic"])
+    def test_a_401_with_a_fixed_key_is_the_answer_whatever_came_before_it(self, kind):
+        self.transport(reply(), reply(401))
+        made = carrier(kind)
+        self.assertEqual([made.open().get("https://api.acme.com/x").status_code for _ in range(2)], [200, 401])
+
     @parametrize("expires_in", [1, 2])
     def test_a_very_short_life_is_refreshed_early_and_still_makes_progress(self, expires_in):
         self.clock()
@@ -566,8 +648,11 @@ class WireTests(Loopback):
             (400, b'{"error":"invalid_client"}', "credential-rejected"),
             (401, b"{}", "credential-rejected"),
             (403, b"{}", "credential-rejected"),
-            (404, b"{}", "credential-rejected"),
+            (404, b"{}", "source-inaccessible"),
+            (408, b"{}", "source-error"),
+            (425, b"{}", "source-error"),
             (429, b"{}", "source-error"),
+            (500, b"{}", "source-error"),
             (503, b"{}", "source-error"),
             (300, b'{"access_token":"0123456789"}', "source-error"),
             (200, b"{}", "credential-rejected"),
@@ -585,6 +670,31 @@ class WireTests(Loopback):
         refusal = self.refused(lambda: made.open().get(f"{api.base}/x"))
         self.assertEqual((refusal.code, api.hits), (code, []))
         self.assertNotIn(CLIENT_SECRET, str(refusal))
+
+    @parametrize("headers", [{"Retry-After": "60"}, {"X-RateLimit-Remaining": "0"}])
+    def test_a_rate_limited_403_from_the_token_endpoint_is_no_rejection_of_the_client(self, headers):
+        self.transport(reply(403, headers))
+        refusal = self.refused(lambda: carrier("oauth2_client_credentials").open().get("https://api.acme.com/x"))
+        self.assertEqual((refusal.code, str(refusal)), ("source-error", "the token request failed with 403"))
+
+    @parametrize("status", [200, 503])
+    def test_a_token_answer_over_1_mib_decoded_is_refused_before_it_is_inflated_whole(self, status):
+        self.environment()
+        body = json.dumps({"access_token": ISSUED, "pad": "x" * (64 << 20)}).encode()
+        login, api = self.server(reply(status, {"Content-Encoding": "gzip"}, gzip.compress(body, 1))), self.server()
+        made = carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}"], token_url=f"{login.base}/oauth/token")
+        tracemalloc.start()
+        refusal = self.refused(lambda: made.open().get(f"{api.base}/x"))
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertEqual((refusal.code, str(refusal), api.hits), ("source-error", "the token answer is over 1 MiB decoded", []))
+        self.assertLess(peak, 16 << 20)
+
+    def test_a_token_answer_of_1_mib_is_read(self):
+        body = json.dumps({"access_token": ISSUED}).encode()
+        sent = self.transport(reply(body=body.ljust(1 << 20)), reply())
+        carrier("oauth2_client_credentials").open().get("https://api.acme.com/x")
+        self.assertEqual(sent[1][2]["Authorization"], f"Bearer {ISSUED}")
 
     @parametrize("key", ["grant_type", "client_id", "client_secret"])
     def test_the_request_data_cannot_replace_the_grant(self, key):

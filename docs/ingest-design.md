@@ -717,8 +717,9 @@ in `withheldFields` by reading their values, so a secret under a key this releas
 4. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after
    `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
    as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
-5. A pull whose source returned rows, not one of them with a value for the cursor, fails `type-mismatch`, naming the
-   cursor column: no row could be held to a range, and the next pull would start from the beginning again.
+5. With no boundary, a pull whose source returned rows, not one of them with a value for the cursor, fails
+   `type-mismatch`, naming the cursor column: no row could be held to a range, and the next pull would start from the
+   beginning again. With a boundary, such rows may be all that changed, so it commits them.
 
 A `cursor` stream needs a key, since only the keyed merge absorbs the lag's overlap; without one the
 child ends it, `type-mismatch`, before any source call, and a host sent such a plan refuses it, `ingest-plan-rejected`.
@@ -757,8 +758,8 @@ startup; one child runs at a time per Publisher process.
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise fails the
   stream `type-mismatch`.
 - **The child's environment** is an allowlist in every role, plus the variables holding its own credential's secrets.
-- **The forms of a secret** the child redacts, and refuses in a row (§7): its value, raw and percent-encoded; an
-  `http_basic` pair in base64; a `url` secret's path and query without its host, which is all a connection error prints;
+- **The forms of a secret** the child redacts, and refuses in a row (§7): its value, raw and percent-encoded, once or twice, with
+  its hex in either case; an `http_basic` pair in base64; a `url` secret's path and query without its host, which is all a connection error prints;
   and the access token a client-credentials request was issued. A `clientId`, and a `username` beside a `password`, even
   a fixed one the API asks for, are names and not secrets here, since rows may hold them: neither redacted nor looked
   for in rows. Where an API takes its key as the username, leave the password out, and the key is treated as the secret
@@ -785,8 +786,9 @@ startup; one child runs at a time per Publisher process.
 
 | Edge | Code | `retryable` |
 |---|---|---|
-| a refused credential | `ingest-credential-rejected` | false |
-| the source answers 403 or 404: the credential may not read it, or it is not there; or it redirects a `POST` other than by 307 or 308, so it is not at that address (proposed) | `ingest-source-inaccessible` | false |
+| a refused credential: a 401 from the source, or a 400, a 401, a 403 that is no rate limit, or a 2xx with no access token from the token endpoint | `ingest-credential-rejected` | false |
+| the source answers 401 to an issued access token once a request with that token got any other answer in the same pull: the token ended early, and the next pull asks for a new one. If the client itself was revoked, that pull fails `ingest-credential-rejected` | `ingest-source-error` | true |
+| the source answers 403 or 404, or the token endpoint 404: the credential may not read it, or it is not there; or it redirects a `POST` other than by 307 or 308, so it is not at that address (proposed) | `ingest-source-inaccessible` | false |
 | an unknown stream; a stream too large to stage, or a `rest_api` page over 128 MiB | `ingest-stream-unknown`; `ingest-stream-too-large` | false |
 | a selected row is not an object or holds none of the declared columns, a `url` file holds none of them, a range breaks the type, a pull that changes nothing finds the table's column types are not the declared ones (§4), or a load's `LOAD_COLUMN_MISMATCH` names `type_change`, `missing_key`, `missing_cursor`, `cursor_type`, `not_null` or `no_columns` (all-NULL staged columns), or, defensively, `missing_column`, which the builder's `write_null` rules out, or `reserved_name` or `case_collision`, which the package load catches | `ingest-type-mismatch` | false |
 | a load outgrows the session's memory or spill cap (`LOAD_TOO_LARGE`) | `ingest-stream-too-large` | false |
@@ -808,7 +810,7 @@ startup; one child runs at a time per Publisher process.
 | the child exits without `finished` | `ingest-child-lost` | true |
 | a `started` that names another version than the host's | `ingest-child-protocol-mismatch` | true |
 | a later line that is not a known event | `pipeline-protocol-error` | true |
-| any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field | `ingest-source-error` | true |
+| any other API error, a rate limit included, whether the source sends it as a 429 or a 403; a response that stops before its length, its chunks or its compression says it ends; a CSV that ends inside a quoted field; any other failed answer from the token endpoint, or one over 1 MiB decoded | `ingest-source-error` | true |
 | a short `offset` page followed by more rows, or a paginator that stops while the source says there is more (Appendix L): a run can't tell a wrong setting from rows that changed mid-pull | `ingest-source-error` | true |
 | another write changed the table (`LOAD_CONFLICT`) | `ingest-build-conflict` | true |
 | another write holds the table's lock or the load slot (`LOAD_BUSY`), or left a connection this login cannot end (Appendix D) | `ingest-table-busy` | true |
@@ -883,7 +885,7 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 |---|---|
 | Skill | every Appendix G code has a fix, and every command it names exists |
 | Commands | `dlt preview`'s output, from a type with one field, publishes as pasted; it prints a row value only with `--rows`; its default network keeps the proxy variables |
-| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, as one with `items: null` and a `204` are, where one with `data: null` for the parent still fails; a preview leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
+| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code, from the source and from the token endpoint; a 401 on an issued token is `source-error` once the source has taken that token in this pull, in an earlier range included, and `credential-rejected` before that or with a fixed key; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, as one with `items: null` and a `204` are, where one with `data: null` for the parent still fails; a preview leaves out a field that echoes a secret and names it; no source or setting of the last release's manifest is gone, and no setting's default differs from it; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, on the prepared request's URL and not the one asked for, a redirect, a next link, another port and `https://evil.com\@api.acme.com/` included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding, `pipeline-column-added` on a table that lacks a declared column included; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; a published version whose credential was removed or narrowed, which loads and serves; binding and pinning; a stored reader's refusal |
@@ -1010,8 +1012,8 @@ wrapper object. A repeated next link, cursor or page, more than 1,000 pages in a
 
 **`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
 deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
-`total_path` that falls during a pull fails it, `source-error`, and the next run is the retry. A rise does not, since it
-repeats rows and loses none. With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use
+`total_path` that falls during a pull fails it, `source-error`, and the next run is the retry; under `page_number` it
+counts pages, so it falls only when a whole page goes. A rise does not fail it, since it repeats rows and loses none. With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use
 the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the
 time of the last update.
 
