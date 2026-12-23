@@ -295,8 +295,8 @@ import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
 import domains  # noqa: E402
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
-SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd",
-             "confirmed_goldens": "confirmed_usd"}
+SPEND_KEY = {"agent_call": "agent_usd", "definitions": "definitions_usd", "golden_repair": "repair_usd",
+             "search_probe": "probe_usd", "derived_goldens": "derived_usd", "confirmed_goldens": "confirmed_usd"}
 
 
 def spend_key(what: str, cid: str | None) -> str:
@@ -5801,6 +5801,8 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
         add(f"runs set aside unfinished and run again ({len(gone)}): answers ${sum(x for x, _, _ in paid):.2f}, "
             f"judge ${sum(j for _, j, _ in paid):.2f}", sum(x + j for x, j, _ in paid))
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
+    add("the repair agent for doubted goldens", float(st.get("repair_usd") or 0))
+    add("R definitions", float(st.get("definitions_usd") or 0))
     add("the search probe", float(st.get("probe_usd") or 0))
     add("the golden agent's routes, for no one candidate", float(st.get("routes_usd") or 0))
     add("deriving the sampled questions' goldens", float(st.get("derived_usd") or 0))
@@ -5836,9 +5838,7 @@ def budget_line(a, st: State) -> str:
 
 def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     """Charge the run for something it paid for that no run folder holds (SPEND_KINDS): added to the
-    state's total (spend_key: `routes_usd` for the golden agent's routes on no candidate, `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
-    probe, else `extra_usd`), which
-    spend_by_step reads, and written as a `spend` row, which is all a resume has of it. `estimated` is how
+    state's total (spend_key), which spend_by_step reads, and written as a `spend` row, which is all a resume has of it. `estimated` is how
     much of `usd` is an estimate. A `usd` of None means nobody knows what the call cost, which is not
     nothing: it is counted at agent_harness.CUT_OFF_USD, all of it an estimate."""
     if usd is None:
@@ -11918,10 +11918,10 @@ def run_agent(words: list[str]) -> int:
     return subprocess.run(words, stdout=sys.stderr).returncode
 
 
-def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None:
+def agent_call(a, st: State, role: str, request: dict, name: str, what: str = "agent_call") -> dict | None:
     """One judgement call. Returns the agent's response, or None when no
     agent is set. Its cost (`cost_usd` in the response) counts against the
-    run's budget."""
+    run's budget, as `what` (SPEND_KINDS): eval.py optimize's own calls unless another command made it."""
     cmd = agent_command(a)
     if cmd is None:
         return None
@@ -11944,7 +11944,7 @@ def agent_call(a, st: State, role: str, request: dict, name: str) -> dict | None
         got = {}
     st2 = State.load(a.out)
     said = got if isinstance(got, dict) else {}
-    spend(a, st2, "agent_call", said.get("cost_usd"), estimated=said.get("cost_estimated_usd"))
+    spend(a, st2, what, said.get("cost_usd"), estimated=said.get("cost_estimated_usd"))
     if rc != 0 and not got:
         print(f"# the {role} agent exited {rc} with no response ({stem.name})", file=sys.stderr)
     return got if isinstance(got, dict) else {}
@@ -11980,7 +11980,7 @@ def auto_repair(a, st: State, qid: str, why: str) -> str:
                f"limit, so a person decides this one.")
         return "held"
     resp = agent_call(a, st, "repair", {"qid": qid, "why": why, "procedure": "reference/repair-agent.md",
-                                        "derivations": REPAIR_DERIVATIONS_AUTOMATIC}, qid)
+                                        "derivations": REPAIR_DERIVATIONS_AUTOMATIC}, qid, what="golden_repair")
     if resp is None:
         return "nothing"
     d = a.out / AGENT_DIR

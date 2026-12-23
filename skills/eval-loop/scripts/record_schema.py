@@ -183,7 +183,8 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 # What a `spend` row is for (spend).
-SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens", "confirmed_goldens")
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "definitions", "golden_repair", "search_probe",
+               "derived_goldens", "confirmed_goldens")
 
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {

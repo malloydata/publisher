@@ -209,7 +209,7 @@ def ask(R, a, st, terms: list[dict[str, Any]], files: dict[str, str]) -> list[di
             {"term": t["term"], "questions": [
                 {"qid": q, "question": cases.get(q, {}).get("question"),
                  **({"givens": cases[q]["givens"]} if cases.get(q, {}).get("givens") else {})} for q in t["qids"]],
-             "queries": t["queries"]} for t in terms]}, "definitions") or {}
+             "queries": t["queries"]} for t in terms]}, "definitions", what="definitions") or {}
     return [x for x in got.get("terms") or [] if isinstance(x, dict)]
 
 

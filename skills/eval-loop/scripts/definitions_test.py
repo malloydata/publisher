@@ -131,7 +131,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         for f in self.out.glob("*.csv"):
             self.assertNotIn("is_active", f.read_text(), f.name)
         # Its cost counts, and R end lists it apart from the kept edit.
-        self.assertGreaterEqual(st["agent_usd"], 0.7)
+        self.assertEqual(st["definitions_usd"], 0.7)
         self.assertIn("new definition to approve, not measured: active user (q1)", self.err)
         self.assertIn("question for a person: churn (q1): When has a user churned?", self.err)
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["definitions"],
@@ -317,6 +317,10 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertIn("R definitions", record.end_steps(a, record.State.load(self.out), "done")[0])
         self.R("definitions")
         self.assertIn("a pull request of branch eval/", record.end_steps(a, record.State.load(self.out), "done")[0])
+        # What it cost is R definitions' own (a real run called it eval.py optimize's, which never ran).
+        steps = dict(record.spend_by_step(a, record.State.load(self.out)))
+        self.assertEqual(steps.get("R definitions"), 0.7)
+        self.assertFalse([k for k in steps if "optimize" in k])
         self.assertEqual(self.text(), "source: s\n// base\n")
         self.assertIn("tries no more", self.refused("candidate", "--targets", "q1", "--title", "t"))
 

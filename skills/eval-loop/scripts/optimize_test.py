@@ -1777,6 +1777,9 @@ class PiecesTest(record_test.Base):
                 self.assertEqual(record.auto_repair(a, record.State.load(self.out), "q5", "doubted"), "held")
             self.assertIn("did not all agree", (self.set / "cases.jsonl").read_text())
             self.assertEqual(len(calls), 1)
+            # Its cost names the repair agent, which R decide starts too: no command that may not have run.
+            self.assertEqual(record.spend_by_step(a, record.State.load(self.out))[-1][0],
+                             "the repair agent for doubted goldens")
             self.assertTrue(any(w.endswith(".jsonl") and "repair-" in w for w in calls[0]))
         finally:
             record.run_agent = old

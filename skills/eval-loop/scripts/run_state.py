@@ -20,8 +20,8 @@ import shlex
 NAME = "state.json"
 LOCK = ".state.lock"  # in the out folder; the system lets go of it when its process ends, so none is ever stale
 # The state's own totals: two commands that each added to one have both added. Every other number is a value.
-TOTALS = ("extra_usd", "agent_usd", "probe_usd", "routes_usd", "derived_usd", "confirmed_usd", "estimated_usd",
-          "repair_n")
+TOTALS = ("extra_usd", "agent_usd", "definitions_usd", "repair_usd", "probe_usd", "routes_usd", "derived_usd",
+          "confirmed_usd", "estimated_usd", "repair_n")
 GONE = object()  # merge: the key is not there
 WORKFLOW = r"\d{12}_[0-9a-f]{6}"  # record.workflow_id
 
