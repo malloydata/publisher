@@ -549,17 +549,16 @@ jobs:
             exit 1
           fi
       # The history tests below write the Parquet store the server reads with
-      # the DuckDB CLI (or uv). Credible's runners have it; GitHub's hosted
-      # ubuntu-latest, which a fork's pull request runs on, has neither, so
-      # every fork PR failed here. Install the CLI of the engine's version
+      # the DuckDB CLI (or uv), and the end-to-end test runs the CLI itself, so
+      # uv alone is not enough. Install the CLI of the engine's version
       # (scripts/duckdb-version.js), checked against the release's digest.
       - name: Install the DuckDB CLI if missing (npx only)
         if: matrix.runtime == 'npx'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if command -v duckdb >/dev/null || command -v uv >/dev/null; then
-            echo "duckdb or uv is already on PATH"
+          if command -v duckdb >/dev/null; then
+            echo "duckdb is already on PATH"
             exit 0
           fi
           version=$(node scripts/duckdb-version.js)
@@ -612,7 +611,6 @@ jobs:
           HISTORY_SERVER_REQUIRED: "1"
           LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
         run: '"$LOOP_PYTHON" -m unittest loop_end_to_end_test'
-      # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
       - name: Setup uv
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
