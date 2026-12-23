@@ -136,7 +136,7 @@ older shape is refused, never read in part or converted: start a new record.
 
 <!-- end of the stored tables -->
 
-- **The set.** Questions (`case`), their goldens with both derivation queries
+- **The set.** Questions (`case`), their goldens with their queries
   (`golden`), a person's review of a golden (`review`), how often each was
   asked in a log sample (`case_ask`), and the set's description (`set_meta`).
   How revisions are numbered and read is `set-states.md`.

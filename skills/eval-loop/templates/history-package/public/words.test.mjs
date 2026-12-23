@@ -2245,7 +2245,7 @@ test('answers to a question the model has nothing to find for are their own grou
 test('under a right answer: who settles it, each definition a person gave with its source, and what the raw data did', async () => {
   const { settledLines } = await import('./words.js')
   const conventions = [{ id: 'summer', term: 'summer', means: '"Summer" means 25 May to 15 September', source: { by: 'the business', document: 'as-received/questions.md', when: '2026-09-21' } }]
-  // The data settles it, or the golden states nobody: the two derivations are the whole story.
+  // The data settles it, or the golden states nobody: how it was checked is the whole story.
   assert.deepEqual(settledLines({ authority: 'data', agree: true }), ['Worked out two ways from the raw data, without the model. Both agree.'])
   assert.deepEqual(settledLines({ authority: '', agree: null }), ['Worked out with one query.'])
   // A business definition names its authority and its attested source, and never reads as raw data alone.
@@ -2260,12 +2260,13 @@ test('under a right answer: who settles it, each definition a person gave with i
 })
 
 test('a right answer another agent confirmed says what gave its value', async () => {
-  const { settledLines } = await import('./words.js')
+  const { settledLines, restsOnWords } = await import('./words.js')
   for (const said of Object.values(FW.confirmed)) {
     const line = `${said[0].toUpperCase()}${said.slice(1)}.`
     assert.deepEqual(settledLines({ authority: 'data', agree: null, verified_by: said }), [line])
     assert.equal(settledLines({ authority: 'model_definition', agree: null, verified_by: said }).at(-1), line)
   }
+  assert.deepEqual([FW.confirmed.model, FW.confirmed.raw, FW.confirmed.both, 'attested: a person', null].map(restsOnWords), ['The model', 'The raw data', 'The model and the raw data', '', ''])
 })
 
 test('a right answer says two ways agree only when the second query is stored', async () => {

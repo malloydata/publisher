@@ -54,7 +54,7 @@ source: golden_ranked is golden -> {
     newest_of_revision is row_number() { partition_by: target, qid, revision; order_by: `at` desc }
 }
 
-#(doc) Each question's newest golden: its value, both derivation queries and what each returned. The app never reads it. (pull_set.py builds a run's set from the stored rows, stored_golden, not from this.)
+#(doc) Each question's newest golden: its value, its queries and what each returned. The app never reads it. (pull_set.py builds a run's set from the stored rows, stored_golden, not from this.)
 source: goldens is golden_ranked -> {
   where: newest = 1
   select: `key`, target, qid, revision, workflow_run_id, `at`, kind, status, authority, value_json, canonical_query,

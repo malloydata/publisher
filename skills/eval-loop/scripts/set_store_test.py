@@ -19,7 +19,7 @@ CASES = [
     {"qid": "t-scalar", "question": "How many?", "questionSha": "s1", "split": "dev", "state": "selected",
      "source": "authored", "tags": ["count"], "paraphrases": ["how many"], "goldenRevision": 2,
      "golden": {"kind": "scalar", "value": {"n": 3}, "status": "verified", "canonicalQuery": "run: a",
-                "mustState": "3", "verification": {"verifyQuery": "run: b", "primaryAxis": "x", "variesAxis": "y"},
+                "mustState": "3", "verification": {"verifyQuery": "run: b"},
                 "verifiedBy": "verify_goldens.py --promote"}},
     {"qid": "t-rows", "question": "Which?", "split": "holdout", "weight": 2,
      "expectedEntities": {"required": ["dimension:s:x"]},
@@ -71,7 +71,7 @@ class RoundTrip(unittest.TestCase):
 
     def test_a_record_of_another_query_comes_back_saying_so(self):
         """The record's truthQuery was dropped when stored and read back as the golden's current one, so a record of
-        an older query came back as evidence of the new one (verify_goldens.promotion_blocker)."""
+        an older query came back as evidence of the new one."""
         for query in ("run: older", None):
             make_set(self.tmp / "a")
             rec = {k: v for k, v in {**RECORD, "truthQuery": query}.items() if v is not None}

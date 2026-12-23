@@ -75,7 +75,7 @@ One directory per set, in the same repository as the model package
 | `cases.jsonl` | one case per question: text, split, golden | `skill:eval-import` |
 | `as-received/` | the questions exactly as they arrived | you, untouched |
 | `eval.toml` | where each step finds its servers | you |
-| `gold/<qid>.json` | a golden's second derivation | you, when you derive one |
+| `gold/<qid>.json` | the rows a golden's queries gave, and what the agent that checked it found | `verify_goldens.py --promote` |
 
 `set.json`, at minimum (`reference/ledger-schema.md` in `skill:eval-answer`
 has every field):
@@ -105,9 +105,11 @@ arrival, a `scalar` value that is a bare number rather than `{"<column>":
 <value>}`. A set of bare questions is valid; each is counted as not scorable
 until it has a golden.
 
-## 3. Build the truth package, if any case holds a value
+## 3. Build the truth package, where raw data exists
 
-A golden holding a value is re-derived before every run from a truth package:
+Goldens can be verified without one: their queries then run on the model, and
+the score says they rest on it. With one, raw data checks the model too, and a
+golden holding a value is re-derived from it before every run. It is
 the raw tables your model reads, with no modelling, served on a second server
 the answerer cannot reach. Scaffold it OUTSIDE the model package (Publisher
 serves every `.malloy` under a package directory):
@@ -137,7 +139,7 @@ It lists what it could not carry:
   `publisher.config.json` says the connection is Snowflake. A parse written
   another way is not seen.
 
-A set of criteria goldens or bare questions needs no truth package.
+A set of criteria goldens or bare questions gains nothing from a truth package.
 
 On a hosted target, the truth model goes into the environment's history
 package (`optimization`, `workflows/concepts.md`) as `truth/<target>/`, and
@@ -227,23 +229,17 @@ it could not check. Read 3 as "not run", never as a pass.
 
 ## 6. Turn provisional goldens into scorable ones
 
-A provisional golden takes no verdict. What `--promote` needs to mark one
-`verified` is in `skill:eval-import`, `reference/deriving-a-golden.md`. Write
-the second derivation into the case:
-
-```json
-"verification": {"primaryAxis": "group by zone name through the join",
-                 "variesAxis": "group by raw location id, no join",
-                 "verifyQuery": "run: t_trips -> { group_by: PULocationID; aggregate: revenue is total_amount.sum(); ... }"}
-```
+A provisional golden takes no verdict. One command verifies it:
 
 ```bash
-eval.py verify --set <set> --promote
+eval.py verify --set <set> --promote       # paid: one agent call for each golden with a value
 ```
 
-It runs `verifyQuery` on the truth server, writes both queries and their rows
-to `gold/<qid>.json`, and prints why it left each golden alone. `check` shows
-the scorable count. For a value a person checked by hand,
+It runs the golden's queries, and an agent that did not write the golden checks
+the value. `skill:eval-import`, `reference/deriving-a-golden.md`, says each
+step and what each kind of golden needs. It prints why it left each golden
+alone, and `check` shows the scorable count. `--minutes` stops it in time; run
+it again and it goes on with the rest. For a value a person checked by hand,
 `--promote --attest "<who checked, when, how>"` promotes it and records that
 text on the golden.
 

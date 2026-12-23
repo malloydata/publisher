@@ -27,12 +27,11 @@ You are never the improver of the edit whose routes you write.
 
 - Use your full model access, and query until you can defend the answer. The agent tested later holds only
   `get_context` and `execute_query`. You are not that agent.
-- Write the query on the raw data (the truth package) as `canonicalQuery`. A number with no query is a guess.
-  With no truth package, write it on the model; `verify_goldens.py` then says no raw check was made.
-- Write a second query that reaches the same answer by another route as
-  `golden.verification.verifyQuery`, with `primaryAxis` and `variesAxis` saying how the two differ. Two
-  routes over the same raw parsing share its bugs.
-- Set `status: provisional`. Only `verify_goldens.py --promote` marks a golden verified.
+- Write one query, as `canonicalQuery`: on the raw data where there is a truth package, on the model where
+  there is none. A number with no query is a guess.
+- Check your answer as malloy-analysis step 5 says (`skill:malloy-analysis`, "Verify before trusting"). The
+  agent that confirms the golden reads the same list, and it looks for what you missed.
+- Set `status: provisional`. You never verify your own golden ("What verified takes", below).
 - Where two readings are both defensible and nothing settles one, do not pick: record each as a reading of a
   golden with the authority `nobody` (below). It is scored by the set's policy for an unclear question.
 - A question no query can settle is not a failed derivation. It is a `criteria` golden (eval-import
@@ -45,8 +44,8 @@ You are never the improver of the edit whose routes you write.
 
 - The model, when the golden uses any term, filter or measure the model defines (its revenue, its species,
   its rule for a cancelled order): `model_definition`. Name each one in `definitions`.
-- The data alone, for a question with no defined term or filter behind it (how many rows, the latest date):
-  `data`.
+- The data alone, only when no term in the question needs a choice (how many rows, the latest date):
+  `data`. A word that could be counted or filtered in two ways needs one, even when one way looks obvious.
 - A meaning someone gave that the model does not hold (a summer window, who counts as a customer):
   `business_definition`.
 - A number someone gave, with no logic you can check: `attested_value`.
@@ -126,39 +125,51 @@ reads the compiled model: trust it over `verify_goldens.py` check 5, which is a 
 ## What "verified" takes
 
 A golden is scored only when its status is `verified` or `repaired` (eval-loop `reference/set-states.md`).
-What makes it verified depends on its authority: the framework's table "What verified takes". The ways in:
+There is one way in, whoever wrote the golden, and one command:
 
-| Golden | Becomes `verified` by | `verifiedBy` |
-|---|---|---|
-| holds a value, authority `data` or `business_definition` | `verify_goldens.py --promote`, when the value re-derives from the truth package and a second derivation agrees; a business definition's conventions must also name who attested them | `verify_goldens.py --promote` |
-| holds a value, authority `model_definition` | `--promote`, when a stored route on the model served gives it and the value re-derives from the truth package, each query returning every column the golden states | `verify_goldens.py --promote, the model's route and the raw data agree` |
-| the same, where no truth package is served; or a `business_definition` with every definition attested whose `derivation` over the model's fields gives the value | `--promote`, from a route on a merged model (below) whose `settled` names a field for its words and no other that fits; the result counts these | `a query over the model's own fields gave the value, and no check on the raw data was made` |
-| holds a value, authority `attested_value` | `--promote --attest "<who vouched, when and how>"` | `attested: ...` |
-| `kind: criteria` or `kind: unanswerable` | its `golden.rubric`, which says what a passing answer says; `--promote` marks it. An `unanswerable` golden also needs `evidence`: its queries run on the truth server (or, with no truth package, on a merged model), each gives a usable answer, a query that finds nothing reads a source that holds rows, and none contradicts the gap | `authored_criteria` |
+```bash
+python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote    # or: eval.py verify --set <set> --promote
+```
 
-**On trial, not the default:** `confirm_golden.py confirm --set <set>` (eval-loop `scripts/`) verifies a provisional
-golden with a value without a second derivation. Its query must give the value now, in every column, on a merged
-model, and an agent that did not write it must record checks that give the same rows when run again. `verifiedBy`
-says whether the model's query alone gave the value, or a raw data query too. When the agent says it is wrong or
-cannot tell, the golden goes to `needs_review`, with what it found in `gold/<qid>.json`.
+For a golden with a value it does this:
 
-A model is **merged** when a person let it in (`golden_routes.unmerged`, asked each time a golden is verified on
-the model alone or takes a definition from it): it equals the `[published]` version, or else the git remote's
-default branch (the set's folder, `evals/` and another package's folder are not compared). With neither, any version counts but one the loop made. A golden that
-states no authority is never promoted. Two derivations agree when (`rows_agree` in the
-eval-loop skill's `scripts/boxes/golden_rules.py`):
+1. It runs the golden's queries: its route or derivation on the model, its raw query on the truth server.
+   Each must give the value the golden holds, in every column. One is enough. **No raw data is needed**: a
+   golden whose query on the model gives its value goes on without a truth package.
+2. Where both run and they differ, it asks nobody. The golden goes to a person with both values (next section).
+3. An agent that did not write the golden checks it (`confirm_golden.py`; one paid call for each golden,
+   capped by `--max-usd-each`). It is given the question, the value, the query and the model's files, and nothing
+   the writer reasoned. It looks for what could make the value wrong and runs queries to find out.
+4. The script runs the agent's checks again. When they give the same rows and the agent says the value is
+   right, the golden is `verified`. When it says wrong or cannot tell, the golden goes to `needs_review`. What
+   it found is in `gold/<qid>.json`, under `confirmation`.
 
-- they return the same number of rows, and each row of one pairs with a row of the other, in any order;
-- every column both queries name agrees in each paired row, numbers within that module's `REL_TOLERANCE`;
-- the answer's column has the SAME name in both queries. With no column in common, it does not count.
+| Golden | What it also needs |
+|---|---|
+| authority `data` | nothing more |
+| authority `model_definition` | a route on a merged model (below) that gives the value. Raw data alone never verifies it, because it does not hold the model's definition |
+| authority `business_definition` | each definition it rests on that the model lacks is attested: its convention names who or which document, and when |
+| authority `attested_value` | a person, not the agent: `--promote --attest "<who vouched, when and how>"` |
+| authority `nobody`, with a value | a person: no query settles a term nobody defines |
+| `kind: criteria` | its `golden.rubric`, which says what a passing answer says |
+| `kind: unanswerable` | the rubric, and `evidence`: two different queries, run on the truth server (or, with no truth package, on a merged model). Each gives a usable answer, one that finds nothing reads a source that holds rows, and none contradicts the gap |
 
-Both queries' rows are stored in `gold/<qid>.json`. A `verification` block with no query, or a hand-written
-gold file, is not a derivation. Nothing an import does counts as one.
+A golden that states no authority is never promoted. Nothing an import does verifies a value.
+
+A model is **merged** when a person let it in (`golden_routes.unmerged`, asked each time a golden takes its
+value or a definition from it): it equals the `[published]` version, or else the git remote's
+default branch (the set's folder, `evals/` and another package's folder are not compared). With neither, any
+version counts but one the loop made: an edit the loop made never approves itself. Where nothing says who
+approved the model, the confirmation records its approval as `unknown`, and the golden is still verified.
+
+**What a golden rests on.** `verifiedBy` says which queries gave the value: the model only, the raw data only,
+or both (`golden_rules.VERIFIED_BY_CONFIRMED`). Every printed score counts the ones that rest on the model
+only. For those, the score shows that the agent uses the model, not that the model is right.
 
 ## When the model and the raw data disagree
 
-When every route of a question runs and none gives the golden's value, `golden_routes.py check` sets the
-golden to `needs_review` because `disagreed`, and keeps both values on it (`disagreement`). It is not
+When the query on the model and the raw data query give different values, or every route of a question runs
+and none gives the golden's value, the golden goes to `needs_review` because `disagreed`, and keeps both values on it (`disagreement`). It is not
 scored until someone says which is right and why: `golden_routes.py resolve --side raw|model --by <who>
 --why "<sentence>"`. Raw data does not win by default; a model bug and a raw query that misses what the
 model gets right both happen. Who may settle it is the set's `[signoff]`. While

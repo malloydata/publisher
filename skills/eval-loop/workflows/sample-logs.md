@@ -69,19 +69,17 @@ last sample, each with a golden a separate agent derives.
    model that is not merged (your own uncommitted edits, say), nobody is
    asked about those, nor about a golden that rests on the model with no
    truth server to check it: it says why, and prints the commands to run
-   once the edits are merged. The goldens are kept as derived. Then it re-runs
-   both derivations on the truth model (`verify_goldens.py --promote`) and
-   stores each golden `verified`, or `needs_review`
-   (`../reference/set-states.md`). A golden with the authority `data` is
-   verified when its two derivations agree; both come from the same agent's
-   reply, so that means its two queries agree. One that rests on the model's
-   definition is verified when a route gives its value and the golden agent
-   says no other published field fits its words as well; with no truth model
-   it says it rests on the model alone. It prints how many
-   of those were verified (and how many on the model alone), disagreed, lack a definition in the model, or
-   could not be checked, and for the last the commands that check them later.
-   It writes the new `case`, `golden` and `case_ask` rows, and a `spend` row
-   for the routes: load them like every other CSV. It exits 3 when the turn
+   once the edits are merged. The goldens are kept as derived. Then an agent
+   that did not write a golden checks its value, one paid call for each, and
+   each golden is stored `verified` or `needs_review`
+   (`../reference/set-states.md`; the steps are in eval-import
+   `reference/deriving-a-golden.md`). With no raw data that is enough, and
+   `verifiedBy` says the model gave the value. Where raw data and the model
+   differ, the golden goes to a person with both values. It prints how many
+   were verified and on what, how many went to review and why, and the command
+   that checks the rest later.
+   It writes the new `case`, `golden` and `case_ask` rows, and `spend` rows
+   for the routes and the checks: load them like every other CSV. It exits 3 when the turn
    runs out: run it again next turn, and nothing is paid for twice. Never
    open `new_cases.jsonl`.
 7. **Enough?** Fewer than 5 new questions, or a window the logs could not be

@@ -15692,7 +15692,7 @@ def cmd_repair(a) -> int:
                         "person vouched for. Nothing is changed.",
                       "R repair --hold, with the evidence in --reason; the person then changes it in the set "
                       "themselves (verify_goldens.py --attest for a value). A golden that states no authority "
-                      "states it first (data or model_definition, where two derivations can settle the value). "
+                      "states it first (data or model_definition, where queries can settle the value). "
                       "A field the model only renamed is applied without a person once the model serves the "
                       "new name")
     rename = act in golden_rules.SIGNED_BY_NOBODY

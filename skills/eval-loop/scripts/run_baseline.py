@@ -2877,8 +2877,8 @@ def main(argv: list[str] | None = None) -> int:
     # golden-less case proceeds and only says what will not be scored.
     #
     # A set whose every case HOLDS an underived key is the other thing. No
-    # answer can promote those -- only a re-derivation through the truth
-    # package can -- so the run decides nothing. It is warned, not refused:
+    # answer can promote those -- only verify_goldens.py
+    # --promote can -- so the run decides nothing. It is warned, not refused:
     # its answers and transcripts can still be worth having.
     unscorable_goldens, derivable = say_unscorable(cases, a.set_dir.name)
     unreadable = (rows_golden_problems(cases, a.set_dir)

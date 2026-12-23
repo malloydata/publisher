@@ -95,8 +95,8 @@ the set measures your session.
 
 ## Number goldens against a hosted truth package
 
-A number golden is verified by re-deriving it through a truth package the
-answerer cannot reach. On a hosted target, publish the truth package outside
+A number golden is re-derived through a truth package the answerer cannot
+reach. On a hosted target, publish the truth package outside
 the workspace the answerer is scoped to and point the check at it:
 
 ```bash

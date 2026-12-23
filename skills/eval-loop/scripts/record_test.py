@@ -6612,7 +6612,7 @@ class StepsTest(Base):
         self.assertEqual(rc, 0, self.import_out)
 
     def test_new_keys_are_stored_verified_only_when_promoted(self):
-        """A golden both derivations agreed on is stored verified; any other
+        """A golden another agent confirmed is stored verified; any other
         needs review. The new cases, their goldens and their asks are stored."""
         import derive_keys
         self.R("begin", "--task", "sample-logs", "--target", TARGET)

@@ -183,7 +183,7 @@ source: flips is duckdb.sql("""
 //   touches.qid                               (what each eval question and workload query reaches)
 // Every number the app shows is a measure or dimension below; the page computes nothing.
 
-#(doc) One question in the eval set: its text, which part of the set it is in (`dev`, used to diagnose and improve, or `holdout`, kept back so a score on it cannot be the result of tuning to it), and its golden: the value, the rubric the judge reads, and how the golden was verified (two queries shaped differently that had to agree).
+#(doc) One question in the eval set: its text, which part of the set it is in (`dev`, used to diagnose and improve, or `holdout`, kept back so a score on it cannot be the result of tuning to it), and its golden: the value, the rubric the judge reads, and how the golden was verified.
 source: questions is duckdb.sql("""
   select * from {{read:questions}}
 """) extend {

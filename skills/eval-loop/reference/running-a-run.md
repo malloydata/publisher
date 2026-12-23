@@ -101,8 +101,8 @@ eval.py serve truth --set <set> [--allow-proxy]
 #     (verify_definitions.py), a set whose values all rest on validated definitions exits 0.
 eval.py verify --set <set> [--model <package>]
 
-# 2b. only on a set whose goldens are still provisional: promote what re-derived and has a
-#     second derivation (the eval-import skill's deriving-a-golden.md). `--refresh`
+# 2b. only on a set whose goldens are still provisional: an agent that did not
+#     write each one checks it (the eval-import skill's deriving-a-golden.md). Paid. `--refresh`
 #     rewrites a drifted value; a golden it rewrote is provisional again until --promote.
 eval.py verify --set <set> --promote
 

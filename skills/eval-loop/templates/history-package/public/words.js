@@ -625,7 +625,7 @@ export function notScored(q, latest) {
   const why = reviewBecause(because) || 'a person has to decide its golden'
   if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with \`R repair --decide\`; it records that it chose).` }
   if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (`R review --accept`); if not, reject it (`R review --reject`). An accepted golden is scored from the next run on.' }
-  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
+  return { why: disagreed ? 'the queries for its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
 }
 
 // ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----
@@ -2661,6 +2661,8 @@ export function rubricParts(rubric) {
 }
 /** How an agent that did not write a right answer confirmed it, from `verified_by` (golden_rules.VERIFIED_BY_CONFIRMED). Null when none did. */
 const confirmedLine = (r) => (Object.values(RULES?.framework?.confirmed || {}).includes(r?.verified_by) ? `${r.verified_by[0].toUpperCase()}${r.verified_by.slice(1)}.` : null)
+/** What gave a verified golden's value, for a table's cell: the model, the raw data, or both. Empty when no query did, or the row does not say. */
+export const restsOnWords = (by) => ({ model: 'The model', raw: 'The raw data', both: 'The model and the raw data' })[Object.entries(RULES?.framework?.confirmed || {}).find(([, words]) => words === by)?.[0]] || ''
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
   : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out with one query.')

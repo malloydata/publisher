@@ -90,16 +90,15 @@ tool, not a shell command (`skills/eval-loop/workflows/concepts.md`, "The golden
 |---|---|
 | `as-received/questions.jsonl` | the first 40 questions as authored, unchanged |
 | `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the golden, for a working question |
-| `gold/` | both derivations of every working value golden, and their agreement |
+| `gold/` | the queries behind every working value golden, and the rows they gave |
 | `held-out/` | the holdout questions' keys and derivations. A conducting agent never opens it; the scoring scripts read it |
 | (`examples/feederwatch-truth/`) | the raw tables the goldens are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
 | `eval.toml` | where each step finds its servers |
 
-74 keys hold a value. Each was derived twice in Malloy over the truth package's raw tables, by two
-queries that reach the number by different routes, and promoted by `verify_goldens.py --promote`
-only where the two agreed.
+74 goldens hold a value. Each was worked out in Malloy over the truth package's raw tables, not through
+the model under test.
 
-14 keys are `unanswerable`: nine need seasons before 2020-21, and five need bird families, which
+14 goldens are `unanswerable`: nine need seasons before 2020-21, and five need bird families, which
 come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
 
 The first 40 questions are the authored file in `as-received/`. The other 35 were written on
@@ -116,8 +115,7 @@ patterns. The two pairs behind failing holdout questions were `place-count` + `t
 new working questions in new families fill those two holdout questions' four missing pairs: two
 count states and provinces over a threshold, one ranks seasons over a range the data does not
 hold, and one ranks the seasons it does hold. The other 9 new questions cover the remaining 14
-missing pairs. Each value golden was derived twice on the truth package, the two agreed, and
-`verify_goldens.py --promote` verified it. These 13 join from the next run: the baseline of
+missing pairs. These 13 join from the next run: the baseline of
 2026-12-10 answered the 75 before them.
 
 ## Groups and tags
