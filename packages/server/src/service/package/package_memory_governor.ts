@@ -56,9 +56,9 @@ export const SUSTAINED_PRESSURE_MS = 60_000;
 const DEFAULT_RSS_SAMPLER: RssSampler = () => process.memoryUsage.rss();
 
 /**
- * This thread's JS heap in use, read under back-pressure and at a metrics scrape; see
- * {@link heapUsedBytes} for why it is not `v8.getHeapStatistics()`, nor
- * `heapUsed` under Bun.
+ * This thread's JS heap in use, read under back-pressure and at a metrics
+ * scrape; see {@link heapUsedBytes} for why it is not
+ * `v8.getHeapStatistics()`, nor `heapUsed` under Bun.
  */
 const DEFAULT_HEAP_USED_SAMPLER: RssSampler = heapUsedBytes;
 

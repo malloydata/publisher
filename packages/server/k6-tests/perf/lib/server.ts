@@ -158,6 +158,10 @@ function command(o: StartOptions): string[] {
       String(o.mcpPort),
       "--host",
       "127.0.0.1",
+      // Its own flag: a PUBLISHER_MCP_HOST in the caller's environment would
+      // otherwise open MCP to the network.
+      "--mcp-host",
+      "127.0.0.1",
       "--no-mcp-config-file-enabled",
       ...(o.init ? ["--init"] : []),
    ];
@@ -180,7 +184,8 @@ function command(o: StartOptions): string[] {
 }
 
 export async function startServer(o: StartOptions): Promise<Server> {
-   for (const p of [o.port, o.mcpPort]) {
+   const probePort = Number(o.env.M0_PROBE_PORT ?? 0);
+   for (const p of [o.port, o.mcpPort, ...(probePort ? [probePort] : [])]) {
       if (await portInUse(p)) {
          throw new Error(
             `port ${p} is already in use — is a previous perf server still running?`,

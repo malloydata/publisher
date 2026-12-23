@@ -129,11 +129,13 @@ loaded versions depends on besides, on the system it runs on:
 | `saved`    | Versions loaded from a save. Skipped until saved compiled models exist                                                                   |
 
 In the Docker image, which has the server but not the harness, mount the harness beside it. `/m0`
-must be writable by uid 1000:
+must be writable by uid 1000, the image's user. On a machine only you use, `chmod 777 "$OUT"` does it
+without `sudo`; not on a shared one, where any account could then change the packages and server
+roots a later run reads:
 
 ```bash
 OUT="$PWD/packages/server/k6-tests/results/m0-linux"   # git-ignored
-mkdir -p "$OUT" && chmod 777 "$OUT"
+mkdir -p "$OUT" && sudo chown 1000 "$OUT"
 docker run --rm --init --memory 8g --memory-swap 8g \
   -v "$PWD/packages/server/k6-tests:/publisher/packages/server/k6-tests:ro" \
   -v "$OUT:/m0" \
