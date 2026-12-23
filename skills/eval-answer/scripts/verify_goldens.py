@@ -198,6 +198,19 @@ def needs_value_check(case: dict[str, Any]) -> bool:
     return g.get("kind") not in ("unanswerable", "criteria")
 
 
+def raw_known_to_differ(g: dict[str, Any]) -> str | None:
+    """Why the raw data giving another value than this golden is no drift, or None: its value came from the model,
+    and a person was asked which is right, or said the model is. Counted as drift, it stopped every run of the set,
+    and `--refresh` wrote the raw value over it."""
+    d = g.get("disagreement")
+    if not isinstance(d, dict):
+        return None
+    if said := d.get("resolved"):
+        return "a person said the model is right, not the raw data" if said.get("side") == "model" else None
+    return ("the raw data gives another value: a person decides which is right"
+            if d.get("goldenFrom") == "model" and g.get("status") == "needs_review" else None)
+
+
 def g_in_file(case: dict[str, Any]) -> bool:
     """True for a rows golden whose rows live in `golden.path`, not `value`."""
     g = case.get("golden") or {}
@@ -339,6 +352,8 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         return ("skipped",
                 f"{g['status']}: settled by a person through the golden side "
                 f"door, not re-derived", None)
+    if known := raw_known_to_differ(g):
+        return "skipped", known, None
     if not needs_value_check(case):
         return "skipped", "no raw query to compare: it was verified on the model", None
     if not q:

@@ -1624,6 +1624,31 @@ class HeldGoldensAreNotReDerived(unittest.TestCase):
         self.assertEqual(got, "ok")
 
 
+class ADifferenceAPersonHoldsIsNoDrift(unittest.TestCase):
+    """A golden from the model that the raw data contradicts waits for a person. Counted as drift, it stopped every
+    run of the set, and `--refresh` wrote the raw value over it, before and after the person said which is right."""
+    A = argparse.Namespace(rewrite=False, publisher="http://x", environment="e", truth_package="t",
+                           truth_model="truth.malloy")
+
+    def check(self, golden):
+        with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 1}], None)):
+            return check_value({"qid": "q", "golden": golden}, self.A)[0]
+
+    def test_it_is_skipped_while_it_waits_and_once_the_model_is_said_right(self):
+        rules = verify_goldens.golden_rules
+        g = {"kind": "scalar", "status": "provisional", "canonicalQuery": "run: t -> { aggregate: n }",
+             "value": {"n": 2}}
+        self.assertEqual(self.check(g), "diff")
+        waits = rules.mark_disagreed(g, "run: m -> { aggregate: n }", at="now", raw_value=[{"n": 1}])
+        self.assertEqual(self.check(waits), "skipped")
+        why = "a sentence of twenty letters"
+        self.assertEqual(self.check(rules.resolve_disagreement(waits, "model", "ann", why, "now")), "skipped")
+        # The raw data's value is held to the raw data, on either way in.
+        self.assertEqual(self.check(rules.resolve_disagreement(waits, "raw", "ann", why, "now")), "ok")
+        from_raw = rules.mark_disagreed(g, "run: m -> { aggregate: n }", at="now", model_value={"n": 3})
+        self.assertEqual(self.check(from_raw), "diff")
+
+
 class ANotQueryableKeyNamesItsRootSource(unittest.TestCase):
     """A set authored before its truth package existed replays packaged views;
     the truth server answers 404 for each, and the bare message sent a reader
