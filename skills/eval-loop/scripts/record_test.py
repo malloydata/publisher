@@ -6387,6 +6387,15 @@ class RoutesForKeysTest(Base):
     def stored(self):
         return {r["qid"]: (r["status"], r["needs_review_because"]) for r in self.rows("opt_golden__")}
 
+    def test_no_line_names_a_held_out_question(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc, said = self.R("sample-logs", "keys", "--logs", str(self.logs))
+        self.assertEqual(rc, 0)
+        said += self.err + out.getvalue()
+        self.assertIn("q-dev", said)
+        self.assertNotIn("q-held", said)
+
     def test_a_route_that_gives_the_value_verifies_the_golden(self):
         self.assertEqual(self.keys(), 0)
         self.assertEqual(self.stored(), {"q-dev": ("verified", ""), "q-held": ("verified", "")})

@@ -160,7 +160,7 @@ import sys
 import tempfile
 import traceback
 import urllib.parse
-from typing import Any, NamedTuple
+from typing import Any, Iterable, NamedTuple
 
 import config
 from check_must_not_use import candidate as must_not_use_candidate
@@ -1461,14 +1461,25 @@ def where_only(item: str) -> str:
     return item.split(": ", 1)[0][:80]
 
 
-def print_places(items: list[str], show_values: bool, indent: str = "  ") -> None:
-    """Each item in full for a person (`show_values`); else each place once."""
+def names(qids: Iterable[str], held: set[str]) -> str:
+    """The questions a line may name, then how many held-out ones there are (golden_routes.named)."""
+    import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+    return golden_routes.named(qids, held)
+
+
+def print_places(items: list[str], show_values: bool, indent: str = "  ",
+                 held: Iterable[str] = ()) -> None:
+    """Each item in full for a person (`show_values`); else each place once, and
+    the ones that name a held-out question (`held`) as a count."""
     if show_values:
         for item in items:
             print(f"{indent}{item}")
         return
+    held = set(held)
     places = list(dict.fromkeys(where_only(i) for i in items))
-    print(f"{indent}{', '.join(places[:40])}{' ...' if len(places) > 40 else ''}")
+    sealed = {p for p in places if held & set(re.findall(r"[^\s,;:()'\"]+", p))}
+    may = [p for p in places if p not in sealed]
+    print(f"{indent}{names([*may[:40], *sealed], sealed)}{' ...' if len(may) > 40 else ''}")
     print(f"{indent}(what each says can quote a golden, so it is not printed here: "
           f"a person reads it with --show-values)")
 
@@ -1687,10 +1698,15 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # `[] if skipped else chosen` rather than an `if` block: the guard belongs
     # next to the one call that needs it, and wrapping would reindent the
     # --refresh write for nothing.
+    # Named only to a person who asked for the values.
+    held = set() if show_values else {c["qid"] for c in chosen if ledger.is_held_out(c)}
+    held_tally: dict[str, int] = {}
     for c in [] if skipped else chosen:
         status, detail, rows = check_value(c, a)
         tally[status] = tally.get(status, 0) + 1
-        if not quiet:
+        if c["qid"] in held:
+            held_tally[status] = held_tally.get(status, 0) + 1
+        elif not quiet:
             # The detail can hold the golden's value beside what the truth
             # model returned: for a person only.
             print(f"  {status.upper():7s} {c['qid']:34s} {detail}" if show_values
@@ -1783,6 +1799,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 c["goldenRevision"] = int(c.get("goldenRevision") or 1) + 1
                 refreshed.append(c["qid"])
 
+    if held_tally and not quiet:
+        print("  held out: " + ", ".join(f"{k} {v}" for k, v in sorted(held_tally.items())))
     rewritten = set(refreshed) | set(promoted)
     if rewritten:
         by_qid = {c["qid"]: c for c in cases}
@@ -1796,7 +1814,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if cases_file == "cases.jsonl":
         ledger.seal_set(set_dir)  # a new record in gold/ for a held-out golden moves too
     if refreshed and not quiet:
-        print(f"\n  refreshed {len(refreshed)} golden(s): {', '.join(refreshed)} "
+        print(f"\n  refreshed {len(refreshed)} golden(s): {names(refreshed, held)} "
               f"-- goldenRevision bumped; bump set.json datasetVersion and note "
               f"that runs before it are not comparable"
               + (f". {len(unverified)} of them now read provisional and are not scored: one query gave the new "
@@ -1806,18 +1824,18 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         # against it are still comparable. Only its standing changed, from a
         # number nobody had re-derived to one two derivations agree on.
         print(f"\n  promoted {len(promoted)} golden(s) to verified: "
-              f"{', '.join(promoted)} -- value unchanged, so goldenRevision is "
+              f"{names(promoted, held)} -- value unchanged, so goldenRevision is "
               f"not bumped and earlier scores stay comparable"
               + (f"\n  {len(attested)} of those by attestation, not by a second "
                  f"derivation; the record says so on each" if attested else "")
-              + "".join(f"\n    {r}" for r in value_free_reasons))
+              + "".join(f"\n    {r}" for r in value_free_reasons if r.split(": ")[0] not in held))
     if no_rubric and not quiet:
         print(f"\n  {len(no_rubric)} unanswerable or criteria key(s) not promoted, because they have "
-              f"no golden.rubric: {', '.join(no_rubric)}. Fix: write each one's rubric (what a "
+              f"no golden.rubric: {names(no_rubric, held)}. Fix: write each one's rubric (what a "
               f"passing answer says), then --promote again")
     if promotion_notes and not quiet:
         print(f"\n  {len(promotion_notes)} golden(s) not promoted:")
-        print_places(promotion_notes, show_values, indent="    ")
+        print_places(promotion_notes, show_values, indent="    ", held=held)
 
     # The receipt is the deliverable. A verdict with no query behind it swaps
     # an unchecked figure for an asserted one, and the mistake this exists to
@@ -1830,7 +1848,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             mark = {"confirmed": "ok", "contradicted": "WRONG"}.get(
                 r.get("verdict"), "?")
             if not show_values:
-                print(f"    [{mark}] {r['qid']} {r['field']}")
+                print(f"    [{mark}] {'a held-out question' if r['qid'] in held else r['qid']} {r['field']}")
                 continue
             print(f"    [{mark}] {r['qid']} {r['field']}: {r['figure']}"
                   f" -- computed {r.get('computed')!r}")
@@ -1849,7 +1867,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         soft = [f for f in other if f.startswith("review ")]
         if hard:
             print(f"\n{len(hard)} finding(s) besides value drift:")
-            print_places(hard, show_values)
+            print_places(hard, show_values, held=held)
         figs = [f for f in soft if "rubric asserts" in f]
         rest = [f for f in soft if "rubric asserts" not in f]
         for group, head in ((figs, "rubric figure(s) to review (not failures; a "
@@ -1859,7 +1877,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 continue
             shown = group if verbose else group[:5]
             print(f"\n{len(group)} {head}:")
-            print_places([f[len('review '):] for f in shown], show_values)
+            print_places([f[len('review '):] for f in shown], show_values, held=held)
             if len(group) > len(shown):
                 print(f"  ... and {len(group) - len(shown)} more (--verbose prints all)")
     # ONE shape, both paths. Two shapes is what produced the bug: a caller had

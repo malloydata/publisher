@@ -1457,6 +1457,12 @@ def progress_line(i: int, n: int, flag: str, qid: str, att: dict) -> str:
             + (f" ! earlier turn {', '.join(map(str, cut))} hit the turn cap" if cut else ""))
 
 
+def told(case: dict[str, Any]) -> str:
+    """How a line of a run names a question: a held-out one is never named with what happened to it, because the
+    conductor reads the run's output."""
+    return "a held-out question" if ledger.is_held_out(case) else str(case["qid"])
+
+
 def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                  art: pathlib.Path) -> dict[str, Any]:
     """Answer one case and derive its attempt. The composition of the two above."""
@@ -1574,12 +1580,12 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
             c, why = fut[f]
             att = f.result()
             if att is None:
-                print(f"  {c['qid']}: was {why}, and no answerer could be started. "
+                print(f"  {told(c)}: was {why}, and no answerer could be started. "
                       f"Left as it was", flush=True)
                 continue
             attempts[c["qid"]] = att
             now = recovery_reason(att, picks)
-            print(f"  {c['qid']}: was {why}, now "
+            print(f"  {told(c)}: was {why}, now "
                   f"{now + ' again' if now else 'answered'}", flush=True)
             done.append(c["qid"])
     if (a.out / "voided").is_dir() and not any((a.out / "voided").iterdir()):
@@ -1640,7 +1646,7 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                        else 0)
             struck = [*struck, att] if strikes else []
             flag = "!" if att.get("error") else ("." if att["submitted"] else "?")
-            print(progress_line(i, len(cases), flag, c["qid"], att), flush=True)
+            print(progress_line(i, len(cases), flag, told(c), att), flush=True)
             spent += att.get("cost_usd") or 0
             if strikes >= measure_rules.ABORT_AFTER_IN_A_ROW and not aborted:
                 aborted, abort_reason = True, "four_strikes"

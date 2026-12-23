@@ -1088,6 +1088,15 @@ class RunSummary(unittest.TestCase):
     def index_of(self, lines, needle):
         return next(i for i, l in enumerate(lines) if needle in l)
 
+    def test_a_held_out_question_is_counted_in_the_report_and_never_named(self):
+        both = ["q-dev", "q-held"]
+        said = "\n".join(self.lines(
+            unparseable=both, unjudged=both, truncated=both, contaminated=both, failed=both, recovered=both,
+            doubted=[(q, "suspect", "judge") for q in both], vetoed=[(q, ["x"]) for q in both], held={"q-held"}))
+        self.assertNotIn("q-held", said)
+        self.assertEqual(said.count("q-dev, 1 held out"), 6)
+        self.assertEqual(said.count("    1 held out"), 2)
+
     def test_by_tag_counts_decided_verdicts_under_every_tag(self):
         cases = [{"qid": "a", "tags": ["join"]}, {"qid": "b", "tags": ["join", "rank"]},
                  {"qid": "c", "tags": ["rank"]}, {"qid": "d", "tags": ["join"]}]
@@ -1704,13 +1713,25 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         ev.append({"kind": "candidate", "qid": "b", "id": "i1"})
         (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
-    def main(self, *flags):
+    def main(self, *flags, said=None):
         # A port nothing listens on: a rebuild asks the server what it serves, and
         # the set's default port (config.py, 4811) may be a person's own server.
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(said or io.StringIO()):
             return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
                             "--environment", "e", "--package", "p", "--publisher", CLOSED,
                             "--mcp-url", f"{CLOSED}/mcp", *flags])
+
+    def test_a_run_names_no_held_out_question_in_what_it_prints(self):
+        cs = [json.loads(l) for l in (self.set / "cases.jsonl").read_text().splitlines()]
+        for c in cs:
+            c.update(split="dev" if c["qid"] == "a" else "holdout")
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.main("--rebuild", said=out)
+        self.assertRegex(out.getvalue(), r"\] a match")
+        self.assertIn("1 held out", out.getvalue())   # c, cut off
+        self.assertNotRegex(out.getvalue(), r"(?m)(^|\s)[bc]\b(?!:|/)")
 
     def state(self):
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]

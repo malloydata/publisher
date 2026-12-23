@@ -2810,12 +2810,13 @@ def without_held_out(text: str, held_out: set[str]) -> str:
     return " ".join(keep)
 
 
-def named_questions(a, qids) -> str:
+def named_questions(a, qids, of=str, say=str) -> str:
     """The working questions among `qids` by name, and how many held-out ones there are: a held-out question
-    is never named with what happened to it."""
+    is never named with what happened to it. `of` reads the question from an item, `say` words the item."""
     import golden_routes
     splits = case_splits(a.set_dir)
-    return golden_routes.named(qids, {q for q in qids if splits.get(q, "") not in WORKING_SPLITS})
+    return golden_routes.named([say(q) for q in qids],
+                               {say(q) for q in qids if splits.get(of(q), "") not in WORKING_SPLITS})
 
 
 def qid_words(a, qids) -> str:
@@ -10229,13 +10230,16 @@ def cmd_check(a) -> int:
     print(f"# check {p['n']}: {verdict}" + (f" ({', '.join(failed)})" if failed else "")
           + f"; {json.dumps(numbers)}", file=sys.stderr)
     if doubted:
-        print(f"# doubted goldens (counted, limit {MAX_DOUBTED}): {', '.join(doubted)}", file=sys.stderr)
+        print(f"# doubted goldens (counted, limit {MAX_DOUBTED}): {named_questions(a, doubted)}", file=sys.stderr)
+    # "<run>: <question> (<why>)" of each, the held-out ones counted.
+    why_words = lambda d: named_questions(a, sorted(d), of=lambda k: k.split(": ")[-1],  # noqa: E731
+                                          say=lambda k: f"{k} ({d[k]})")
     if recovered:
         print(f"# recovered: {len(recovered)} answer(s) voided once and answered again, the first attempt "
               f"kept under the run's voided/ folder: "
-              + ", ".join(f"{k} ({why})" for k, why in sorted(recovered.items())), file=sys.stderr)
+              + why_words(recovered), file=sys.stderr)
     if voided:
-        print(f"# voided, no verdict: " + ", ".join(f"{k} ({why})" for k, why in sorted(voided.items()))
+        print(f"# voided, no verdict: " + why_words(voided)
               + (". Each was answered twice: the harness is at fault, find the cause" if
                  set(voided) <= set(recovered) else
                  ". R check --recover answers each once more and checks again"), file=sys.stderr)
@@ -10243,13 +10247,13 @@ def cmd_check(a) -> int:
     if said:
         print(said, file=sys.stderr)
     for q, labels in matched_elsewhere.items():
-        print(f"# {q}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
+        print(f"# {named_questions(a, [q])}: doubted, but matched in run {', '.join(labels)}. Not counted as a doubt: "
               f"the golden was reachable, so it counts with the flip", file=sys.stderr)
     if flip_range:
         print(f"# flips: {len(changed)} of {len(compared)}, {flip_range[0]:.0%} to {flip_range[1]:.0%}; "
               f"reported, not a test", file=sys.stderr)
     if changed:
-        print(f"# unstable (the two runs disagree): {', '.join(sorted(changed))}", file=sys.stderr)
+        print(f"# unstable (the two runs disagree): {named_questions(a, sorted(changed))}", file=sys.stderr)
     if aside:
         splits = case_splits(a.set_dir)
         named = sorted(q for q in aside if splits.get(q, "") in WORKING_SPLITS)
