@@ -97,7 +97,8 @@ def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) ->
              "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, "origin": golden_rules.origin_of(r),
                          **{k: r[k] for k in ROUTE_ORIGIN_KEYS if k != "origin" and r.get(k)}}
                         for r in lines[q].get("routes") or []],
-             "missing": lines[q].get("missing") or []}
+             "missing": lines[q].get("missing") or [],
+             **({"checked_at": lines[q]["checkedAt"]} if lines[q].get("checkedAt") else {})}
             for q in sorted(lines) if q in shas]
 
 

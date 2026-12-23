@@ -502,7 +502,7 @@ def fill_copies(set_dir: pathlib.Path, server: Server, working_only: bool = Fals
         g = case.get("golden") or {}
         new = with_copies(golden_rules.own_routes(routes), g, server, entities, defs,
                           [r for r in routes if golden_rules.origin_of(r) == "answer"])
-        write_line(set_dir, case, {**line, "routes": new})
+        write_line(set_dir, case, {**line, "routes": new, "checkedAt": now()})
         out["checked"].append(qid)
         for c in copies_of(new):
             if c["source"] not in out["sources"].setdefault(c.get("from") or "", []):
@@ -624,7 +624,7 @@ def add_answer_routes(set_dir: pathlib.Path, server: Server, answers: list[dict[
             out["not_proven"].append(f"{qid}: the same source and fields are a route whose query no longer "
                                      f"gives the golden's value")
             continue
-        line = {**line, "routes": assemble([r for r in routes if r not in same], [], [ran])}
+        line = {**line, "routes": assemble([r for r in routes if r not in same], [], [ran]), "checkedAt": now()}
         lines[qid] = line
         write_line(set_dir, case, line)
         out["added" if proven else "attested"].setdefault(qid, []).append(ran["source"])

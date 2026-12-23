@@ -1435,7 +1435,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("sent_to", "varchar", V), ("built", "varchar", V),
         # `judges` on a route taken from a right answer whose value no script could find in its query's
         # rows: it rests on the judges who called the answer right (golden_rules.ATTESTED_BY_JUDGES).
-        ("attested_by", "varchar", (golden_rules.ATTESTED_BY_JUDGES, ""))]),
+        ("attested_by", "varchar", (golden_rules.ATTESTED_BY_JUDGES, "")),
+        # When the question's routes were run against its golden, as the set's routes line says it: text, so
+        # it comes back the same. Its Routes' `at` is when they were stored, which can be long after.
+        ("checked_at", "varchar", V)]),
     # ---- the search measure (search-eval build, 2026-12-14): two tables, both written by Score ----
     # One try of one question as the search measure read it (boxes/score_search.reading): a row per
     # Scorecard, question and try. A search check's Scorecard has one row per stored try it sent again

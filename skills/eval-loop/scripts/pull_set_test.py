@@ -295,6 +295,61 @@ class PullTest(unittest.TestCase):
                                     "route": older + rows}, self.tmp / "src")
         self.assertEqual(golden_routes.routes_for(self.tmp / "src", "m1")["t-scalar"]["routes"], got)
 
+    def test_the_routes_checked_last_win_wherever_they_are(self):
+        """Storage's always replaced the folder's, so a route checked on December 1 took the place of one from
+        December 3; and a route stored again long after its check read as new."""
+        import golden_routes
+        base, case = self.tmp / "src", self.cases("src")["t-scalar"]
+        line = lambda query, at: golden_routes.write_line(base, case, {  # noqa: E731
+            "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(case), "checkedAt": at,
+            "state": "reproduces", "missing": [], "routes": [{"query": query, "reading": 1, "state": "reproduces"}]})
+        head = {"routes_id": "r1", "target": "t", "content_hash": "m1"}
+        for folder_at, stored_at, checked_at, wins in (
+                ("2026-12-03T09:00:00Z", "2026-12-01 09:00:00", "", "folder"),
+                ("2026-12-03T09:00:00Z", "2026-12-04 09:00:00", "", "stored"),
+                ("2026-12-03T09:00:00Z", "2026-12-04 09:00:00", "2026-12-01T09:00:00Z", "folder")):
+            with self.subTest(stored_at=stored_at, checked_at=checked_at):
+                line("run: s -> folder", folder_at)
+                self.pull_on({**self.stored, "routes": [{**head, "at": stored_at}], "route": [
+                    {**r, "checked_at": checked_at} for r in self.route_rows("r1", case, "run: s -> stored")]}, base)
+                got = golden_routes.routes_for(self.tmp / "out", "m1")["t-scalar"]
+                self.assertEqual(got["routes"][0]["query"], f"run: s -> {wins}")
+                self.assertEqual(got["checkedAt"], folder_at if wins == "folder" else stored_at)
+        # At the same time and different, nothing says which is newer.
+        tie = {**self.stored, "routes": [{**head, "at": "2026-12-03 09:00:00"}],
+               "route": self.route_rows("r1", case, "run: s -> stored")}
+        with self.assertRaisesRegex(SystemExit, r"t-scalar \(.*src and storage\).*Fix: delete"):
+            self.pull_on(tie, base)
+        line("run: s -> stored", "2026-12-03T09:00:00Z")
+        self.pull_on(tie, base)
+
+    def test_the_rows_file_a_golden_names_comes_from_the_folder(self):
+        """A pulled golden kept its `path` and not the file, so its question could not be scored."""
+        import golden_rows
+        base, out = self.tmp / "src", self.tmp / "out"
+        for q, f, split in (("t-scalar", "rows/dev.csv", "dev"), ("t-gap", "rows/sealed.csv", "holdout")):
+            (base / "rows").mkdir(exist_ok=True)
+            (base / f).write_text("n\n3\n")
+            self.edit(base, q, lambda c: (c.update(golden={"kind": "rows", "status": "verified", "path": f}, split=split),
+                                          c.pop("keySealed", None)))
+        self.stored["case"] = [{**r, "split": "holdout"} if r["qid"] == "t-gap" else r for r in self.stored["case"]]
+        got, counts = self.pull_on(self.stored, base)
+        self.assertEqual(counts["rows_files"], 2)
+        self.assertNotIn("rows_files_missing", counts)
+        self.assertEqual([str(f.relative_to(out)) for f in sorted(out.rglob("*.csv"))],
+                         ["held-out/rows/sealed.csv", "rows/dev.csv"])
+        for q in ("t-scalar", "t-gap"):
+            self.assertEqual(golden_rows.load_rows(got[q]["golden"], out, q), [{"n": 3}])
+        # From a folder that sealed it already, too; and what no folder holds is counted, not left to be found.
+        self.assertEqual(pull_set.carry_rows_files(out, out), {})
+        (out / "held-out/rows/sealed.csv").unlink()
+        (out / "rows/dev.csv").unlink()
+        self.assertEqual(pull_set.carry_rows_files(None, out),
+                         {"rows_files_missing": {"questions": ["t-scalar"], "held_out": 1}})
+        (out / "rows/dev.csv").write_text("n\n4\n")
+        with self.assertRaisesRegex(SystemExit, "rows file of t-scalar differs"):
+            pull_set.carry_rows_files(base, out)
+
     def test_what_the_folder_changed_and_the_pull_does_not_apply_is_named(self):
         base = self.tmp / "src"
         cs = [c for c in set_store.read_jsonl(base / "cases.jsonl") if c["qid"] != "t-bare"]   # a question deleted

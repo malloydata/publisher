@@ -124,7 +124,8 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
     rows = []
     for it in items:
         base = {**own, "qid": it["qid"], "golden_sha": it.get("golden_sha") or "",
-                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or [])}
+                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or []),
+                "checked_at": it.get("checked_at") or ""}
         routes = it.get("routes") or []
         if not routes:
             rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
@@ -151,7 +152,8 @@ def route_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for x in sorted(rows, key=lambda x: (x["qid"], int(x.get("seq") or 0))):
         it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
                                          "state": x["question_state"], "routes": [],
-                                         "missing": json.loads(x["missing_json"] or "[]")})
+                                         "missing": json.loads(x["missing_json"] or "[]"),
+                                         **({"checked_at": x["checked_at"]} if x.get("checked_at") else {})})
         if x.get("query"):
             it["routes"].append({"query": x["query"], "reading": int(x["reading"]) if x["reading"] not in (None, "")
                                  else None, "source": x["source"],
