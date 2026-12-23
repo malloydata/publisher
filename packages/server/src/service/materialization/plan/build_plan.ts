@@ -151,6 +151,7 @@ import {
    READS_A_GIVEN,
    viewRefusal,
 } from "./persisted_view";
+import { refusedDeclarationsOf } from "./refused_freshness";
 import {
    declaredPersistQueries,
    persistQueryInvalidFindings,
@@ -253,6 +254,7 @@ import {
    edgesBySourceID,
    materializePlansOf,
    type CompiledBuildPlan as PlannedBuild,
+   type RefusedDeclaration,
    type ServedThroughFreshness,
    type SourceBuild,
 } from "../domain/compiled_build_plan";
@@ -552,6 +554,8 @@ export interface BuildPlanParts {
    accessReads: string[];
    /** See {@link CompiledBuildPlan.servedThroughFreshness}: every model's. */
    servedThroughFreshness: Record<string, ServedThroughFreshness>;
+   /** See {@link CompiledBuildPlan.refusedDeclarations}: every model's. */
+   refusedDeclarations: Record<string, RefusedDeclaration>;
    /** See {@link CompiledBuildPlan.addressReads}: every model's. */
    addressReads: Record<string, AddressReads>;
 }
@@ -567,6 +571,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       omittedSources: [],
       accessReads: [],
       servedThroughFreshness: {},
+      refusedDeclarations: {},
       addressReads: {},
    };
 }
@@ -596,6 +601,7 @@ export function mergeBuildPlanParts(
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
+   Object.assign(into.refusedDeclarations, from.refusedDeclarations);
    for (const [sourceID, reads] of Object.entries(from.addressReads)) {
       into.addressReads[sourceID] ??= reads;
    }
@@ -1015,7 +1021,13 @@ async function collectGeneratedRollups(
       generated,
       {
          planByName,
-         readsGiven: (plan, source) => rollupReadsGivenRefusal(plan, source),
+         readsGiven: (plan, source) => {
+            parts.refusedDeclarations[source.sourceID] = {
+               freshness: plan.freshness ?? {},
+               baseSourceID: plan.baseSourceID,
+            };
+            return rollupReadsGivenRefusal(plan, source);
+         },
       },
       args.modelPath,
    );
@@ -1551,6 +1563,7 @@ export async function collectModelBuildPlan(
    await collectGeneratedTables(parts, args);
    collectPersistLines(parts, args);
    const authorDef = modelDefOfModel(args.malloyModel);
+   addRefusedDeclarations(parts, authorDef);
    collectAddressReads(
       parts.addressReads,
       {
@@ -1559,6 +1572,30 @@ export async function collectModelBuildPlan(
       },
       parts,
    );
+}
+
+/** Record what each refused declaration with no table writes of its freshness. */
+function addRefusedDeclarations(
+   parts: BuildPlanParts,
+   modelDef: unknown,
+): void {
+   const wanted = new Set(
+      parts.annotationFindings.flatMap(({ refused }) =>
+         refused &&
+         !parts.tables[refused.sourceID] &&
+         !parts.refusedDeclarations[refused.sourceID]
+            ? [refused.sourceID]
+            : [],
+      ),
+   );
+   try {
+      Object.assign(
+         parts.refusedDeclarations,
+         refusedDeclarationsOf(modelDef, wanted),
+      );
+   } catch {
+      // Left not known: what a warning says never costs the plan.
+   }
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
@@ -1962,7 +1999,11 @@ function followStoredBases(
    servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): void {
    for (const [id, entry] of Object.entries(wireSources)) {
-      const base = storedBaseOf(tables[id], wireSources, servedThrough);
+      const base = storedBaseOf(
+         tables[id]?.rollup?.baseSourceID,
+         wireSources,
+         servedThrough,
+      );
       if (!base) continue;
       const own = tables[id].rollup?.freshness ?? {};
       const window = own.window ?? base.freshness?.window ?? undefined;
@@ -1992,11 +2033,10 @@ function followStoredBases(
  * base's (an extension, `servedThrough`), that table's entry.
  */
 function storedBaseOf(
-   table: TablePlan | undefined,
+   baseID: string | undefined,
    wireSources: Readonly<Record<string, WirePersistSourcePlan>>,
    servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): WirePersistSourcePlan | undefined {
-   const baseID = table?.rollup?.baseSourceID;
    if (baseID === undefined) return undefined;
    const owner = wireSources[baseID] ? baseID : servedThrough[baseID]?.owner;
    return owner === undefined ? undefined : wireSources[owner];
@@ -2026,7 +2066,9 @@ function markNeverLive(
  * a refusal pass of {@link finishBuildPlan} dropped (an address that could
  * not be computed, an upstream not read, and the rest) is projected from
  * its finding, which carries neither. Read from the table as planned, so a
- * source declared `refuse` stays never live while it is refused. Returns the
+ * source declared `refuse` stays never live while it is refused. One refused
+ * before its table was planned is judged by its declaration
+ * ({@link CompiledBuildPlan.refusedDeclarations}). Returns the
  * sourceIDs whose freshness it could not resolve, so whether each is never
  * live is not known: the record's absent `neverLive` reads as false.
  */
@@ -2035,13 +2077,28 @@ function withRefusedFreshness(
    tables: Readonly<Record<string, TablePlan>>,
    packageMaterialization: WirePackageMaterialization | null,
    readings: UpstreamSchemaReadings | undefined,
+   declared: Readonly<Record<string, RefusedDeclaration>>,
+   /** The planned entry whose freshness a rollup over `baseID` follows. */
+   storedBase: (baseID?: string) => WirePersistSourcePlan | undefined,
 ): string[] {
    const unknown: string[] = [];
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
       const table = tables[id];
       if (refused.freshness !== undefined) continue;
       if (!table) {
-         unknown.push(id);
+         const own = declared[id];
+         if (!own) {
+            unknown.push(id);
+            continue;
+         }
+         const base = storedBase(own.baseSourceID);
+         const under = (base ?? packageMaterialization)?.freshness;
+         refusedSources![id] = {
+            ...refused,
+            ...neverLiveOf({
+               fallback: own.freshness.fallback ?? under?.fallback,
+            }),
+         };
          continue;
       }
       // A source refused for an unread extract's address reads one no build
@@ -3558,6 +3615,13 @@ export function derivePackagePlan(
       { ...compiled.refusedTables, ...compiled.tables },
       materializationConfig,
       compiled.upstreamSchemas,
+      compiled.refusedDeclarations ?? {},
+      (baseID) =>
+         storedBaseOf(
+            baseID,
+            derived?.sources ?? {},
+            compiled.servedThroughFreshness ?? {},
+         ),
    );
    const annotationFindings = projected.annotationFindings;
    const refusedPlan = withRefusalOrigins(

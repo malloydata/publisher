@@ -10056,9 +10056,9 @@ components:
             can build it, and on no other finding: whether that
             table is the only answer its readers may get. `true`: its resolved
             `freshness.fallback` is `refuse`, as every extract's is. `false`:
-            it may be answered live. `null`: not known, because it was refused
-            before its freshness was read, or its freshness could not be
-            resolved; do not record it as `false`. A refusal warning without the field comes from a server
+            it may be answered live. `null`: not known, because its
+            freshness could not be resolved (it reads an extract whose
+            table could not be read, say); do not record it as `false`. A refusal warning without the field comes from a server
             before 0.30.0, and says nothing either.
         sourceEntityId:
           type: string

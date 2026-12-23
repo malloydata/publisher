@@ -131,8 +131,8 @@ describe("refusal findings, byte for byte", () => {
             message: VIEW_GIVEN,
             code: "materialize-view-not-built",
             reason: "reads_given",
-            // Refused before it is planned: its freshness is never read.
-            neverLive: null,
+            // Refused before it is planned: read off its declaration.
+            neverLive: false,
             severity: "warn",
          },
          {
@@ -141,7 +141,7 @@ describe("refusal findings, byte for byte", () => {
             message: QUERY_GIVEN,
             code: "materialize-query-not-built",
             reason: "reads_given",
-            neverLive: null,
+            neverLive: false,
             severity: "warn",
          },
          {
@@ -150,7 +150,7 @@ describe("refusal findings, byte for byte", () => {
             message: ROLLUP_GIVEN,
             code: "rollup-not-built",
             reason: "reads_given",
-            neverLive: null,
+            neverLive: false,
             severity: "warn",
          },
          {

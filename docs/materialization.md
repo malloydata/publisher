@@ -282,8 +282,8 @@ carrying its message, under its mechanism's not-built code: `materialize-not-bui
 (`subject` the view or query), `rollup-not-built` for a rollup (`subject` its base, or
 `<base>.<measure>` for one measure). Each warning carries the record's bounded `reason` as a field, so a client never reads
 it from the message, and `neverLive`: `true` when the declaration's `freshness.fallback` is `refuse`,
-`false` when it may be answered live, and `null` when that is not known, because it was refused before
-its freshness was read (a view or query that reads a given, say). The warning for a table a published
+`false` when it may be answered live, and `null` when that is not known, because its freshness could
+not be resolved (it reads an extract whose table could not be read, say). The warning for a table a published
 version's plan keeps although no run can build it (its target schema is missing, say) carries it too.
 
 #### A gate reached through a join is never frozen
