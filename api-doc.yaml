@@ -10052,7 +10052,8 @@ components:
           type: ["boolean", "null"]
           description: >-
             Set on every refusal warning (a `*-not-built` code,
-            `extract-refused`) and on no other finding: whether the refused
+            `extract-refused`), also when the plan keeps the table but no run
+            can build it, and on no other finding: whether that
             table is the only answer its readers may get. `true`: its resolved
             `freshness.fallback` is `refuse`, as every extract's is. `false`:
             it may be answered live. `null`: not known, because it was refused

@@ -1386,6 +1386,7 @@ export class PackageMaterialization {
             return !address || !this.builtSinceLoad.has(address);
          }),
          this.extractPlanSoFar(),
+         sources,
       );
    }
 

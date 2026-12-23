@@ -85,11 +85,13 @@ const ROLLUP_JOIN_ONE_KEY_REPEATED_CODE = "rollup-join-one-key-repeated";
  * annotation not built here) is `warn`. A malformed one fails the load, so a
  * serving package carries none; it would be `error`. One on a table the plan
  * keeps though no run can build it (`plannedSourceID`) names each of
- * `extracts` that cannot be built for want of it.
+ * `extracts` that cannot be built for want of it, and says as a refusal does
+ * whether that table, in `sources`, is never answered live.
  */
 export function annotationFindingWarnings(
    findings: readonly PackageAnnotationFinding[],
    extracts: readonly PlannedExtract[] = [],
+   sources: BuildPlan["sources"] = {},
 ): ApiPackageWarning[] {
    const unbuildable = new Set(
       findings.flatMap((f) => f.plannedSourceID ?? []),
@@ -104,6 +106,14 @@ export function annotationFindingWarnings(
          extractsWithout(finding.plannedSourceID, unbuildable, extracts),
       code: finding.code,
       ...(finding.reason ? { reason: finding.reason } : {}),
+      ...(finding.plannedSourceID
+         ? {
+              neverLive:
+                 finding.plannedSourceID in sources
+                    ? sources[finding.plannedSourceID].neverLive === true
+                    : null,
+           }
+         : {}),
       severity: findingSeverity(finding),
    }));
 }
