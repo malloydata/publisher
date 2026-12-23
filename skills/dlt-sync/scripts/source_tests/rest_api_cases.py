@@ -213,9 +213,9 @@ class RestApiTests(Support):
             ({"type": "cursor"}, [page(rows(1), more=True)], "fix the paginator's settings"),
             ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], PAST_EMPTY),
             ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})], "fix the paginator's settings"),
-            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), (204, {}, b"")], "leave paginator.has_more_path out if the API sends true on its last page"),
-            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=None)], "leave paginator.has_more_path out if the API sends true on its last page"),
-            ({"type": "offset", "limit": 1}, [page(rows(1), more=True), (200, {}, b'{"error": "no"}')], "leave paginator.has_more_path out if the API sends true on its last page"),
+            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), (204, {}, b"")], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=None)], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"),
+            ({"type": "offset", "limit": 1}, [page(rows(1), more=True), (200, {}, b'{"error": "no"}')], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"),
         ],
     )
     def test_a_stop_while_has_more_path_last_read_true_fails(self, paginator, answers, fix):
