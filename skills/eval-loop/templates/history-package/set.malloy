@@ -67,7 +67,7 @@ source: goldens is golden_ranked -> {
 #(doc) The newest stored golden of each question and content hash: the row a set member's `golden_sha` names.
 source: golden_every is golden_ranked -> {
   where: newest_of_content = 1
-  select: target, qid, revision, `at`, kind, status, authority, agree, derived_at, content_sha
+  select: target, qid, revision, `at`, kind, status, authority, agree, verified_by, derived_at, content_sha
 }
 
 #(doc) Each revision of each question's golden, the one written last at that revision.
