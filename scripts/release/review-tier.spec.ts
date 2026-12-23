@@ -223,6 +223,7 @@ describe("the local checks a diff derives", () => {
     exists: (f: string) => f in files,
     read: (f: string) => files[f] ?? "",
     grep: (w: string) => Object.keys(files).filter((f) => files[f].includes(w)),
+    files: () => Object.keys(files),
   });
   it("a docs-only diff runs only drift, typecheck and lint", () => {
     expect(

@@ -299,8 +299,10 @@ release (section 3).
    fixes until no major finding remains; CodeRabbit is advisory and not waited for. **The reviewer, not the
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
-   module's own spec; and the specs that import a changed module, one hop out (a static scan of
-   their imports). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
+   module's own spec; the specs that import a changed module, one hop out (a static scan of
+   their imports); the golden specs that reach one through test helpers; and the specs that compare
+   a changed materialization golden (`scripts/release/golden-specs.mjs`, for a head whose tree has
+   that file). The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,

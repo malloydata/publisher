@@ -377,6 +377,7 @@ function fakeRepo(files: Record<string, string> = {}) {
     exists: (f: string) => f in files,
     read: (f: string) => files[f] ?? "",
     grep: (word: string) => Object.keys(files).filter((f) => files[f].includes(word)),
+    files: () => Object.keys(files),
   };
 }
 
