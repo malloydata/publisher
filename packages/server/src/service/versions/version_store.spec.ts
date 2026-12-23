@@ -216,6 +216,45 @@ describe("VersionStore.place", () => {
    });
 });
 
+describe("VersionStore.removePackage", () => {
+   it("removes an older release's link, and not what it links to", async () => {
+      const target = path.join(root, "linked");
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, "model.malloy"), "source: s is x");
+      fs.symlinkSync(
+         target,
+         path.join(envPath, "sales"),
+         process.platform === "win32" ? "junction" : "dir",
+      );
+      await store.removePackage("sales");
+      expect(fs.readdirSync(target)).toEqual(["model.malloy"]);
+      expect(fs.readdirSync(envPath)).not.toContain("sales");
+   });
+
+   it("never leaves an empty package folder, when stopped partway", async () => {
+      await store.place(
+         await store.stage(
+            "sales",
+            writes({ name: "sales", version: "1.0.0" }),
+         ),
+      );
+      // A recursive remove stopped after the children and before the folder.
+      const rm = spyOn(fs.promises, "rm").mockImplementation((async (
+         target: string,
+      ) => {
+         for (const entry of fs.readdirSync(target)) {
+            fs.rmSync(path.join(target, entry), { recursive: true });
+         }
+      }) as typeof fs.promises.rm);
+      try {
+         await store.removePackage("sales");
+      } finally {
+         rm.mockRestore();
+      }
+      expect(fs.existsSync(path.join(envPath, "sales"))).toBe(false);
+   });
+});
+
 describe("VersionStore.restore", () => {
    it("fetches a missing folder again when it hashes to the published hash", async () => {
       const staged = await store.stage("sales", writes({ version: "1.0.0" }));

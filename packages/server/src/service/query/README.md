@@ -10,13 +10,18 @@ of how it was served.
 
 It does not decide whether a caller may read a source
 (`service/governance/`, `QueryGovernor.govern()`), build or bind stored
-tables, or define the serving legs (`service/materialization/serve/`). It does
+tables, judge whether one still matches
+([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)), or
+define the serving legs (`service/materialization/serve/`). It does
 not resolve the model either: `Model.runQuery` in `service/package/model.ts`
 owns the model and hands its request here.
 
 ## Interface
 
-Declared public files ([`module_public.mjs`](../../../module_public.mjs)):
+**Public files:** `model_serving.ts`, `query_concurrency.ts` and
+`query_request_timeout.ts`.
+
+Each, as [`module_public.mjs`](../../../module_public.mjs) declares it:
 
 - [`model_serving.ts`](./model_serving.ts): `ModelServing`, the query
   pipeline, constructed by `service/package/model.ts` with a

@@ -58,12 +58,10 @@ import { locks } from "../../locks";
 import { isActiveRun } from "../domain/types";
 
 /** A schedule as the package resource reports it (`materializationSchedule`). */
-export type ScheduleView =
-   components["schemas"]["PackageMaterializationSchedule"];
+type ScheduleView = components["schemas"]["PackageMaterializationSchedule"];
 
 /** The scheduler as `/status` reports it (`materializationScheduler`). */
-export type SchedulerView =
-   components["schemas"]["MaterializationSchedulerStatus"];
+type SchedulerView = components["schemas"]["MaterializationSchedulerStatus"];
 
 /**
  * Why a schedule a package declares is not armed, as the sweep finds it.
@@ -169,14 +167,14 @@ interface ScheduleState {
 }
 
 /** A schedule's package, and its published version when it has one. */
-export interface ScheduleTarget {
+interface ScheduleTarget {
    environmentName: string;
    packageName: string;
    versionId?: string;
 }
 
 /** What a schedule's state reports, for the server's status. */
-export interface ScheduleStatus extends ScheduleTarget {
+interface ScheduleStatus extends ScheduleTarget {
    /** Its stuck run, and how long that run has run. */
    stuck?: { runId: string; since: Date; runningForMs: number };
    /**
@@ -201,11 +199,14 @@ interface DueFire {
  * sources (no `sourceNames`), into its own tables (not a host's instructed
  * run). Only such a run can stand in for a fire.
  */
-function buildsWholePackage(metadata: Record<string, unknown> | null): boolean {
-   const sourceNames = metadata?.sourceNames;
+function buildsWholePackage(run: {
+   metadata: Record<string, unknown> | null;
+   mode: string | null;
+}): boolean {
+   const sourceNames = run.metadata?.sourceNames;
    return (
       !(Array.isArray(sourceNames) && sourceNames.length > 0) &&
-      metadata?.mode !== "orchestrated"
+      run.mode !== "orchestrated"
    );
 }
 
@@ -254,7 +255,7 @@ const RETRY_JITTER = 0.25;
  * instant; otherwise that instant is the retry. One retry per occurrence, so
  * a run that keeps failing costs at most two builds per instant.
  */
-export const RUN_RETRY_DELAY_MS = 2 * 60_000;
+const RUN_RETRY_DELAY_MS = 2 * 60_000;
 
 /**
  * How many sweeps in a row may fail to read a schedule's last fire before it
@@ -1228,7 +1229,7 @@ export class MaterializationScheduler {
       if (
          run.status === "MANIFEST_FILE_READY" &&
          run.createdAt.getTime() >= held.dueAtMs &&
-         buildsWholePackage(run.metadata)
+         buildsWholePackage(run)
       ) {
          armed.nextFireAtMs = this.cron
             .nextAfter(armed.schedule, run.createdAt)

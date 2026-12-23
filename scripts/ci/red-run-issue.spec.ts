@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AGENT_OK,
+  admitsAgent,
   decide,
   issueTitle,
+  labelsFor,
   LABEL,
   LABELS,
   decideStartup,
@@ -555,7 +558,7 @@ describe("report", () => {
     const [issue] = gh.issues;
     expect(issue.title).toBe(issueTitle(red.path));
     expect(issue.title).toBe("CI: nightly.yml is red on main");
-    expect(issue.labels.map((l) => l.name)).toEqual(LABELS);
+    expect(issue.labels.map((l) => l.name)).toEqual([...LABELS, AGENT_OK]);
     expect(LABELS).toContain("triage");
     expect(issue.body).toContain(
       "mixed version (main builds, latest release serves)",
@@ -686,6 +689,140 @@ describe("report", () => {
       });
     }
     expect(gh.calls).toEqual([]);
+  });
+});
+
+describe("agent-ok at creation", () => {
+  const fork = { head_repository: { full_name: "someone/publisher" } };
+
+  it("admits a push, dispatch or schedule on main or a release branch of this repository", () => {
+    for (const over of [
+      { event: "push" },
+      { event: "schedule" },
+      { event: "schedule", head_branch: "release/0.29" },
+      { event: "workflow_dispatch" },
+      { event: "push", head_branch: "release/0.29" },
+      { event: "workflow_dispatch", head_branch: "release/0.28.7" },
+    ]) {
+      expect(admitsAgent(run(5, "failure", over), R)).toBe(true);
+      expect(labelsFor(run(5, "failure", over), R)).toEqual([
+        ...LABELS,
+        AGENT_OK,
+      ]);
+    }
+  });
+
+  it("does not admit a pull request, a fork, a scan or another branch", () => {
+    for (const over of [
+      { event: "pull_request" },
+      { event: "pull_request", ...fork },
+      { event: "pull_request_target" },
+      { event: "push", ...fork },
+      { event: "workflow_dispatch", ...fork },
+      { event: "schedule", ...fork },
+      { event: "schedule", head_branch: "feature" },
+      { event: "schedule", path: ".github/workflows/security-scan.yml" },
+      { event: "schedule", path: ".github/workflows/image-scan.yml" },
+      { event: "schedule", conclusion: "startup_failure" },
+      { event: "push", head_branch: "feature" },
+      { event: "push", head_branch: "release/0.29-hotfix" },
+      { event: "push", head_branch: "release/next" },
+      { event: "push", head_branch: "sync/0.29-0123456789" },
+      { event: "push", conclusion: "startup_failure" },
+      { event: "push", conclusion: "success" },
+      { event: "push", conclusion: "cancelled" },
+      { event: "push", path: ".github/workflows/security-scan.yml" },
+      {
+        event: "schedule",
+        name: "nightly",
+        path: ".github/workflows/security-scan.yml@refs/heads/main",
+      },
+      { event: "push", path: undefined },
+      { event: "push", path: "" },
+      { event: "schedule", path: "./.github/workflows/security-scan.yml" },
+      { event: "workflow_dispatch", path: ".github/workflows/image-scan.yml" },
+    ]) {
+      const r = run(5, "failure");
+      expect(admitsAgent({ ...r, ...over }, R)).toBe(false);
+      expect(labelsFor({ ...r, ...over }, R)).toEqual(LABELS);
+    }
+  });
+
+  it("labels the issue a red main push run opens", async () => {
+    const red = run(5, "failure", { event: "push" });
+    useGitHub([red, run(4, "success")]);
+    expect(await report(red)).toEqual({ action: "open", issue: 1 });
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual([
+      ...LABELS,
+      AGENT_OK,
+    ]);
+  });
+
+  it("labels the issue a failed scheduled main run opens", async () => {
+    const red = run(5, "failure");
+    expect(red.event).toBe("schedule");
+    useGitHub([red, run(4, "success")]);
+    expect((await report(red)).action).toBe("open");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual([
+      ...LABELS,
+      AGENT_OK,
+    ]);
+  });
+
+  for (const file of ["security-scan.yml", "image-scan.yml"]) {
+    it(`does not label the issue a failed scheduled ${file} run opens, whatever its name`, async () => {
+      const scan = { path: `.github/workflows/${file}`, name: "nightly" };
+      const red = run(5, "failure", scan);
+      useGitHub([red, run(4, "success", scan)]);
+      expect((await report(red)).action).toBe("open");
+      expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+    });
+  }
+
+  it("labels a run named like a scan whose file is not one", async () => {
+    expect(admitsAgent(run(5, "failure", { name: "Security Scan" }), R)).toBe(
+      true,
+    );
+  });
+
+  it("a later failed run does not add the label to an issue opened without it", async () => {
+    const startup = run(4, "startup_failure", { event: "push" });
+    useGitHub([startup, run(3, "success")]);
+    await report(startup);
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+    const red = run(5, "failure");
+    useGitHubKeeping([red, startup, run(3, "success")]);
+    expect((await report(red)).action).toBe("update");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+  });
+
+  it("keeps a reopened issue's labels as they are", async () => {
+    useGitHub([run(4, "failure")]);
+    gh.issues.push({
+      number: 50,
+      title: issueTitle(run(4, "failure").path),
+      body: "",
+      state: "closed",
+      labels: [{ name: LABEL }, { name: AGENT_OK }],
+      comments: [],
+    });
+    expect((await report(run(4, "failure"))).action).toBe("reopen");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual([LABEL, AGENT_OK]);
+  });
+
+  it("does not label the issue a main push that failed at startup opens", async () => {
+    const red = run(5, "startup_failure", { event: "push" });
+    useGitHub([red, run(4, "success")]);
+    expect((await report(red)).action).toBe("open");
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
+  });
+
+  it("never labels a startup-sweep issue, even from a main push", async () => {
+    const sf = (n: number) =>
+      run(n, "startup_failure", { workflow_id: 9, event: "push" });
+    useGitHub([], {}, [sf(9)], { "9/push": [sf(9), sf(8), sf(7)] });
+    await sweepStartupFailures(new Date("2026-12-21T12:00:00Z"), () => true);
+    expect(gh.issues[0].labels.map((l) => l.name)).toEqual(LABELS);
   });
 });
 

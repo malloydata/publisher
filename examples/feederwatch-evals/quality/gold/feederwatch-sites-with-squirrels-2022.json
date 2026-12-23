@@ -17,5 +17,151 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:33:44Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "43fe9e0cfe5e5b37",
+  "query": "run: observations -> {\n  where: season = 2022, sites.has_squirrels\n  aggregate: sites_reporting_squirrels is site_count\n}\n-> { select: `value` is `sites_reporting_squirrels` }",
+  "costUsd": 0.22508419999999998,
+  "verdict": "confirmed",
+  "why": "The query counts distinct sites with valid counts in season 2022 whose description for that same season reports squirrels, and this gives 12,633. Site descriptions are unique per season, the join neither double-counts nor contradicts itself, and the yes, no, blank and undescribed groups add up to all 18,273 sites.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: sites.has_squirrels, no_description is sites.site_id is null; aggregate: site_count, n is count(), d0 is min(observation_date), d1 is max(observation_date) }",
+    "shows": "The 2022 sites split into 12,633 with squirrels, 2,503 without, 69 blank and 3,068 with no description, which sums to 18,273, and dates run from 2022-11-01 to 2023-04-29, matching the 2022-23 season.",
+    "rows": [
+     {
+      "has_squirrels": true,
+      "no_description": false,
+      "site_count": 12633,
+      "n": 2133570,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "has_squirrels": null,
+      "no_description": true,
+      "site_count": 3068,
+      "n": 413068,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "has_squirrels": false,
+      "no_description": false,
+      "site_count": 2503,
+      "n": 288307,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     },
+     {
+      "has_squirrels": null,
+      "no_description": false,
+      "site_count": 69,
+      "n": 8007,
+      "d0": "2022-11-01T00:00:00.000Z",
+      "d1": "2023-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: season, has_squirrels; aggregate: site_description_count, described_site_count; order_by: season desc }",
+    "shows": "Within each season and squirrel answer, the number of descriptions equals the number of distinct sites (15,804 of each for squirrels in 2022), so no description is duplicated; 15,804 also includes described sites with no valid counts, which the question excludes.",
+    "rows": [
+     {
+      "season": 2023,
+      "has_squirrels": null,
+      "site_description_count": 145,
+      "described_site_count": 145
+     },
+     {
+      "season": 2023,
+      "has_squirrels": true,
+      "site_description_count": 13599,
+      "described_site_count": 13599
+     },
+     {
+      "season": 2023,
+      "has_squirrels": false,
+      "site_description_count": 3120,
+      "described_site_count": 3120
+     },
+     {
+      "season": 2022,
+      "has_squirrels": null,
+      "site_description_count": 170,
+      "described_site_count": 170
+     },
+     {
+      "season": 2022,
+      "has_squirrels": false,
+      "site_description_count": 3373,
+      "described_site_count": 3373
+     },
+     {
+      "season": 2022,
+      "has_squirrels": true,
+      "site_description_count": 15804,
+      "described_site_count": 15804
+     },
+     {
+      "season": 2021,
+      "has_squirrels": false,
+      "site_description_count": 1909,
+      "described_site_count": 1909
+     },
+     {
+      "season": 2021,
+      "has_squirrels": true,
+      "site_description_count": 9691,
+      "described_site_count": 9691
+     },
+     {
+      "season": 2021,
+      "has_squirrels": null,
+      "site_description_count": 109,
+      "described_site_count": 109
+     },
+     {
+      "season": 2020,
+      "has_squirrels": null,
+      "site_description_count": 81,
+      "described_site_count": 81
+     },
+     {
+      "season": 2020,
+      "has_squirrels": false,
+      "site_description_count": 2256,
+      "described_site_count": 2256
+     },
+     {
+      "season": 2020,
+      "has_squirrels": true,
+      "site_description_count": 11125,
+      "described_site_count": 11125
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: site_id; aggregate: yes_rows is count() { where: sites.has_squirrels }, no_rows is count() { where: sites.has_squirrels = false }, raw_rows is count() } -> { aggregate: sites_n is count(), yes_sites is count() { where: yes_rows > 0 }, both_sites is count() { where: yes_rows > 0 and no_rows > 0 }, all_rows is raw_rows.sum() }",
+    "shows": "Recounting one row per site gives 18,273 sites in total, 12,633 with squirrels, and none that match both a yes and a no.",
+    "rows": [
+     {
+      "sites_n": 18273,
+      "yes_sites": 12633,
+      "both_sites": 0,
+      "all_rows": 2842952
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

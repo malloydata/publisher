@@ -10,11 +10,15 @@ MCP `compile_model` tool. It handles the three scopes (`append`, `file`,
 
 It does not load or serve packages (`service/package/`), decide authorization
 (`service/governance/`), or run queries (`service/query/`). It calls those.
+Nor does it judge whether a stored table still serves a source
+([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)).
 The user-facing description of the scopes is in
 [`AGENTS.md`](../../../../../AGENTS.md) and
 [`docs/reports.md`](../../../../../docs/reports.md) for documents.
 
 ## Interface
+
+**Public files:** `compile_source.ts`.
 
 - [`compile_source.ts`](./compile_source.ts): `compileSource(host, …)`,
   `CompileSourceHost`, `CompileSourceResult`, `CompileScope` /

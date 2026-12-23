@@ -1072,6 +1072,7 @@ describe("service/package/model", () => {
                            // a named query as far as malloy's `isSourceDef` is
                            // concerned and contributes no source layer.
                            type: "table",
+                           fields: [],
                            annotations: { notes: texts.map(specNote) },
                         },
                      ],
@@ -1086,6 +1087,7 @@ describe("service/package/model", () => {
                                    name,
                                    {
                                       type: "table",
+                                      fields: [],
                                       annotations: {
                                          notes: texts.map(specNote),
                                       },
@@ -1099,6 +1101,7 @@ describe("service/package/model", () => {
                                    `${name}_query`,
                                    {
                                       type: "query",
+                                      structRef: "expensive",
                                       annotations: {
                                          notes: texts.map(specNote),
                                       },

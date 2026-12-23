@@ -71,7 +71,7 @@ import { escapeSQL, runSQLRows } from "./duckdb_session_setup";
 import { assertTestSeam } from "../../test_seam";
 
 /** The `memory_limit` an idle instance is squeezed to, before its own is restored. */
-export const SQUEEZE_MEMORY_LIMIT = "32MB";
+const SQUEEZE_MEMORY_LIMIT = "32MB";
 
 /** How long a version must go unserved before memory pressure may unload it. */
 export const UNLOAD_IDLE_MS = 5 * 60_000;
@@ -86,7 +86,7 @@ const releases = lazyCounter(
 );
 
 /** DuckDB's own accounting before and after a squeeze; `partial` when it could not reach its target. */
-export interface SqueezeResult {
+interface SqueezeResult {
    beforeBytes: number;
    afterBytes: number;
    partial?: boolean;
@@ -104,7 +104,7 @@ export interface SqueezeTarget {
    squeeze(): Promise<SqueezeResult>;
 }
 
-export interface SqueezeOutcome {
+interface SqueezeOutcome {
    squeezed: number;
    /** Of those squeezed, the ones DuckDB could not bring down to the target. */
    partial: number;
@@ -410,7 +410,7 @@ async function squeezeActiveInstance(
 }
 
 /** What the janitor flushes through: a connection that runs one statement. */
-export interface JanitorConnection {
+interface JanitorConnection {
    run(sql: string): Promise<unknown>;
 }
 
@@ -525,7 +525,7 @@ export function rotatedPast(
 }
 
 /** What one release pass did. */
-export interface MemoryReleaseOutcome {
+interface MemoryReleaseOutcome {
    flushed: boolean;
    squeeze: SqueezeOutcome;
    unloaded?: Pick<

@@ -13,12 +13,13 @@ on that axis.
 |---|---|
 | `runId` *(required)* | Directory name. |
 | `target` *(required)* | Which server answered, and how it reached the data: `local`, `local-proxied`, or `platform`. Decides what an improve step is even allowed to do (see `skill:eval-loop`). It is also a retrieval pin: `flip_table.py` refuses a pair that differs. |
-| `answererModel` *(required)* | |
+| `answererModel` *(required)* | The model asked for. |
+| `answererModelsReported` | The models the CLI said the answerers ran on, from each transcript's init event. The run warns when one is another family or version than `answererModel`. |
 | `phase` / `started` *(required)* | |
 | `judgeModel` / `judgeVersion` / `rubricSha` *(pins)* | The judge's model, and the version + content sha of `skill:eval-judge`. |
 | `judgePromptSha` *(pin)* | Content sha of the prompt the judge is SHOWN (the harness's own template, not the skill file `rubricSha` covers). Two runs whose prompts differ are different judges. Absent on old runs. |
 | `datasetVersion` *(pin)* | From `set.json` at run time. |
-| `modelSha` *(pin)* | Content sha of the `model.malloy` snapshot in the run directory: the bytes the answerer queried. A git sha is not enough, since a host may serve a copy of a dirty tree. |
+| `modelSha` *(pin)* | Content sha of the `model.malloy` snapshot in the run directory: the bytes the answerer queried. The judge reads every file of the package, kept in `model_files.json`. A git sha is not enough, since a host may serve a copy of a dirty tree. |
 | `skillsVersion` *(pin)* | HEAD of the checkout the agents' skills were loaded from, dirty-marked (`ledger.skills_git_sha(root)`). Without it a run cannot anchor a skills A/B. |
 | `skillsRoot` / `harnessVersion` | Which checkout supplied the doctrine (`--skills-root`, e.g. a Publisher checkout for the open-source skills; default this one), and this checkout's own HEAD. The eval-* skills always come from the harness checkout, whatever `skillsRoot` says. Two runs whose `skillsRoot` differ are a skills A/B only if their manifests name the same skills. |
 | `improverModel` | Written by `improve.py` when it runs. Diagnose's model and cost are not here: they are the `diagnoser` event in the run's `findings.jsonl`. |
@@ -50,7 +51,7 @@ on that axis.
 | `judgeErrors` | The qids the judge could not judge. No verdict; they count with the void ones toward `status`. |
 | `recovered` | The qids answered a second time by `run --recover`. The first attempt is kept under `voided/<qid>/` with a `recovered.json`. A qid also in `truncated`, `contaminated` or `failed` was voided twice. |
 | `answererCostUsd` / `judgeCostUsd` | What the run cost, split by role. Per-case judge cost is on each `score` event. |
-| `abortReason` | Why an `aborted` run stopped: `four_strikes`, or `max_cost` when answerers reached `--max-cost-usd`. Null on a run that was not aborted. |
+| `abortReason` | Why an `aborted` run stopped: `four_strikes`, `max_cost` when answerers reached `--max-cost-usd`, or `model_moved` when the served model changed while it ran. Null on a run that was not aborted. |
 | `answererCostCopiedFrom` | The run whose attempts `answererCostUsd` was copied from, when this run started no answerer (`--rejudge`, `--rebuild`, `--from`): that figure is not this run's spend. Null when this run paid. |
 | `goldenCheck` | What `verify_goldens.py` said before the run started (`N ok, M drifted, K other finding(s)`), or why it did not run (no truth server on a platform target, `--skip-golden-check`, rebuild). The set-name audit (check 5) does not run in-arm; the trailing `N question(s) with no route on this model version` is the in-arm lint's count, and `routes not checked` means the served model version was not known. |
 | `questionsWithoutRoutes` | The questions with no route that reproduces their golden on the served model version, from the in-arm lint: their route check and search status cannot be scored until the golden agent writes one. `null` when the version was not known, which differs from `[]`. |
@@ -60,6 +61,7 @@ on that axis.
 | `packageSha` / `servedRevision` *(pins)* | Taken from the server. `sourceContentSha` hashes every model path in the package, the `skillSets` and `workflows` declaration, and every file a served set or workflow reads. `servedRevision` is minted per load, so it identifies a load, not content. `publisher.json`'s `version` moves neither. |
 | `packageSkillsMode` / `packageSkillsSha` *(pins)* | How the package's own skills reached the answerer (`install` copied them, `tool` left it to `get_skill`, `off` withheld them; a package that ships none records `off`), and a content hash of the skills in the package's `default` skill set, set only when this machine holds the same skills the server serves. A run that starts no answerer carries the prior run's values; a platform run records null. |
 | `datasetSha` *(pin)* | Content hash of `set.json` + `cases.jsonl`, separate from the model's sha, so a golden repair is not read as a model edit. **Local targets only**: on a hosted target with immutable versions, `targetVersion` identifies model and set together. |
+| `heldOut` | The qids of the holdout and test questions the run answered. `flip_table.py` counts them and names none. |
 | `doubtedGoldens` | The cases whose golden is not believed: `qid`, `judge_doubt` (`suspect` or `verified_wrong`), and `declaredBy` (`judge` or `set`). The note stays on the score event. **Read this before diagnose**: these are dataset issues, settled by eval-loop `reference/auditing-a-golden.md`, not model failures. Empty list when none. |
 | `slice` | Written when the run was limited with `--slice` or `--tag`: `{name, tags, qids}` as resolved on the day. `flip_table.py --slice` compares it with the same cases of a full run. |
 | `setVersion` / `setManifestSha256` | The version a set was published under, and the sha256 of that version's manifest file, when the set came from a versioned bundle. Written by `retrieval_replay.py` when `--set-version` / `--set-manifest` are given. |

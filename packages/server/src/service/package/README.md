@@ -22,17 +22,18 @@ What this directory does not do:
 - Compile one model file, read Malloy's IR, or run a query:
   `service/model/`, `service/query/`.
 - Plan, build or serve stored tables: `service/materialization/`. A copy
-  holds its plan and bound tables, but the rules are there.
+  holds its plan and bound tables, but the rules are there, and it does not
+  judge whether a table still serves
+  ([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)).
 
 The compile itself runs off the main thread, in [`load/`](./load/README.md).
 
 ## Interface
 
-The module's public files (`MODULE_PUBLIC` in `packages/server/module_public.mjs`,
-lint rule R21) are [`package.ts`](./package.ts), [`model.ts`](./model.ts) and
-[`load/package_load_pool.ts`](./load/package_load_pool.ts). Other imports of
-this directory's files are allowlisted outside imports that stood when the
-rule was installed.
+**Public files:** `load/package_load_pool.ts`, `model.ts` and `package.ts`.
+
+Other imports of this directory's files are allowlisted outside imports that
+stood when the rule (R21) was installed.
 
 - [`package.ts`](./package.ts): `Package`, built by `Package.create(environment,
 package, path, connections, cleanupOnFailure, options)`. Its options say

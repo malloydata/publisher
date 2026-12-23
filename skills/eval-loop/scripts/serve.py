@@ -101,6 +101,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
@@ -131,18 +132,28 @@ def alive(port: int) -> bool:
 
 
 def listening(port: int) -> bool:
-    """Something accepts connections on 127.0.0.1:port, HTTP or not.
+    """Something accepts connections on the port, HTTP or not: on 127.0.0.1, on
+    ::1, or on an address of this server's own (`bind_hosts`).
 
     Not `alive`: that asks for a Publisher REST route, and the MCP port answers
     no such route. A second process can also bind 127.0.0.1 beside another's
     0.0.0.0 on the same port, so a bind would succeed and the answerer's URL
     would reach whichever the OS picks. A connect sees both.
     """
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    for host in dict.fromkeys(("127.0.0.1", "::1", *bind_hosts(os.environ))):
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def bind_hosts(env: Mapping[str, str]) -> list[str]:
+    """The addresses the server would bind that are neither loopback nor every address: what the shell sets
+    in the host settings, which `server_env` passes on (the old name too, on an older release)."""
+    named = (env.get(k, "").strip() for k in ("PUBLISHER_HOST", "PUBLISHER_MCP_HOST", "MCP_HOST"))
+    return [h for h in named if h not in ("", "0.0.0.0", "::", "localhost")]
 
 
 # `--init` only when there is no store to preserve, or when asked for.

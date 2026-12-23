@@ -209,7 +209,6 @@ def question_rows(cfg: config.Config, cases: dict[str, dict[str, Any]]) -> list[
                     "golden_status": g.get("status"),
                     "golden_value": export_run.as_text(g.get("value")),
                     "rubric": golden_rules.rubric_text(g) or g.get("criteria"), "must_state": g.get("mustState"),
-                    "derived_first": ver.get("primaryAxis"), "derived_second": ver.get("variesAxis"),
                     "verify_note": ver.get("note"), "canonical_query": g.get("canonicalQuery"),
                     "verify_query": ver.get("verifyQuery"), "source_note": note})
     return out

@@ -62,7 +62,7 @@ record it as `run: <source> -> <view>`.
 and not by itself a reason to withhold a verdict. No verdict is issued
 (`verdict: null`, with the reason) when the attempt produced neither a query
 nor any answer text, when the golden is missing, provisional, invalid, ambiguous,
-or needs review (its two derivations disagreed, until a person accepts it), or
+or needs review (until a person accepts it), or
 when a verified golden that holds a value has no local artifact to compare.
 Which statuses a run scores is in eval-loop `reference/set-states.md`. A
 `criteria` golden needs no artifact: its clauses are the whole comparison. An
@@ -145,6 +145,9 @@ Use `--model <file-or-dir>` for a local package or `--publisher <url>
 - `--compare-labels` prints where the verdict and the authored labels differ.
 - Undecided cases are left out of the percentage and reported on their own
   line. Read it.
+- A model over 400,000 characters is read in parts, the sources each question
+  could use first, and a gap is reported only once the whole model was read.
+  Each case's `read` says what was.
 
 **Read `reference/coverage-limits.md` before quoting a coverage number.** It
 is a rough signal over many cases, not a verdict on one. Do not narrow

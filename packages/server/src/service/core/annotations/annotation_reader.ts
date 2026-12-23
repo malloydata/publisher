@@ -182,7 +182,7 @@ export function routeDeclarations<T extends { text: string }>(
 }
 
 /** The code of {@link deletedKeyResets}' warning. */
-export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
+const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
 
 /** One write or deletion of a key path, in the order the route reads it. */
 interface KeyStatement {
@@ -803,6 +803,13 @@ export interface RouteSpec {
     */
    ignored?: true;
    /**
+    * With `deprecation: "warn"`: the release that fails the load on a note
+    * on the route (annotation decision D1: a deprecated route still in use
+    * warns for one minor first). Its code stays the deprecated one until
+    * then. deprecation:agent-hidden-annotation
+    */
+   failsIn?: string;
+   /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
     */
@@ -876,7 +883,7 @@ export interface KeySpec {
  * A MOTLY tag Publisher owns on the `#` route where it attaches: `## artifact
  * { … }` on the model, `# drill { … }` on a field, `# label="…"` on a given.
  */
-export interface OwnedTag {
+interface OwnedTag {
    /** Where Publisher reads it. Anywhere else, the tag is Malloy's, or nothing's. */
    attachesTo: readonly Placement[];
    /**
@@ -1108,10 +1115,7 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
  * `#(extract)`'s `freshness` group: an extract is never answered live, so it
  * takes a window and a `max`, never a fallback.
  */
-export const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
-   "window",
-   "max",
-]);
+const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
 /** The `freshness` group of a route that reads it as `#(materialize)` does. */
 const FRESHNESS_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -1132,7 +1136,7 @@ const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
  * set: any other key, or a path under `description`, is
  * `dbmeta-unknown-key`, which fails the load (service/core/annotations/dbmeta_note.ts).
  */
-export const DBMETA_KEYS: ReadonlySet<string> = new Set(["description"]);
+const DBMETA_KEYS: ReadonlySet<string> = new Set(["description"]);
 
 /**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
@@ -1358,8 +1362,8 @@ const PERSIST_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
 const DBMETA_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
    description: {
       value: "string",
-      unchecked: true,
-      note: "the database's description of the table or column; a key under it is `dbmeta-unknown-key`",
+      required: true,
+      note: "the database's description of the table or column, quoted text that does not read the environment; anything else is `dbmeta-bad-value`; a key under it is `dbmeta-unknown-key`",
    },
 };
 
@@ -1590,21 +1594,26 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    // Deprecated, and read by nothing: a marked source is served to agents
    // and retrieval like any other. Every spelling `marksAgentHidden` lists
-   // warns.
+   // warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`) in
+   // 0.29.x, and fails the load from 0.30.0 (annotation decision D1).
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.",
+         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.30.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
       ignored: true,
+      failsIn: "0.30.0",
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one
    // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
-   // `given:`.
+   // `given:`. A malformed or misplaced note fails the load (annotation
+   // decision D1), except the JSON notebook filter-bar setting on a field
+   // and a note read as written that the tag parser cannot read, which warn
+   // (filterNoteFindings).
    filter: {
       payload: "tag",
       attachesTo: ["source"],
@@ -1617,7 +1626,6 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       replacedBy:
          "declare a `given:` for each filter and read it in the source (docs/givens.md)",
       deprecation: "warn",
-      enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.
    // Publisher reads nothing on it.
@@ -1717,6 +1725,11 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
 export const PERSIST_INVALID_CODE = "persist-invalid";
 export const ROLLUP_INVALID_CODE = "rollup-invalid";
+/**
+ * A second `#(rollup)` line on one measure at a grain (and `name=`) it
+ * already declares (annotation decision D1).
+ */
+export const ROLLUP_MULTI_DECLARATION_CODE = "rollup-multi-declaration";
 /** The retired `namespace=` on `#(rollup)`, in any case. */
 export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
 export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
@@ -1886,7 +1899,7 @@ export function readRouteTag(
 }
 
 /** A key a route's key sets leave unread, with the accepted key it is nearest. */
-export interface UnreadKey {
+interface UnreadKey {
    /** `nmae`, or `freshness.windw` for a key in a group. */
    path: string;
    /** The accepted key within edit distance 2, spelled as `path` is. */

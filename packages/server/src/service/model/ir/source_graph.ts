@@ -195,7 +195,7 @@ interface BaseEdgeModel {
  * How a source reaches its base: `rename` (`r is s`, by `referenceID`),
  * `extends` (`e is s extend { … }`), or `query` (`q is s -> { … }`).
  */
-export type SourceBaseHop = "rename" | "extends" | "query";
+type SourceBaseHop = "rename" | "extends" | "query";
 
 /** A source's base edge (see {@link sourceBaseEdge}). */
 export interface SourceBaseEdge {
@@ -833,7 +833,7 @@ export interface SourceJoin {
  * column, its field as the joined source declares it, and the types the
  * equality compares ({@link SourceJoin.keySides}'s, per conjunct).
  */
-export interface JoinKeyComponent {
+interface JoinKeyComponent {
    column: string;
    /** The joined source's field `column` names (its compiled IR). */
    joinedField: unknown;
@@ -851,7 +851,7 @@ export interface JoinKeyComponent {
  * `reads` names the field paths the offending term reads, dotted, so a
  * message shows them and never a literal the author wrote.
  */
-export type KeyShapeProblem =
+type KeyShapeProblem =
    | { shape: "or" }
    | { shape: "not"; reads: string[] }
    | { shape: "joined_expression"; reads: string[] }

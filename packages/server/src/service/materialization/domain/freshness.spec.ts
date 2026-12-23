@@ -256,6 +256,10 @@ describe("freshnessWindowSeconds", () => {
       expect(freshnessWindowSeconds("2w")).toBe(1_209_600);
    });
 
+   it("reads a space between the number and its unit, as 0.28 did (a publisher.json window included)", () => {
+      expect(freshnessWindowSeconds("24 h")).toBe(86_400);
+   });
+
    it("reads nothing else", () => {
       for (const text of [
          "",

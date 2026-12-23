@@ -55,7 +55,8 @@ The tree is Server root → Environment → Package → Version → Copy
 `LEGAL_FROM`. The resident copy of a version is held by `VersionCache` (`versions/version_cache.ts`),
 not by the slot.
 
-The rest of the model, each with its own README: binding (`environment/binding/`), inputs and their
+The rest of the model, each with its own README: binding (`environment/binding/`, by the rule in
+[`docs/design/bindings.md`](../../../../docs/design/bindings.md)), inputs and their
 contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored tables and extracts
 (`materialization/`, `extracts/`, [`docs/materialization.md`](../../../../docs/materialization.md),
 [`docs/extracts.md`](../../../../docs/extracts.md)), access control (`governance/`), database sessions

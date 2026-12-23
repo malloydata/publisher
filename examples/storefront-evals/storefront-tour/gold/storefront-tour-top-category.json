@@ -18,5 +18,559 @@
   "note": "464861.08000000793 vs 464861.08000000793"
  },
  "derivedAt": "2026-09-21",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:18:53Z",
+  "goldenSha": "355bba4241ce08a6",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { group_by: category; aggregate: revenue is total_sales; order_by: revenue desc; limit: 1 }",
+  "costUsd": 0.2854792,
+  "verdict": "confirmed",
+  "why": "The model defines total_sales as \"Total revenue\" (the sum of sale_price over all lines), and Outerwear leads on it with $464,861.08, well ahead of Footwear at $334,550.01. I found no join fan-out, repeated ids, null prices, unmatched products or variant category spellings, and Outerwear ranks first within every order status, so excluding cancelled or returned lines would not change the winner.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: category; aggregate: n is count(), ids is count(id), prods is count(product_id), rev is sale_price.sum(), null_price is count() { where: sale_price is null }, lo is min(sale_price), hi is max(sale_price), d0 is min(created_at), d1 is max(created_at); order_by: rev desc }",
+    "shows": "Outerwear has 2,535 lines with 2,535 distinct ids, no null prices, prices from 57.02 to 298.07 and dates from 2023-01-03 to 2025-12-31; its revenue is 464,861.08 against 334,550.01 for second-place Footwear.",
+    "rows": [
+     {
+      "category": "Outerwear",
+      "n": 2535,
+      "ids": 2535,
+      "prods": 20,
+      "rev": 464861.08000000793,
+      "null_price": 0,
+      "lo": 57.02,
+      "hi": 298.07,
+      "d0": "2023-01-03T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Footwear",
+      "n": 2708,
+      "ids": 2708,
+      "prods": 22,
+      "rev": 334550.0099999992,
+      "null_price": 0,
+      "lo": 43.1,
+      "hi": 183.14,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Dresses",
+      "n": 2933,
+      "ids": 2933,
+      "prods": 23,
+      "rev": 324494.4099999974,
+      "null_price": 0,
+      "lo": 32.86,
+      "hi": 179.59,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Shorts",
+      "n": 4372,
+      "ids": 4372,
+      "prods": 35,
+      "rev": 207492.33000000037,
+      "null_price": 0,
+      "lo": 15.4,
+      "hi": 74.54,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Jeans",
+      "n": 2213,
+      "ids": 2213,
+      "prods": 17,
+      "rev": 165721.67999999961,
+      "null_price": 0,
+      "lo": 24.45,
+      "hi": 115.69,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Swimwear",
+      "n": 2235,
+      "ids": 2235,
+      "prods": 18,
+      "rev": 141839.93000000002,
+      "null_price": 0,
+      "lo": 23.65,
+      "hi": 103.4,
+      "d0": "2023-01-03T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Sweaters",
+      "n": 1781,
+      "ids": 1781,
+      "prods": 14,
+      "rev": 134284.84999999948,
+      "null_price": 0,
+      "lo": 28.93,
+      "hi": 145.5,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Tops",
+      "n": 2850,
+      "ids": 2850,
+      "prods": 22,
+      "rev": 119239.70000000029,
+      "null_price": 0,
+      "lo": 12.63,
+      "hi": 67.46,
+      "d0": "2023-01-03T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Activewear",
+      "n": 2067,
+      "ids": 2067,
+      "prods": 16,
+      "rev": 117421.75999999985,
+      "null_price": 0,
+      "lo": 18.47,
+      "hi": 89.74,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "category": "Accessories",
+      "n": 1662,
+      "ids": 1662,
+      "prods": 13,
+      "rev": 88272.21999999911,
+      "null_price": 0,
+      "lo": 11.96,
+      "hi": 94.33,
+      "d0": "2023-01-01T00:00:00.000Z",
+      "d1": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: products -> { group_by: category; aggregate: n is count(), ids is count(product_id), names is count(name) }",
+    "shows": "The products table has 10 cleanly spelled categories, and product_id is unique within each one.",
+    "rows": [
+     {
+      "category": "Shorts",
+      "n": 35,
+      "ids": 35,
+      "names": 28
+     },
+     {
+      "category": "Dresses",
+      "n": 23,
+      "ids": 23,
+      "names": 22
+     },
+     {
+      "category": "Tops",
+      "n": 22,
+      "ids": 22,
+      "names": 21
+     },
+     {
+      "category": "Footwear",
+      "n": 22,
+      "ids": 22,
+      "names": 20
+     },
+     {
+      "category": "Outerwear",
+      "n": 20,
+      "ids": 20,
+      "names": 20
+     },
+     {
+      "category": "Swimwear",
+      "n": 18,
+      "ids": 18,
+      "names": 18
+     },
+     {
+      "category": "Jeans",
+      "n": 17,
+      "ids": 17,
+      "names": 16
+     },
+     {
+      "category": "Activewear",
+      "n": 16,
+      "ids": 16,
+      "names": 15
+     },
+     {
+      "category": "Sweaters",
+      "n": 14,
+      "ids": 14,
+      "names": 14
+     },
+     {
+      "category": "Accessories",
+      "n": 13,
+      "ids": 13,
+      "names": 12
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: status, category; aggregate: n is count(), rev is sale_price.sum(); order_by: status, rev desc }",
+    "shows": "Outerwear has the highest revenue within each of the five statuses: Cancelled, Complete, Processing, Returned and Shipped.",
+    "rows": [
+     {
+      "status": "Cancelled",
+      "category": "Outerwear",
+      "n": 107,
+      "rev": 19450.829999999994
+     },
+     {
+      "status": "Cancelled",
+      "category": "Footwear",
+      "n": 126,
+      "rev": 15054.369999999994
+     },
+     {
+      "status": "Cancelled",
+      "category": "Dresses",
+      "n": 121,
+      "rev": 13651.099999999997
+     },
+     {
+      "status": "Cancelled",
+      "category": "Shorts",
+      "n": 176,
+      "rev": 8190.159999999997
+     },
+     {
+      "status": "Cancelled",
+      "category": "Jeans",
+      "n": 98,
+      "rev": 7146.87
+     },
+     {
+      "status": "Cancelled",
+      "category": "Swimwear",
+      "n": 95,
+      "rev": 5983.439999999997
+     },
+     {
+      "status": "Cancelled",
+      "category": "Tops",
+      "n": 129,
+      "rev": 5353.9
+     },
+     {
+      "status": "Cancelled",
+      "category": "Sweaters",
+      "n": 71,
+      "rev": 5115.099999999999
+     },
+     {
+      "status": "Cancelled",
+      "category": "Activewear",
+      "n": 78,
+      "rev": 4446.87
+     },
+     {
+      "status": "Cancelled",
+      "category": "Accessories",
+      "n": 60,
+      "rev": 3180.840000000001
+     },
+     {
+      "status": "Complete",
+      "category": "Outerwear",
+      "n": 1600,
+      "rev": 292204.6300000024
+     },
+     {
+      "status": "Complete",
+      "category": "Footwear",
+      "n": 1740,
+      "rev": 214768.35000000102
+     },
+     {
+      "status": "Complete",
+      "category": "Dresses",
+      "n": 1919,
+      "rev": 213333.01999999903
+     },
+     {
+      "status": "Complete",
+      "category": "Shorts",
+      "n": 2818,
+      "rev": 134774.4599999999
+     },
+     {
+      "status": "Complete",
+      "category": "Jeans",
+      "n": 1401,
+      "rev": 104862.69000000003
+     },
+     {
+      "status": "Complete",
+      "category": "Swimwear",
+      "n": 1424,
+      "rev": 90128.32000000011
+     },
+     {
+      "status": "Complete",
+      "category": "Sweaters",
+      "n": 1127,
+      "rev": 85121.44999999985
+     },
+     {
+      "status": "Complete",
+      "category": "Tops",
+      "n": 1851,
+      "rev": 78161.65000000026
+     },
+     {
+      "status": "Complete",
+      "category": "Activewear",
+      "n": 1366,
+      "rev": 77676.17999999988
+     },
+     {
+      "status": "Complete",
+      "category": "Accessories",
+      "n": 1080,
+      "rev": 57859.189999999304
+     },
+     {
+      "status": "Processing",
+      "category": "Outerwear",
+      "n": 290,
+      "rev": 52757.519999999946
+     },
+     {
+      "status": "Processing",
+      "category": "Footwear",
+      "n": 303,
+      "rev": 37141.560000000034
+     },
+     {
+      "status": "Processing",
+      "category": "Dresses",
+      "n": 308,
+      "rev": 33316.38999999998
+     },
+     {
+      "status": "Processing",
+      "category": "Shorts",
+      "n": 496,
+      "rev": 23373.230000000043
+     },
+     {
+      "status": "Processing",
+      "category": "Jeans",
+      "n": 274,
+      "rev": 20969.770000000008
+     },
+     {
+      "status": "Processing",
+      "category": "Sweaters",
+      "n": 213,
+      "rev": 15840.970000000028
+     },
+     {
+      "status": "Processing",
+      "category": "Swimwear",
+      "n": 237,
+      "rev": 15406.379999999985
+     },
+     {
+      "status": "Processing",
+      "category": "Activewear",
+      "n": 221,
+      "rev": 12800.619999999995
+     },
+     {
+      "status": "Processing",
+      "category": "Tops",
+      "n": 310,
+      "rev": 12706.439999999982
+     },
+     {
+      "status": "Processing",
+      "category": "Accessories",
+      "n": 176,
+      "rev": 9425.110000000011
+     },
+     {
+      "status": "Returned",
+      "category": "Outerwear",
+      "n": 122,
+      "rev": 23037.70999999999
+     },
+     {
+      "status": "Returned",
+      "category": "Footwear",
+      "n": 142,
+      "rev": 18419.629999999997
+     },
+     {
+      "status": "Returned",
+      "category": "Dresses",
+      "n": 143,
+      "rev": 15240.730000000001
+     },
+     {
+      "status": "Returned",
+      "category": "Shorts",
+      "n": 200,
+      "rev": 9603.229999999998
+     },
+     {
+      "status": "Returned",
+      "category": "Jeans",
+      "n": 108,
+      "rev": 8189.17
+     },
+     {
+      "status": "Returned",
+      "category": "Swimwear",
+      "n": 110,
+      "rev": 6979.719999999997
+     },
+     {
+      "status": "Returned",
+      "category": "Sweaters",
+      "n": 85,
+      "rev": 6612.629999999997
+     },
+     {
+      "status": "Returned",
+      "category": "Tops",
+      "n": 154,
+      "rev": 6303.420000000001
+     },
+     {
+      "status": "Returned",
+      "category": "Activewear",
+      "n": 105,
+      "rev": 6161.69
+     },
+     {
+      "status": "Returned",
+      "category": "Accessories",
+      "n": 88,
+      "rev": 4399.4000000000015
+     },
+     {
+      "status": "Shipped",
+      "category": "Outerwear",
+      "n": 416,
+      "rev": 77410.39000000001
+     },
+     {
+      "status": "Shipped",
+      "category": "Footwear",
+      "n": 397,
+      "rev": 49166.100000000006
+     },
+     {
+      "status": "Shipped",
+      "category": "Dresses",
+      "n": 442,
+      "rev": 48953.17000000004
+     },
+     {
+      "status": "Shipped",
+      "category": "Shorts",
+      "n": 682,
+      "rev": 31551.250000000065
+     },
+     {
+      "status": "Shipped",
+      "category": "Jeans",
+      "n": 332,
+      "rev": 24553.17999999999
+     },
+     {
+      "status": "Shipped",
+      "category": "Swimwear",
+      "n": 369,
+      "rev": 23342.070000000014
+     },
+     {
+      "status": "Shipped",
+      "category": "Sweaters",
+      "n": 285,
+      "rev": 21594.70000000002
+     },
+     {
+      "status": "Shipped",
+      "category": "Tops",
+      "n": 406,
+      "rev": 16714.28999999997
+     },
+     {
+      "status": "Shipped",
+      "category": "Activewear",
+      "n": 297,
+      "rev": 16336.400000000005
+     },
+     {
+      "status": "Shipped",
+      "category": "Accessories",
+      "n": 258,
+      "rev": 13407.680000000024
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { aggregate: n is count(), ids is count(id), rev is sale_price.sum(), unmatched is count() { where: products.product_id is null } }",
+    "shows": "There are 25,356 lines with 25,356 distinct ids, every line matches a product, and total revenue is 2,098,177.97, which the category figures add up to.",
+    "rows": [
+     {
+      "n": 25356,
+      "ids": 25356,
+      "rev": 2098177.9700000403,
+      "unmatched": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id, product_id; aggregate: n is count(), prices is count(sale_price), statuses is count(status) } -> { group_by: n, prices, statuses; aggregate: groups is count() }",
+    "shows": "Only 112 order and product pairs appear on two lines, and 61 of those have different prices; the other 51 have distinct ids, so they look like separate line items and are too few to change the ranking.",
+    "rows": [
+     {
+      "n": 1,
+      "prices": 1,
+      "statuses": 1,
+      "groups": 25132
+     },
+     {
+      "n": 2,
+      "prices": 2,
+      "statuses": 1,
+      "groups": 61
+     },
+     {
+      "n": 2,
+      "prices": 1,
+      "statuses": 1,
+      "groups": 51
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

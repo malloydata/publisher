@@ -74,3 +74,14 @@ body:
     attributes:
       label: Operating system and Node version
       placeholder: "macOS 15, Node 22.11"
+
+  - type: checkboxes
+    id: agent-fix
+    attributes:
+      label: Admit for an agent fix (maintainers)
+      description: |
+        For maintainers filing their own issue: tick this when it meets the bar in [Issues, labels and states](https://github.com/malloydata/publisher/blob/main/docs/release-process.md#issues-labels-and-states) (cause known or reproducible, patch-safe, no API, annotation or stored-state change, no dependency, lockfile, workflow or build change).
+        This box is a note only. It never applies the `agent-ok` label: add the label yourself when you file. Everyone else, leave it blank; a maintainer decides.
+      options:
+        - label: Admit for an agent fix
+          required: false

@@ -159,7 +159,12 @@ how you follow it.
   its id, or the person or the document. With no source, say why the edit
   should go ahead (`--why`, or `--kind-ok <issue> --why`): it is stored
   flagged, and the run's report names it for a person to confirm. A source
-  that names nobody is refused.
+  that names nobody is refused. In an unattended run the source is a
+  convention of the set, by its id, that the question's golden cites or that
+  is of the term, and nothing else. There an edit of any kind that adds a
+  field for a question with a term nobody defines, by its golden or its
+  diagnosis, is held to the same: leave
+  the term as it is, and the run proposes its definition at the end (below).
 - A default among several defined terms goes in the field's `#(doc)` in the
   model, where every agent reads it, not only in a package guide. A script
   flags a define edit that changes no `.malloy` file.
@@ -183,7 +188,9 @@ came back only on a copy of its source that gives another answer. The package pu
 source (a report's or a data app's `source: tiles is orders extend { ... }`),
 search returns its copy of a field of `orders`, and the same query gives
 another value there. A copy that gives the same value is no finding: it is
-another way to answer the question. The edit is an
+another way to answer the question, and one that finds no rows there is no
+finding either. Read both values and both filters in the copy's note first.
+The edit is an
 `index.malloy` at the package root. That file is the package's published
 surface: it imports the model files and exports the sources people should
 query. `examples/feederwatch/index.malloy` is the worked example, with a
@@ -271,6 +278,7 @@ names:
 | `not_indexed` | Say what the field is first, in a sentence with no rule word ("only", "never", "always", "must", "should", "do not", "exclude", "unless", "avoid", "instead of", "note that", "filter by"); put the rule second (13) | describe |
 | `sibling_won` | Say on each of the two which rows it counts, or publish one (14). A joined field served only under its own source takes a dimension on the source people query | describe, curate, or structure |
 | `copy_gives_another_answer` | The curate edit, above | curate |
+| `value_not_returned` | `#(index)` on the readable name people say, when the model has one, beside the code (5). Check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one. The search check cannot keep it: it is held for the answer phase | index |
 | `server_cut` | None: it is the search tool's. Report it with the trace row | none |
 
 **The loop does not invent a business meaning.** A measure over a field the
@@ -281,6 +289,45 @@ what "active" means) is a `define` edit: name who or what says so
 (`--attested-by`), or leave the question and say why. When no edit of the
 cause's kind can move a finding, do not force one: say so, and the search
 phase ends with that reason.
+
+### Propose a definition for a person
+
+After its last decision a run asks one agent to propose what each term
+nobody defined means (`R definitions`). You prove nothing right: a person
+reads your entry in the pull request and approves it by merging, or drops
+its commit. For each term in the request:
+
+1. **Look for what the term means here**, strongest first: the package's
+   documents and guides (`docs`), the queries people ran, given with the
+   term (`query`), related fields of the model (`field`), and patterns in
+   the data (`data`). A pattern shows what is in the data, not what the
+   business means, so alone it is weak, and the pull request says so.
+2. **Give each piece of evidence its place.** For a document: the file, and
+   its words copied exactly. For a query: its `id`. For a field:
+   `source.field`, and what its description says. For the data: the query
+   you ran. A script drops evidence that is not where you say.
+3. **With real evidence, define it.** `rule` says the rule in one or two
+   plain sentences, `readings` lists what else the term could mean, and
+   `edit` adds a dimension, a measure or a yes/no dimension to filter by,
+   with a `#(doc)` that states the rule and uses the term's words. Only add
+   to a model file: `old` is text the file has exactly once, and `new` is
+   that text with your lines added. Add whole `dimension:` or `measure:`
+   statements, between two statements of a source and never between a field
+   and its description. Nothing else: a `where:`, a join or a filter on a
+   field that exists changes numbers nobody will measure, and the script
+   leaves the entry out. A filter inside your own measure is fine. When the
+   term needs more than new fields, say so in `question` instead. Never add
+   a view for one question.
+   Compile the change first (`compile_model`).
+4. **With none, ask.** Give `question`, what to ask a person, and the
+   `readings` you see, with no `edit`. A question costs a person a minute;
+   a made-up rule costs them their trust in the numbers.
+
+Never state a figure as the answer to a question. An entry with a number or a
+value of any golden is dropped, unless the package or a question already says
+it: "90 days" stands when a guide says 90. The script compiles each
+edit and searches for the term's words; one that fails, or whose field that
+search does not return, is left out and listed with why.
 
 ### A speed edit (component `performance`)
 

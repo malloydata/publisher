@@ -71,7 +71,12 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "input_tokens", "output_tokens", "cache_read_tokens",
                      "cache_write_tokens", "skills_invoked",
                      "cost_usd", "num_turns", "wall_seconds", "run_error",
+                     # How much of cost_usd is an estimate: a call that was
+                     # cut off reports no cost (agent_harness.run_cli).
+                     "cost_estimated_usd",
                      "recovered_from",
+                     # The turn ended on a promise to answer (measure_rules.unfinished).
+                     "unfinished",
                      # The earlier turns of a follow-up (1-based) that hit the
                      # turn cap. They are never judged, but the judged turn
                      # resumed a session one of them left unfinished.
@@ -164,6 +169,8 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # was expensive -- and a case that spent its whole turn
                      # budget without producing a verdict is the one worth
                      # finding.
+                     # How much of it is an estimate (a judge call cut off).
+                     "judge_cost_estimated_usd",
                      "judge_cost_usd", "at",
                      # Which earlier messages of the conversation the question
                      # needs (1-based), when the case carried any.
@@ -207,7 +214,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "owner", "diagnosis"},
         "optional": {"contributing_codes", "severity", "confidence",
                      "sufficiency", "traceIds", "evidence", "diagnosedBy",
-                     "clusteredBy", "subject", "standing", "at"},
+                     "clusteredBy", "subject", "standing", "at",
+                     # `passing`: every question it names was answered right. `sameAs`: the issue that
+                     # covers it. What eval-improve leaves out for them: diagnose_rules.to_improve.
+                     "passing", "sameAs"},
     },
     "issue_status": {
         "required": {"issue_id", "status"},
@@ -229,7 +239,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # made this same edit (attempts.py), and the hash the two
                      # are matched by. `leakOk` and `repeatOk` are the
                      # conductor's reasons to go on past either one.
-                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk"},
+                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk",
+                     # The kind of edit the improver stated (describe, define, curate), the source it named
+                     # for a definition, what its check found, and the reason to go on past that.
+                     "editKind", "attestedBy", "kindStops", "kindOk"},
     },
     "acceptance_check": {
         "required": {"decision", "baselineRunId", "finalRunIds",
@@ -334,6 +347,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # latest mid-run, which leaves the run `incomplete`.
                 "packageVersion", "packageVersionMovedTo",
                 "callBudget", "status", "answererSkills",
+                # The models the CLI said the answerers ran on, beside
+                # `answererModel`, which is the one asked for.
+                "answererModelsReported",
                 "answererCostUsd", "judgeCostUsd", "goldenCheck",
                 # The run whose attempts this run's answerer cost was COPIED
                 # from, when it did not spawn an answerer at all (a re-judge, a
@@ -347,7 +363,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "skillsRoot", "harnessVersion",
                 "judgeSkills",
                 "improverManifest", "doubtedGoldens",
-                "packageSha", "servedRevision", "datasetSha",
+                "packageSha", "servedRevision", "datasetSha", "heldOut",
+                # Which start of the server answered (GET /api/v0/status).
+                "bootId",
                 # A latency replay's workload file, hashed: what it timed.
                 "workloadSha",
                 # The questions with no usable route on the served model
@@ -386,9 +404,44 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "minDeltaMs", "materialization", "touched", "baselineRun", "rewritten"} | RUN_RECOMMENDED
 
 
+# The hashes a set read back from storage names its stored rows by. They say where a row is, not what it holds.
+STAMP_FIELDS = ("caseSha", "goldenSha")
+# What a case field left out means, so writing it out changes nothing. A golden with no status is `provisional`.
+DEFAULTS = {"state": "selected", "caseRevision": 1, "goldenRevision": 1}
+
+
+def filled(fields: dict[str, Any]) -> dict[str, Any]:
+    """`fields` without the empty ones, which storage does not keep apart from a field left out. 0 and false are values."""
+    return {k: v for k, v in fields.items() if v not in (None, "", [], {})}
+
+
+# Starts every hash of a set, so one made another way (a bare hash: of the files' bytes) is told from the hash
+# of a set that changed. Change it when dataset_sha reads a set differently.
+SET_HASHING = "v2-"
+HASHING_CHANGED = "the way sets are hashed changed"
+
+
+def same_hashing(a: str | None, b: str | None) -> bool:
+    """Whether two set hashes were made the same way, so that a difference between them means the set changed.
+    A missing hash says nothing against it."""
+    return not a or not b or a.startswith(SET_HASHING) == b.startswith(SET_HASHING)
+
+
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
-    held-out goldens read back in (`cases_bytes`).
+    held-out goldens read back in.
+
+    Of the content, not the file: the order of the lines and fields, and the
+    stamps a set read back from storage carries (STAMP_FIELDS), a default
+    written out (DEFAULTS), and an empty field of a case, its golden or its
+    verification, are left out. A golden's `value` is dropped only when null:
+    an empty list is the answer "no rows". A set written again by another script or on
+    another machine is the same set, and a run resumed there must not record a
+    second version of it.
+
+    Rows a golden keeps in a file (`path`) are part of it, so a changed file is
+    a changed set. One that cannot be read is said so here and refused where
+    the set is pinned (boxes/pin.workload).
 
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
@@ -399,14 +452,29 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     score event has to be able to say WHICH key it compared against in a form a
     person can talk about.
     """
-    h = hashlib.sha256()
-    for name in ("set.json", "cases.jsonl"):
-        f = set_dir / name
-        h.update(name.encode())
-        h.update(b"\0")
-        h.update(cases_bytes(set_dir) if name == "cases.jsonl" else f.read_bytes() if f.exists() else b"")
-        h.update(b"\0")
-    return h.hexdigest()
+    import golden_rows  # it imports this module
+    f = set_dir / "set.json"
+    meta = json.loads(f.read_text()) if f.exists() else None
+    cases = []
+    for c in read_cases(set_dir):
+        case = filled({k: v for k, v in c.items() if k not in STAMP_FIELDS and v != DEFAULTS.get(k)})
+        if isinstance(case.get("golden"), dict):
+            g = dict(case["golden"])
+            if isinstance(g.get("verification"), dict):
+                g["verification"] = filled(g["verification"])
+            if g.get("status") == "provisional":
+                del g["status"]
+            try:
+                rows = golden_rows.rows_sha(g, set_dir, str(c.get("qid")))
+            except golden_rows.GoldenRowsError:
+                rows = "unreadable"
+            if rows:
+                g["rowsSha"] = rows
+            case["golden"] = {**filled(g), **({"value": g["value"]} if g.get("value") is not None else {})}
+        cases.append(case)
+    cases.sort(key=lambda c: str(c.get("qid")))
+    text = json.dumps([meta, cases], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return SET_HASHING + hashlib.sha256(text.encode()).hexdigest()
 
 
 def now() -> str:
@@ -542,10 +610,47 @@ def public_url(url: str | None) -> str | None:
 
 def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
     """Where a question's derivation record is: `gold/<qid>.json`, else the
-    sealed `held-out/gold/<qid>.json`. The path may not exist."""
+    sealed `held-out/gold/<qid>.json`. The path may not exist: a first record
+    of a question whose golden is sealed goes to the sealed folder."""
     work = set_dir / "gold" / f"{qid}.json"
     sealed = set_dir / SEALED / "gold" / f"{qid}.json"
-    return sealed if not work.is_file() and sealed.is_file() else work
+    return sealed if not work.is_file() and (sealed.is_file() or qid in sealed_keys(set_dir)) else work
+
+
+def write_gold_record(set_dir: pathlib.Path, qid: str, **fields: Any) -> None:
+    """Set `fields` in a question's derivation record, and keep the rest of it."""
+    f = gold_record(set_dir, qid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(f, json.dumps({**(read_gold_record(set_dir, qid) or {}), **fields}, indent=1, ensure_ascii=False,
+                              default=str) + "\n")
+
+
+def read_gold_record(set_dir: pathlib.Path, qid: str) -> dict[str, Any] | None:
+    """A question's derivation record, or None when it has none. A damaged one is refused: it may hold what a paid
+    call said. A held-out question's file is not named, since its name is the question's id."""
+    f = gold_record(set_dir, qid)
+    if not f.is_file():
+        return None
+    try:
+        rec = json.loads(f.read_text())
+    except ValueError:
+        rec = None
+    if isinstance(rec, dict):
+        return rec
+    held = f.parent.parent.name == SEALED
+    raise SystemExit(f"Refused: {f'a held-out record in {f.parent}' if held else f} is damaged: it is not whole JSON.\n"
+                     f"Fix: restore it from git or a backup. With no copy of it, delete it: what an agent said of that "
+                     f"golden is lost with it, and confirming the golden again is a new paid call")
+
+
+def write_whole(path: pathlib.Path, text: str) -> None:
+    """Replace a file whole, by a rename: a kill while it writes leaves the file as it was."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def line_sha(line: str) -> str:
@@ -562,28 +667,6 @@ def unsealed_line(line: str, c: dict[str, Any], sealed: dict[str, dict[str, Any]
     if isinstance(key.get("line"), str) and key.get("sealedSha") == line_sha(line):
         return key["line"]
     return json.dumps(unseal(c, sealed), ensure_ascii=False) + "\n"
-
-
-def cases_bytes(set_dir: pathlib.Path) -> bytes:
-    """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
-    with every sealed golden back in place. Sealing does not change a set's
-    version, whatever the layout of its lines, and a held-out golden repair
-    does. A set sealed before the sealed record kept each original line
-    hashes as it did then."""
-    f = set_dir / "cases.jsonl"
-    if not f.is_file():
-        return b""
-    sealed = sealed_keys(set_dir)
-    if not sealed:
-        return f.read_bytes()
-    out = []
-    for line in f.read_text().splitlines(keepends=True):
-        c = json.loads(line) if line.strip() else None
-        if isinstance(c, dict) and c.get("keySealed"):
-            out.append(unsealed_line(line, c, sealed))
-        else:
-            out.append(line)
-    return "".join(out).encode()
 
 
 # The line that keeps git from printing the sealed folder's text, in the set's own .gitattributes.
@@ -609,6 +692,41 @@ def hide_sealed_from_git(set_dir: pathlib.Path) -> bool:
         return False
     f.write_text(have + ("" if not have or have.endswith("\n") else "\n") + GIT_HIDES_SEALED + "\n")
     return True
+
+
+def sealed_line(c: dict[str, Any], original: str | None) -> tuple[str, dict[str, Any]]:
+    """A held-out question's line in the working file, and its golden's in the sealed one. `original`: the line as it
+    read with the golden in it, kept with the golden; None when it is not known."""
+    new = json.dumps({**{k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}, "keySealed": True},
+                     ensure_ascii=False) + "\n"
+    return new, {"qid": c["qid"], **{k: c[k] for k in KEY_FIELDS if k in c},
+                 **({"line": original, "sealedSha": line_sha(new)} if original else {})}
+
+
+def write_sealed(set_dir: pathlib.Path, sealed: dict[str, dict[str, Any]]) -> None:
+    (set_dir / SEALED).mkdir(exist_ok=True)
+    write_whole(set_dir / SEALED / "cases.jsonl",
+                "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+
+
+def rewrite_goldens(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> None:
+    """Write the cases `changed` ({qid: the whole case}) into the set, each other line as it is now. A held-out
+    question's golden goes straight to the sealed folder: it is never in the working file, not for a moment."""
+    f, sealed = set_dir / "cases.jsonl", sealed_keys(set_dir)
+    lines, held = [], False
+    for line in f.read_text().splitlines(keepends=True):
+        c = json.loads(line) if line.strip() else None
+        if isinstance(c, dict) and c.get("qid") in changed:
+            full = changed[c["qid"]]
+            line = json.dumps(full, ensure_ascii=False) + "\n"
+            if is_held_out(full):
+                line, sealed[c["qid"]] = sealed_line(full, line)
+                held = True
+        lines.append(line)
+    if held:
+        write_sealed(set_dir, sealed)   # first: until the working line says it is sealed, the golden there counts
+    write_whole(f, "".join(lines))
+    seal_set(set_dir)
 
 
 def seal_set(set_dir: pathlib.Path) -> int:
@@ -677,10 +795,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
         else:
             lines.append(line)  # a held-out question with no golden: nothing to seal
             continue
-        rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
-        new = json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n"
-        sealed[qid] = {"qid": qid, **key,
-                       **({"line": original, "sealedSha": line_sha(new)} if original else {})}
+        new, sealed[qid] = sealed_line({**c, **key}, original)
         lines.append(new)
     gold, sgold = set_dir / "gold", set_dir / SEALED / "gold"
     for qid in sorted(held):
@@ -698,14 +813,12 @@ def seal_set(set_dir: pathlib.Path) -> int:
             elif g.stem not in held and g.stem not in sealed:
                 g.unlink()
     if sealed or old:
-        (set_dir / SEALED).mkdir(exist_ok=True)
-        (set_dir / SEALED / "cases.jsonl").write_text(
-            "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+        write_sealed(set_dir, sealed)
     # Whatever is sealed, git prints none of it (hide_sealed_from_git): asked on every call, so a set sealed
     # before this line existed gets it the next time anything seals it (R begin does).
     hide_sealed_from_git(set_dir)
     if moved:
-        work.write_text("".join(lines))
+        write_whole(work, "".join(lines))
     return moved
 
 

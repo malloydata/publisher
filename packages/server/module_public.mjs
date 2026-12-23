@@ -15,7 +15,7 @@
 //   under that subdirectory (`mappers/`).
 // - `"open"` marks an open library: every file is public, held by the layer
 //   rules instead (core/, model/, governance/, reports/, deprecated/,
-//   controller/).
+//   address/, controller/).
 // - No re-export `index.ts` barrels: a module may have one narrow facade file
 //   that defines or wraps a small surface; one that re-exports everything is
 //   a barrel and is refused in review.
@@ -35,7 +35,11 @@ export const MODULE_PUBLIC = {
    mcp: ["server"],
    usecases: ["query", "connections"],
    retrieval: ["service", "registry"],
-   "service/server_root": ["environment_store", "environment_ports"],
+   "service/server_root": [
+      "environment_store",
+      "environment_ports",
+      "resource_sampler",
+   ],
    "service/admin": ["catalog_admin"],
    "service/package": ["package", "model", "load/package_load_pool"],
    "service/compile": ["compile_source"],
@@ -71,6 +75,9 @@ export const MODULE_PUBLIC = {
    "service/governance": "open",
    "service/reports": "open",
    "service/core": "open",
+   // The hash primitives and stored addresses: every layer reads them, and
+   // R20 keeps digest.ts a leaf.
+   "service/address": "open",
    storage: [
       "DatabaseInterface",
       "StorageManager",
@@ -248,7 +255,8 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/admin/catalog_admin.ts -> service/connections/types/ducklake_catalog":
       "reorg",
-   "service/admin/catalog_admin.ts -> service/duckdb/single_select": "reorg",
+   "service/admin/catalog_admin_request.ts -> service/duckdb/single_select":
+      "reorg",
    "service/admin/storage_table_load.ts -> service/connections/types/ducklake_catalog":
       "reorg",
    "service/compile/compile_source.ts -> service/duckdb/package_sandbox_use":
@@ -327,7 +335,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/inputs/refusal": "reorg",
    "service/environment/environment.ts -> service/inputs/verdict": "reorg",
-   "service/environment/environment.ts -> service/logs/events": "reorg",
    "service/environment/environment.ts -> service/package/configured_publish_retry":
       "reorg",
    "service/environment/environment.ts -> service/package/package_lifecycle":
@@ -353,6 +360,7 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/plan_refresh_queue.ts -> service/package/configured_publish_retry":
       "reorg",
+   "service/environment/simulation_report.ts -> service/logs/events": "reorg",
    "service/environment/version_slot.ts -> service/inputs/verdict": "reorg",
    "service/environment/version_slot.ts -> service/package/transient_retry":
       "reorg",

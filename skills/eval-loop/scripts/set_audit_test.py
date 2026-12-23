@@ -88,19 +88,6 @@ class Checks(unittest.TestCase):
         cs = [case(f"d{i}", "dev", f"f{i}", "rank", "threshold") for i in range(2)]
         self.assertEqual(A.audit(cs)["checks"]["pairs"]["status"], "not_run")
 
-    def test_a_held_out_failure_is_matched_to_working_questions_by_tags(self):
-        cs = [case("d-a", "dev", "fa", "rank", "season"), case("d-b", "dev", "fb", "season"),
-              case("d-c", "dev", "fc", "ratio"), case("h-x", "holdout", "fx", "rank", "season", "out-of-range")]
-        n = A.working_neighbours(cs, "h-x")
-        self.assertEqual(n["working"], [{"qid": "d-a", "shared": ["rank", "season"]},
-                                        {"qid": "d-b", "shared": ["season"]}])
-        self.assertEqual(n["missing_pairs"], [["out-of-range", "rank"], ["out-of-range", "season"]])
-        lines = A.neighbour_lines(n)
-        self.assertEqual(lines[0], "# held-out h-x failed (out-of-range, rank, season): working questions on "
-                                   "the same patterns: d-a (rank + season); d-b (season)")
-        self.assertEqual(lines[1], "#   no working question has out-of-range + rank. Fix: add a working "
-                                   "question on out-of-range + rank")
-
     def test_read_tags_reads_no_question_key_or_answer(self):
         d = pathlib.Path(tempfile.mkdtemp())
         c = case("h-x", "holdout", "fx", "rank")

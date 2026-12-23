@@ -105,6 +105,7 @@ export const SOURCE_FAILURE_CODES = [
    "table_ownership_unverified",
    "incremental_merge_key_null",
    "cut_swap_unsettled",
+   "fence_stale",
    "extract_finding",
 ] as const;
 
@@ -138,7 +139,7 @@ export type BoundBuild = Pick<
  * Distinct from {@link BuildManifestResult} (the wire build output, which also
  * carries caller bookkeeping like materializedTableId and rowCount).
  */
-export interface BuildManifestEntry {
+interface BuildManifestEntry {
    tableName: string;
 }
 

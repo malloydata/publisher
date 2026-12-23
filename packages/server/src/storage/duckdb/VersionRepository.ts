@@ -18,9 +18,15 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
+import { retiredManifestPath } from "./PackageRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 
 type Row = Record<string, unknown>;
+
+/** Whether a `versions.owner` code names a host (decodeOwner's reading). */
+function isHostOwnerCode(code: string | null): boolean {
+   return code !== null && code !== "" && code !== "standalone";
+}
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
@@ -29,13 +35,13 @@ const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
  * as SQL over a `materializations` row.
  */
 const VERSION_OWNED_RUN =
-   "version IS NOT NULL AND coalesce(scope, metadata->>'scope', '') = 'version'";
+   "version IS NOT NULL AND coalesce(scope, '') = 'version'";
 
 /**
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadata->>'mode', '') = 'auto'`;
+const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes
@@ -44,7 +50,7 @@ export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(mode, metadat
  * version (the caller owns it), and a version's own auto-run is stopped by
  * that delete and settles shortly after.
  */
-export const RUNNING_VERSION_RUN =
+const RUNNING_VERSION_RUN =
    "version IS NOT NULL AND status IN ('PENDING', 'MANIFEST_ROWS_READY')";
 
 /**
@@ -134,9 +140,10 @@ export class VersionRepository {
          if (options.createPackage) {
             // A package's first version: its row is written with it, never
             // before it, so no crash leaves a package with no version.
+            const retired = await retiredManifestPath(tx);
             const inserted = await tx.all<{ id: string }>(
-               `INSERT INTO packages (id, environment_id, name, description, manifest_path, metadata, created_at, updated_at)
-                SELECT ?, ?, ?, NULL, '', NULL, ?, ?
+               `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
+                SELECT ?, ?, ?, NULL${retired.value}, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
                 RETURNING id`,
                [
@@ -158,8 +165,8 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_commit_sha, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, NULL, ?, ?, ?,
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
                         'publish', NULL, false, ?)
                 RETURNING *`,
@@ -215,8 +222,6 @@ export class VersionRepository {
                 VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
-                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
-                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
                    content_hash = excluded.content_hash,
                    contract_location = excluded.contract_location,
                    updated_at = excluded.updated_at`,
@@ -237,14 +242,12 @@ export class VersionRepository {
          if (options.capturedContract !== undefined) {
             const captured = options.capturedContract;
             await tx.run(
-               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
                 ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
                    contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
                    content_hash = excluded.content_hash,
                    contract = excluded.contract,
-                   contracts_malloy = excluded.contracts_malloy,
-                   captured_at = excluded.captured_at,
                    updated_at = excluded.updated_at`,
                [
                   environmentId,
@@ -252,8 +255,6 @@ export class VersionRepository {
                   versionId,
                   version.contentHash,
                   captured.contract,
-                  captured.contractsMalloy,
-                  captured.capturedAt,
                   now,
                ],
             );
@@ -525,14 +526,12 @@ export class VersionRepository {
       versionId: string,
       manifestPath: string | null,
    ): Promise<Version> {
-      // The mark is set only by a bind that bound (markHostOwned). A row the
-      // backfill never reached keeps what it read as: host-owned when it
-      // named a manifest (the old value, which SET reads). Its owner is
-      // filled the same way when the release before wrote the row (NULL),
-      // and is made a host's when that release adopted it (`host_owned`
-      // set beside `standalone`).
+      // The owner is left as it is: only a bind that bound marks a host's
+      // (markHostOwned). `host_owned` is still written for the release
+      // before, which reads it (#2852): a row the backfill never reached
+      // takes the owner's reading.
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, manifest_path IS NOT NULL), owner = CASE WHEN coalesce(host_owned, manifest_path IS NOT NULL) AND (owner IS NULL OR owner NOT LIKE 'host:%') THEN 'host:legacy' WHEN owner IS NULL THEN 'standalone' ELSE owner END, updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -686,16 +685,12 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // `host_owned` set is a host's whatever the owner says: 0.26.x, rolled
-      // back to, adopts by setting it alone, and v0 never clears it, nor
-      // does this release write `standalone` beside it. Otherwise the owner
-      // when the row has one; else, on a row the backfill could not reach
-      // (NULL), host-owned when it names a manifest.
-      hostOwned:
-         row.host_owned === true ||
-         (row.owner != null
-            ? String(row.owner).startsWith("host:")
-            : row.host_owned == null && row.manifest_path != null),
+      // Read from the owner alone (#2852): `host_owned` is still written,
+      // for the release before, but no longer read. Migration owner_and_run_columns settled
+      // every row a release before 0.27.0 left without an owner, or with a
+      // mark its owner did not say. Any code but `standalone` (or none) is a
+      // host's, as decodeOwner in service/versions/version_owner reads it.
+      hostOwned: isHostOwnerCode(text(row.owner)),
       owner: text(row.owner),
       fileManifest: text(row.files),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
@@ -705,7 +700,6 @@ function mapRow(row: Row): Version {
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),
       description: text(row.description),
-      gitCommitSha: text(row.git_commit_sha),
       gitRef: text(row.git_ref),
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),

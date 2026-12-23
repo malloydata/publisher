@@ -59,5 +59,570 @@
   "note": "agree on name, value"
  },
  "derivedAt": "2026-12-09",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:34:25Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "1ebc9c7a2fe6ad2f",
+  "query": "run: checklists -> { where: season = 2022; group_by: observation_month is observation_date.month; aggregate: avg_species_per_checklist; order_by: observation_month }\n-> { select: `name` is substr(cast(`observation_month`::date as string), 1, 7), `value` is `avg_species_per_checklist`; order_by: `name` }",
+  "costUsd": 0.38152080000000005,
+  "verdict": "confirmed",
+  "why": "Recounting distinct checklist and full-species pairs from the valid observations gives the same six monthly averages. Checklists are not duplicated, season 2022 covers exactly November 2022 to April 2023, and the species roll-up follows the stated definition.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: checklists -> { where: season = 2022; group_by: m is observation_date.month; aggregate: n is count(), ids is count(checklist_id), zero is count() {where: species_on_checklist = 0}, mind is min(observation_date), maxd is max(observation_date), mx is max(species_on_checklist), a is avg_species_per_checklist; order_by: m }",
+    "shows": "Each month has as many rows as distinct checklist ids, dates run from 2022-11-01 to 2023-04-29, and only 9 checklists have zero full species, too few to move the averages.",
+    "rows": [
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "n": 42531,
+      "ids": 42531,
+      "zero": 2,
+      "mind": "2022-11-01T00:00:00.000Z",
+      "maxd": "2022-11-30T00:00:00.000Z",
+      "mx": 45,
+      "a": 10.409466036538054
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "n": 46263,
+      "ids": 46263,
+      "zero": 3,
+      "mind": "2022-12-01T00:00:00.000Z",
+      "maxd": "2022-12-31T00:00:00.000Z",
+      "mx": 35,
+      "a": 10.827291788254112
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "n": 46581,
+      "ids": 46581,
+      "zero": 1,
+      "mind": "2023-01-01T00:00:00.000Z",
+      "maxd": "2023-01-31T00:00:00.000Z",
+      "mx": 44,
+      "a": 10.835340589510745
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "n": 40568,
+      "ids": 40568,
+      "zero": 1,
+      "mind": "2023-02-01T00:00:00.000Z",
+      "maxd": "2023-02-28T00:00:00.000Z",
+      "mx": 42,
+      "a": 11.29136265036482
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "n": 39467,
+      "ids": 39467,
+      "zero": 1,
+      "mind": "2023-03-01T00:00:00.000Z",
+      "maxd": "2023-03-31T00:00:00.000Z",
+      "mx": 41,
+      "a": 12.053791775407303
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "n": 34194,
+      "ids": 34194,
+      "zero": 1,
+      "mind": "2023-04-01T00:00:00.000Z",
+      "maxd": "2023-04-29T00:00:00.000Z",
+      "mx": 40,
+      "a": 12.971427735860093
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id, m is observation_date.month, code is species.species_level_code; aggregate: r is count() } -> { group_by: m; aggregate: pairs is count() {where: code is not null}, cl is count(checklist_id), avg_sp is count() {where: code is not null} / count(checklist_id), rows_ is r.sum(); order_by: m}",
+    "shows": "Distinct checklist and full-species pairs divided by distinct checklists, built from the observations, equals the given value in all six months.",
+    "rows": [
+     {
+      "m": "2022-11-01T00:00:00.000Z",
+      "pairs": 442725,
+      "cl": 42531,
+      "avg_sp": 10.409466036538054,
+      "rows_": 445807
+     },
+     {
+      "m": "2022-12-01T00:00:00.000Z",
+      "pairs": 500903,
+      "cl": 46263,
+      "avg_sp": 10.827291788254112,
+      "rows_": 504250
+     },
+     {
+      "m": "2023-01-01T00:00:00.000Z",
+      "pairs": 504721,
+      "cl": 46581,
+      "avg_sp": 10.835340589510745,
+      "rows_": 508104
+     },
+     {
+      "m": "2023-02-01T00:00:00.000Z",
+      "pairs": 458068,
+      "cl": 40568,
+      "avg_sp": 11.29136265036482,
+      "rows_": 460890
+     },
+     {
+      "m": "2023-03-01T00:00:00.000Z",
+      "pairs": 475727,
+      "cl": 39467,
+      "avg_sp": 12.053791775407303,
+      "rows_": 478479
+     },
+     {
+      "m": "2023-04-01T00:00:00.000Z",
+      "pairs": 443545,
+      "cl": 34194,
+      "avg_sp": 12.971427735860093,
+      "rows_": 445422
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; aggregate: n is count(), unmatched is count() {where: species.species_code is null}, nocode is count() {where: species.species_level_code is null} }",
+    "shows": "Every season 2022 observation matches a species entry, and only 15,665 of 2,842,952 rows have no full-species code.",
+    "rows": [
+     {
+      "n": 2842952,
+      "unmatched": 0,
+      "nocode": 15665
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: species_code, species.common_name, lvl is species.species_level_code; aggregate: n is count() } -> { where: lvl is null or lvl != species_code; select: *; order_by: n desc; limit: 150 }",
+    "shows": "Subspecies groups and domestic types map to a parent species, while slashes, hybrids and \"sp.\" entries map to null, as the definition requires.",
+    "rows": [
+     {
+      "common_name": "Carolina/Black-capped Chickadee",
+      "lvl": null,
+      "n": 14833,
+      "species_code": "y00033"
+     },
+     {
+      "common_name": "Rock Pigeon (Feral Pigeon)",
+      "lvl": "rocpig",
+      "n": 8324,
+      "species_code": "rocpig1"
+     },
+     {
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "lvl": "daejun",
+      "n": 2575,
+      "species_code": "orejun"
+     },
+     {
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "lvl": "daejun",
+      "n": 2377,
+      "species_code": "slcjun"
+     },
+     {
+      "common_name": "Northern Flicker (Red-shafted)",
+      "lvl": "norfli",
+      "n": 753,
+      "species_code": "resfli"
+     },
+     {
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "lvl": "daejun",
+      "n": 470,
+      "species_code": "pisjun"
+     },
+     {
+      "common_name": "Mallard (Domestic type)",
+      "lvl": "mallar3",
+      "n": 379,
+      "species_code": "mallar2"
+     },
+     {
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "lvl": "daejun",
+      "n": 332,
+      "species_code": "gyhjun"
+     },
+     {
+      "common_name": "Accipiter sp.",
+      "lvl": null,
+      "n": 313,
+      "species_code": "accipi"
+     },
+     {
+      "common_name": "Yellow-rumped Warbler (Audubon's)",
+      "lvl": "yerwar",
+      "n": 296,
+      "species_code": "audwar"
+     },
+     {
+      "common_name": "Northern Flicker (Yellow-shafted)",
+      "lvl": "norfli",
+      "n": 289,
+      "species_code": "yesfli"
+     },
+     {
+      "common_name": "Yellow-rumped Warbler (Myrtle)",
+      "lvl": "yerwar",
+      "n": 276,
+      "species_code": "myrwar"
+     },
+     {
+      "common_name": "Muscovy Duck (Domestic type)",
+      "lvl": "musduc",
+      "n": 250,
+      "species_code": "musduc3"
+     },
+     {
+      "common_name": "Fox Sparrow (Sooty)",
+      "lvl": "foxspa",
+      "n": 164,
+      "species_code": "foxsp2"
+     },
+     {
+      "common_name": "Tufted/Black-crested Titmouse",
+      "lvl": null,
+      "n": 109,
+      "species_code": "y00327"
+     },
+     {
+      "common_name": "rosy-finch sp.",
+      "lvl": null,
+      "n": 63,
+      "species_code": "rosfin"
+     },
+     {
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "lvl": "daejun",
+      "n": 61,
+      "species_code": "rebjun1"
+     },
+     {
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "lvl": "daejun",
+      "n": 58,
+      "species_code": "whwjun"
+     },
+     {
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "lvl": null,
+      "n": 53,
+      "species_code": "x00004"
+     },
+     {
+      "common_name": "Aphelocoma sp.",
+      "lvl": null,
+      "n": 53,
+      "species_code": "scrjay"
+     },
+     {
+      "common_name": "blackbird sp.",
+      "lvl": null,
+      "n": 51,
+      "species_code": "blackb"
+     },
+     {
+      "common_name": "Trumpeter/Tundra Swan",
+      "lvl": null,
+      "n": 49,
+      "species_code": "y00471"
+     },
+     {
+      "common_name": "Ring-necked/Green Pheasant",
+      "lvl": null,
+      "n": 48,
+      "species_code": "rinphe"
+     },
+     {
+      "common_name": "Red-winged Blackbird (Red-winged)",
+      "lvl": "rewbla",
+      "n": 48,
+      "species_code": "rewbla1"
+     },
+     {
+      "common_name": "Red-tailed Hawk (borealis)",
+      "lvl": "rethaw",
+      "n": 46,
+      "species_code": "erthaw1"
+     },
+     {
+      "common_name": "Northern Cardinal (Common)",
+      "lvl": "norcar",
+      "n": 40,
+      "species_code": "norcar1"
+     },
+     {
+      "common_name": "hummingbird sp.",
+      "lvl": null,
+      "n": 38,
+      "species_code": "hummin"
+     },
+     {
+      "common_name": "Red-shouldered Hawk (elegans)",
+      "lvl": "reshaw",
+      "n": 35,
+      "species_code": "reshaw4"
+     },
+     {
+      "common_name": "Great Blue Heron (Great Blue)",
+      "lvl": "grbher3",
+      "n": 32,
+      "species_code": "grbher"
+     },
+     {
+      "common_name": "Red-shouldered Hawk (lineatus Group)",
+      "lvl": "reshaw",
+      "n": 31,
+      "species_code": "reshaw5"
+     },
+     {
+      "common_name": "Northern Flicker (Yellow-shafted x Red-shafted)",
+      "lvl": "norfli",
+      "n": 26,
+      "species_code": "rxyfli"
+     },
+     {
+      "common_name": "Fox Sparrow (Red)",
+      "lvl": "foxspa",
+      "n": 23,
+      "species_code": "foxsp1"
+     },
+     {
+      "common_name": "Selasphorus sp.",
+      "lvl": null,
+      "n": 19,
+      "species_code": "selasp"
+     },
+     {
+      "common_name": "Great Egret (American)",
+      "lvl": "greegr",
+      "n": 16,
+      "species_code": "greegr2"
+     },
+     {
+      "common_name": "Crested Caracara (Northern)",
+      "lvl": "y00678",
+      "n": 15,
+      "species_code": "crecar1"
+     },
+     {
+      "common_name": "Red-tailed Hawk (calurus/alascensis)",
+      "lvl": "rethaw",
+      "n": 13,
+      "species_code": "wrthaw1"
+     },
+     {
+      "common_name": "Common/Hoary Redpoll",
+      "lvl": null,
+      "n": 12,
+      "species_code": "redpol"
+     },
+     {
+      "common_name": "Great Blue Heron (Great White)",
+      "lvl": "grbher3",
+      "n": 12,
+      "species_code": "grwher"
+     },
+     {
+      "common_name": "Yellow-rumped Warbler (Myrtle x Audubon's)",
+      "lvl": "yerwar",
+      "n": 9,
+      "species_code": "yerwar3"
+     },
+     {
+      "common_name": "hawk sp.",
+      "lvl": null,
+      "n": 6,
+      "species_code": "hawk"
+     },
+     {
+      "common_name": "Mallard/American Black Duck",
+      "lvl": null,
+      "n": 6,
+      "species_code": "y00600"
+     },
+     {
+      "common_name": "American Coot (Red-shielded)",
+      "lvl": "y00475",
+      "n": 5,
+      "species_code": "amecoo"
+     },
+     {
+      "common_name": "Hen/Northern Harrier",
+      "lvl": null,
+      "n": 4,
+      "species_code": "norhar"
+     },
+     {
+      "common_name": "Palm Warbler (Western)",
+      "lvl": "palwar",
+      "n": 4,
+      "species_code": "palwar3"
+     },
+     {
+      "common_name": "House/Purple Finch",
+      "lvl": null,
+      "n": 4,
+      "species_code": "y00338"
+     },
+     {
+      "common_name": "Orange-crowned Warbler (celata)",
+      "lvl": "orcwar",
+      "n": 4,
+      "species_code": "orcwar1"
+     },
+     {
+      "common_name": "Eastern Towhee (Red-eyed)",
+      "lvl": "eastow",
+      "n": 4,
+      "species_code": "eastow1"
+     },
+     {
+      "common_name": "Palm Warbler (Yellow)",
+      "lvl": "palwar",
+      "n": 3,
+      "species_code": "palwar4"
+     },
+     {
+      "common_name": "Merlin (Prairie)",
+      "lvl": "merlin",
+      "n": 3,
+      "species_code": "pramer1"
+     },
+     {
+      "common_name": "Downy/Hairy Woodpecker",
+      "lvl": null,
+      "n": 2,
+      "species_code": "y00322"
+     },
+     {
+      "common_name": "Fox Sparrow (Slate-colored)",
+      "lvl": "foxspa",
+      "n": 2,
+      "species_code": "foxsp3"
+     },
+     {
+      "common_name": "Red-shouldered Hawk (extimus)",
+      "lvl": "reshaw",
+      "n": 2,
+      "species_code": "reshaw2"
+     },
+     {
+      "common_name": "Herring Gull (American)",
+      "lvl": "hergul",
+      "n": 1,
+      "species_code": "amhgul1"
+     },
+     {
+      "common_name": "Sandhill Crane (pratensis)",
+      "lvl": "sancra",
+      "n": 1,
+      "species_code": "sancra5"
+     },
+     {
+      "common_name": "Merlin (Black)",
+      "lvl": "merlin",
+      "n": 1,
+      "species_code": "blkmer1"
+     },
+     {
+      "common_name": "Western x Glaucous-winged Gull (hybrid)",
+      "lvl": null,
+      "n": 1,
+      "species_code": "x00051"
+     },
+     {
+      "common_name": "pigeon/dove sp.",
+      "lvl": null,
+      "n": 1,
+      "species_code": "dove1"
+     },
+     {
+      "common_name": "American Kestrel (Northern)",
+      "lvl": "amekes",
+      "n": 1,
+      "species_code": "amekes1"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2022-10-01 and observation_date < @2023-06-01; group_by: season, m is observation_date.month; aggregate: n is count(), c is checklist_count; order_by: m }",
+    "shows": "All valid observations dated November 2022 to April 2023 belong to season 2022, so the season filter neither drops nor adds rows in those months.",
+    "rows": [
+     {
+      "season": 2021,
+      "m": "2022-10-01T00:00:00.000Z",
+      "n": 8,
+      "c": 1
+     },
+     {
+      "season": 2022,
+      "m": "2022-11-01T00:00:00.000Z",
+      "n": 445807,
+      "c": 42531
+     },
+     {
+      "season": 2022,
+      "m": "2022-12-01T00:00:00.000Z",
+      "n": 504250,
+      "c": 46263
+     },
+     {
+      "season": 2022,
+      "m": "2023-01-01T00:00:00.000Z",
+      "n": 508104,
+      "c": 46581
+     },
+     {
+      "season": 2022,
+      "m": "2023-02-01T00:00:00.000Z",
+      "n": 460890,
+      "c": 40568
+     },
+     {
+      "season": 2022,
+      "m": "2023-03-01T00:00:00.000Z",
+      "n": 478479,
+      "c": 39467
+     },
+     {
+      "season": 2022,
+      "m": "2023-04-01T00:00:00.000Z",
+      "n": 445422,
+      "c": 34194
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: lvl is species.species_level_code, species.common_name, species_code; aggregate: n is count() } -> { where: lvl = species_code and common_name ~ r'[(/]|sp[.]| x |ybrid|omestic| or '; select: *; order_by: n desc; limit: 100 }",
+    "shows": "No code that counts as its own full species has a name that looks like a hybrid, slash, \"sp.\", subspecies group or domestic type.",
+    "rows": [],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2022; group_by: checklist_id, species_code; aggregate: r is count() } -> { aggregate: pairs is count(), dup_pairs is count() { where: r > 1 }, total is r.sum() }",
+    "shows": "No checklist lists the same species code twice in season 2022, so there are no duplicate observation rows.",
+    "rows": [
+     {
+      "pairs": 2842952,
+      "dup_pairs": 0,
+      "total": 2842952
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

@@ -87,7 +87,9 @@ row carries `run_id`.
 
 `manifest.json` names each file and its table name (`eval_attempts__<run
 id>`). The export refuses a set whose `datasetSha` differs from the run's:
-check out the set's commit first. `eval_improve_attempts` is read from
+check out the set's commit first. A run recorded before the way sets are
+hashed changed cannot be exported: start a new run of the set and export that
+one. `eval_improve_attempts` is read from
 `<workdir>/routines/` and `attempts.jsonl`, so export an improve run on the
 machine that ran it; `import-run` does not read it.
 

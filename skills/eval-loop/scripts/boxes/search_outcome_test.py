@@ -3,6 +3,7 @@ the worked examples of the study it was built from: five questions of one
 real run, with the calls each try made and what came back, word for word."""
 import unittest
 
+from boxes import measure_rules
 from boxes import score_rules as R
 
 PACKAGE = {"environment": "examples", "package": "feederwatch"}
@@ -183,6 +184,116 @@ class TheRule(unittest.TestCase):
         self.assertEqual(R.search_outcome(a, self.R1)["ranked_by"], "mixed")
         self.assertEqual(R.search_outcome(a[1:], self.R1)["ranked_by"], "semantic")
         self.assertEqual(R.SEARCH_RANKED_WORDS["semantic"], "embeddings")
+
+
+class TheFirstCall(unittest.TestCase):
+    """score_rules.first_call_complete: was the first get_context call itself a complete search?"""
+    R1 = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}))
+    BOTH = ["source:orders:orders", "dimension:orders:status", "measure:orders:revenue"]
+    PART, REST = BOTH[:2], [BOTH[0], BOTH[2]]
+
+    def test_each_order_of_calls(self):
+        two = routes(route("orders", ["status", "revenue"]), route("overview", ["status", "revenue"]))
+        lost = {"mode": "ranked", "ids": [], "unmeasured": True}
+        for name, calls, by, outcome, first in (
+                ("a complete search, then a listing", [call("ranked", self.BOTH), call("listing", self.BOTH)],
+                 self.R1, "first_search", "passed"),
+                ("a second search completes one route", [call("ranked", self.PART), call("ranked", self.REST)],
+                 self.R1, "later_search", "failed"),
+                ("a listing supplies the rest", [call("ranked", self.PART), call("listing", self.BOTH)],
+                 self.R1, "listing", "failed"),
+                ("a listing first, then a complete search", [call("listing", self.PART), call("ranked", self.BOTH)],
+                 self.R1, "first_search", "failed"),
+                ("an opening listing of the packages", [call("listing", []), call("ranked", self.BOTH)],
+                 self.R1, "first_search", "failed"),
+                ("parts of two routes", [call("ranked", ["dimension:orders:status"]),
+                                         call("ranked", ["dimension:overview:revenue"])], two, "never", "failed"),
+                ("the first response was not recorded", [lost, call("ranked", self.BOTH)],
+                 self.R1, "undecided", "unknown"),
+                ("no route", [call("ranked", self.BOTH)], None, "undecided", None),
+                ("no field to find", [call("ranked", self.BOTH)],
+                 routes(missing=[{"term": "x", "lacks": "data"}]), "no_route", None)):
+            with self.subTest(name):
+                self.assertEqual((R.search_outcome(calls, by)["search_outcome"], R.first_call_complete(calls, by)),
+                                 (outcome, first))
+        self.assertEqual([R.first_call_complete([], self.R1, trace_complete=x) for x in (True, False)],
+                         ["failed", "unknown"])
+
+    def test_the_count_says_its_denominator_and_what_is_outside_it(self):
+        rows = [{"first_call_complete": x} for x in ("passed", "failed", "failed", "unknown", None)]
+        self.assertIn("for 1 of 3 questions (no call, or a listing made first, is a miss); 1 unknown, 1 not counted",
+                      R.first_call_sentence(rows))
+        # A record stored before the reading has none, and nothing is said of it.
+        self.assertEqual(R.first_call_sentence([{"search_outcome": "first_search"}]), "")
+
+
+class TheStoredValues(unittest.TestCase):
+    """score_rules.value_reading: did search return the stored values a right answer filters on?"""
+    CODE, NAME, SEASON = "dimension:plays:team_code", "dimension:plays:teams.nick", "dimension:plays:season"
+    BY_CODE = {"source": "plays", "state": "reproduces", "needs": [CODE], "query": "run: plays -> { where: team_code = 'GB' }"}
+
+    def test_the_values_are_read_off_the_query_or_not_at_all(self):
+        needs = [self.CODE, self.NAME, self.SEASON]
+        for query, want in (
+                ("{ where: season = 2023, team_code = 'GB' aggregate: c }", [(self.CODE, "GB")]),
+                ("{ where: (team_code ? 'GB' | 'NYG') and not teams.nick != \"Bears\" }",
+                 [(self.CODE, "GB"), (self.CODE, "NYG"), (self.NAME, "Bears")]),
+                ("{ aggregate: n is c { where: teams.nick = 'O\\'Hare' } / c -- 'x'\n }", [(self.NAME, "O'Hare")]),
+                # An escape is read as the server reads it, and one that is not whole is not guessed at.
+                (r"{ where: team_code = '\u0047B' | '\u0032\u0030' }", [(self.CODE, "GB")]),
+                (r"{ where: team_code = '\u00B' }", None),
+                ("{ where: teams.nick = 'a, b} and c' }", [(self.NAME, "a, b} and c")]),
+                # A number, a date and a period code are not named values, and a text outside a filter is none.
+                ("{ where: season = '2023-24', day = @2024-01-02 group_by: x is concat(team_code, ' of') }", []),
+                ("{ where: season = 2023 }", []),
+                # What it cannot read for certain it does not guess at.
+                ("{ where: teams.nick ~ 'Pack%' }", None), ("{ where: teams.nick ~ r'(?i)pack' }", None),
+                ("{ where: lower(teams.nick) = 'packers' }", None), ("{ where: city = 'Green Bay' }", None),
+                ("{ group_by: team_code } -> { where: team_code = 'GB' }", None),
+                ("{ group_by: t is min(team_code) having: t = 'GB' }", None),
+                ("extend { dimension: is_gb is team_code = 'GB' } -> { where: is_gb }", None)):
+            with self.subTest(query):
+                got = R.filter_values({"needs": needs, "query": f"run: plays {'' if query[0] == 'e' else '-> '}{query}"})
+                self.assertEqual(None if got is None else [(v["field"], v["value"]) for v in got], want)
+
+    def test_where_a_value_stands(self):
+        def one(ids, **more):
+            return {**call("ranked", ids), "values": {}, **more}
+        packers = {self.CODE: ["Packers"]}
+        wrong = one([self.CODE], values={self.CODE: [["NYG", "Packers"]]}, asked_values=packers)
+        right = one([self.CODE], values={self.CODE: [["GB", "GB"]]}, asked_values={self.CODE: ["GB"]})
+        for name, calls, want in (
+                ("another value", [wrong], ("missed", "")), ("no value", [one([self.CODE], asked_values=packers)], ("missed", "")),
+                ("a later call returned it", [wrong, right], ("returned", "")),
+                ("no search carried a value", [one([self.CODE])], ("not_asked", "")),
+                ("the field never came back", [one([self.SEASON])], ("no_field", "")),
+                ("a call stored before values were kept", [call("ranked", [self.CODE])], ("", "not_recorded"))):
+            with self.subTest(name):
+                got = R.value_reading(calls, routes(self.BY_CODE))
+                self.assertEqual((got["values"][0]["state"], got["unknown"]), want)
+        # Another right query filters on the name, and the name came back: nothing is lacking.
+        named = {**self.BY_CODE, "needs": [self.NAME], "query": "run: plays -> { where: teams.nick = 'Packers' }"}
+        both = one([self.CODE, self.NAME], values={self.CODE: [["NYG", "Packers"]], self.NAME: [["Packers", "Packers"]]})
+        self.assertEqual(R.value_reading([both], routes(self.BY_CODE, named))["route"], 1)
+        # A join a later call lists says where an earlier call's value belongs, whichever came first.
+        far = {**self.BY_CODE, "needs": ["dimension:plays:clubs.code"], "query": "run: plays -> { where: clubs.code = 'GB' }"}
+        value = one(["dimension:clubs:code"], values={"dimension:clubs:code": [["GB", "GB"]]})
+        card = one([self.SEASON], joins={"plays": ["clubs"]})
+        for calls in ([value, card], [card, value]):
+            self.assertEqual(R.value_reading(calls, routes(far), {"plays": {"clubs": "clubs"}})["values"][0]["state"], "returned")
+        # The record cuts a long value, so one that only starts the same is not known to be it.
+        long = "a" * measure_rules.MAX_VALUE_CHARS
+        cut = one([self.CODE], values={self.CODE: [[long, long]]})
+        for text, state in ((long, "returned"), (long + "b", "")):
+            got = R.value_reading([cut], routes({**self.BY_CODE, "query": f"run: plays -> {{ where: team_code = '{text}' }}"}))
+            self.assertEqual(got["values"][0]["state"], state)
+        # And a stored value the record clipped may only start as the filter's does.
+        got = R.value_reading([{**cut, "values_clipped": [self.CODE]}],
+                              routes({**self.BY_CODE, "query": f"run: plays -> {{ where: team_code = '{long}' }}"}))
+        self.assertEqual((got["values"][0]["state"], got["unknown"]), ("", "not_recorded"))
+        # Outside the count: no text in the filter, and no route.
+        self.assertIsNone(R.value_reading([wrong], routes({**self.BY_CODE, "query": "run: plays -> { where: season = 1 }"})))
+        self.assertIsNone(R.value_reading([wrong], None))
 
 
 class TheHeadline(unittest.TestCase):

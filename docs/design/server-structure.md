@@ -26,6 +26,45 @@ package/ compile/ query/`, the subdomains, the model layer `model/ governance/ r
 `core/`) → `storage/` → infrastructure (`settings/ deprecations/`, `service/locks/`, ~28 root leaves).
 296 of 906 production files move; the directory cycle goes 42 → 28 and never rises.
 
+## Changing the structure
+
+What the reorganisation taught ([#2839](https://github.com/malloydata/publisher/pull/2839), repaired by
+[#2879](https://github.com/malloydata/publisher/pull/2879), tracked in
+[#2849](https://github.com/malloydata/publisher/issues/2849)). A pull request series that moves files or
+changes the module layout follows four rules:
+
+1. **Guards first, in an earlier pull request.** Every guard that matches paths by pattern
+   (import-direction rules, CI path filters) is widened to cover the new layout as well as the old, and
+   merged before any file moves, so the moves loosen no guard. A list that names exact paths
+   (allowlists and ratchets, security paths, CODEOWNERS, `shard-timings.json`, `module_public.mjs`)
+   cannot go first, because `scripts/path-guards.spec.ts` fails an entry that names no tracked file:
+   it changes in the move pull request, in a hand-edit commit of its own (rule 3). #2839 rewrote them in the same push, quietly loosened R1 and R4 (they stopped covering files that
+   left `service/`), and let the directory cycle grow from 42 to 56. `scripts/path-guards.spec.ts` (in
+   `test:drift`) now fails a guard that names nothing, or an import-direction rule that covers fewer
+   files than it records. Those records, `FROM_FLOORS` in that spec, are floors: a rule may grow, but
+   one that covers fewer files fails. When files a rule covered are deleted, lower its floor in the
+   same pull request and name the files; when files moved out of its reach, widen the rule's `from`
+   instead. Either way the drop is a line a reviewer reads.
+2. **Split by domain, each pull request under CodeRabbit's file limit.** CodeRabbit skips a pull
+   request with more than 100 changed files (#2839, at 1,796, got "Review skipped: 1795 files exceed
+   the limit of 100"). Ship one pull request per domain module, or per few small ones, each under 100
+   files. `node scripts/release/review-tier.mjs <base>..<head>` warns when a diff is over the limit.
+3. **Generated moves in a moves-only commit.** The `git mv` and the specifier rewrites a script
+   generates go in commits of their own; every hand edit (a split, a renamed export, a comment) goes in
+   a separate commit, so a reviewer reads the hand edits alone and a rebase re-runs the script.
+4. **Check that history follows.** Before opening each pull request, run
+   `git log --follow --oneline -- <new path>` on a sample of moved files, at least one per domain, and
+   confirm each reaches commits from before the move. An edit large enough to break git's rename
+   detection breaks this, which is one more reason to keep edits out of the moves commit.
+
+Each code directory under `service/` (the domain modules of §1, principle 1), `usecases/`, and each
+other module `module_public.mjs` declares (`boot/`, `routes/`, `controller/`, `mcp/`, `retrieval/`,
+`storage/`, `settings/`, `deprecations/`) has a README in the shape of
+[module-readme-template.md](module-readme-template.md): Purpose, Interface, Domain model,
+Architecture, Where to start reading. Its Interface names the module's public files, which
+`src/module_readme.spec.ts` checks against `module_public.mjs`, so a move that changes a surface
+changes the README with it.
+
 ---
 
 ## 1. Principles

@@ -118,7 +118,7 @@ export async function declaredPackageScope(
  * `version`: each artifact is owned by one published version (the only mode a
  * `materialization.schedule` is legal in).
  */
-export const PACKAGE_SCOPES = ["version", "package"] as const;
+const PACKAGE_SCOPES = ["version", "package"] as const;
 export type PackageScope = (typeof PACKAGE_SCOPES)[number];
 
 /**
@@ -244,7 +244,7 @@ function sameQueryMetadataBag(a: unknown, b: unknown): boolean {
 }
 
 /** Which home a resolved bag came from, so warnings name the one the author wrote. */
-export type QueryMetadataHome = "root" | "envelope";
+type QueryMetadataHome = "root" | "envelope";
 
 const QUERY_METADATA_HOME_LABELS: Record<QueryMetadataHome, string> = {
    root: "queryMetadata",
@@ -271,7 +271,7 @@ const QUERY_METADATA_CONFLICT =
  * scheduling and query-time gating). An invalid field is dropped, never
  * defaulted, so absence on the wire means "not declared".
  */
-export interface PackageFreshnessConfig {
+interface PackageFreshnessConfig {
    /** Maximum acceptable staleness, as a duration string (e.g. "24h"). */
    window?: string;
    /** Declared query-time behavior when the window is missed. */
@@ -392,9 +392,9 @@ export function parsePackageMaterialization(
 }
 
 /** Any key under `materialization` the package does not read (check 7). */
-export const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
+const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
 /** Any key in `materialization.freshness` the package does not read (check 8). */
-export const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
+const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
 
 /** The keys `materialization` takes; `queryMetadata` is deprecated, and warns there. */
 const MATERIALIZATION_KEYS: ReadonlySet<string> = new Set([
@@ -419,7 +419,7 @@ const PACKAGE_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
  * annotation, where a bound is declared. Each fails the publish and the load
  * ({@link refuseUnknownMaterializationKeys}).
  */
-export function materializationKeyFindings(
+function materializationKeyFindings(
    raw: unknown,
 ): { code: string; message: string }[] {
    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];

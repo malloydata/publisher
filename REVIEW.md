@@ -5,15 +5,17 @@ SPDX-License-Identifier: MIT
 
 # Reviewing a Publisher pull request
 
-What a review of a pull request here checks. CodeRabbit reads this file as its review
-instructions; human reviewers use it too. [CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md)
-and [RELEASING.md](RELEASING.md) hold the full rules, and win where this file disagrees.
+What a review of a pull request here checks. The independent reviewer (`pr-review`) and human
+reviewers use it, and CodeRabbit reads it as its instructions. CodeRabbit is advisory: it comments
+when it has capacity, nobody waits for it or requests it, and it is never a merge condition; a
+real defect it reports is fixed like any other finding ([CLAUDE.md](CLAUDE.md#coderabbit)).
+[CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [RELEASING.md](RELEASING.md) hold
+the full rules, and win where this file disagrees.
 
 ## One complete review, then checks of the fixes
 
-**The first review** of a pull request, and a review asked for with `@coderabbitai full review`,
-reads the whole change. It walks [the checklist](#the-checklist) below in order, every item for
-every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
+**The first review** of a pull request reads the whole change. It walks
+[the checklist](#the-checklist) below in order, every item for every changed file, and raises every finding it has in that one review: blocking ones, follow-ups
 and nits, with no limit on how many. A later review must not find something this one could
 have seen, so do not hold anything back for later. Before posting, go through the checklist once
 more and confirm each item was applied to each changed file. A point that already has an open
@@ -21,12 +23,12 @@ thread on this pull request is not raised again.
 
 **On a PR into a release branch, the diff sets the depth.** `scripts/release/review-tier.mjs`
 gives the tier: low (docs and tests only: the scripted checks, no agent review), medium (code: a
-medium-effort review), high (a security path, an annotation or API surface, a contract surface, a
-migration or a workflow: a high-effort review plus the agent security review). A deleted test, a new
-skip or suppression, or an edited workflow moves it up one. The same script derives the local
+medium-effort review), high (a security path, an annotation or API surface, a guide, a skill,
+a cache or an index beside it, a contract surface, a migration or a workflow: a high-effort review plus the agent
+security review). A deleted test, a new skip or suppression, or an edited workflow moves it up one. The same script derives the local
 checks (drift, typecheck and lint, the specs the diff touches, each changed module's own spec, and
-the specs importing a changed module, one hop out), and `--run` runs them and prints the result
-block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
+the specs importing a changed module, one hop out, or for a golden spec through its test helpers),
+and `--run` runs them and prints the result block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
 recomputes both at the pinned sha, and refuses a lower tier, a different check list, or a check
 that did not pass; a low-tier PR merges on the block alone
 ([docs/release-process.md](docs/release-process.md#review-depth)).
@@ -37,11 +39,15 @@ MCP, SDK, CLI, a package an author writes) counts as a producer of anything that
 If nothing produces it, or a guard already handles it, drop it. Say what the code does in exact words (throws, is caught and returns
 `X`, is swallowed), and lead with what breaks for a user or operator.
 
-**A later review** (`@coderabbitai review`, `@coderabbitai resume`, or a push reviewed on its own)
+**A later review** (a delta review of the pushes since the last one)
 checks the fixes. It reads each earlier finding against the code now, and comments only on lines
 changed since the last review, with no nits. A fix that is incomplete, or that breaks something
 elsewhere, is a finding on the changed line, naming where it breaks. A line the earlier review read and did not comment on gets no
-comment now.
+comment now. A delta review by the release process's reviewer agent also classifies its round in
+one line of its summary, `Round counts: yes|no (<why>)`, and a `no` lists the code changes it relies
+on. A round counts toward the two-round limit unless every changed line is docs, comments or specs,
+or the reviewer names each code change and why it only narrows behavior (fails closed); a change to
+a gate's decision always counts (`pr-review`).
 
 **Every finding is an inline comment** on the line where the fix goes. That includes an
 architecture, design, security or rollout finding: put it on the line that would change, not
@@ -54,6 +60,10 @@ in the review body, with the file and line.
 Walk these in this order on every first review, so two reviews of the same change look at the
 same things. Each bullet starts with what in the diff calls for it; skip an item only when the
 change has nothing it applies to.
+
+A pull request that moves files or restructures modules follows
+[Changing the structure](docs/design/server-structure.md#changing-the-structure): guards first,
+split by domain under CodeRabbit's 100-file limit, generated moves apart from hand edits.
 
 Publisher runs three ways. A finding names the mode it affects, and judges cost at the size that
 mode runs at.
@@ -76,6 +86,9 @@ mode runs at.
    - A path that can answer from a stored or materialized copy → it gives the same rows as the
      live query for the types, time zones, collations and dialects the change touches, or
      declines.
+   - Code outside materialization works out whether a stored table or an extract still matches
+     (from the build plan, an address, a column list or an age) → it reads the binding instead
+     ([docs/design/bindings.md](docs/design/bindings.md)).
 2. **Data.**
    - A write, rename, delete or multi-step update → running it twice (a retry, a restart, a
      reconcile) or stopping between two steps leaves a state the next run handles.

@@ -419,7 +419,7 @@ export async function applyDuckLakeTargetFileSize(
  * first read-write attach creates it. `unknown` is anything the preflight could
  * not settle, left to the real ATTACH.
  */
-export type DuckLakeCatalogPresence = "present" | "absent" | "unknown";
+type DuckLakeCatalogPresence = "present" | "absent" | "unknown";
 
 let ducklakePreflightSeq = 0;
 
@@ -1227,7 +1227,7 @@ function ducklakeOverlap(
 export const DEFAULT_METADATA_SCHEMA = "public";
 
 /** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
-export function effectiveMetadataSchema(
+function effectiveMetadataSchema(
    metadataSchema: string | null | undefined,
 ): string {
    return metadataSchema || DEFAULT_METADATA_SCHEMA;

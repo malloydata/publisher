@@ -303,6 +303,18 @@ export function addCommand(endpoint: string): string {
    return `claude mcp add --transport http malloy '${endpoint}'`;
 }
 
+/** The variable the printed `--header` command reads the token from. */
+export const TOKEN_VARIABLE = "PUBLISHER_TOKEN";
+
+/**
+ * The registration for a server with `auth.bearerTokens` set: the token goes
+ * in a header. Double-quoted so the shell expands `$PUBLISHER_TOKEN` when the
+ * command runs, the same form the docs show; a token is never logged.
+ */
+export function addCommandWithToken(endpoint: string): string {
+   return `${addCommand(endpoint)} --header "Authorization: Bearer $${TOKEN_VARIABLE}"`;
+}
+
 /** The stale-file warning, appended to whichever skip fired. */
 function staleNote(
    staleConfig: string | undefined,

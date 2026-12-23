@@ -22,6 +22,7 @@
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { namedSha } from "./gate-reuse.mjs";
 import { commitsBetween, lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
 import { nextRelease, npmLatest, planWithAuthors } from "./next-release.mjs";
@@ -187,7 +188,7 @@ export function previewBody({
     ) {
       wait.push(
         "> [!TIP]",
-        `> No gate run is testing ${short(head)}, \`main\`'s head: a push that changes only docs or CI starts none. [Run Release gates](${repoUrl}/actions/workflows/${GATES_WORKFLOW}) on \`main\` to test it.`,
+        `> No gate run is testing ${short(head)}, \`main\`'s head: the gates run only on a release candidate, never on a push. To release it, dispatch [Release gates](${repoUrl}/actions/workflows/${GATES_WORKFLOW}) on it: \`gh workflow run release-gates.yml --ref main -f commit=${head}\`.`,
         "",
       );
     }
@@ -217,7 +218,8 @@ export function fittedBody(args) {
   }).slice(0, LIMIT);
 }
 
-/** The newest gate run started on each commit, by SHA. */
+/** The newest gate run of each commit it tested (the sha its name carries,
+ * else its head commit), by SHA. */
 async function gateRuns() {
   const { workflow_runs: runs } = await request(
     "GET",
@@ -225,8 +227,9 @@ async function gateRuns() {
   );
   const bySha = new Map();
   for (const run of runs) {
-    if (!bySha.has(run.head_sha)) {
-      bySha.set(run.head_sha, { status: run.status, url: run.html_url });
+    const sha = namedSha(run) ?? run.head_sha;
+    if (!bySha.has(sha)) {
+      bySha.set(sha, { status: run.status, url: run.html_url });
     }
   }
   return bySha;

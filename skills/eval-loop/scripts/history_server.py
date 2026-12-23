@@ -68,7 +68,9 @@ class Served:
     no reload is needed. One package keeps the server small however many fixtures there are: each package it
     serves compiles the whole history model."""
 
-    def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None):
+    def __init__(self, root: pathlib.Path, fixtures: dict[str, pathlib.Path] | None = None,
+                 package: pathlib.Path | None = None):
+        """`package`: serve this package folder, by its folder's name, and no history package."""
         ports = os.environ.get("HISTORY_PORTS")
         self.port, self.mcp = (int(p) for p in ports.split(",")) if ports else (free_port(), free_port())
         # wait() takes any "serving" on the port as this server's. If another server holds the port, this
@@ -76,12 +78,12 @@ class Served:
         for port in (self.port, self.mcp):
             port_free(port)
         root.mkdir(parents=True, exist_ok=True)
-        self.package = build_package(root / "history")
+        self.package = package or build_package(root / "history")
         self.fixtures = dict(fixtures or {})
         self.current: str | None = None
         (root / "publisher.config.json").write_text(json.dumps({"frozenConfig": False, "environments": [{
             "name": "default", "connections": [],
-            "packages": [{"name": "history", "location": str(self.package)}]}]}))
+            "packages": [{"name": package.name if package else "history", "location": str(self.package)}]}]}))
         self.log = root / "server.log"
         self._out = self.log.open("w")
         env = {**os.environ, "EMBEDDING_API_KEY": "", "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": ""}

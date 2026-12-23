@@ -32,6 +32,9 @@ Two rules hold across the directory:
 
 ## Interface
 
+**Public files:** none; outside code enters through the parent module's public
+files.
+
 Outside `materialization/`, the server reaches `run/` through the barrel
 [`../index.ts`](../index.ts) (lint rule R10). What the barrel re-exports from
 here:
@@ -159,6 +162,7 @@ with the same build, drop and key check.
 | `managed_build.ts`           | The database tier's build on a managed DuckLake connection, in a build-scoped read-write session                                                                        |
 | `already_built.ts`           | A re-sent instruction for a build that already happened: its entry from the run store or the table's build stamp                                                        |
 | `cut_swap.ts`                | Settling a two-rename swap cut short at a table                                                                                                                         |
+| `fence_in_place.ts`          | The host's fence at an in-place write on Postgres or DuckDB: makes the schema's fence table and runs its statements first inside the write's own transaction            |
 | `build_table_names.ts`       | The staging and backup names a build writes beside its table, and an auto-run's table name                                                                              |
 | `database_column_read.ts`    | Batched, bounded, timed reads of each table's columns from its warehouse                                                                                                |
 | `database_schema_capture.ts` | The `schema` a built or carried database entry carries                                                                                                                  |

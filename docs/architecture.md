@@ -82,7 +82,9 @@ is how a local authoring loop talks to a hosted environment.
 ## Materialization inside the server
 
 Materialization (`packages/server/src/service/materialization/`) builds stored tables from a
-package's declarations and answers a query from them only when the answer equals live. It is five
+package's declarations and answers a query from them only when the answer equals live. It owns the
+bindings of those tables: when one can no longer serve a source, materialization unbinds it, and no
+query, load or cache decides that for itself ([bindings](design/bindings.md)). It is five
 layers with one direction of import, checked by the server's lint:
 
 ```mermaid
@@ -120,7 +122,7 @@ has three lifecycle values: what should exist (planned), what a run built (a man
 type), and what a query may read (a binding). A run commits one manifest; serving reads it through
 four legs (a persisted view called exactly, a persisted named query called exactly, a rollup, and the
 served copy, the author's source re-rooted on its stored table) and answers live whenever none of
-them can prove the same answer.
+them can prove the same answer, or refuses where no table serves and `freshness.fallback` is `refuse`.
 
 **The query path.** `ModelServing` (`service/query/model_serving.ts`) answers one query in six stages:
 **pin** the model's snapshot once, so every leg, the run and the path report read the tables bound
@@ -241,5 +243,5 @@ that takes every version's lock first, and a version reclaim that no longer hold
 **Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version; a package's tables stay in `TableClaims` until v1's storage replaces it), each lock a field on its object, ranked by depth; one acquisition module
 (`service/locks/`) with a lint and a test-only lock-order assertion, the owned-name order log kept as the one production check; dead marks
 and one create/delete protocol; environment and package deletes that reclaim their tables and fail closed (a direct versioned package DELETE becomes synchronous with the warehouse); and the per-version
-state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
-[the design's §5](design/server-domain.md#5-phase-plan) has the phases and their order.
+state now spread over `Environment` moved onto the VersionSlot. Much of it has been on `main` since 0.27.0;
+[the design](design/server-domain.md) opens with what is, and [its §5](design/server-domain.md#5-phase-plan) has the phases and their order.

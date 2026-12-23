@@ -25,10 +25,11 @@
 import fs from "fs";
 
 import { logger } from "../../logger";
+import { canonicalJson, sha256Hex } from "../../service/address/digest";
 import { assertTestSeam } from "../../test_seam";
 
 /** What the file holds, once it parsed and has the right shape. */
-export interface CredentialFileContent {
+interface CredentialFileContent {
    /**
     * The key; null means "no key for now"; undefined means the file names
     * none, so the configured key (if any) is used.
@@ -46,13 +47,9 @@ export interface CredentialFileContent {
 }
 
 /** Why a file gave no content. */
-export type CredentialFileProblem =
-   | "missing"
-   | "unreadable"
-   | "not-json"
-   | "invalid";
+type CredentialFileProblem = "missing" | "unreadable" | "not-json" | "invalid";
 
-export type CredentialFileRead =
+type CredentialFileRead =
    | { ok: true; content: CredentialFileContent }
    | { ok: false; problem: CredentialFileProblem; detail: string };
 
@@ -173,10 +170,7 @@ export function parseCredentialFile(text: string): CredentialFileRead {
  * Read `file`, from the cache when its stat is unchanged. Logs once per
  * change: a file that cannot be used, and a file that gains or loses a key.
  */
-export function readCredentialFile(
-   file: string,
-   label: string,
-): CredentialFileRead {
+function readCredentialFile(file: string, label: string): CredentialFileRead {
    let signature: string;
    let stat: fs.Stats | undefined;
    const cached = cache.get(file);
@@ -275,6 +269,24 @@ export function credentialStatus(
    const key = apiKey ?? options.fallbackKey;
    if (!key && !options.keyless) return { state: "none", problem: "no-key" };
    return { state: "live", apiKey: key, baseUrl, headers };
+}
+
+/**
+ * A digest of what a call would send, for telling whether the credential
+ * changed since a call failed: a cool-down is waited out only under the
+ * credential that failed. It is of the content, not the file, so the same key
+ * written again is not a change. Keep it in memory only, never in a log. No
+ * file and no key both give the same fixed string.
+ */
+export function credentialDigest(status: CredentialStatus | undefined): string {
+   if (status?.state !== "live") return "no-credential";
+   return sha256Hex(
+      canonicalJson([
+         status.apiKey ?? null,
+         status.baseUrl ?? null,
+         status.headers,
+      ]),
+   );
 }
 
 /**

@@ -79,7 +79,8 @@ over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store 
 **A stored source under a dot-directory is not planned.** A file under a dot-directory
 (`.shared/base.malloy`) is in no model list, so a stored source declared there, under either
 spelling, is not planned: a model that reaches it warns `materialize-not-built` ("its file is
-under a dot-directory"), and it is answered live. Nothing is built over it: an extension, persisted
+under a dot-directory"), the build plan lists it in `refusedSources` (reason `dot_directory`), and
+it is answered live. Nothing is built over it: an extension, persisted
 view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however
 many files are between; a query-shaped source over it is built from the warehouse. 0.24.x
 planned a `#@ persist` one. Only the planning is dropped: its lines are validated as a model's own
@@ -268,8 +269,8 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
   that is wrong as written (below) is different: it fails the publish and the load.
 - **`#(materialize)` takes only these keys:** `name`, `refresh`, `watermark`,
   `merge_key`, `freshness.*`, `query_metadata.*`, and `inline` (v2 only;
-  [joins](#joins-reference-by-default-inline-to-store-them)). `storage=` is also read, and turns
-  the source into an extract ([below](#storage-a-copy-in-a-lake)). Any other key, a misspelled `name=`
+  [joins](#joins-reference-by-default-inline-to-store-them)). `storage=` is retired and fails the
+  load (`storage-retired`), naming the `#(extract) into=` to write ([below](#storage-a-copy-in-a-lake)). Any other key, a misspelled `name=`
   for example, is malformed rather than a default table: the publish and the load fail with
   `materialize-unknown-key`, naming the key it was likely meant to be, on every load path, a
   package already published included. A `#(materialize)` line that does not parse (`name="t` with

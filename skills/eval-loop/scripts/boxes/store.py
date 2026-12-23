@@ -15,6 +15,7 @@ Reading back returns a value equal to the one written (the tests check it).
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import pathlib
@@ -124,7 +125,8 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
     rows = []
     for it in items:
         base = {**own, "qid": it["qid"], "golden_sha": it.get("golden_sha") or "",
-                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or [])}
+                "question_state": it.get("state") or "", "missing_json": j(it.get("missing") or []),
+                "checked_at": it.get("checked_at") or ""}
         routes = it.get("routes") or []
         if not routes:
             rows.append({**base, "seq": 0, "query": "", "reading": None, "source": "", "view": "",
@@ -142,6 +144,29 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
                          "sent_to": x.get("model_path") or "", "built": x.get("built") or "",
                          "attested_by": x.get("attested_by") or ""})
     return rows
+
+
+def route_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`route_rows` read back: one Routes value's `route` rows as its items, by question. A CSV holds its
+    numbers as text."""
+    items: dict[str, dict[str, Any]] = {}
+    for x in sorted(rows, key=lambda x: (x["qid"], int(x.get("seq") or 0))):
+        it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
+                                         "state": x["question_state"], "routes": [],
+                                         "missing": json.loads(x["missing_json"] or "[]"),
+                                         **({"checked_at": x["checked_at"]} if x.get("checked_at") else {})})
+        if x.get("query"):
+            it["routes"].append({"query": x["query"], "reading": int(x["reading"]) if x["reading"] not in (None, "")
+                                 else None, "source": x["source"],
+                                 "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
+                                 "fields": json.loads(x["fields_json"] or "[]"),
+                                 "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
+                                 "note": x["why_state"],
+                                 **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
+                                                         ("model_path", "sent_to"), ("built", "built"),
+                                                         ("attested_by", "attested_by"))
+                                    if x.get(c)}})
+    return list(items.values())
 
 
 def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -305,32 +330,16 @@ class Store:
 
     def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
         """The newest Routes stored for this subject (and this workload, when
-        named), or None. Routes are kept by question, so a workload of the
-        same questions with other searches reads the subject's."""
+        named), or None. With no workload named it may be another set's: a
+        reader keeps the questions it shares (pin.of_these_questions)."""
         got = pin_rules.newest_routes(self.rows("routes", subject_id=subject_id), subject_id, workload_id)
         return self.routes(got["routes_id"]) if got else None
 
     def routes(self, rid: str) -> values.Routes:
         head = self.one("routes", "routes", routes_id=rid)
         got = self.rows("route", routes_id=rid)
-        items: dict[str, dict[str, Any]] = {}
-        for x in sorted(got, key=lambda x: (x["qid"], x.get("seq") or 0)):
-            it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
-                                             "state": x["question_state"], "routes": [],
-                                             "missing": json.loads(x["missing_json"] or "[]")})
-            if x.get("query"):
-                it["routes"].append({"query": x["query"], "reading": x["reading"], "source": x["source"],
-                                     "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
-                                     "fields": json.loads(x["fields_json"] or "[]"),
-                                     "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],
-                                     "note": x["why_state"],
-                                     **{k: x[c] for k, c in (("origin", "origin"), ("from", "origin_from"),
-                                                             ("model_path", "sent_to"), ("built", "built"),
-                                                             ("attested_by", "attested_by"))
-                                        if x.get(c)}})
-        order = [it["qid"] for it in items.values()]
         return values.read_as(values.Routes(workload_id=head["workload_id"], subject_id=head["subject_id"],
-                                            content_hash=head["content_hash"], items=[items[q] for q in order]), rid)
+                                            content_hash=head["content_hash"], items=route_items(got)), rid)
 
     # The tables that hold what a run measured under the run's label: the rows the run made again writes over,
     # so the first run's are copied under its new name. The label's other rows stay. A candidate_run, check_try_run
@@ -815,6 +824,19 @@ class Store:
             candidate_id=r.get("candidate_id") or "",
             **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
                if r.get(f + "_json")}), cid)
+
+    def comparison_to_decide(self, cid: str) -> values.Comparison:
+        """The Comparison a Decision is made from again. Its id is the hash of what it holds, so one that no
+        longer gives its id is not the Comparison that was made, and is refused. The Candidate a workflow stored
+        beside it (write_comparison's `bookkeeping`) is not in the hash, so it is also tried without."""
+        c = self.comparison(cid)
+        if cid not in (dataclasses.replace(c).id, dataclasses.replace(c, candidate_id="").id):
+            raise SystemExit(f"Refused: comparison {cid} in {self.out} does not hold what it held when it was made "
+                             f"(its contents give another id), so nothing is decided from it.\n"
+                             f"Fix: compare its scorecards again (box.py compare --base "
+                             f"{' '.join(c.base_scorecard_ids or [c.base_scorecard_id])} --candidate "
+                             f"{' '.join(c.candidate_scorecard_ids or [c.candidate_scorecard_id])}), then decide that comparison.")
+        return c
 
     def decision(self, did: str) -> values.Decision:
         r = self.one("decision", "decision", decision_id=did)

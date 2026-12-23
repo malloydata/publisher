@@ -51,7 +51,7 @@ type Refused = NonNullable<BuildPlan["refusedSources"]>[string];
  * sourceID of a plan entry or refusal record: each persisted view's source
  * and view, and each refused rollup's base.
  */
-export interface PlanNames {
+interface PlanNames {
    persistedViews?: Readonly<
       Record<string, { sourceName: string; viewName: string }>
    >;
@@ -417,6 +417,8 @@ function storedOfRefused(
    if (!STORED_ORIGINS.has(origin) || refused.tier !== "database") {
       return undefined;
    }
+   // Never planned, so never a table: it is read live, like an unstored source.
+   if (refused.reason === "dot_directory") return undefined;
    if (origin === "rollup") {
       // A rollup refused before it was planned has no recorded base; its
       // record names it `<base>` or `<base>.<measure>`, so a source the

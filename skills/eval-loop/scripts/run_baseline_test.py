@@ -335,6 +335,48 @@ class ContaminatedVerdict(unittest.TestCase):
                 self.assertIn(reason, schema)
 
 
+class AnotherServer(unittest.TestCase):
+    """A second server on the run's port stops the run; the check is the one every attempt already makes."""
+
+    def serve(self, boots):
+        import http.server
+        import threading
+        asked = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"bootId": boots[min(len(asked), len(boots)) - 1]}).encode())
+
+            def log_message(self, *a):
+                pass
+        s = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
+        self.addCleanup(s.shutdown)
+        return f"http://127.0.0.1:{s.server_port}", asked
+
+    def test_the_run_stops_before_the_next_question_and_names_both(self):
+        url, asked = self.serve(["one", "one", "two"])
+        a = argparse.Namespace(target="local", publisher=url, environment="e", package="p", rebuild=False,
+                               rejudge=False, no_retrieval_gate=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rb.run_retrieval_gate(a)
+        self.assertEqual(a.boot_id, "one")
+        self.assertTrue(ma.server_alive(a))
+        with self.assertRaises(SystemExit) as e:
+            ma.server_alive(a)
+        self.assertIn("another server answered", str(e.exception))
+        self.assertIn("bootId one and now says two", str(e.exception))
+        self.assertEqual(len(asked), 3)  # one request a check, as before
+
+    def test_a_server_that_names_no_boot_id_is_not_compared(self):
+        url, _ = self.serve([None])
+        self.assertTrue(ma.server_alive(argparse.Namespace(target="local", publisher=url, boot_id="one")))
+
+
 class GoldenStatusGate(unittest.TestCase):
     """A verdict is refused against a golden nobody has established.
 
@@ -511,11 +553,25 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         self.assertIn("unreadable    2", body)
         self.assertIn("cq-02, cq-07", body)   # sorted, so a diff is stable
 
+    def test_the_score_says_what_its_goldens_rest_on(self):
+        by = rb.golden_rules.VERIFIED_BY_CONFIRMED
+        goldens = [{"status": "verified", "verifiedBy": by[side]} for side in ["model"] * 9 + ["both"] * 6]
+        lines = self.summary(rests_on=rb.golden_rules.rests_on_counts(goldens)).splitlines()
+        at = next(i for i, x in enumerate(lines) if x.startswith("  score "))
+        self.assertIn("9 of 15 goldens rest on the model's definition. For these the score shows the agent uses the "
+                      "model, not that the model is right.", lines[at + 1])
+        self.assertNotIn("  goldens  ", self.summary())
+
     def test_a_clean_run_still_says_zero(self):
         # Printed even at zero, for the reason `unscorable` is: a reader must
         # not have to know the line exists to notice it is missing.
         body = self.summary()
         self.assertIn("unreadable    0", body)
+
+    def test_an_unfinished_answer_is_named_apart_from_the_models_failures(self):
+        body = self.summary(unfinished=["cq-03"])
+        self.assertIn("unfinished    1 ended the turn on a promise to answer", body)
+        self.assertIn("not failures of the model: cq-03", body)
 
     def test_the_score_line_says_what_the_app_says(self):
         # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
@@ -526,6 +582,28 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         self.assertIn("  score         4 of 10 right; the rate is 4 of 8 (no rate); left out of the rate: "
                       "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
                       self.summary(aborted=True))
+
+    def test_the_score_line_names_the_questions_it_does_not_score(self):
+        body = self.summary(attempted=19, decided=19, passed=18, not_scored={"q7": "provisional"})
+        self.assertIn("  score         18 of 19 right; the rate is 18 of 19 (95%); left out of the rate: 0 unsure; "
+                      "1 of 20 not scored: its golden is not verified (q7)\n", body)
+        self.assertIn("18 of 19 pass, so this set is too easy", body)
+        # A held-out question is counted, never named; one answered anyway is not counted twice.
+        body = self.summary(attempted=10, unscorable=2, not_scored={"h1": "invalid", "q2": "missing"}, held=["h1"])
+        self.assertIn("2 of 10 not scored: it has no golden (q2); a person found the golden or the question wrong "
+                      "(1 held out)\n", body)
+        self.assertNotIn("h1", body)
+        self.assertNotIn("too easy", body)
+
+    def test_a_question_marked_wrong_is_named_before_the_run_and_not_to_be_reworded(self):
+        g = rb.golden_rules
+        cases = [{"qid": "q1", "golden": {"status": "verified", "value": 1}}, {"qid": "q2"},
+                 {"qid": "q3", "golden": {"status": "invalid"}}, {"qid": "h4", "golden": {"status": "ambiguous"}}]
+        said = g.question_at_fault_words(cases, ["h4"])
+        self.assertIn("2 questions already marked in the set as wrong or unclear, so not scored: a person found the "
+                      "golden or the question wrong (q3); it reads two ways and nobody has settled which "
+                      "(1 held out). Do not reword them", said)
+        self.assertEqual(g.question_at_fault_words(cases[:2]), "")
 
     def test_an_aborted_arm_suppresses_the_pass_rate(self):
         # The four-strikes abort fires, `run.json` says `aborted`, and the
@@ -724,10 +802,10 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertIn("check_coverage.py", msg)
 
     def test_the_refusal_does_not_send_anyone_to_refresh(self):
-        # `--refresh` rewrites a drifted VALUE and never touches status, so
+        # `--refresh` rewrites a drifted VALUE and verifies nothing, so
         # naming it here was an instruction that could not work.
         msg = self.refuse({"status": "provisional", "value": 1})
-        self.assertIn("does not change a golden's status", msg)
+        self.assertIn("does not verify a golden", msg)
 
     def test_a_scorable_set_is_not_refused(self):
         self.assertIsNone(self.refuse({"status": "verified", "value": 1}))
@@ -1088,6 +1166,15 @@ class RunSummary(unittest.TestCase):
     def index_of(self, lines, needle):
         return next(i for i, l in enumerate(lines) if needle in l)
 
+    def test_a_held_out_question_is_counted_in_the_report_and_never_named(self):
+        both = ["q-dev", "q-held"]
+        said = "\n".join(self.lines(
+            unparseable=both, unjudged=both, truncated=both, contaminated=both, failed=both, recovered=both,
+            doubted=[(q, "suspect", "judge") for q in both], vetoed=[(q, ["x"]) for q in both], held={"q-held"}))
+        self.assertNotIn("q-held", said)
+        self.assertEqual(said.count("q-dev, 1 held out"), 6)
+        self.assertEqual(said.count("    1 held out"), 2)
+
     def test_by_tag_counts_decided_verdicts_under_every_tag(self):
         cases = [{"qid": "a", "tags": ["join"]}, {"qid": "b", "tags": ["join", "rank"]},
                  {"qid": "c", "tags": ["rank"]}, {"qid": "d", "tags": ["join"]}]
@@ -1155,6 +1242,17 @@ class RunSummary(unittest.TestCase):
             "decided": 49, "cases": 49})
         self.assertNotIn("undecided cases fell back", "\n".join(lines))
 
+    def test_failed_coverage_calls_are_said_apart_from_gaps(self):
+        text = "\n".join(self.lines(coverage_report={
+            "path": "cov.json", "agentModel": "m", "decided": 3, "cases": 4, "errors": 1,
+            "firstError": "unknown option --restricted"}))
+        self.assertIn("1 of the coverage calls failed", text)
+        self.assertIn("unknown option --restricted", text)
+        text = "\n".join(self.lines(coverage_failed="check_coverage.py exited 1; its first error: rate limit"))
+        self.assertIn("coverage      FAILED", text)
+        self.assertIn("rate limit", text)
+        self.assertNotIn("not measured here", text)
+
     def test_no_report_keeps_the_pointer(self):
         self.assertIn("not measured here", "\n".join(self.lines()))
 
@@ -1182,7 +1280,12 @@ class RunSummary(unittest.TestCase):
         ]))
         text = "\n".join(lines)
         self.assertIn("cascade       49 cases", text)
-        self.assertIn("covered?      41 yes, 6 no (model gap), 2 unmeasured", text)
+        # No coverage report: the 6 are the author's label, and the line says so.
+        self.assertIn("covered?      41 yes, 6 no (the set's own `coverage` label says a gap; not measured), "
+                      "2 unmeasured", text)
+        report = {"path": "c.json", "agentModel": "m", "decided": 49, "cases": 49}
+        self.assertIn("6 no (model gap)", "\n".join(self.lines(coverage_report=report, cascade=self.rows(
+            [("absent", None, True, 6)]))))
         # 43 rows carried a recall (49 less the 6 coverage gaps), 5 fell short.
         # The step counts what recall MEASURED, not what the funnel let through.
         self.assertIn("retrieved?    38 yes, 5 no (the entity exists and did "
@@ -1209,7 +1312,7 @@ class RunSummary(unittest.TestCase):
             ("unknown", 0.5, False, 1),
             ("unknown", None, False, 1),
         ])))
-        self.assertIn("covered?      0 yes, 0 no (model gap), 12 unmeasured", text)
+        self.assertIn("covered?      0 yes, 0 no (the set's own `coverage` label says a gap; not measured), 12 unmeasured", text)
         self.assertIn("retrieved?    10 yes, 1 no", text)
         self.assertNotIn("retrieved?    12 yes", text)
         self.assertNotIn("retrieved?    0 yes", text)
@@ -1574,6 +1677,33 @@ class GoldenCheckScope(unittest.TestCase):
         self.assertIn("qids", src)
         self.assertIn('c["qid"] in qids', src)
 
+class JudgeModelFiles(unittest.TestCase):
+    def test_the_judge_reads_every_file_and_a_re_judge_reads_the_same_ones(self):
+        files = {"index.malloy": 'import "orders.malloy"', "orders.malloy": "source: orders is t"}
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            a = argparse.Namespace(publisher="http://x", environment="e", package="p", model_path="index.malloy")
+            with mock.patch("publisher_rest.served_model_files", return_value=(files, None)):
+                got = rb.judge_model_files(a, files["index.malloy"], True, out)
+            self.assertIn("source: orders", rb.case_model_src(a, {"qid": "q"}, {}, *got))
+            with mock.patch("publisher_rest.served_model_files", side_effect=AssertionError("asked again")):
+                self.assertEqual(rb.judge_model_files(a, "x", False, out), (files, None))
+                # A server on another model, and no kept copy: the pinned file, and the judge is told.
+                self.assertEqual(rb.judge_model_files(a, "x", False, None),
+                                 ({"index.malloy": "x"}, "only index.malloy was read"))
+
+
+class ModelsReported(unittest.TestCase):
+    def test_the_transcripts_say_what_answered(self):
+        with tempfile.TemporaryDirectory() as d:
+            art = pathlib.Path(d)
+            for q, m in (("a", "claude-opus-5-6"), ("b", "claude-opus-5-6"), ("c", None)):
+                (art / q).mkdir()
+                (art / q / "answerer.jsonl").write_text(json.dumps(
+                    {"type": "system", "subtype": "init", **({"model": m} if m else {})}) + "\n")
+            self.assertEqual(rb.models_reported(art, ["a", "b", "c", "gone"]), ["claude-opus-5-6"])
+
+
 class CoverageByDefault(unittest.TestCase):
     """Coverage is measured unless asked not to.
 
@@ -1626,6 +1756,14 @@ class CoverageByDefault(unittest.TestCase):
         with mock.patch.object(rb, "subprocess") as sp:
             sp.run.return_value = argparse.Namespace(returncode=1)
             self.assertIsNone(rb.measure_coverage(a))
+
+    def test_a_failure_keeps_the_first_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = self.ns(out=pathlib.Path(d))
+            (a.out / "coverage.json").write_text(json.dumps({"firstError": "rate limit"}))
+            with mock.patch.object(rb.subprocess, "run", return_value=argparse.Namespace(returncode=1)):
+                self.assertIsNone(rb.measure_coverage(a))
+        self.assertEqual(a.coverage_failed, "check_coverage.py exited 1; its first error: rate limit")
 
 
 class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
@@ -1704,13 +1842,25 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
         ev.append({"kind": "candidate", "qid": "b", "id": "i1"})
         (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
 
-    def main(self, *flags):
+    def main(self, *flags, said=None):
         # A port nothing listens on: a rebuild asks the server what it serves, and
         # the set's default port (config.py, 4811) may be a person's own server.
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(said or io.StringIO()):
             return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
                             "--environment", "e", "--package", "p", "--publisher", CLOSED,
                             "--mcp-url", f"{CLOSED}/mcp", *flags])
+
+    def test_a_run_names_no_held_out_question_in_what_it_prints(self):
+        cs = [json.loads(l) for l in (self.set / "cases.jsonl").read_text().splitlines()]
+        for c in cs:
+            c.update(split="dev" if c["qid"] == "a" else "holdout")
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cs))
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.main("--rebuild", said=out)
+        self.assertRegex(out.getvalue(), r"\] a match")
+        self.assertIn("1 held out", out.getvalue())   # c, cut off
+        self.assertNotRegex(out.getvalue(), r"(?m)(^|\s)[bc]\b(?!:|/)")
 
     def state(self):
         ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
@@ -1721,6 +1871,20 @@ class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
     WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("candidate", "b"),
               ("score", "a"), ("score", "b"), ("score", "c")],
              {"status": "incomplete", "truncated": ["c"], "answererCostUsd": 0.7})
+
+    def test_a_rebuild_still_names_the_question_the_run_left_out(self):
+        with (self.set / "cases.jsonl").open("a") as f:
+            f.write(json.dumps({"qid": "d", "question": "d?", "split": "dev",
+                                "golden": {"kind": "scalar", "value": {"n": 1}, "status": "provisional"}}) + "\n")
+        run = json.loads((self.out / "run.json").read_text())
+        (self.out / "run.json").write_text(json.dumps({**run, "skippedUnscorable": {"d": "golden_provisional"}}))
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--environment", "e",
+                     "--package", "p", "--publisher", CLOSED, "--mcp-url", f"{CLOSED}/mcp", "--rebuild"])
+        self.assertIn("1 of 4 not scored: its golden is not verified (d)", said.getvalue())
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["skippedUnscorable"],
+                         {"d": "golden_provisional"})
 
     def test_only_a_limit_and_a_full_rebuild_each_keep_the_whole_run(self):
         for flags in (("--only", "a"), ("--limit", "1"), ()):
@@ -2340,6 +2504,61 @@ class TheRunSaysWhyItStopped(unittest.TestCase):
                          "error_max_turns")
 
 
+class TheServedModelMoves(unittest.TestCase):
+    """A run whose model changes under it has no one model to report. It answered and judged every question
+    all the same, and was refused at its end with all of it paid for."""
+
+    def args(self, **kw):
+        return argparse.Namespace(**{"parallel": 1, "max_cost_usd": None, "rebuild": False, "target": "local",
+                                     "publisher": "http://p", "environment": "e", "package": "p", "conducted": True,
+                                     "served_at_start": {"sourceContentSha": "c1", "servedRevision": "r1"}, **kw})
+
+    def served(self, *loads):
+        loads = [dict(zip(("sourceContentSha", "servedRevision"), x)) if x else {} for x in loads]
+        return mock.patch.object(ma, "package_identity",
+                                 side_effect=lambda *a: loads.pop(0) if len(loads) > 1 else loads[0])
+
+    def test_no_answer_starts_after_it_and_the_ones_paid_for_are_kept(self):
+        spawned, out = [], io.StringIO()
+        art = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, art, True)
+
+        def capture(case, a, d):
+            spawned.append(case["qid"])
+            return [], 1.0
+        with self.served(("c1", "r1"), ("c1", "r1"), ("c2", "r2")), mock.patch.object(ma, "capture_answerer", capture), \
+                mock.patch.object(ma, "derive_attempt", lambda e, c, *a: {"qid": c["qid"], "submitted": True, "cost_usd": 0.2}), \
+                contextlib.redirect_stdout(out):
+            attempts, aborted, why = ma.answer_all([{"qid": f"q{i}"} for i in range(5)], self.args(), art)
+        self.assertEqual((spawned, sorted(attempts)), (["q0", "q1"], ["q0", "q1"]))
+        self.assertEqual((aborted, why), (True, "model_moved"))
+        self.assertIn("the server loaded p again", out.getvalue())
+        self.assertEqual(sorted(d.name for d in art.iterdir()), ["q0", "q1"], "no folder for one never started")
+
+    def test_no_verdict_is_asked_for_after_it(self):
+        asked, out = [], io.StringIO()
+
+        def judge(c):
+            asked.append(c["qid"])
+            return {"verdict": "match"}
+        cases = [{"qid": f"q{i}", "split": "dev"} for i in range(4)]
+        with self.served(("c1", "r1"), ("c1", "r2")), contextlib.redirect_stdout(out):
+            verdicts, moved = rb.judge_all(cases, judge, self.args())
+        self.assertEqual((asked, sorted(verdicts)), (["q0"], ["q0"]))
+        self.assertIn("the server loaded p again", moved)
+        with self.served(("c2", "r2")), contextlib.redirect_stdout(out):
+            verdicts, moved = rb.judge_all(cases, judge, self.args(rebuild=True))
+        self.assertEqual((len(verdicts), moved), (4, None), "a rebuild reads saved verdicts")
+
+    def test_what_counts_as_moved(self):
+        for now, kw, moved in ((("c1", "r1"), {}, False), (("c1", "r2"), {}, True),
+                               (("c1", "r2"), {"conducted": False}, False), (("c2", "r2"), {"conducted": False}, True),
+                               (None, {}, False), (("c2", "r2"), {"target": "platform"}, False),
+                               (("c2", "r2"), {"served_at_start": {}}, False)):
+            with self.subTest(now=now, **kw), self.served(now):
+                self.assertEqual(bool(ma.served_moved(self.args(**kw))), moved)
+
+
 class Recovery(unittest.TestCase):
     """`--recover`: a voided case is answered once more, and what that makes the run."""
 
@@ -2347,7 +2566,7 @@ class Recovery(unittest.TestCase):
         self.out = pathlib.Path(tempfile.mkdtemp())
         self.art = self.out / "artifacts"
         self.a = argparse.Namespace(out=self.out, max_turns=30, parallel=2,
-                                    rebuild=True, rejudge=False)
+                                    rebuild=True, rejudge=False, recover=True)
         self.cases = [{"qid": q} for q in ("ok", "cut", "dirty", "ok2")]
         self.attempts = {
             "ok": {"qid": "ok", "cost_usd": 0.1},
@@ -2400,6 +2619,17 @@ class Recovery(unittest.TestCase):
         self.attempts["ok2"]["calls"] = [call("degraded")]
         again, _ = self.recover()
         self.assertNotIn("ok2", again)
+
+    def test_an_unfinished_answer_is_answered_once_more_even_without_recover(self):
+        # The trial: an agent said it would write the answer now and stopped. Both tries are kept.
+        self.a.recover = False
+        self.attempts["ok2"]["unfinished"] = True
+        done, seen = self.recover(result={"ok2": {"qid": "ok2", "cost_usd": 0.2, "unfinished": True}})
+        self.assertEqual((done, sorted(seen)), (["ok2"], ["ok2"]))      # the voided ones wait for --recover
+        self.assertEqual(ma.recovery_marker(self.out, "ok2")["reason"], "unfinished")
+        self.assertTrue((self.out / "voided" / "ok2" / "answerer.jsonl").exists())
+        self.assertIsNone(ma.voided_reason(self.attempts["ok2"]))       # never void: it stays in the score
+        self.assertEqual(self.recover()[0], [])                         # once, ever
 
     def test_a_dead_server_is_failed_never_contaminated(self):
         # The server died before the answer: an error and a breach that says

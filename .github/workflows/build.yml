@@ -103,6 +103,8 @@ jobs:
       skip: ${{ steps.gate.outputs.skip }}
       reason: ${{ steps.gate.outputs.reason }}
       dlt_live: ${{ steps.dlt_live.outputs.run }}
+      skills_python: ${{ steps.slow_steps.outputs.skills_python }}
+      history: ${{ steps.slow_steps.outputs.history }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,8 +146,10 @@ jobs:
             Cross Platform Tests / Linux: server component (1/3)
             Cross Platform Tests / Linux: server component (2/3)
             Cross Platform Tests / Linux: server component (3/3)
-            Cross Platform Tests / Linux: server unit (1/2)
-            Cross Platform Tests / Linux: server unit (2/2)
+            Cross Platform Tests / Linux: server unit (1/4)
+            Cross Platform Tests / Linux: server unit (2/4)
+            Cross Platform Tests / Linux: server unit (3/4)
+            Cross Platform Tests / Linux: server unit (4/4)
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
       # Whether the change reaches what the dlt-sync lifecycle runs against: the skill, and the
@@ -164,9 +168,36 @@ jobs:
             fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+      # Two slow steps, scoped the same way (scripts/ci/slow-steps.spec.ts pins both patterns):
+      # - `skills_python`, "Run skills Python tests" in `Lint and check formatting`: every skill,
+      #   and each file outside skills/ the Python tests read (the examples, the manifests, the
+      #   dlt child protocol, the server files they cross-check), and the script's own definition.
+      # - `history`, "History model through Publisher" and "Eval loop end to end" in `npx test`: every
+      #   skill, the storefront examples the loop runs on, the server both run on (all of
+      #   packages/server but its specs and tests/), the lockfile and manifests that pick its
+      #   Malloy, and the DuckDB CLI pin.
+      # Both also run when this workflow or the setup action changes. A push, or a diff this
+      # cannot read, runs both.
+      - id: slow_steps
+        shell: bash
+        run: |
+          skills_python=true
+          history=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! grep -Eq '^(skills/|examples/|manifests/|docs/dlt-child-protocol\.yaml|package\.json|packages/server/src/(constants\.ts|settings/registry/|service/package_sources/|service/ingest/|retrieval/|logs-package/)|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' <<<"$files"; then
+                skills_python=false
+              fi
+              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|examples/storefront|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
+                history=false
+              fi
+            fi
+          fi
+          echo "skills_python=$skills_python" >> "$GITHUB_OUTPUT"
+          echo "history=$history" >> "$GITHUB_OUTPUT"
 
   # The checks over the docs themselves (scripts/ci): the upgrading guides'
-  # repeated rows and the docs-only gate's own rules. Not gated, so a
+  # repeated rows, the docs-only gate's own rules and the process-decision logs. Not gated, so a
   # documentation-only change, which skips every suite, still runs them; they
   # read files and git only, so there is no install.
   docs_checks:
@@ -186,6 +217,18 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Run the docs checks
         run: bun test ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/docs-only.spec.ts ./scripts/ci/checked-docs.spec.ts
+      # Every process-decision entry is readable, so a PR that only adds one
+      # cannot break the exceptions log merge-when-green.mjs reads on main.
+      - name: The process-decision logs
+        run: node scripts/release/process-decisions.mjs --check
+      # Every upgrade-guide entry is readable and a committed guide matches its
+      # entries. On a landing PR it also needs the guide, as an early warning only:
+      # the branch's push run passes without it, so merge-when-green.mjs refuses
+      # the landing itself, from the pinned commit's tree.
+      - name: The upgrade guide entries
+        env:
+          LANDING: ${{ github.base_ref == 'main' && github.head_ref || '' }}
+        run: node scripts/release/upgrade-guide.mjs --check --landing "$LANDING"
       # A pull request that changes a golden recording what a build writes
       # says whether stored addresses follow: a scheme or epoch bump, or an
       # `address: shape-only <dialects>` changeset line
@@ -298,13 +341,27 @@ jobs:
       # The skills ship Python that no other suite touches: the ledger contract
       # (event types and the grandfathering of legacy shapes), the retrieval
       # scorer, the contamination check, the REST parse. It is
-      # stdlib-only and sub-second, so it rides here rather than earning a job.
-      # The runner's own python3 is enough; there is nothing to install.
+      # stdlib-only, so it rides here rather than earning a job. It has grown to
+      # about 12 minutes, so it runs only when the test gate's `skills_python`
+      # says the change reaches it (on every push).
+      # They run on Python 3.11.2 exactly, not on the runner's own python3: it is
+      # what Debian 12 ships, so it is what a hosted machine that runs the
+      # loop has. A call that needs 3.11.4 once passed every test here and
+      # stopped a real run there. python_version_test.py reads the source for
+      # names newer than 3.11.0; this runs the code. There is nothing else to install.
       # The same command runs locally (`bun run test:skills-python`), and it
       # discovers `*_test.py` rather than listing them, so a new one is picked
       # up without editing this file.
+      - name: Setup Python 3.11.2 for the skills
+        if: needs.test_gate.outputs.skills_python != 'false'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.2"
       - name: Run skills Python tests
-        run: bun run test:skills-python
+        if: needs.test_gate.outputs.skills_python != 'false'
+        run: |
+          python3 -c 'import sys; v = sys.version.split()[0]; sys.exit(None if v == "3.11.2" else f"python3 is {v}, not 3.11.2")'
+          bun run test:skills-python
   # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
   # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
   # All need dlt and pyarrow at their pins, which `uv run` installs; the same
@@ -492,17 +549,16 @@ jobs:
             exit 1
           fi
       # The history tests below write the Parquet store the server reads with
-      # the DuckDB CLI (or uv). Credible's runners have it; GitHub's hosted
-      # ubuntu-latest, which a fork's pull request runs on, has neither, so
-      # every fork PR failed here. Install the CLI of the engine's version
+      # the DuckDB CLI (or uv), and the end-to-end test runs the CLI itself, so
+      # uv alone is not enough. Install the CLI of the engine's version
       # (scripts/duckdb-version.js), checked against the release's digest.
       - name: Install the DuckDB CLI if missing (npx only)
         if: matrix.runtime == 'npx'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if command -v duckdb >/dev/null || command -v uv >/dev/null; then
-            echo "duckdb or uv is already on PATH"
+          if command -v duckdb >/dev/null; then
+            echo "duckdb is already on PATH"
             exit 0
           fi
           version=$(node scripts/duckdb-version.js)
@@ -528,13 +584,33 @@ jobs:
       # has no built server, so these run here, and a missing server fails.
       # history_model_test and record_test read the model
       # through Publisher too (history_server.model_rows), beside the writers.
+      # About 15 minutes, so it runs only when the test gate's `history` says the
+      # change reaches it (on every push).
+      # On Python 3.11.2, as in the skills Python job, and
+      # without putting it on PATH for the steps after these two.
+      - name: Setup Python 3.11.2 for the eval loop
+        id: loop_python
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.2"
+          update-environment: false
       - name: History model through Publisher (npx only)
-        if: matrix.runtime == 'npx'
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
         working-directory: skills/eval-loop/scripts
         env:
           HISTORY_SERVER_REQUIRED: "1"
-        run: python3 -m unittest history_malloy_test history_model_test record_test
-      # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
+          LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
+        run: '"$LOOP_PYTHON" -m unittest history_malloy_test history_model_test record_test'
+      # The eval loop's commands end to end against this job's built server: only the model
+      # calls and the loader of a stored record are stood in for.
+      - name: Eval loop end to end (npx only)
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        working-directory: skills/eval-loop/scripts
+        env:
+          HISTORY_SERVER_REQUIRED: "1"
+          LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
+        run: '"$LOOP_PYTHON" -m unittest loop_end_to_end_test'
       - name: Setup uv
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
@@ -990,7 +1066,8 @@ jobs:
   # The test suites, on Linux only, split into parallel groups behind one
   # required check, `Cross Platform Tests / Platform: (ubuntu-latest)`. macOS
   # and Windows run on main as it moves, as a release gate (release-gates.yml),
-  # and on a PR labelled `cross-platform` (cross-platform-nightly.yml).
+  # and once on a platform-sensitive PR, on its reviewed head
+  # (merge-when-green.mjs, cross-platform-nightly.yml).
   cross_platform_test:
     name: Cross Platform Tests
     needs: test_gate

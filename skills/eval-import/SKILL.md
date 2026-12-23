@@ -52,9 +52,10 @@ judgement. `scripts/import_cases.py` (step 7) checks what you wrote and seals it
 | question + prose criteria | see step 4 | depends on what the criterion is |
 
 **No golden holding a value imports as `verified`.** A provisional golden is not
-scored. `verify_goldens.py --promote` is the way out; tell the user that command
-when you hand over provisional goldens, because until it runs the set scores
-nothing. What "verified" takes depends on who has the authority over the
+scored. `verify_goldens.py --set <set> --promote` is the way out: an agent that
+did not write the golden checks it. Tell the user that command, and that it is
+one paid call for each golden, when you hand over provisional goldens, because
+until it runs the set scores nothing. What "verified" takes depends on who has the authority over the
 answer, and is in `reference/deriving-a-golden.md`, with the authority, the
 definitions and the rubric's parts every golden states. Never guess an
 authority or an attestation: leave it in `toSupply` for a person. The statuses
@@ -233,10 +234,10 @@ Then tell the user what arrived, in these terms:
 ```
 
 Say the scorable count, not only the case count: 12 is what a first run can
-score. Say what turns the provisional ones scorable: a truth package
-(`init_truth_package.py`), then `verify_goldens.py --set <set> --publisher
-<truth> --promote`. The three provisional buckets are different work: "with
-their query" needs a re-run, "a number alone" a derivation, and "nothing to
+score. Say what turns the provisional ones scorable:
+`verify_goldens.py --set <set> --promote`. No truth package is needed; with one
+(`init_truth_package.py`), raw data checks the values too. The three provisional buckets are different work: "with
+their query" needs that command, "a number alone" a derivation, and "nothing to
 compare yet" a golden nobody has derived. 47 from 50 means three lines did not
 parse; the findings say which.
 

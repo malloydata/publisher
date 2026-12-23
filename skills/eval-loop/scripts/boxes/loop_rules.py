@@ -256,6 +256,49 @@ def all_right(readings: dict[str, str | None]) -> bool:
     return bool(readings) and all(compare_rules.right_every_try(r) for r in readings.values())
 
 
+# A set nearly every question of which passes leaves the loop nothing to fix. Chosen by judgement, not
+# measured: at least 9 of 10 right, over at least 10 questions.
+TOO_EASY_SHARE = 0.9
+TOO_EASY_FROM = 10
+
+
+def too_easy_words(right: int, of: int) -> str:
+    """What to say beside a score nearly every question passed; empty for any other."""
+    if of < TOO_EASY_FROM or right < TOO_EASY_SHARE * of:
+        return ""
+    return (f"{right} of {of} pass, so this set is too easy to drive improvement: it can catch a regression, and "
+            f"shows few failures to fix. Add harder questions, or questions people asked, from the logs "
+            f"(the sample-logs workflow)")
+
+
+# ---- What an improve-quality run works for ----
+# Set once, when the run begins, by a person or by the workflow's inputs (R begin --objective, eval.py
+# optimize --objective), and kept on the run's row. A run that stored none reads as the default.
+RUN_OBJECTIVES = {
+    "answer_quality": "right answers: the run may stop once every working question is right on every try",
+    "first_search": "right answers, and the first search: once every answer is right, the run still goes on while "
+                    "the search phase is open",
+}
+DEFAULT_OBJECTIVE = "answer_quality"
+RIGHT_ANSWERS_NEXT = ("go_on", "answer_check", "end")
+
+
+def right_answers_next(*, all_right: bool, phase: str, objective: str, waiting: Iterable[str]) -> str:
+    """What right answers do to an improve-quality run now (RIGHT_ANSWERS_NEXT). The one answer for both ways
+    a run is conducted: optimize.py and R show (record.phase_steps).
+
+      go_on         they end nothing: not every working question is right (`all_right`), or the objective is
+                    `first_search` and the search phase is open. What closes that phase is search_phase's: the
+                    first search finds every question, the loop's limits, no cause left a search change can act
+                    on, or the conductor's written reason. The budget stops the run on its own
+      answer_check  nothing is left to fix, and the edits kept at search (`waiting`) still need their answer
+                    check before the run ends
+      end           nothing is left to do"""
+    if not all_right or (objective == "first_search" and phase == "search"):
+        return "go_on"
+    return "answer_check" if list(waiting) else "end"
+
+
 # ---- The stack of kept edits a run's checks stand on ----
 # A run's state (record.py keeps it in state.json and a resume rebuilds it from the stored rows) holds its
 # candidates, its checks and the check of every question it started from (`origin`). These rules read that
@@ -422,10 +465,24 @@ def step_end(asked_status: str, asked_reason: str, held: bool, golden_read: bool
 # A stored step row says what happened: it started, and it ended done, stopped or skipped. How a reader
 # takes the step is this rule: a step with no end that the run went on past is done, one nobody ended is
 # running and then lost, and a command that stopped and was then done again is "retried" (the page's
-# "failed once, then passed when it was run again"). The stored status is never changed by it.
-STEP_READING_VERSION = 1
+# "failed once, then passed when it was run again"). A step nobody ended, in which an R command failed with an
+# error of its own (CRASHED) that no later command got past, is "blocked": it waits for a person, however long
+# ago that was. The stored status is never changed by it.
+STEP_READING_VERSION = 2  # 2: `blocked`; a workflow step's clock runs from its run's last row, not its own start
+# The reason code of the command step R stores when one of its own commands ends with a Python error.
+CRASHED = "crashed"
 LOST_AFTER_S = 2 * 60 * 60
-STEP_READINGS = ("done", "stopped", "skipped", "retried", "running", "lost", "voided")
+STEP_READINGS = ("done", "stopped", "skipped", "retried", "running", "blocked", "lost", "voided")
+
+
+def _step_last(rows: Iterable[dict[str, Any]]) -> dict[int, str]:
+    """When each step last did anything, by its `seq`: a command, its own newest row; a workflow step, the newest
+    row of it and of every later step, so a run whose commands go on is not lost for having started long ago."""
+    rows = list(rows)
+    commands = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
+    return {q: max(str(r.get("at") or "") for r in rows
+                   if int(r["seq"]) == q or (q not in commands and int(r["seq"]) > q))
+            for q in {int(r["seq"]) for r in rows}}
 
 
 def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dict[int, str]:
@@ -433,24 +490,28 @@ def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dic
     its `seq`, from the run's stored `step` rows. `now` is the time to read
     at (ISO, UTC): a step with no end and nothing after it is `lost` once its
     last row is LOST_AFTER_S old, and `running` before that or with no `now`.
+    A workflow step's last row is the newest of its own and its commands'.
 
     - `voided`: a person voided it.
     - `retried`: a command that ended stopped, when a later command that was
       not voided did the same thing and was done: the same label, or with no
       label the same measurement.
+    - `blocked`: a workflow step with no end, in which a command ended
+      CRASHED and was not retried or voided.
     - else the status it ended with; with no end, `done` when the run went on
       past it (a command with any later step; a step when a later step began
       a different task)."""
+    rows = list(rows)
     steps: dict[int, dict[str, Any]] = {}
     for r in rows:
         s = steps.setdefault(int(r["seq"]), {"task": None, "command": False, "ended": None, "label": None,
-                                             "run_id": None, "voided": False, "last": ""})
+                                             "run_id": None, "voided": False, "crashed": False})
         s["task"] = max(filter(None, [s["task"], r.get("task") or None]), default=None)
         s["command"] = s["command"] or r.get("command") in (True, "true", "True", "1")
         s["label"] = max(filter(None, [s["label"], r.get("label") or None]), default=None)
         s["run_id"] = max(filter(None, [s["run_id"], r.get("run_id") or None]), default=None)
-        s["last"] = max(s["last"], str(r.get("at") or ""))
         if r.get("event") == "ended":
+            s["crashed"] = s["crashed"] or r.get("reason") == CRASHED
             s["ended"] = max(s["ended"] or "", r.get("status") or "")
         s["voided"] = s["voided"] or r.get("event") == "voided"
     if not steps:
@@ -459,6 +520,7 @@ def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dic
     last_task = steps[tasked[-1]]["task"] if tasked else None
     other = max((q for q in tasked if steps[q]["task"] != last_task), default=-1)
     last_seq = max(steps)
+    last = _step_last(rows)
     first: dict[int, str] = {}
     for q, s in steps.items():
         went_on = bool(s["task"]) and last_task is not None and (s["task"] != last_task or other > q)
@@ -467,7 +529,7 @@ def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dic
         elif (s["command"] and last_seq > q) or went_on:
             first[q] = "done"
         else:
-            first[q] = "lost" if now and _seconds_between(s["last"], now) > LOST_AFTER_S else "running"
+            first[q] = "lost" if now and _seconds_between(last[q], now) > LOST_AFTER_S else "running"
     done_label: dict[str, int] = {}
     done_run: dict[str, int] = {}
     for q, s in steps.items():
@@ -482,10 +544,14 @@ def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dic
             (bool(s["run_id"]) and done_run.get(s["run_id"], -1) > q)
         out[q] = "voided" if s["voided"] else "retried" if s["command"] and first[q] == "stopped" and again \
             else first[q]
+    crashed = max((q for q, s in steps.items() if s["command"] and s["crashed"] and out[q] == "stopped"), default=-1)
+    for q, s in steps.items():
+        if not s["command"] and out[q] in ("running", "lost") and crashed > q:
+            out[q] = "blocked"
     return out
 
 
-STEP_DEADLINE_VERSION = 1
+STEP_DEADLINE_VERSION = 2  # 2: from the run's last row for a workflow step (_step_last)
 
 
 def step_deadlines(rows: Iterable[dict[str, Any]]) -> dict[int, str]:
@@ -493,10 +559,7 @@ def step_deadlines(rows: Iterable[dict[str, Any]]) -> dict[int, str]:
     stored for it: its last row's time plus LOST_AFTER_S, by its `seq`. Stored beside the reading, so a reader
     can tell a step that was cut off without another write and without a second copy of LOST_AFTER_S."""
     rows = list(rows)
-    last: dict[int, str] = {}
-    for r in rows:
-        q = int(r["seq"])
-        last[q] = max(last.get(q, ""), str(r.get("at") or ""))
+    last = _step_last(rows)
     return {q: (measure_rules.instant(last[q]) + datetime.timedelta(seconds=LOST_AFTER_S)).isoformat()
             for q, x in step_readings(rows).items() if x == "running" and last.get(q)}
 
@@ -561,7 +624,7 @@ def run_stop_reason(steps: Iterable[dict[str, Any]]) -> str | None:
     return max(reasons, default="") or None
 
 
-RUN_NUMBERS_VERSION = 1
+RUN_NUMBERS_VERSION = 3  # 3: a question with no golden to score it by is in no total; 2: a blocked step is stopped
 
 
 def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, Any]],
@@ -571,17 +634,19 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
 
     `checks`: its checks that have no voided run, each with its `verdict`
     (VALID, INVALID, unverified), `role`, `selection` (of its first run),
-    `cases`, `passed_a`, `passed_b`, and its questions right on every try
+    `cases`, `no_golden`, `passed_a`, `passed_b`, and its questions right on every try
     and on some (`right_every`, `right_some`). A quality number counts only
     from a VALID check of every question; a focus check answered fewer. The
     baseline check is carried whatever its verdict.
     `replays`: its usable replays (measure_rules.usable_replay); its latency
     is the newest.
     `steps`: its stored `step` rows, read at `now` as step_readings reads them
-    (the step facts are read at the same time). A workflow step that stopped or
-    was lost counts as stopped; a command that failed inside a step that went
+    (the step facts are read at the same time). A workflow step that stopped, is
+    blocked or was lost counts as stopped; a command that failed inside a step that went
     on does not."""
-    checks = list(checks)
+    # A check's `cases` counts every question of it; its tries answered only those a golden can score.
+    checks = [c if c.get("cases") in (None, "") else {**c, "cases": int(c["cases"]) - int(c.get("no_golden") or 0)}
+              for c in checks]
     counted = [c for c in checks if c.get("verdict") == "VALID" and (c.get("selection") or "all") == "all"]
     base = [c for c in checks if c.get("role") == "baseline"]
 
@@ -611,7 +676,7 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
         "checks_unverified": sum(1 for c in checks if c.get("verdict") == "unverified"), "checks_total": len(checks),
         "latency_run_id": newest and newest["run_id"], "latency_p50_ms": newest and newest.get("p50_ms"),
         "latency_p95_ms": newest and newest.get("p95_ms"), "latency_total_ms": newest and newest.get("total_ms"),
-        "steps_stopped": sum(1 for q, s in read.items() if q not in command and s in ("stopped", "lost")),
+        "steps_stopped": sum(1 for q, s in read.items() if q not in command and s in ("stopped", "blocked", "lost")),
         "steps_running": sum(1 for s in read.values() if s == "running"),
         "workflows_done": sum(1 for q, s in read.items() if q not in command and s == "done")}
 

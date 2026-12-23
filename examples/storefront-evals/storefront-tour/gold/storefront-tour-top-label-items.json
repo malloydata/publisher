@@ -18,5 +18,302 @@
   "note": "agree on items"
  },
  "derivedAt": "2026-12-12",
- "truthPackage": "storefront-tour-truth"
+ "truthPackage": "storefront-tour-truth",
+ "confirmation": {
+  "at": "2026-12-23T07:19:54Z",
+  "goldenSha": "a470fe42b1df6eee",
+  "model": "e21b3803bc01250e973bc8d626670eaec82175562051e44dff5e5218035db575",
+  "query": "run: order_items -> { group_by: label is brand aggregate: items is order_item_count order_by: items desc limit: 1 }",
+  "costUsd": 0.24433839999999998,
+  "verdict": "confirmed",
+  "why": "Label reads naturally as brand, and the model defines line items sold as count(), so all statuses count. Drift leads with 3082 against Cobalt's 3011, with no join fan-out or null brands, and it still leads without returned and cancelled lines. Only counting Complete lines alone would put Cobalt ahead (1964 to 1944), and the model does not define items sold that way.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: order_items -> { group_by: brand aggregate: n is count(), ids is count(id), not_returned is count() { where: status != \"Returned\" and status != \"Cancelled\" } order_by: n desc limit: 15 }",
+    "shows": "Drift has 3082 rows and 3082 distinct line ids, ahead of Cobalt at 3011, and still leads 2787 to 2736 without returned and cancelled lines.",
+    "rows": [
+     {
+      "brand": "Drift",
+      "n": 3082,
+      "ids": 3082,
+      "not_returned": 2787
+     },
+     {
+      "brand": "Cobalt",
+      "n": 3011,
+      "ids": 3011,
+      "not_returned": 2736
+     },
+     {
+      "brand": "Loft",
+      "n": 2438,
+      "ids": 2438,
+      "not_returned": 2215
+     },
+     {
+      "brand": "Meridian",
+      "n": 2418,
+      "ids": 2418,
+      "not_returned": 2215
+     },
+     {
+      "brand": "Cedar",
+      "n": 2059,
+      "ids": 2059,
+      "not_returned": 1875
+     },
+     {
+      "brand": "Aurora",
+      "n": 2018,
+      "ids": 2018,
+      "not_returned": 1822
+     },
+     {
+      "brand": "Alpine",
+      "n": 1993,
+      "ids": 1993,
+      "not_returned": 1807
+     },
+     {
+      "brand": "Nomad",
+      "n": 1965,
+      "ids": 1965,
+      "not_returned": 1807
+     },
+     {
+      "brand": "Harbor",
+      "n": 1965,
+      "ids": 1965,
+      "not_returned": 1786
+     },
+     {
+      "brand": "Vertex",
+      "n": 1883,
+      "ids": 1883,
+      "not_returned": 1711
+     },
+     {
+      "brand": "Summit",
+      "n": 1533,
+      "ids": 1533,
+      "not_returned": 1391
+     },
+     {
+      "brand": "Willow",
+      "n": 991,
+      "ids": 991,
+      "not_returned": 886
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: status aggregate: n is count(), ids is count(id), null_brand is count() { where: brand is null }, drift is count() { where: brand = \"Drift\" }, cobalt is count() { where: brand = \"Cobalt\" }, first_at is min(created_at), last_at is max(created_at) }",
+    "shows": "No line in any status has a null brand, ids are unique within each status, and the data runs from 2023-01-01 to 2025-12-31.",
+    "rows": [
+     {
+      "status": "Complete",
+      "n": 16326,
+      "ids": 16326,
+      "null_brand": 0,
+      "drift": 1944,
+      "cobalt": 1964,
+      "first_at": "2023-01-01T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Shipped",
+      "n": 3884,
+      "ids": 3884,
+      "null_brand": 0,
+      "drift": 488,
+      "cobalt": 429,
+      "first_at": "2023-01-04T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Processing",
+      "n": 2828,
+      "ids": 2828,
+      "null_brand": 0,
+      "drift": 355,
+      "cobalt": 343,
+      "first_at": "2023-01-05T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     },
+     {
+      "status": "Returned",
+      "n": 1257,
+      "ids": 1257,
+      "null_brand": 0,
+      "drift": 168,
+      "cobalt": 148,
+      "first_at": "2023-01-02T00:00:00.000Z",
+      "last_at": "2025-10-31T00:00:00.000Z"
+     },
+     {
+      "status": "Cancelled",
+      "n": 1061,
+      "ids": 1061,
+      "null_brand": 0,
+      "drift": 127,
+      "cobalt": 127,
+      "first_at": "2023-01-04T00:00:00.000Z",
+      "last_at": "2025-12-31T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: products -> { group_by: brand aggregate: n is count(), ids is count(product_id), names is count(name) order_by: brand }",
+    "shows": "product_id is unique within every brand and there are 12 cleanly distinct brand spellings, so no brand is split across variants.",
+    "rows": [
+     {
+      "brand": "Alpine",
+      "n": 16,
+      "ids": 16,
+      "names": 15
+     },
+     {
+      "brand": "Aurora",
+      "n": 16,
+      "ids": 16,
+      "names": 15
+     },
+     {
+      "brand": "Cedar",
+      "n": 16,
+      "ids": 16,
+      "names": 16
+     },
+     {
+      "brand": "Cobalt",
+      "n": 24,
+      "ids": 24,
+      "names": 23
+     },
+     {
+      "brand": "Drift",
+      "n": 24,
+      "ids": 24,
+      "names": 20
+     },
+     {
+      "brand": "Harbor",
+      "n": 16,
+      "ids": 16,
+      "names": 14
+     },
+     {
+      "brand": "Loft",
+      "n": 19,
+      "ids": 19,
+      "names": 19
+     },
+     {
+      "brand": "Meridian",
+      "n": 19,
+      "ids": 19,
+      "names": 16
+     },
+     {
+      "brand": "Nomad",
+      "n": 15,
+      "ids": 15,
+      "names": 14
+     },
+     {
+      "brand": "Summit",
+      "n": 12,
+      "ids": 12,
+      "names": 12
+     },
+     {
+      "brand": "Vertex",
+      "n": 15,
+      "ids": 15,
+      "names": 14
+     },
+     {
+      "brand": "Willow",
+      "n": 8,
+      "ids": 8,
+      "names": 8
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: order_items -> { group_by: order_id, product_id, sale_price, created_at, b is products.brand aggregate: n is count() } -> { group_by: b aggregate: distinct_lines is count(), line_rows is n.sum() order_by: distinct_lines desc }",
+    "shows": "Collapsing lines that match on order, product, price and date leaves Drift first, 3079 to 3008.",
+    "rows": [
+     {
+      "b": "Drift",
+      "distinct_lines": 3079,
+      "line_rows": 3082
+     },
+     {
+      "b": "Cobalt",
+      "distinct_lines": 3008,
+      "line_rows": 3011
+     },
+     {
+      "b": "Loft",
+      "distinct_lines": 2436,
+      "line_rows": 2438
+     },
+     {
+      "b": "Meridian",
+      "distinct_lines": 2412,
+      "line_rows": 2418
+     },
+     {
+      "b": "Cedar",
+      "distinct_lines": 2053,
+      "line_rows": 2059
+     },
+     {
+      "b": "Aurora",
+      "distinct_lines": 2015,
+      "line_rows": 2018
+     },
+     {
+      "b": "Alpine",
+      "distinct_lines": 1987,
+      "line_rows": 1993
+     },
+     {
+      "b": "Harbor",
+      "distinct_lines": 1960,
+      "line_rows": 1965
+     },
+     {
+      "b": "Nomad",
+      "distinct_lines": 1956,
+      "line_rows": 1965
+     },
+     {
+      "b": "Vertex",
+      "distinct_lines": 1879,
+      "line_rows": 1883
+     },
+     {
+      "b": "Summit",
+      "distinct_lines": 1529,
+      "line_rows": 1533
+     },
+     {
+      "b": "Willow",
+      "distinct_lines": 991,
+      "line_rows": 991
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

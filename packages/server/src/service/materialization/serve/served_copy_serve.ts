@@ -2817,7 +2817,7 @@ function declaresBlocks(def: unknown): boolean {
 // (a dimension) is not this flag's to catch: the plan refuses a table built
 // over a given (`reads_given`, `inherited_where_with_given`), and the served
 // copy's field check drops a re-root that loses a field (`fields_not_carried`).
-export function refinesNamedQuery(
+function refinesNamedQuery(
    node:
       | { base?: { hop: string; sourceID?: string; def?: unknown } }
       | undefined,

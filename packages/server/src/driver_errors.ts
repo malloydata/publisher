@@ -73,8 +73,10 @@ export function isDuckDBReadOnlyCryptoRefusal(message: string): boolean {
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
  *
  * `ENOTFOUND` is left out: a host name that does not resolve is almost always
- * a wrong host in the connection's config, which a retry will not fix.
- * `EAI_AGAIN` is the transient DNS failure, and is in.
+ * a wrong host in the connection's config, which a retry will not fix. A
+ * caller that waits out an outage instead of retrying one statement counts it
+ * ({@link ConnectionFailureOptions.unresolvedHost}). `EAI_AGAIN` is the
+ * transient DNS failure, and is in.
  */
 const NODE_CONNECTION_CODES = new Set([
    "ECONNREFUSED",
@@ -86,6 +88,12 @@ const NODE_CONNECTION_CODES = new Set([
    "EHOSTUNREACH",
    "ENETUNREACH",
 ]);
+
+/** Node's code for a host name that does not resolve. */
+const UNRESOLVED_HOST_CODE = "ENOTFOUND";
+
+/** {@link UNRESOLVED_HOST_CODE} as a driver words it with the code dropped. */
+const UNRESOLVED_HOST_MESSAGE = /^(Error: )?getaddrinfo ENOTFOUND\b/;
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
@@ -233,8 +241,16 @@ function causeChainHasTlsVerificationFailure(error: Error): boolean {
  * code ({@link MYSQL_CONFIG_CODES}). Message text is the last resort, for
  * drivers that raise one with no code, and is matched whole so a value quoted
  * inside a longer message cannot match.
+ *
+ * The one classifier for a connection failure: the query path, a build's
+ * retry answer and the store's readiness all read it, and differ only in
+ * {@link ConnectionFailureOptions}.
  */
-export function isConnectionFailure(error: unknown): boolean {
+export function isConnectionFailure(
+   error: unknown,
+   options: ConnectionFailureOptions = {},
+): boolean {
+   const unresolvedHost = options.unresolvedHost ?? false;
    for (const current of causeChain(error)) {
       const { code, fatal } = current as Error & {
          code?: unknown;
@@ -242,6 +258,7 @@ export function isConnectionFailure(error: unknown): boolean {
       };
       if (typeof code === "string") {
          if (NODE_CONNECTION_CODES.has(code)) return true;
+         if (unresolvedHost && code === UNRESOLVED_HOST_CODE) return true;
          if (POSTGRES_CONNECTION_SQLSTATE.test(code)) return true;
          if (
             SQLSERVER_CONNECTION_CODES.has(code) ||
@@ -264,8 +281,20 @@ export function isConnectionFailure(error: unknown): boolean {
       if (CODELESS_CONNECTION_MESSAGES.some((re) => re.test(message))) {
          return true;
       }
+      if (unresolvedHost && UNRESOLVED_HOST_MESSAGE.test(message)) return true;
    }
    return false;
+}
+
+/** How {@link isConnectionFailure} reads a failure for its caller. */
+interface ConnectionFailureOptions {
+   /**
+    * Whether a host name that does not resolve (`ENOTFOUND`) counts. False
+    * (the default) on the query path and a build's retry answer, where it is
+    * a wrong host a retry will not fix; true for the store's readiness, which
+    * waits out any outage of its database.
+    */
+   unresolvedHost?: boolean;
 }
 
 /**
@@ -508,8 +537,8 @@ export function isPostgresPrivilegeRefusal(err: unknown): boolean {
  * - 57014, the statement was canceled by its timeout: it already waited, and
  *   would only wait again.
  */
-export const PERMANENT_CODES = new Set(["3D000", "53100", "57014"]);
-export const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
+const PERMANENT_CODES = new Set(["3D000", "53100", "57014"]);
+const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /**
@@ -524,7 +553,7 @@ export const PERMANENT_CODE = /^28[0-9A-Z]{3}$/;
  * on those databases, and so is an Azure SQL database being moved, throttled
  * or not yet available (40197, 40501, 40613).
  */
-export const TRANSIENT_CODES = new Set([
+const TRANSIENT_CODES = new Set([
    "53300",
    "57P01",
    "57P02",
@@ -542,7 +571,7 @@ export const TRANSIENT_CODES = new Set([
 
 // MALLOY-GAP(unfiled): ConnectionErrorKind from each db-* driver
 /** mysql2's `errno` and tedious's `number` for the codes above. */
-export const TRANSIENT_ERROR_NUMBERS = new Set([
+const TRANSIENT_ERROR_NUMBERS = new Set([
    1040, 10928, 10929, 10936, 40197, 40501, 40613,
 ]);
 
@@ -567,7 +596,7 @@ export const TRANSIENT_ERROR_NUMBERS = new Set([
  * codeless messages {@link isConnectionFailure} reads); what a caller does
  * with a kind (retry, answer 502, keep serving) is the caller's policy.
  */
-export type ConnectionErrorKind =
+type ConnectionErrorKind =
    | "unreachable"
    | "auth"
    | "busy"

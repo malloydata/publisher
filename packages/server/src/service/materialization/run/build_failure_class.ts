@@ -37,6 +37,7 @@ import {
    UnconfiguredConnectionError,
    ContractCaptureFailedError,
    CutSwapUnsettledError,
+   FenceStaleError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
    sessionBrokerRefusal,
@@ -199,6 +200,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof ContractCaptureFailedError) return true;
    // A swap another runner cut short, not yet settled: a retry, once it is.
    if (err instanceof CutSwapUnsettledError) return true;
+   // A newer owner's epoch wrote the table: the same run never may.
+   if (err instanceof FenceStaleError) return false;
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds

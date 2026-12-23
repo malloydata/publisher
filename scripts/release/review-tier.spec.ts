@@ -18,6 +18,7 @@ import {
   parseRange,
   resultBlock,
   runChecks,
+  sizeWarning,
 } from "./review-tier.mjs";
 
 const mod = (file: string, patch = "") => ({ file, status: "modified", patch });
@@ -59,6 +60,46 @@ describe("review tiers", () => {
     ]) {
       expect([f, tierOf([mod(f)])]).toEqual([f, "high"]);
     }
+  });
+  it("high: a guide, a skill, a cache or an index that left CODEOWNERS keeps its tier", () => {
+    for (const f of [
+      "packages/server/src/service/model/render_tag_findings_cache.ts",
+      "packages/server/src/service/model/render_tag_findings_cache.spec.ts",
+      "packages/server/src/mcp/tools/docs_search/malloy_docs_index.json",
+      "packages/server/src/mcp/tools/docs_search/build_docs_index.ts",
+      "docs/materialization.md",
+      "docs/discovery-and-access.md",
+      "skills/malloy-materialization/SKILL.md",
+      "skills/malloy-modeling/SKILL.md",
+    ]) {
+      expect(computeTier([mod(f)])).toEqual({
+        tier: "high",
+        reasons: expect.arrayContaining([
+          `${f}: a guide, a skill, a cache or an index beside the annotation and API surfaces`,
+        ]),
+      });
+    }
+    // Still code-owned: the spec beside a listed reader.
+    expect(
+      tierOf([
+        mod("packages/server/src/service/model/render_tag_targets.spec.ts"),
+      ]),
+    ).toBe("high");
+    // The engines left the list too, onto the security paths.
+    for (const f of [
+      "packages/server/src/service/extracts/extract_binding.ts",
+      "packages/server/src/service/extracts/extract_scan.ts",
+      "packages/server/src/service/materialization/plan/materialize_plan.ts",
+      "packages/server/src/service/materialization/plan/rollup_plan.ts",
+    ]) {
+      const { tier, reasons } = computeTier([mod(f)]);
+      expect([f, tier]).toEqual([f, "high"]);
+      expect(reasons).toContain(`${f}: a security path`);
+    }
+    // A sibling engine that was never listed stays medium.
+    expect(
+      tierOf([mod("packages/server/src/service/extracts/extract_columns.ts")]),
+    ).toBe("medium");
   });
   it("the gate's own files are high: REVIEW.md, the briefs, a SECURITY_PATHS deletion", () => {
     expect(tierOf([mod("REVIEW.md", "+a line")])).toBe("high");
@@ -222,6 +263,7 @@ describe("the local checks a diff derives", () => {
     exists: (f: string) => f in files,
     read: (f: string) => files[f] ?? "",
     grep: (w: string) => Object.keys(files).filter((f) => files[f].includes(w)),
+    files: () => Object.keys(files),
   });
   it("a docs-only diff runs only drift, typecheck and lint", () => {
     expect(
@@ -381,5 +423,14 @@ describe("--run needs a built SDK", () => {
     expect(msg).toContain("scripts/dev/worktree-bootstrap.sh --build");
     expect(msg).toContain("@malloy-publisher/sdk");
     expect(missingBuild(() => true)).toBeNull();
+  });
+});
+
+describe("the size warning", () => {
+  it("warns over CodeRabbit's file limit and is silent at or under it", () => {
+    expect(sizeWarning(100)).toBeNull();
+    expect(sizeWarning(101)).toContain("101 changed files");
+    expect(sizeWarning(101)).toContain("Changing the structure");
+    expect(sizeWarning(3, 2)).toContain("limit of 2");
   });
 });

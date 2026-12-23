@@ -100,11 +100,13 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
             : JSON.stringify(
                  trigger === null ? { note: "manual" } : { trigger },
               );
+      // The trigger column beside it, as every release from 0.26.2 writes
+      // it; it alone is read (#2852).
       await db.run(
          `INSERT INTO materializations
-            (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at)
-          VALUES (?, ?, ?, 'MANIFEST_FILE_READY', NULL, ?, NULL, ?, ?)`,
-         [id, ENV_ID, PKG, metadata, createdAt, createdAt],
+            (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, trigger)
+          VALUES (?, ?, ?, 'MANIFEST_FILE_READY', NULL, ?, NULL, ?, ?, ?)`,
+         [id, ENV_ID, PKG, metadata, createdAt, createdAt, trigger ?? null],
       );
    }
 

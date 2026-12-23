@@ -109,7 +109,7 @@ const EXTRACT_ROUTE = "extract";
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** A definition a declaration reads, by name. */
-export interface ExtractAncestor {
+interface ExtractAncestor {
    name: string;
    /** Package-relative path of the file that declares it. */
    modelPath: string;
@@ -213,6 +213,12 @@ export interface ExtractDeclaration {
     * schema first), so it never reads a reader.
     */
    compileText: string;
+   /**
+    * The query statement {@link compileText} ends with, on a line of its own:
+    * the text before it and its line break is the flags and definitions the
+    * query reads, which extracts over one source share.
+    */
+   compileQuery?: string;
    /** The query {@link compileText} defines the extract query as. */
    compileQueryName: string;
    /** Where its query is declared: a file URL and a zero-based line. */
@@ -237,7 +243,7 @@ export interface ExtractDeclaration {
 }
 
 /** One finding an extract's describe found of its origin, with its fixes. */
-export interface OriginFinding {
+interface OriginFinding {
    code: string;
    message: string;
    why?: string;
@@ -263,7 +269,7 @@ export interface ExtractFinding {
  * A stored source over an extract's reader (`extract_reader_stored`): refused
  * alone in the build plan, with a load warning; never a load failure.
  */
-export interface ExtractReaderStored {
+interface ExtractReaderStored {
    modelPath: string;
    /** The stored source's declared name. */
    sourceName: string;
@@ -281,7 +287,7 @@ export interface ExtractReaderStored {
  * in the target's names. Its where: rule is read from the compiled model
  * (extract_query_checks.ts).
  */
-export interface ExtractModelRefinement {
+interface ExtractModelRefinement {
    modelPath: string;
    /** 0-based line of its definition. */
    line: number;
@@ -1161,7 +1167,7 @@ function notebookCells(text: string, file: string): string[] {
 }
 
 /** What the scan reads: the package's files, with any in-memory replacements. */
-export interface ExtractScanInput {
+interface ExtractScanInput {
    packagePath: string;
    /**
     * Package-relative paths whose text replaces (or adds to) what is on
@@ -1647,7 +1653,7 @@ function scopeOf(
 
 /** Identifier tokens' names in `node`, and the connections it names (`x.table(`, `x.sql(`, `x.virtual(`). */
 /** One `<connection>.table('<path>')`, `.sql(…)` or `.virtual(…)` a definition names. */
-export interface SourceRead {
+interface SourceRead {
    connection: string;
    method: "table" | "sql" | "virtual";
    /** A `.table()`'s path, when its argument is a plain string. */
@@ -2752,6 +2758,7 @@ function declarationsOf(
                // malloy-text: the author's own definition, re-emitted token for token
                `query: ${queryText}`,
             ].join("\n"),
+            compileQuery: `query: ${queryText}`,
             ancestors: [...ancestors.values()].sort((a, b) =>
                a.name === b.name
                   ? a.modelPath < b.modelPath
@@ -2970,6 +2977,7 @@ function declarationsOf(
          }),
          query,
       ].join("\n");
+      d.compileQuery = query;
       d.ancestors = d.ancestors.filter((a) =>
          kept.has(`${a.modelPath}\u0000${a.name}`),
       );
@@ -3583,7 +3591,7 @@ export function formatExtractFindings(
  * and each ancestor's, by the same walk an extract's address reads
  * ({@link walkAncestry}).
  */
-export interface StoredDeclarationText {
+interface StoredDeclarationText {
    modelPath: string;
    /** A source's or a query's name; a view's as `<source>.<view>`. */
    name: string;

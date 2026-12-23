@@ -21,9 +21,9 @@ export const COUNTERS_END = "<!-- deprecation-counters:end -->";
 const ENTRIES = DEPRECATIONS as readonly Deprecation[];
 
 /** Where an entry stands: due at `removeIn`, waiting, slipped, or a guard. */
-export type Status = "due" | "waits-on-service" | "slipped" | "kept" | "guard";
+type Status = "due" | "waits-on-service" | "slipped" | "kept" | "guard";
 
-export function statusOf(entry: Deprecation): Status {
+function statusOf(entry: Deprecation): Status {
    if (entry.kind === "guard") return "guard";
    if (entry.waitsOn?.slips?.length) return "slipped";
    if (entry.removeIn === "1.0.0" || entry.removeIn === "v0-retirement") {
@@ -82,7 +82,7 @@ function removalOrder(a: RemovalPoint, b: RemovalPoint): number {
 }
 
 /** The generated part of docs/deprecations.md. */
-export function deprecationsReference(): string {
+function deprecationsReference(): string {
    const lines: string[] = [];
    const byRemoval = [...new Set(ENTRIES.map((e) => e.removeIn))].sort(
       removalOrder,
@@ -119,7 +119,7 @@ export function deprecationsReference(): string {
 }
 
 /** The counter labels, for docs/publisher-v1.md §5. */
-export function countersList(): string {
+function countersList(): string {
    return ENTRIES.flatMap((entry) =>
       entry.uses.map(
          (use) =>

@@ -9,8 +9,8 @@ SPDX-License-Identifier: MIT
 > of K-E, row 4 of [binding unification](../binding-unification-design.md#the-six-rows): every
 > build of a stored table commits a generation, as every build of an extract already does. The
 > wire additions (W1–W6), the consolidations (C1–C5) and "one resolver, two policies" are the
-> maintainer's decisions of 2026-12-18. Only the 0.27.2 early acceptance is on `main` (#2754,
-> `ce8ab800be`); the rest is planned. Open questions are listed last and are not decided here.
+> maintainer's decisions of 2026-12-18. The 0.27.2 early acceptance (#2754,
+> `ce8ab800be`) and 0.28.0's required generation (#2770) are on `main`; the tables below name the release each later part waits for. Open questions are listed last and are not decided here.
 >
 > **IDs.** W1–W6 and C1–C5 are this page's; cite them elsewhere as K-E W1, K-E C2. "A2" means
 > only binding unification's build-resolution step (build-run resolution joins the binding store);
@@ -71,7 +71,7 @@ No new applied field is added for it; `appliedGeneration` is a different number 
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | 0.27.2 (on `main`, #2754) | Accepted, optional; written back on the entry as it came; decides nothing; no monotonicity check; standalone runs mint none | Valid                                                                             | Deprecated alias, warns                                      |
 | 0.28.0 (PR-5)             | **Required**: an instruction without one is a 400 (`BUILD_INSTRUCTIONS_INVALID`)                                            | Accepted: a pre-K-E entry, treated as a different build from any that carries one | Removed: 400 (PR-4's B5), if Credible has stopped sending it |
-| 0.29.0                    | Required; a non-newer one refused only for a host that opts in to the fence (W4, SD-D3)                                     | See open question 1                                                               | —                                                            |
+| 0.29.0                    | Required; a non-newer one refused only for a host that opts in to the fence (W4, SD-D3)                                     | Still accepted (question 1)                                                               | —                                                            |
 | 0.30.0                    | Required; a non-newer one refused unconditionally (W4, D2 of the 0.29.0 plan)                                               | Refused                                                                           | —                                                            |
 
 The 0.27.2 acceptance exists so a host can send the 0.28.0 shape before 0.28.0 requires it: it
@@ -260,9 +260,9 @@ Decided by Kyle on 2026-12-18.
 1. **When a generation-less stored entry stops being accepted.** v0 accepts one through 0.28.x and
    refuses it in 0.29.0, together with the W4 fence (a stored generation that is not newer is
    refused): the two are one rule, that every stored entry carries a generation and an older one is
-   refused. Amended 2026-12-20 (D2 of the 0.29.0 plan): 0.29.0 refuses the generation-less entry, and
-   the W4 refusal is opt-in there (the fence) and unconditional in 0.30.0. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in
-   0.29.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
+   refused. Amended 2026-12-20 (D2 of the 0.29.0 plan): the W4 refusal is opt-in in 0.29.0 (the fence) and
+   unconditional in 0.30.0. Amended 2026-12-22: the generation-less refusal ships in 0.30.0 too (row R3
+   of the 0.30.0 plan); 0.29.x still accepts such an entry. 0.28.0 adds the deprecation-register entry `stored-entry-without-generation` (removed in 0.30.0) and an upgrade-guide row. The 0.28.0 flip rebuilds every stored table, so after a host's
    first full rebuild on 0.28.0 it holds none. v1 requires `(address, generation)` on every entry
    from its first release.
 2. **The standalone minter's crash gap.** Accepted for 0.28.0. A build that swapped its table but

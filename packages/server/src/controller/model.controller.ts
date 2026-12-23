@@ -27,7 +27,7 @@ type ApiCompiledModel = components["schemas"]["CompiledModel"];
  * changes what the model routes show, never what a query can reach, and
  * Publisher does not decide who may ask: the gateway in front of it does.
  */
-export interface ModelReadOptions {
+interface ModelReadOptions {
    includeHiddenFilesAndSources?: boolean;
    /** The published version to read; absent, empty or null means `latest`. */
    versionId?: VersionRef;

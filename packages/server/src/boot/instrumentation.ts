@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { externalEnv } from "../settings";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
 import { PrometheusExporter } from "@opentelemetry/exporter-prometheus";
@@ -21,6 +20,7 @@ import {
 } from "@opentelemetry/semantic-conventions";
 import type { Request, Response } from "express";
 import { logger } from "../logger";
+import { RedactingSpanProcessor } from "../otel_span_redaction";
 import {
    httpSpanAttributes,
    undiciSpanAttributes,
@@ -29,6 +29,7 @@ import { LOCATION_FIELDS } from "../redaction";
 import { logStoreExporter } from "../service/logs/log_store_exporter";
 import { publisherMeter } from "../telemetry";
 import { SERVER_VERSION } from "../version";
+import { EventLoopLag } from "./event_loop_lag";
 
 /**
  * The process's one SDK and its Prometheus exporter. Kept on `globalThis`
@@ -119,13 +120,17 @@ function instrument() {
    // Both lists are always passed, empty or not: given none, the SDK builds
    // its own OTLP exporters, aimed at localhost:4318. The span list is never
    // empty, because the SDK registers a tracer only when it is not, and
-   // without one an event record carries no trace or span id.
+   // without one an event record carries no trace or span id. An exported
+   // span carries no SQL statement text unless `tracing.sqlStatementsEnabled`
+   // is on, and its error text is masked (otel_span_redaction.ts).
    const spanProcessors: SpanProcessor[] = otelCollectorUrl
       ? [
-           new BatchSpanProcessor(
-              new OTLPTraceExporter({
-                 url: `${otelCollectorUrl}/v1/traces`,
-              }),
+           new RedactingSpanProcessor(
+              new BatchSpanProcessor(
+                 new OTLPTraceExporter({
+                    url: `${otelCollectorUrl}/v1/traces`,
+                 }),
+              ),
            ),
         ]
       : [DISCARD_SPANS];
@@ -181,17 +186,7 @@ const meter = publisherMeter();
 
 // A stalled loop stops the liveness probe answering (a lost publisher.db store also fails it), so
 // p50/p99/max let an operator correlate liveness restarts with loop pressure.
-// Not registered where the runtime lacks `monitorEventLoopDelay` (some Bun
-// builds).
-const eventLoopHistogram = (() => {
-   try {
-      const histogram = monitorEventLoopDelay({ resolution: 20 });
-      histogram.enable();
-      return histogram;
-   } catch {
-      return null;
-   }
-})();
+const eventLoopLag = new EventLoopLag().start();
 
 const eventLoopLagP50 = meter.createObservableGauge(
    "publisher_event_loop_lag_p50_ms",
@@ -218,22 +213,13 @@ const eventLoopLagMax = meter.createObservableGauge(
    },
 );
 
-// One batch, so the histogram reset cannot race the reads.
-if (eventLoopHistogram) {
-   const histogram = eventLoopHistogram;
-   meter.addBatchObservableCallback(
-      (observableResult) => {
-         observableResult.observe(
-            eventLoopLagP50,
-            histogram.percentile(50) / 1e6,
-         );
-         observableResult.observe(
-            eventLoopLagP99,
-            histogram.percentile(99) / 1e6,
-         );
-         observableResult.observe(eventLoopLagMax, histogram.max / 1e6);
-         histogram.reset();
-      },
-      [eventLoopLagP50, eventLoopLagP99, eventLoopLagMax],
-   );
-}
+// One batch: a read starts a new window, so the three come from one read.
+meter.addBatchObservableCallback(
+   (observableResult) => {
+      const { p50, p99, max } = eventLoopLag.read();
+      observableResult.observe(eventLoopLagP50, p50);
+      observableResult.observe(eventLoopLagP99, p99);
+      observableResult.observe(eventLoopLagMax, max);
+   },
+   [eventLoopLagP50, eventLoopLagP99, eventLoopLagMax],
+);

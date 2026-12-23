@@ -239,6 +239,24 @@ export function refusalOf(
 }
 
 /**
+ * The finding a refusal of source `sourceName` names, in the caller's form:
+ * the verdict's first finding located on that source when it has one
+ * (`readThrough` false), else its first finding, which belongs to a source
+ * the named one reads, a join's or a base's (`readThrough` true).
+ */
+export function refusalFindingFor(
+   verdict: InputVerdict,
+   sourceName: string,
+): { finding: LoadFinding; readThrough: boolean } | undefined {
+   const own = verdict.findings.find(
+      (f) => f.location?.sourceName === sourceName,
+   );
+   const chosen = own ?? verdict.findings[0];
+   if (!chosen) return undefined;
+   return { finding: statusFinding(chosen), readThrough: !own };
+}
+
+/**
  * Each source of a compiled model `contents` that reaches a refused handle,
  * by name, with the verdict that refuses it: what `/status` reports as
  * degraded, and what `load-nothing-servable` counts.

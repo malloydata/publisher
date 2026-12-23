@@ -28,6 +28,7 @@ import type { AddressInfo } from "net";
 import os from "os";
 import path from "path";
 import { setRetrievalConfig } from "../../settings/retrieval_config";
+import { credentialsNow } from "../index/engine_state";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
 import { _clearCredentialFileCacheForTests } from "../llm/credential_file";
 import { _clearEmbeddingProviderForTests } from "../llm/embedding_provider";
@@ -741,6 +742,7 @@ describe("get_context with the embedding key in a credential file", () => {
          status: "error",
          message: "the build failed",
          failedAt: Date.now(),
+         failedWith: credentialsNow(harness.registry),
       });
       const search = await callPayload(
          harness.handlerFor(pkg),
@@ -760,7 +762,7 @@ describe("get_context with the embedding key in a credential file", () => {
       // A rebuild for unread values failed while the key was withheld.
       state.rebuildError = "a value read timed out";
       state.rebuildAt = Date.now() + 60_000;
-      state.failedWithout = { embedding: true, llm: false };
+      state.failedWith = credentialsNow(harness.registry);
       writeCredential(live("key-one"));
       expect(
          (await callPayload(handler, params("failed-without"))).payload
@@ -908,6 +910,71 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(built.isError).toBe(true);
       expect(built.payload.retrieval).toBe("error");
       expect(built.payload.retrieval_reason).toBe("unavailable");
+   });
+
+   it("after a build the provider refused, a replaced file is built with at the next search, inside the cool-down", async () => {
+      refused.add("bad-key");
+      writeCredential(live("bad-key"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      expect(
+         (await untilBuilt(handler, "replaced")).payload.retrieval_reason,
+      ).toBe("unavailable");
+
+      // The same key, written again: a new file, no new build.
+      const failed = harness.registry.engineStates.get(pkg);
+      seen.length = 0;
+      writeCredential(live("bad-key"));
+      for (let i = 0; i < 3; i++)
+         await callPayload(handler, params("replaced"));
+      expect(harness.registry.engineStates.get(pkg)).toBe(failed);
+      expect(seen).toHaveLength(0);
+
+      writeCredential(live("key-one"));
+      expect(
+         (await callPayload(handler, params("replaced"))).payload.retrieval,
+      ).toBe("indexing");
+      expect((await untilBuilt(handler, "replaced")).payload.retrieval).toBe(
+         "semantic",
+      );
+      expect(new Set(seen.map((s) => s.authorization))).toEqual(
+         new Set(["Bearer key-one"]),
+      );
+   });
+
+   it("after a rebuild the provider refused, a replaced file is built with at the next search, inside the cool-down", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      await untilBuilt(handler, "replaced-rebuild");
+      refused.add("bad-key");
+      writeCredential(live("bad-key"));
+      await callPayload(handler, params("replaced-rebuild"));
+      const waiting = () => {
+         const state = harness.registry.engineStates.get(pkg);
+         return state?.status === "ready" && state.rebuildError !== undefined;
+      };
+      expect(await pollUntil(waiting, 10_000)).toBe(true);
+
+      // The same key, written again, waits.
+      seen.length = 0;
+      writeCredential(live("bad-key"));
+      expect(
+         (await callPayload(handler, params("replaced-rebuild"))).payload
+            .retrieval_reason,
+      ).toBe("vectors-rebuild-failed");
+      expect(seen).toHaveLength(0);
+
+      writeCredential(live("key-one"));
+      expect(
+         (await callPayload(handler, params("replaced-rebuild"))).payload
+            .retrieval_reason,
+      ).toBe("vectors-rebuilding");
+      expect(await pollUntil(() => !!readyWithVectors(pkg), 10_000)).toBe(true);
+      expect(
+         (await callPayload(handler, params("replaced-rebuild"))).payload
+            .retrieval,
+      ).toBe("semantic");
    });
 
    it("a key the provider refuses after the build answers error, provider-error", async () => {

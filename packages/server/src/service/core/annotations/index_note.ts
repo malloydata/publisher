@@ -382,7 +382,7 @@ function keyFindings(
  * each key present only when the note writes it. Undefined when no line is
  * `#(index)`.
  */
-export interface IndexPolicy {
+interface IndexPolicy {
    refresh?: "full" | "incremental";
    freshness?: { window?: string; fallback?: "live" | "refuse" };
 }

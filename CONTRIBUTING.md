@@ -39,7 +39,8 @@ All submissions, including submissions by project members, require review. We
 use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests. [REVIEW.md](REVIEW.md) is what a review checks,
-for reviewers and for CodeRabbit, which reviews each pull request once it is ready.
+for reviewers and for CodeRabbit, which comments when it has capacity and is advisory
+([CLAUDE.md](CLAUDE.md#coderabbit)).
 
 A draft pull request runs a quick CI tier: typecheck, lint and formatting, the
 docs checks and the server unit tests. The component, integration, Playwright,
@@ -66,7 +67,7 @@ Thank you for contributing. Here is what to expect.
 - **CI for fork PRs.** A maintainer approves the CI runs on a pull request from a fork, and secrets are never exposed to code from a fork. Lint, typecheck, unit tests and the full Linux suite run then. The real-warehouse tests and the Windows and macOS runs wait until the contribution is accepted and its code has been read.
 - **Triage.** Within two business days you get a thank-you, a check of the DCO sign-off, and a short summary: what the change does, whether it is breaking, and what it still needs (tests, changeset, upgrade-guide row, docs).
 - **A decision.** Within a week a reviewer decides: accept for a patch release, accept for the next minor, request changes, or decline with the reason.
-- **Start with an issue** for a change to behavior or design, so we agree on the approach before you write it.
+- **Start with an issue** for a change to behavior or design, so we agree on the approach before you write it. For code over a stored table, an extract or an input, read [the binding rule](docs/design/bindings.md) first.
 - **We may finish it for you.** Maintainers may add the changeset, the upgrade-guide row, tests and docs. We push to your branch only if you allow maintainer edits and agree to it; otherwise we do it in a follow-up pull request that credits you.
 - **Credit.** The release notes credit you, and when the release ships we comment on your pull request with the version that carries your change.
 - **Sign-off.** Every commit needs a `Signed-off-by` line (`git commit -s`); see the Developer Certificate of Origin above.
