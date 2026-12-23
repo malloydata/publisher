@@ -1628,6 +1628,24 @@ malloy-pub materialize --environment <env> --package <pkg> --wait
 
 `--source <name>` (repeatable) builds only the sources it names. With `--wait` the CLI waits up to 900 seconds (`--timeout <seconds>`) for the run to settle, then prints the package's materialization summary, read from `GET …/packages/{pkg}/status` (`materializationSummary`): one line per item with its state, whether queries are answered from it, and the reason and fix when not. It exits 0 when built and served, 2 when built but not served (the manifest did not load, or an item the run's manifest names, narrowed to `--source` when given, is answered live for a reason other than `unreachable` or `row_level_gate`, which are by design), and 1 when the build failed, any source in the run failed to build, or the wait timed out.
 
+### Telling a slow build from a stuck one
+
+A single build statement (one large extract, say) can run for a long time with nothing in the run's own record changing. Each table a run builds carries two timestamps that let a caller tell a build that is still running from a server that stopped:
+
+- **`startedAt`**: when the table's build first entered `building`. It is written once and never changes.
+- **`updatedAt`**: when the table's row last changed. Besides each phase change, it moves on every renewal of the run's lease, every 30 seconds, while the table is `building`, `built` or `swapping`. A table that has settled (`swapped`, `failed`) or not begun (`planned`) is left alone.
+
+The renewal is the heartbeat and nothing more. It says the server running the build is alive and still holds the run. It does not say the warehouse statement is advancing: a statement that is slow, queued in the warehouse, or blocked on a lock keeps its table's `updatedAt` fresh for as long as the server keeps renewing.
+
+So, for a table in `building`, `built` or `swapping`:
+
+- **`updatedAt` within about the last 90 seconds:** the server is alive and holds the run. The build may be slow, but it has not been abandoned. A run with no end in sight is ended by `materialization.runTimeoutSeconds` when that is set (it is off by default), or by a cancel.
+- **`updatedAt` older than about 90 seconds (three missed renewals):** the server stopped renewing. Either it is gone (crashed or killed), or it is alive but cannot reach its store, or is stalled; in the last two cases the build may still be running, and a renewal that gets through again brings `updatedAt` back. A server that is gone never renews: its lease lapses two minutes after the last renewal, and the run is failed as interrupted by the lease sweep of another process that opens the store, or by the next boot ([local-state.md](local-state.md#run-leases-and-stops)), which frees its slot: `LEASE_EXPIRED` on the planned `/api/v1` run, `metadata.errorCode: RUN_INTERRUPTED` on the legacy route. A process never fails its own runs by the sweep, so a live server that cannot renew keeps the run until it ends, is cancelled, or `materialization.runTimeoutSeconds` ends it.
+
+`now − startedAt` is how long the build has run. `startedAt` is absent on a table that has not entered `building` (one an earlier run already built goes straight to its later phases), and a table that returns to `building` keeps its first start.
+
+The legacy run route, `GET …/materializations/{id}`, answers both on each entry of `targets`. The planned `/api/v1` run answers the tables in flight as `Run.targets`, each with `sourceEntityId`, `tableName`, `phase`, `startedAt` and `updatedAt`.
+
 ## Incremental refresh
 
 By default a refresh rebuilds a materialized source's whole table. A source that only ever gains rows at one end can instead declare that a refresh applies a **bounded delta**:

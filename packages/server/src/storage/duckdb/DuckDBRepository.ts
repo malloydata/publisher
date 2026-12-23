@@ -10,7 +10,7 @@ import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
-import type { RunLeasePolicy } from "./run_lease";
+import { createRunLeasePolicy, type RunLeasePolicy } from "./run_lease";
 import { PackageListRepository } from "./PackageListRepository";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
@@ -36,8 +36,11 @@ export function createDuckDBRepository(
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
-   const materializations = new MaterializationRepository(db, lease);
-   const targets = new MaterializationTargetRepository(db);
+   const leasePolicy = lease ?? createRunLeasePolicy();
+   const materializations = new MaterializationRepository(db, leasePolicy);
+   const targets = new MaterializationTargetRepository(db, () =>
+      leasePolicy.now(),
+   );
    const history = new RunHistoryCache();
 
    /**
@@ -332,7 +335,8 @@ export function createDuckDBRepository(
             (run) => run ?? undefined,
          ),
       forgetRunHistory: () => history.invalidateAll(),
-      // A lease renewal changes no field a run-history reader folds.
+      // A lease renewal changes no field a run-history reader folds; the
+      // target rows it touches are not part of that history.
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),

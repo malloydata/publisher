@@ -40,6 +40,7 @@ import { ownerAndRunColumns } from "./0036_owner_and_run_columns";
 import { storedGenerationMarks } from "./0037_stored_generation_marks";
 import { packageListColumns } from "./0038_package_list_columns";
 import { versionInputChecks } from "./0039_version_input_checks";
+import { materializationTargetStartedAt } from "./0040_materialization_target_started_at";
 import type { Migration } from "./migration";
 
 /**
@@ -89,4 +90,5 @@ export const MIGRATIONS: readonly Migration[] = [
    storedGenerationMarks,
    packageListColumns,
    versionInputChecks,
+   materializationTargetStartedAt,
 ];

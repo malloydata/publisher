@@ -10266,6 +10266,14 @@ components:
           $ref: "#/components/schemas/RunOutcome"
           description: What the run did, per source. Present on every settled run (`committed`, `failed` or
             `cancelled`), with what it had done when it stopped; absent while it is `pending` or `running`.
+        targets:
+          readOnly: true
+          type: array
+          items:
+            $ref: "#/components/schemas/RunTarget"
+          description: "The tables the run is building now: one entry per table whose build has begun and not settled,
+            by `sourceEntityId` and `tableName`. Present while the run is `running` and a build is under way; absent
+            otherwise. A table that finished or failed leaves the list; `summary` and the manifest say how it ended."
         revision:
           readOnly: true
           $ref: "#/components/schemas/Revision"
@@ -10374,6 +10382,46 @@ components:
         build. A run where nothing built is `failed` (`Run.error.reason` `ALL_SOURCES_FAILED` when every source failed
         or was refused). `cancelled` is written once work has stopped, so a cancelled run builds and commits nothing
         more. Whether a committed run's tables are served is `Run.bind`, never the status."
+
+    RunTarget:
+      type: object
+      description: "One table a running run is building. `updatedAt` moves on each phase change and on each renewal of the
+        run's lease, every 30 seconds while the run holds it. A renewal says the server running the build is alive and
+        still holds the run; it says nothing about whether the build's statement is advancing. A target whose
+        `updatedAt` is older than about 90 seconds (three missed renewals) belongs to a server that stopped renewing:
+        one that is gone, whose run is failed with `LEASE_EXPIRED` once its lease lapses, or one that cannot reach
+        its store for now. A live but slow statement keeps its target fresh until it ends, or until
+        `materialization.runTimeoutSeconds` ends the run when that is set."
+      required:
+        - sourceEntityId
+        - tableName
+        - phase
+        - updatedAt
+      properties:
+        sourceEntityId:
+          type: string
+          description: The source the table is built for, as the build plan and the manifest key it.
+        tableName:
+          type: string
+          description: The table the build writes, as `TableAddress.tableName` names it.
+        phase:
+          type: string
+          enum:
+            - building
+            - built
+            - swapping
+          description: "`building`: a statement that writes may be running. `built`: the staging table is complete.
+            `swapping`: the swap onto the served name may be under way. An open set: a client treats a phase it does
+            not know as `building`."
+        startedAt:
+          type: string
+          format: date-time
+          description: When the table's build began (its first `building`). Never changes.
+        updatedAt:
+          type: string
+          format: date-time
+          description: The last phase change or lease renewal, whichever is later.
+      readOnly: true
 
     RunBind:
       type: string

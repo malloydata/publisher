@@ -16192,6 +16192,21 @@ components:
         updatedAt:
           type: string
           format: date-time
+          description: >-
+            When the row last changed: a phase or a statement handle written,
+            and, while the target is `building`, `built` or `swapping`, each
+            renewal of the run's lease (every 30 seconds). That renewal says
+            the server running the build is alive and still holds the run; it
+            says nothing about whether the build's statement is advancing. A
+            target in one of those phases whose `updatedAt` is older than
+            about 90 seconds (three missed renewals) belongs to a server that
+            stopped renewing.
+        startedAt:
+          type: string
+          format: date-time
+          description: >-
+            When the target first entered `building`, never changed after.
+            Absent before then, and on a target a release without it wrote.
 
     BuildPlan:
       type: object

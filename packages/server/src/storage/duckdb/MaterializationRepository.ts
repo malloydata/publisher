@@ -8,6 +8,7 @@ import {
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
+   MaterializationTargetPhase,
    MaterializationUpdate,
 } from "../DatabaseInterface";
 import {
@@ -69,6 +70,18 @@ function hostFence(metadata: Record<string, unknown> | null): number | null {
    const value = metadata?.[FENCE_KEY];
    return isFence(value) ? value : null;
 }
+
+/**
+ * The target phases a lease renewal advances `updated_at` on: a build that
+ * has begun and not settled. `parked` is a swap's settle, `swapping` on the
+ * wire.
+ */
+const IN_FLIGHT_TARGET_PHASES: readonly MaterializationTargetPhase[] = [
+   "building",
+   "built",
+   "swapping",
+   "parked",
+];
 
 /**
  * DuckDB-backed repository for package materializations.
@@ -428,17 +441,36 @@ export class MaterializationRepository {
 
    /**
     * Extend the lease of run `id` while it is active and this process holds
-    * it. False when the run is no longer active or another owner holds it.
+    * it, and in the same transaction move `updated_at` of each of its targets
+    * in flight (`building`, `built`, `swapping`, `parked`) to now: the
+    * heartbeat a reader tells a live build from a stopped process by. It
+    * proves only that this process renewed the lease, not that a statement
+    * advanced. False when the run is no longer active or another owner holds
+    * it, and then no target is touched.
     */
    async renewLease(id: string): Promise<boolean> {
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
-      const rows = await this.db.all<Row>(
-         `UPDATE materializations SET lease_expires_at = ?
-           WHERE id = ? AND lease_owner = ? AND status IN (${placeholders})
-           RETURNING id`,
-         [this.leaseExpiry(), id, ownerOf(this.lease), ...ACTIVE_RUN_STATUSES],
-      );
-      return rows.length > 0;
+      const now = this.lease.now();
+      return this.db.transaction(async (tx) => {
+         const rows = await tx.all<Row>(
+            `UPDATE materializations SET lease_expires_at = ?
+              WHERE id = ? AND lease_owner = ? AND status IN (${placeholders})
+              RETURNING id`,
+            [
+               new Date(now + this.lease.validityMs).toISOString(),
+               id,
+               ownerOf(this.lease),
+               ...ACTIVE_RUN_STATUSES,
+            ],
+         );
+         if (rows.length === 0) return false;
+         await tx.run(
+            `UPDATE materialization_targets SET updated_at = ?
+              WHERE materialization_id = ? AND phase IN (${IN_FLIGHT_TARGET_PHASES.map(() => "?").join(", ")})`,
+            [new Date(now).toISOString(), id, ...IN_FLIGHT_TARGET_PHASES],
+         );
+         return true;
+      });
    }
 
    /** FAILED, in one statement and only while still active, for each of `ids`. */
