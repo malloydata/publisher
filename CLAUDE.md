@@ -23,6 +23,10 @@ CodeRabbit comments on a PR into `main` when it has capacity, and what it says i
 - **A real defect it reports is fixed like any other finding.** When it is cheap, reply on the thread, `Fixed in <sha>: …` or `Not taking this: <why>`, because that is what it learns from. Never let a reply hold a merge.
 - **An agent** never posts the commands that push commits (`fix comments`, `autofix`, `fix-ci`, `local commit`), and never posts to CodeRabbit on someone else's PR.
 
+## Reading a stored table
+
+A model depends on contracts, not tables, and materialization alone decides whether a stored table or an extract still serves a source. Before writing code that loads, compiles, caches or queries over a stored table, an extract or an input, read [docs/design/bindings.md](docs/design/bindings.md).
+
 ## Adding or changing a setting
 
 Every server setting is one entry in the settings registry, `packages/server/src/settings/registry/`. That covers each environment variable, command-line flag and `publisher.config.json` key. Read a setting with `settings.get("<key>")`. Never read `process.env`, `process.argv` or the config file for one: ESLint fails a `process.env` read anywhere in `packages/server/src` outside `src/settings`, the specs and the test helpers.

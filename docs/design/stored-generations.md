@@ -9,8 +9,8 @@ SPDX-License-Identifier: MIT
 > of K-E, row 4 of [binding unification](../binding-unification-design.md#the-six-rows): every
 > build of a stored table commits a generation, as every build of an extract already does. The
 > wire additions (W1–W6), the consolidations (C1–C5) and "one resolver, two policies" are the
-> maintainer's decisions of 2026-12-18. Only the 0.27.2 early acceptance is on `main` (#2754,
-> `ce8ab800be`); the rest is planned. Open questions are listed last and are not decided here.
+> maintainer's decisions of 2026-12-18. The 0.27.2 early acceptance (#2754,
+> `ce8ab800be`) and 0.28.0's required generation (#2770) are on `main`. Open questions are listed last and are not decided here.
 >
 > **IDs.** W1–W6 and C1–C5 are this page's; cite them elsewhere as K-E W1, K-E C2. "A2" means
 > only binding unification's build-resolution step (build-run resolution joins the binding store);

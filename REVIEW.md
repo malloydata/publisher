@@ -86,6 +86,9 @@ mode runs at.
    - A path that can answer from a stored or materialized copy → it gives the same rows as the
      live query for the types, time zones, collations and dialects the change touches, or
      declines.
+   - Code outside materialization works out whether a stored table or an extract still matches
+     (from the build plan, an address, a column list or an age) → it reads the binding instead
+     ([docs/design/bindings.md](docs/design/bindings.md)).
 2. **Data.**
    - A write, rename, delete or multi-step update → running it twice (a retry, a restart, a
      reconcile) or stopping between two steps leaves a state the next run handles.

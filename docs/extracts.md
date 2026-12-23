@@ -137,6 +137,9 @@ make either extract read the other's origin.
 
 ## Readers are bound at load
 
+A reader compiles to a stable handle, and materialization decides which generation it is bound to
+([bindings](design/bindings.md)).
+
 `credible.table('orders')` in a package that declares the extract compiles to that package's own
 table in the storage destination over `credible`'s catalog, never to `credible`'s `main.orders`
 and never to the origin. When the table cannot answer, the query fails with

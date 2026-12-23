@@ -19,6 +19,8 @@ In the design's words, this directory holds the version slot's **record**
   and [§1.4, Ownership](../../../../../docs/design/server-domain.md#14-ownership).
 - Compiling a copy: `Package`, in [`service/package/`](../package/README.md).
 - Fetching a source location: [`service/package_sources/`](../package_sources/README.md).
+- Whether a stored table still serves a version's source: materialization
+  ([`docs/design/bindings.md`](../../../../../docs/design/bindings.md)).
 - Materialization rules: the serving-line rules are
   `materialization/domain/serving_line.ts`, the run history
   `materialization/run/`.
