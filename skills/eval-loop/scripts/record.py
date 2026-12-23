@@ -14427,8 +14427,8 @@ def cmd_sample_logs(a) -> int:
         return 3
     # An agent that wrote none of them confirms each golden with a value. One it cannot confirm needs a person.
     if confirm_goldens(a, st, new, started):
-        print("# exit 3: too little of this turn is left to have every golden confirmed. Run R sample-logs keys "
-              "again: nothing is paid for twice.", file=sys.stderr)
+        print("# exit 3: too little of this turn is left, or of the budget to ask about them all at once, to have every "
+              "golden confirmed. Run R sample-logs keys again: nothing is paid for twice.", file=sys.stderr)
         return 3
     store_new_cases(a, st, new)
     for line in routes_for_keys_words(a, routes):
@@ -14440,8 +14440,10 @@ def cmd_sample_logs(a) -> int:
 
 def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: float = 0.0) -> list[str]:
     """Verify the goldens of `qids` the one way there is (verify_goldens.py --promote, a paid call for each that holds
-    a value) and charge the run for it. A golden asked about already, as it reads now, is not asked again. Returns
-    those there was no time left to ask about. With too little budget none is asked, and it says so: they stay
+    a value) and charge the run for it. A golden an agent gave a verdict on, as it reads now, is not asked about again;
+    one whose agent gave none (golden_rules.CONFIRM_ASK_AGAIN) is, by another run: a run asks about a golden once.
+    Returns those there was no time, or not yet the budget, to ask about. Each reserves the most it may cost, so a
+    small budget asks a few in each turn. When it cannot pay for one, none is asked, and it says so: they stay
     unverified. `reserve_usd` is what must be left in the run's budget after it."""
     import confirm_golden
     import golden_routes
@@ -14449,39 +14451,56 @@ def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: 
     cases = {q: c for q, c in golden_routes.cases_by_qid(a.set_dir).items() if q in qids}
 
     def found(q: str) -> dict:
-        f = golden_routes.ledger.gold_record(a.set_dir, q)
-        return (json.loads(f.read_text()).get("confirmation") or {}) if f.is_file() else {}
+        return confirm_golden.confirmation(a.set_dir, q)
+
+    def stamp(q: str) -> str:
+        return f"{q}@{golden_routes.golden_sha(a.set_dir, cases[q])}"
 
     def charge() -> None:
-        # Read off what it kept, so a turn cut off before this is charged by the next one.
-        charged = st.setdefault("goldens_charged", [])
-        for q in cases:
+        # `goldens_asking`: how many confirmations each golden had when this run went to ask. One kept since is this
+        # run's, and is charged here, or by the next turn when this one is cut off.
+        for q, (had, mark) in (st.get("goldens_asking") or {}).items():
             c = found(q)
-            if "costUsd" in c and f"{q}@{c.get('at')}" not in charged:
-                charged.append(f"{q}@{c.get('at')}")
-                spend(a, st, "confirmed_goldens", c["costUsd"])
+            if c.get("n", 0) > had and "costUsd" in c:
+                st.setdefault("goldens_asked", []).append(mark)
+                st["goldens_asking"] = {k: v for k, v in st["goldens_asking"].items() if k != q}
+                spend(a, st, "confirmed_goldens", c["costUsd"], estimated=c.get("costEstimatedUsd") or 0)
+        st["goldens_asking"] = {}
         st.save()
     charge()
     waits = confirm_golden.awaiting(cases)
-    ask = [q for q in waits if found(q).get("goldenSha") != golden_routes.golden_sha(a.set_dir, cases[q])]
+
+    def answered(q: str) -> bool:
+        c = found(q)
+        return stamp(q) in (st.get("goldens_asked") or []) or (
+            "costUsd" in c and c["outcome"] not in golden_rules.CONFIRM_ASK_AGAIN and f"{q}@{c.get('goldenSha')}" == stamp(q))
+    ask, later = [q for q in waits if not answered(q)], []
     free = [q for q in cases if q not in waits]
     try:
         if ask:
-            budget_refusal(a, st, len(ask) * golden_rules.CONFIRM_USD + reserve_usd,
-                           f"confirming {len(ask)} golden(s)" + (", with the answers that follow," if reserve_usd else ""))
+            each = golden_rules.CONFIRM_USD
+            budget_refusal(a, st, each + reserve_usd, f"confirming one of {len(ask)} golden(s)"
+                           + (", with the answers that follow," if reserve_usd else ""))
+            if st.get("budget_usd"):
+                n = int((float(st["budget_usd"]) - spent_usd(a, st) - reserve_usd + 1e-9) / each)
+                ask, later = ask[:n], ask[n:]
     except Refused as exc:
         print(f"# {len(ask)} golden(s) not confirmed, so not scored: {clip_line(str(exc))}", file=sys.stderr)
         ask = []
     if not ask and not free:
         return []
-    left, before = max(0.0, a.minutes - (time.monotonic() - started) / 60), {q: found(q) for q in ask}
-    call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
-          "--set", str(a.set_dir), "--promote", "--minutes", f"{left:.1f}",
-          *(w for q in [*ask, *free] for w in ("--qid", q))], a.env_file)
-    charge()
+    left, before = max(0.0, a.minutes - (time.monotonic() - started) / 60), {q: found(q).get("n", 0) for q in ask}
+    st["goldens_asking"] = {q: [before[q], stamp(q)] for q in ask}
+    st.save()
+    try:
+        call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
+              "--set", str(a.set_dir), "--promote", "--minutes", f"{left:.1f}",
+              *(w for q in [*ask, *free] for w in ("--qid", q))], a.env_file)
+    finally:
+        charge()
     # With none of them looked at it was not the time: it refused, and said why.
-    unasked = [q for q in ask if found(q) == before[q]]
-    return unasked if len(unasked) < len(ask) else []
+    unasked = [q for q in ask if found(q).get("n", 0) == before[q]]
+    return unasked + later if len(unasked) < len(ask) else []
 
 
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
@@ -14815,24 +14834,31 @@ def truth_flags(set_dir: pathlib.Path) -> list[str]:
             *(["--truth-version", str(version)] if version else [])]
 
 
-def golden_status_to_store(case: dict) -> str | None:
+def golden_status_to_store(case: dict, confirmation: dict | None = None) -> str | None:
     """A new golden is stored verified only when verify_goldens promoted it
-    (confirm_goldens); any other golden needs a person's review and is not
-    scored until one accepts it."""
+    (confirm_goldens). One whose check came to nothing (`confirmation`, what
+    was kept of it) stays provisional, because there is nothing for a person
+    to decide. Any other golden needs a person's review and is not scored
+    until one accepts it."""
+    from boxes import golden_rules
     g = case.get("golden")
     if not isinstance(g, dict):
         return None
+    if golden_rules.status_of(g) == "provisional" and (confirmation or {}).get("outcome") in golden_rules.CONFIRM_ASK_AGAIN:
+        return "provisional"
     return "verified" if g.get("status") == "verified" else "needs_review"
 
 
 def store_new_cases(a, st: State, qids: list[str]) -> None:
     """case, golden and case_ask rows for the cases this sample added. The
     goldens go to storage, never to the screen."""
+    import confirm_golden
     import set_store
     if not qids:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
-    statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
+    statuses = {q: s for q in qids if q in cases
+                for s in (golden_status_to_store(cases[q], confirm_golden.confirmation(a.set_dir, q)),) if s}
     # One the raw data and the model disagree on says so itself (golden_rules.mark_disagreed).
     because = {q: cases[q]["golden"].get("needsReviewBecause") or "unchecked"
                for q, s in statuses.items() if s == "needs_review"}
@@ -14854,6 +14880,10 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         k = statuses.get(q, "no golden")
         told[k] = told.get(k, 0) + 1
     print("# stored: " + ", ".join(f"{v} {k}" for k, v in sorted(told.items())), file=sys.stderr)
+    if told.get("provisional"):
+        print(f"# {told['provisional']} golden(s) stay provisional: their check had no usable answer, which says nothing "
+              f"for or against. To ask again: verify_goldens.py --set {shlex.quote(str(a.set_dir))} --promote, then R set-rows",
+              file=sys.stderr)
 
 
 def cmd_set_rows(a) -> int:

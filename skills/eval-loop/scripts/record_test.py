@@ -6877,6 +6877,64 @@ class RoutesForKeysTest(ConfirmBase):
         self.assertEqual(self.keys(), 0)
         self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
 
+    def confirm_in(self, run, qids=("q-dev",), **state):
+        """One call of the step in a workflow run of its own; the same name is the same run."""
+        self.sts = getattr(self, "sts", {})
+        st = self.sts.setdefault(run, record.State({"target": TARGET, **state}))
+        st.path = self.tmp / run / "state.json"
+        a = argparse.Namespace(set_dir=self.set, out=self.tmp / run, minutes=7, env_file=None, workdir=None)
+        left = record.confirm_goldens(a, st, list(qids), record.time.monotonic())
+        return left, len(self.confirmed), round(float(st.get("confirmed_usd") or 0), 2)
+
+    def confirmable(self, *qids):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**self.case(q, "dev"), "golden": {**self.case(q, "dev")["golden"], "authority": "data"}}) + "\n" for q in qids))
+        shutil.rmtree(self.set / "gold", ignore_errors=True)
+
+    def test_a_golden_with_no_verdict_is_asked_about_again_by_another_run_and_once_by_each(self):
+        self.confirmable("q-dev")
+        self.verdict = "?"
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+        self.verdict = "confirmed"
+        self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_golden_no_agent_was_asked_about_is_looked_at_again(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_routes, "SEND", lambda *a: {"rows": None, "error": "timed out"}):
+            self.assertEqual(self.confirm_in("w1"), ([], 0, 0.0))
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+
+    def test_a_verdict_is_charged_once_to_the_run_that_asked(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_rules, "confirm_outcome", lambda *a: "no_check"):   # still provisional after it
+            self.assertEqual([self.confirm_in(w) for w in ("w1", "w2", "w3")], [([], 1, 0.25), ([], 1, 0.0), ([], 1, 0.0)])
+
+    def test_a_turn_cut_off_while_it_asked_is_charged_by_the_next(self):
+        import confirm_golden
+        self.confirmable("q-dev")
+        mark = "q-dev@" + golden_routes.golden_sha(self.set, golden_routes.cases_by_qid(self.set)["q-dev"])
+        confirm_golden.keep(self.set, "q-dev", {"outcome": "unknown", "costUsd": 1.0, "costEstimatedUsd": 1.0})
+        self.assertEqual(self.confirm_in("w1", goldens_asking={"q-dev": [0, mark]})[1:], (0, 1.0))
+        self.assertEqual(self.confirm_in("w1")[1:], (0, 1.0))      # charged once, and asked once by this run
+        self.assertEqual(self.confirm_in("w2")[1:], (1, 0.25))
+
+    def test_each_golden_reserves_the_most_it_may_cost(self):
+        self.confirmable("q-0", "q-1", "q-2")
+        qids = ["q-0", "q-1", "q-2"]
+        self.assertEqual(self.confirm_in("w1", qids, budget_usd=2.1), (["q-2"], 2, 0.5))
+        self.assertEqual(self.confirm_in("w1", qids), ([], 3, 0.75))
+        self.confirmable("q-0")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.confirm_in("w2", ["q-0"], budget_usd=0.9), ([], 3, 0.0))
+        self.assertIn("1 golden(s) not confirmed, so not scored", err.getvalue())
+
+    def test_a_check_that_came_to_nothing_is_stored_provisional_and_not_for_a_person(self):
+        self.verdict = "?"
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("provisional", "")})
+        self.assertIn("2 golden(s) stay provisional", self.err)
+
     def test_a_budget_too_small_confirms_nothing_and_says_so(self):
         with mock.patch.object(golden_rules, "CONFIRM_USD", 1e6):
             self.R("begin", "--new", "--task", "sample-logs", "--target", TARGET, "--budget-usd", "50")

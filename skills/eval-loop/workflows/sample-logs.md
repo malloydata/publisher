@@ -71,7 +71,8 @@ last sample, each with a golden a separate agent derives.
    truth server to check it: it says why, and prints the commands to run
    once the edits are merged. The goldens are kept as derived. Then an agent
    that did not write a golden checks its value, one paid call for each, and
-   each golden is stored `verified` or `needs_review`
+   each golden is stored `verified` or `needs_review`, or stays `provisional`
+   when the check had no usable answer
    (`../reference/set-states.md`; the steps are in eval-import
    `reference/deriving-a-golden.md`). With no raw data that is enough, and
    `verifiedBy` says the model gave the value. Where raw data and the model
