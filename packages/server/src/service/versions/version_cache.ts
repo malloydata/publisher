@@ -39,6 +39,11 @@ interface VersionCacheHooks<T> {
    /** Release a loaded version that leaves the cache (close its connections). */
    release(packageName: string, versionId: string, loaded: T): void;
    /**
+    * A copy entered the cache, by any way in: called in the step that makes
+    * it findable, before anything can read it from here.
+    */
+   entered?(value: T): void;
+   /**
     * A load was cached: it finished and no evict overtook it. Not called for
     * a load whose result was released instead.
     */
@@ -483,6 +488,7 @@ export class VersionCache<T> {
          this.loadedByPackage.set(packageName, versions);
       }
       versions.add(versionId);
+      this.hooks.entered?.(value);
    }
 
    /** The one way out of {@link loaded}: keeps {@link loadedByPackage} in step. */

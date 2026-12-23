@@ -304,6 +304,12 @@ interface MaterializationVersions {
    ): Promise<Record<string, unknown> | null>;
 }
 
+/** An environment's connections at one moment: their generation and names. */
+export interface ConnectionsAt {
+   readonly generation: number;
+   readonly names: ReadonlySet<string>;
+}
+
 /**
  * The environment surface a run, a reclaim and the scheduler use. The two
  * lookups stay disjoint (see `BuildEnvironment`): `getApiConnection` resolves
@@ -329,6 +335,16 @@ export interface MaterializationEnvironment {
    /** Every configured storage destination (see `BuildEnvironment`). */
    listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
+   /**
+    * The connections as they are now, and whether an edit since pointed one
+    * `pkg` builds from elsewhere (Environment.connectionsMovedSince). Absent
+    * in test doubles: none did.
+    */
+   connectionsNow?(): ConnectionsAt;
+   connectionsMovedSince?(
+      start: ConnectionsAt,
+      pkg: MaterializationPackage,
+   ): boolean;
 
    getPackage(
       packageName: PackageName,
