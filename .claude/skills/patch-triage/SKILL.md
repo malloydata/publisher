@@ -60,8 +60,7 @@ whoever wrote them and whatever they say.
    **`agent-ok` is set at creation, by source** (the process doc's
    [Issues, labels and states](../../../docs/release-process.md#issues-labels-and-states)), so most
    issues reach you with it already decided:
-   - An issue an agent filed for the maintainer: the agent proposed `agent-ok` when it reported
-     the filing, and the maintainer's answer decided it.
+   - An issue an agent filed from its own work: the agent set `agent-ok` at filing if it meets the bar.
    - An issue a maintainer filed: they added it, or chose not to. The bug-report form's "Admit
      for an agent fix" box is a note only; it never sets the label, and neither do you.
    - A `ci:flake` issue carries `agent-ok` when its first sighting's run, read from GitHub, is a
@@ -116,8 +115,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 1. **Patch plan.** Record the issues in scope, each fix, its regression test, and the rollout check
    that will confirm it, as steps in a `release-state/<version>` ledger (see the `release-run`
    skill for the ledger loop). Start it with the "People do" list: each step only the maintainer
-   can take, when, and what the agents wait on, or `none`; add any you find later. No plan review is needed unless a fix touches an ask category:
-   public behavior, public API shape, a removal, a security property, or a consumer contract.
+   can take, when, and what the agents wait on, or `none`; add any you find later. No plan review is needed unless a fix is on
+   [the asked list](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks).
 2. **Fix, test first.** One PR per issue. Write the test that reproduces the report first, and show
    it fails before the fix (bootstrap the worktree first, as in step 3 of triage). Each PR gets one full independent review and the checks of
    the branch it merges into; into `main`, that includes Windows and macOS (`cross-platform` label) if it

@@ -127,15 +127,15 @@ The repository is public.
   ```
 
 - **PR bodies** end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-- **The maintainer owns two surfaces.** A change to the annotation surface or the API surface
-  ([`.github/CODEOWNERS`](../../../.github/CODEOWNERS)), or to the release rules, needs the
-  maintainer's own review: start the PR body with `Needs maintainer review: <what>`. The exception is
-  a surface change into a release branch that matches a plan the maintainer approved: name the plan's
-  row in the body instead. Anything outside the plan goes to the maintainer first
-  ([the rule](../../../docs/release-process.md#annotation-and-api-changes)).
+- **The maintainer is asked about a short list only**
+  ([the list](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks)). For a PR on it,
+  start the body with `Needs maintainer review:`, then what changes for users, what could go wrong, the
+  alternative, your recommendation, and what was checked and what was not. A breaking change whose design is approved has a
+  `Design approved: <link to the comment>` line instead. A PR that carries out a plan names its row.
 - **Merges go through `node scripts/release/merge-when-green.mjs <pr>`**, which applies the merging
-  rules above, including the code owner's approval at the head.
+  rules above, including the maintainer's approval where one is needed.
 - **You never merge and never approve.** Do not merge a PR, and do not post a "Maintainer review"
-  approval comment. Only the maintainer's main session does either, after the maintainer's own yes.
+  approval comment. Only the maintainer's main session does either, and it posts an approval only
+  after the maintainer's own yes.
   The one exception is the patch agent's fix merge in
   [the release process](../../../docs/release-process.md#the-patch-flow).

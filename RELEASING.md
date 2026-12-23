@@ -572,8 +572,9 @@ nobody move or delete one:
 | `main`                                | —                      | Squash-merged PRs with every required check green, including `Release`, and a release branch's landing as one merge commit; no force push | Nobody         |
 | Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never                                                                                                                                     | Never          |
 
-- **A PR into `main` that touches a [code-owned](.github/CODEOWNERS) path needs the maintainer's
-  approval at its head, and a PR into a release branch a passing review marker.** The ruleset also asks
+- **A PR of ours needs a passing review marker at its head, and the maintainer's approval only for
+  [what they are asked about](docs/release-process.md#what-the-agent-decides-and-what-it-asks); anyone
+  else's PR into `main` that touches a [code-owned](.github/CODEOWNERS) path needs that approval.** The ruleset also asks
   for one approving review on every PR into `main`; the admin merge `merge-when-green.mjs` makes
   bypasses that one. Only the maintainer's main session posts the maintainer's approval or a marker; a landing is approved
   as [section 3](docs/release-process.md#3-release) says. A reviewing agent puts its verdict and

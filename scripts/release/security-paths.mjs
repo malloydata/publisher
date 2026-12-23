@@ -38,6 +38,10 @@ export const SECURITY_PATHS = [
   "/packages/server/src/retrieval/search/authorize.ts", // filters what discovery shows
   "/packages/server/src/usecases/query.ts", // query use case that takes givens
   "/packages/server/src/usecases/run_model_query.ts", // model query use case that takes givens
+  "/packages/server/src/service/materialization/domain/gate_policy.ts", // whether a stored table keeps its source's gates
+  "/packages/server/src/service/materialization/reads/gate_reads.ts", // reads those gates
+  "/packages/server/src/service/core/annotations/", // reads and places the notes, access rules included
+  "/packages/server/src/service/model/annotation_near_miss.ts", // catches a misspelt access rule
   // Givens from requests
   "/packages/server/src/routes/role_guard.ts", // role guard
   "/packages/server/src/routes/host_origin_guard.ts", // host and origin check
@@ -52,6 +56,7 @@ export const SECURITY_PATHS = [
   "/packages/server/src/telemetry.ts", // withSpan records exception messages
   "/packages/server/src/otel_url_redaction.ts", // URL redaction in span attributes
   "/packages/server/src/otel_span_redaction.ts", // SQL text on database client spans
+  "/packages/server/src/service/materialization/run/connection_redaction.ts", // credentials in build errors
   "/packages/server/src/boot/instrumentation.ts", // sets up tracing
   "/packages/server/src/errors.ts", // whether internal error text leaks
   // Secrets
@@ -89,6 +94,8 @@ export const SECURITY_PATHS = [
   "/scripts/release/check.mjs", // the Release check
   "/scripts/release/release-candidate.mjs", // has --skip-gates
   "/scripts/release/publish-npm.mjs", // npm publish
+  "/scripts/release/record.mjs", // the release record, written with release.yml's token
+  "/scripts/release/draft.mjs", // the GitHub release draft, the same
   "/scripts/release/canary.mjs", // canary npm and Docker publish
   "/scripts/release/tag-image.sh", // points tags at a signed image
   "/scripts/release/verify-image.sh", // verifies the image signature
@@ -96,6 +103,7 @@ export const SECURITY_PATHS = [
   "/scripts/release/forward.mjs", // whether floating tags may move
   "/scripts/release/github.mjs", // token-bearing GitHub calls
   "/scripts/ci/docs-only.mjs", // can skip tests
+  "/scripts/ci/cross-platform-match.mjs", // whether macOS and Windows run
   "/scripts/ci/test-gate.mjs", // test gate
   "/scripts/ci/quarantine.mjs", // flake quarantine
   "/scripts/ci/red-run-issue.mjs", // writes issues from workflow_run
@@ -129,6 +137,8 @@ export const SECURITY_PATHS = [
   "/docs/release-process.md", // the rules the gate enforces
   "/scripts/release/markers.mjs", // every comment and branch name the gate reads
   "/scripts/release/process-decisions.mjs", // reads the exceptions log a landing needs
+  "/scripts/release/titles.mjs", // what a breaking title is
+  "/scripts/release/changesets.mjs", // what a changeset above patch is
   "/scripts/release/upgrade-guide.mjs", // whether a landing's upgrade guide is current
   "/scripts/release/required-checks.mjs", // which checks a merge needs
   "/scripts/release/identities.mjs", // which accounts may post markers
@@ -149,6 +159,63 @@ export const SECURITY_PATHS = [
  * each one to SECURITY_PATHS when its file lands. Empty while none is pending.
  */
 export const PENDING_SECURITY_PATHS = [];
+
+/**
+ * The paths a PR of ours may not change without the maintainer's approval at
+ * its head: access rules, how secrets are handled, what goes in a release, and
+ * the files that decide whose approval counts and who may publish
+ * (docs/release-process.md, "What the agent decides, and what it asks"). Every
+ * other security path needs the agent security review only. Same patterns, and
+ * the same drift spec, as SECURITY_PATHS.
+ */
+export const ASK_PATHS = [
+  // Access rules
+  "/packages/server/src/service/governance/",
+  "/packages/server/src/service/package/join_bypass.ts",
+  "/packages/server/src/service/materialization/serve/read_admission.ts",
+  "/packages/server/src/service/materialization/serve/rollup_gates.ts",
+  "/packages/server/src/service/materialization/plan/access_closure.ts",
+  "/packages/server/src/service/materialization/domain/gate_policy.ts",
+  "/packages/server/src/retrieval/search/authorize.ts",
+  "/packages/server/src/routes/role_guard.ts",
+  "/packages/server/src/routes/host_origin_guard.ts",
+  "/packages/server/src/routes/authorize_bypass_header.ts",
+  "/packages/server/src/listener_auth.ts",
+  // Secrets
+  "/packages/server/src/redaction.ts",
+  "/packages/server/src/logger.ts",
+  "/packages/server/src/mcp/register_tool.ts",
+  "/packages/server/src/service/materialization/run/connection_redaction.ts",
+  "/packages/server/src/otel_url_redaction.ts",
+  "/packages/server/src/otel_span_redaction.ts",
+  "/packages/server/src/storage/secrets.ts",
+  "/packages/server/src/service/connections/connection_public_view.ts",
+  "/packages/server/src/service/connections/secret_free_digest.ts",
+  "/packages/server/src/service/connections/cloud_storage_secret.ts",
+  "/packages/server/src/service/connections/google_credentials.ts",
+  "/packages/server/src/service/connections/gcp_impersonation.ts",
+  "/packages/server/src/service/connections/types/",
+  "/packages/server/src/retrieval/llm/credential_file.ts",
+  // What goes in a release
+  "/docs/plans/",
+  // Whose approval counts, what a merge or a release needs, and who may publish
+  "/.github/CODEOWNERS",
+  "/.github/workflows/release.yml",
+  "/.github/workflows/docker-image.yml",
+  "/.github/workflows/release-gates.yml",
+  "/docs/process-decisions/exceptions/", // lets a minor land on the maintainer's own approval
+  "/scripts/release/merge-when-green.mjs",
+  "/scripts/release/security-paths.mjs", // this list
+  "/scripts/release/markers.mjs",
+  "/scripts/release/titles.mjs", // what counts as breaking
+  "/scripts/release/changesets.mjs",
+  "/scripts/release/required-checks.mjs", // which checks a merge needs
+  "/scripts/release/review-tier.mjs", // how deep a review it needs
+  "/scripts/release/release-candidate.mjs", // has --skip-gates
+  "/scripts/release/process-decisions.mjs",
+  "/scripts/release/identities.mjs",
+  "/scripts/release/agent-identities.json",
+];
 
 /** Every security path: the confirmed list and the pending gate files. */
 export const ALL_SECURITY_PATHS = [
