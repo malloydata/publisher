@@ -160,6 +160,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
     outputs:
       match: ${{ steps.diff.outputs.match }}
@@ -173,19 +174,19 @@ jobs:
           node-version: "24"
       # This run covers every merge since the last push run that passed: diff
       # from that run's commit, so a merge a dropped or a failed run covered is
-      # still tested. No such run (a new branch, or GitHub not answering) gives
-      # an empty base, which matches, as does one git cannot read (a force push).
+      # still tested. A run that missed only Macs that never started counts as
+      # passed (scripts/release/platform-base.mjs). No such run (a new branch, or
+      # GitHub not answering) gives an empty base, which matches, as does one git
+      # cannot read (a force push).
       - id: diff
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          GH_REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          BASE=$(gh run list --repo "$REPO" --workflow cross-platform-nightly.yml --branch "$BRANCH" \
-            --event push --limit 20 --json databaseId,headSha,conclusion \
-            --jq "[.[] | select(.databaseId != $RUN_ID and .conclusion == \"success\")][0].headSha // empty" || true)
+          BASE=$(node scripts/release/platform-base.mjs "$BRANCH" "$RUN_ID" || true)
           node scripts/ci/cross-platform-match.mjs --git "$BASE" "$HEAD_SHA"
 
   cross_platform_test:

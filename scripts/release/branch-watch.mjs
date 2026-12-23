@@ -154,7 +154,9 @@ export const PATH_FILTERED_WORKFLOWS = [
  * that passed with that job skipped (cross-platform-nightly on a merge that is
  * not sensitive) says nothing about the suite: no verdict.
  */
-const SUITE_JOB = { "cross-platform-nightly.yml": "Cross Platform Tests" };
+export const SUITE_JOB = {
+  "cross-platform-nightly.yml": "Cross Platform Tests",
+};
 
 /** Minutes merges stay held (`held`) before the watcher opens an issue. */
 export const HELD_POST_MINUTES = 60;
@@ -335,6 +337,7 @@ export function branchApi(gh = defaultGh) {
     }
   };
   return {
+    jobs: jobsOf,
     // The commits list is date-ordered over every parent, so a sync merge
     // of many main commits can push the first-parent line past a page: read
     // pages until the line reaches `depth`, or the history ends.

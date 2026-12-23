@@ -198,7 +198,7 @@ describe("release branch CI", () => {
     // failed run covered is tested again. With none, the empty base matches:
     // never the push's own base, which would leave the failed merge out.
     expect(script).toContain(
-      'select(.databaseId != $RUN_ID and .conclusion == \\"success\\")',
+      'BASE=$(node scripts/release/platform-base.mjs "$BRANCH" "$RUN_ID" || true)',
     );
     expect(script).not.toContain("BEFORE");
     expect(jobs.cross_platform_test.if).toContain(

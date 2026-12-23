@@ -689,7 +689,9 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   (`PLATFORM_LABEL`, `PLATFORM_CHECK`, `platformAtHead`, through the shared `checksVerdict`). A
   fork's branch cannot be dispatched: push its head to a branch here first.
 - **A release branch.** A push run whose diff, from the commit of the last push run that passed, the
-  rule matches also runs the macOS and Windows suites, as does one with no passed run before it.
+  rule matches also runs the macOS and Windows suites, as does one with no passed run before it. A
+  run that missed only Macs that never started counts as passed here, unless a job it missed failed
+  the last time it ran.
   The landing's platform run on the tip is dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
