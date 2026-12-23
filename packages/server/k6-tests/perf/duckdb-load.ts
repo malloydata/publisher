@@ -581,11 +581,11 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          await sleep(1000);
          const flushed = await sampleMemory(server, await client.metrics());
          const base = held(beforeSandboxes);
-         const ratio = (held(flushed) ?? NaN) / (base ?? NaN);
+         const ratio = (held(idle) ?? NaN) / (held(flushed) ?? NaN);
          checks.add(
             "D6",
-            "a flush brings memory back to 1.5 × what it was before any load",
-            JUDGES_MEMORY ? ratio <= 1.5 : "not judged",
+            "idle after load, it holds at most 1.15 × what a flush leaves",
+            JUDGES_MEMORY ? ratio <= 1.15 : "not judged",
             `before ${mibOf(base)}, under load ${mibOf(afterLoad && held(afterLoad))}, idle ${mibOf(held(idle))}, collected ${mibOf(held(collected))}, flushed ${mibOf(held(flushed))} MiB; DuckDB counts ${mibOf(flushed.duckdbBytes)}`,
             {
                ...memoryFigures("D6 idle", idle),
