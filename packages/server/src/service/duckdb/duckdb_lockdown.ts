@@ -53,7 +53,7 @@
 import { DuckDBConnection as DuckDBConnectionClass } from "@malloydata/db-duckdb";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash, randomBytes } from "crypto";
+import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -92,7 +92,12 @@ import {
    serializeSQL,
 } from "./single_select";
 import { sqlString } from "../core/quoting";
-import { canonicalJson, sha256Stream, short } from "../address/digest";
+import {
+   canonicalJson,
+   sha256Hex,
+   sha256Stream,
+   short,
+} from "../address/digest";
 
 /**
  * DuckDB options every Publisher instance opens with (applied in
@@ -1737,16 +1742,16 @@ const MAX_ADMITTED_STATEMENTS = 5_000;
 /**
  * The texts {@link assertStatementAllowed} has admitted, as SHA-256 digests,
  * least recently used first: a dashboard sends the same SQL again and again,
- * and parsing it can cost more than a small query. The verdict depends on the
- * text alone, so a text admitted once is admitted always. No SQL is kept, and
- * no refusal is remembered.
+ * and parsing it can cost more than a small query. DuckDB's parse of a text
+ * depends on the text alone, so a text admitted on one is admitted always. No
+ * SQL is kept, and nothing is remembered of a refusal or without a parse.
  */
 class AdmittedStatements {
    private readonly digests = new Set<string>();
 
    /** Of the UTF-16 the text is held as: in UTF-8, two lone surrogates read as one text. */
    static digest(sql: string): string {
-      return createHash("sha256").update(sql, "utf16le").digest("base64");
+      return sha256Hex(Buffer.from(sql, "utf16le"));
    }
 
    has(digest: string): boolean {
@@ -1806,7 +1811,11 @@ export async function assertStatementAllowed(
                : `${count} statements in one call`,
          );
       }
-      admitted.add(digest);
+      // Only what DuckDB judged: "not implemented" is its answer for a kind of
+      // statement it does not serialize, and any other error is no answer.
+      if (!parsed.error || parsed.errorType === "not implemented") {
+         admitted.add(digest);
+      }
    }
 }
 

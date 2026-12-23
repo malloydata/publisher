@@ -140,6 +140,30 @@ describe("what the statement gate remembers", () => {
       expect(parser.count()).toBe(1);
    });
 
+   it("does not remember a text the parse gave no answer for", async () => {
+      const sql = fresh();
+      const run = spyOn(DuckDBPreparedStatement.prototype, "run");
+      spies.push(run);
+      const answer = { error: true, error_type: "simulated" };
+      run.mockResolvedValueOnce({
+         getRowObjectsJson: async () => [{ j: JSON.stringify(answer) }],
+      } as never);
+      await refusal(sql);
+      expect(run).toHaveBeenCalledTimes(1);
+      await refusal(sql);
+      expect(run).toHaveBeenCalledTimes(2);
+      await refusal(sql);
+      expect(run).toHaveBeenCalledTimes(2);
+   });
+
+   it("remembers a statement of a kind DuckDB does not serialize", async () => {
+      const sql = `PRAGMA version -- ${fresh()}`;
+      expect(await refusal(sql)).toBeUndefined();
+      const parser = parses();
+      expect(await refusal(sql)).toBeUndefined();
+      expect(parser.count()).toBe(0);
+   });
+
    it("answers each of many concurrent texts for itself", async () => {
       const texts = Array.from({ length: 60 }, (_, i) =>
          i % 3 === 0 ? `${fresh()}; SELECT 2` : fresh(),
