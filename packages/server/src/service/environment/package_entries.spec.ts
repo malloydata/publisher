@@ -14,6 +14,7 @@ import type {
    ResourceRepository,
    VersionContractStore,
 } from "../../storage/DatabaseInterface";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    disposeTempStorage,
@@ -175,13 +176,18 @@ describe("a published package's list entry", () => {
          "id\n1\n",
       );
       const env = await newEnvironment();
-      expect((await load(env)).refusedInputCount()).toBe(1);
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, "1.0.0");
+      expect(loaded.refusedInputCount()).toBe(1);
       const after = await entry(env);
       expect({ ...after, lastCompile: undefined }).toEqual({
          ...before,
          lastCompile: undefined,
       });
       expect(after.lastCompile?.result).toBe("succeeded");
+      // A re-check that compiles nothing records nothing here.
+      expect(await env.recheckVersion(PKG, "1.0.0", "reload")).toBe(loaded);
+      expect(await entry(env)).toEqual(after);
    });
 
    // Whether drift refuses does not change what a compile is answered from.
@@ -200,7 +206,9 @@ describe("a published package's list entry", () => {
          );
          const drifted = await newEnvironment();
          expect((await entry(drifted)).lastCompile?.finishedAt).toBe(old);
-         expect((await load(drifted)).refusedInputCount()).toBe(0);
+         const observed = await load(drifted);
+         await inputChecksSettled(drifted, PKG, "1.0.0");
+         expect(observed.refusedInputCount()).toBe(0);
          const { lastCompile } = await entry(drifted);
          expect(lastCompile?.result).toBe("succeeded");
          expect(lastCompile?.finishedAt).not.toBe(old);

@@ -2079,7 +2079,6 @@ async function loadPackage(
    };
    // In the package's model order, as the main thread reads them.
    const models = await Promise.all(modelPaths.map(compile));
-   // Read before the binding check, whose own reads are always live.
    const compiledFromContract =
       job.inputs?.contract !== undefined &&
       jobInputs?.readPastContract === false;
