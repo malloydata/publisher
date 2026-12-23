@@ -560,7 +560,7 @@ const mibOf = (b: number | undefined): string =>
    b === undefined || !Number.isFinite(b) ? "–" : (b / 2 ** 20).toFixed(2);
 
 /**
- * The 0.30.0 plan's M0: memory per loaded version, and the versions a byte
+ * The 0.31.0 plan's M0: memory per loaded version, and the versions a byte
  * budget (D27) of each size would hold at that cost.
  */
 function m0Section(run: LoadedRun): string[] {
@@ -620,7 +620,7 @@ function m0Section(run: LoadedRun): string[] {
       );
    }
    out.push(
-      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.loadedVersionsMaxBytes` (0.30.0 plan, D27) is read from:",
+      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.loadedVersionsMaxBytes` (0.31.0 plan, D27) is read from:",
       "",
       table(
          [

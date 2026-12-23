@@ -86,7 +86,7 @@ that package?
 
 #### M0: memory per loaded version
 
-The 0.30.0 plan's first item (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
+The first measurement of the storage work planned for 0.31.0 (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
 "Measure first") is measured in `scale` too. One package of the `--m0-preset` is published as V
 versions. The server restarts warm and loads versions one by one, a query naming each
 (`--m0-load read` loads them with a package read, which queries nothing). At each step
@@ -225,8 +225,7 @@ Linux, the process's private memory. Memory is judged on Linux only: on macOS a 
 not fall when it frees memory.
 
 A check's outcome is `holds`, `FAILS`, or one of three that are not a pass:
-`pending` (it waits for work that has not landed; the row named is one of the
-[0.30.0 plan](plans/0.30.0-plan.md)'s), `not judged`
+`pending` (it waits for storage work planned for 0.31.0, and names the plan's row), `not judged`
 (this run or machine cannot answer it) and `reported` (a figure with no bar). "vs" marks a bar
 against the comparison baseline, which `compare.md` judges. A comparison fails when this checkout fails a
 check, is over one of those bars or has no figure for one. What the baseline fails is listed and fails

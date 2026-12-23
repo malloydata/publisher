@@ -137,7 +137,12 @@ export class Checks {
    }
 
    pending(id: string, claim: string, waitsFor: string): void {
-      this.add(id, claim, "pending", `waits for ${waitsFor}`);
+      this.add(
+         id,
+         claim,
+         "pending",
+         `waits for ${waitsFor}, planned for 0.31.0`,
+      );
    }
 
    /** Run one phase; one that throws is a failure of that phase, not the end of the run. */

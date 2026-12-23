@@ -3,7 +3,7 @@
 
 // The `storage` scenario: package versions in memory and on disk, every answer
 // checked (docs/load-test.md, S1 to S10). Rows that wait for work not yet
-// landed are listed as pending, with the 0.30.0 plan's row they wait for. Run it with
+// landed are listed as pending, with the 0.31.0 plan's row they wait for. Run it with
 // perf/fleet.ts.
 
 import {
