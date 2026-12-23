@@ -2285,7 +2285,7 @@ class VersionPin(unittest.TestCase):
     def test_a_version_on_an_unversioned_package_is_refused(self):
         with self.assertRaises(SystemExit) as e:
             self.pin({"id": None}, target_version="1.0.0")
-        self.assertIn("PUBLISHER_PACKAGE_VERSIONING=on", str(e.exception))
+        self.assertIn("on a server that does not watch it, publish the package", str(e.exception))
 
     def test_an_unreadable_server_records_nothing_unless_a_version_was_asked_for(self):
         self.assertIsNone(self.pin({}))

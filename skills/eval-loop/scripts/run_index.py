@@ -26,8 +26,8 @@ flips against the previous version's most recent full run. Flips are counted
 only over cases both runs scored with the same `question_sha` and
 `golden_revision`, the rule `flip_table.py` uses. A run with no published
 version (`packageVersion.id` null) is a working copy. It is keyed by the
-`version` its `publisher.json` named (`1.2.0 (unpublished)`), so a server run
-without package versioning still shows one row per version the author bumped
+`version` its `publisher.json` named (`1.2.0 (unpublished)`), so a package
+with no published versions still shows one row per version the author bumped
 to; a run that recorded no version at all appears as `working copy`.
 
 Each version row also carries its most recent query replay: the median and

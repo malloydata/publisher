@@ -945,9 +945,9 @@ def package_version(base: str, environment: str, package: str) -> dict[str, Any]
 
     `{"id", "latest", "contentHash", "archived"}`, read from `GET …/packages/{pkg}`
     (`versionId`, `latestVersion`) and `GET …/versions/{id}` (`contentHash`).
-    `{"id": None}` for a package with no published versions, which is every
-    package unless the server runs with `PUBLISHER_PACKAGE_VERSIONING=on` and
-    the package was published. `{}` when the server cannot be read.
+    `{"id": None}` for a package with no published versions: one a watched
+    environment mounts, or one registered without a location. `{}` when the
+    server cannot be read.
 
     `contentHash` covers every file in the version except `.git`, so it is the
     version's identity; `id` is the name a person uses for it.

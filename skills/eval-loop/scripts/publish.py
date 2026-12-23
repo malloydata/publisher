@@ -6,11 +6,9 @@
 After an edit, the model server still answers from its copy of the package.
 This replaces the steps that close that gap by hand:
 
-1. Publish the package directory (`POST …/environments/{env}/packages`). With
-   `[model] versioning = true` the server publishes the version its
-   publisher.json names, and a changed package under a published version is
-   refused (409): bump the version. A server with versioning off (`[model]
-   versioning = false`) installs it in place.
+1. Publish the package directory (`POST …/environments/{env}/packages`). The
+   server publishes the version its publisher.json names, and a changed package
+   under a published version is refused (409): bump the version.
 2. Read it back: the package loads, compiles, and is not serving an older
    model (`/status` `loadErrors`).
 3. Build, when the model persists or pre-aggregates anything. A load unbinds
@@ -111,13 +109,6 @@ def base_version(package_dir: pathlib.Path) -> str | None:
         return None
 
 
-def server_versioning(base: str) -> bool:
-    """Whether the server publishes packages as versions. Asked, not configured:
-    the default changed (on from 0.13), and the server is what decides."""
-    _, st = send(base, "GET", "api/v0/status")
-    return str((st or {}).get("packageVersioning", "off")).lower() == "on"
-
-
 def ensure_environment(base: str, env: str) -> None:
     code, _ = send(base, "GET", f"api/v0/environments/{urllib.parse.quote(env)}")
     if code == 404:
@@ -126,8 +117,7 @@ def ensure_environment(base: str, env: str) -> None:
             raise SystemExit(f"could not create environment {env!r}: HTTP {code} {message(body)}")
 
 
-def publish(base: str, env: str, name: str, location: pathlib.Path,
-            versioned: bool) -> dict[str, Any]:
+def publish(base: str, env: str, name: str, location: pathlib.Path) -> dict[str, Any]:
     """Publish and read back. Returns {version, latest}; exits with the fix on refusal."""
     ensure_environment(base, env)
     code, body = send(base, "POST", f"api/v0/environments/{urllib.parse.quote(env)}/packages",
@@ -138,15 +128,12 @@ def publish(base: str, env: str, name: str, location: pathlib.Path,
             f"version {version} of {name} is already published with other content. "
             f"A published version never changes. Fix: bump `version` in "
             f"{location / 'publisher.json'} and publish again.")
-    if code == 409 and "PACKAGE_IS_VERSIONED" in json.dumps(body):
-        raise SystemExit(
-            f"{name} already has published versions, so it cannot be installed in "
-            f"place. Fix: set `versioning = true` under [model] in eval.toml and "
-            f"restart the model server.")
     if code >= 300:
         raise SystemExit(f"publish of {name} from {location} refused: HTTP {code}\n{message(body)}")
     pkg = f"api/v0/environments/{urllib.parse.quote(env)}/packages/{urllib.parse.quote(name)}"
-    code, info = send(base, "GET", pkg)
+    version = (body.get("versionId") if isinstance(body, dict) else None) or version
+    # By its version: a request that names none reads `latest`, which can be another one.
+    code, info = send(base, "GET", f"{pkg}?versionId={urllib.parse.quote(str(version))}")
     if code >= 300:
         raise SystemExit(f"{name} was published but does not load: HTTP {code}\n{message(info)}")
     _, st = send(base, "GET", "api/v0/status")
@@ -154,13 +141,11 @@ def publish(base: str, env: str, name: str, location: pathlib.Path,
         if e.get("package") == name and e.get("environment") == env:
             raise SystemExit(f"{name} is serving an older model: its latest load failed.\n"
                              f"{e.get('message', '')[:2000]}")
-    info = info if isinstance(info, dict) else {}
-    out = {"version": info.get("versionId") or (version if versioned else None),
-           "latest": info.get("latestVersion"), "baseVersion": version}
-    if versioned and out["version"] and out["latest"] != out["version"]:
-        out["note"] = (f"{out['version']} is published but `latest` is {out['latest']}, "
-                       f"which a higher version holds. An answer run answers from latest. "
-                       f"Fix: PUT {pkg}/latest {{\"version\": \"{out['version']}\"}}")
+    latest = info.get("latestVersion") if isinstance(info, dict) else None
+    out = {"version": version, "latest": latest}
+    if latest != version:
+        out["note"] = (f"{version} is published but `latest` is {latest or 'not set'}. An answer run answers from "
+                       f"latest. Fix: PUT {pkg}/latest {{\"version\": \"{version}\"}}")
     return out
 
 
@@ -225,9 +210,8 @@ def main(argv: list[str] | None = None) -> int:
     location = a.dir or cfg.need(None, "model", "repo")
     if not (pathlib.Path(location) / "publisher.json").exists():
         raise SystemExit(f"no publisher.json in {location}: not a package directory")
-    out = publish(base, env, name, pathlib.Path(location), server_versioning(base))
-    shown = out["version"] or f"{out['baseVersion'] or '?'} (unpublished, installed in place)"
-    print(f"published {env}/{name} {shown} from {location}")
+    out = publish(base, env, name, pathlib.Path(location))
+    print(f"published {env}/{name} {out['version']} from {location}")
     if out.get("note"):
         print(f"  ! {out['note']}")
     if not a.no_build:

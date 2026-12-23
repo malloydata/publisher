@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for publish.py, with the server's replies stubbed."""
+"""Tests for publish.py, with the server's replies stubbed; OnAServer asks a real one (history_server.need_server)."""
+import contextlib
+import io
+import json
 import pathlib
 import shutil
 import sys
@@ -8,6 +11,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import history_server  # noqa: E402
 import publish  # noqa: E402
 
 
@@ -34,7 +38,7 @@ class Publish(unittest.TestCase):
                  (409, {"code": "VERSION_CONFLICT", "message": "x"})}
         with mock.patch.object(publish, "send", side_effect=replies(table)):
             with self.assertRaises(SystemExit) as e:
-                publish.publish("http://s", "e", "p", self.pkg, versioned=True)
+                publish.publish("http://s", "e", "p", self.pkg)
         self.assertIn("bump `version`", str(e.exception))
         self.assertIn("1.2.0", str(e.exception))
 
@@ -43,8 +47,22 @@ class Publish(unittest.TestCase):
             {"environment": "e", "package": "p", "stale": True, "message": "line 3: oops"}]})}
         with mock.patch.object(publish, "send", side_effect=replies(table)):
             with self.assertRaises(SystemExit) as e:
-                publish.publish("http://s", "e", "p", self.pkg, versioned=False)
+                publish.publish("http://s", "e", "p", self.pkg)
         self.assertIn("older model", str(e.exception))
+
+    def test_a_version_latest_does_not_serve_is_read_back_by_its_name_and_said(self):
+        # What a server answers after 1.2.0 is published under a higher version, or with no `latest` set.
+        for latest, said in (("2.0.0", "`latest` is 2.0.0"), (None, "`latest` is not set")):
+            table = {("POST", "api/v0/environments/e/packages"): (200, {"versionId": "1.2.0", "latestVersion": latest}),
+                     ("GET", "api/v0/environments/e/packages/p?versionId=1.2.0"):
+                     (200, {"versionId": "1.2.0", "latestVersion": latest}),
+                     ("GET", "api/v0/environments/e/packages/p"):
+                     (200, {"versionId": latest, "latestVersion": latest}) if latest else (404, {})}
+            with self.subTest(latest), mock.patch.object(publish, "send", side_effect=replies(table)):
+                got = publish.publish("http://s", "e", "p", self.pkg)
+                self.assertEqual((got["version"], got["latest"]), ("1.2.0", latest))
+                self.assertIn(said, got["note"])
+                self.assertIn('packages/p/latest {"version": "1.2.0"}', got["note"])
 
     def test_nothing_to_build_starts_no_build(self):
         calls = []
@@ -54,6 +72,35 @@ class Publish(unittest.TestCase):
         with mock.patch.object(publish, "send", side_effect=send):
             self.assertIsNone(publish.build("http://s", "e", "p", None))
         self.assertFalse(any(m == "POST" for m, _ in calls))
+
+
+class OnAServer(unittest.TestCase):
+    def test_a_version_published_under_a_higher_one_warns_that_latest_is_another(self):
+        history_server.need_server(self)
+        home = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        pkg = home / "p"
+        pkg.mkdir()
+        (pkg / "m.malloy").write_text('source: t is duckdb.sql("select 1 as n")\n')
+        (pkg / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
+        server = history_server.Served(home / "server", package=pkg)
+        self.addCleanup(server.stop)
+        publish.ensure_environment(f"http://127.0.0.1:{server.port}", "e")  # not the one it watches
+        (home / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "p"\n'
+                                        f'publisher = "http://127.0.0.1:{server.port}"\n')
+
+        def run(version):
+            (pkg / "publisher.json").write_text(json.dumps({"name": "p", "version": version}))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(publish.main(["--set", str(home), "--no-build", "--no-warm"]), 0)
+            return out.getvalue()
+        first = run("2.0.0")
+        self.assertIn("published e/p 2.0.0 from", first)
+        self.assertNotIn("!", first)
+        second = run("1.0.0")
+        self.assertIn("published e/p 1.0.0 from", second)
+        self.assertIn("! 1.0.0 is published but `latest` is 2.0.0", second)
 
 
 class ProxyConnections(unittest.TestCase):

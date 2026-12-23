@@ -1626,8 +1626,9 @@ def version_pin(a: argparse.Namespace) -> dict[str, Any] | None:
     if a.target_version and pv.get("id") is None:
         raise SystemExit(
             f"Invalid --target-version on '{a.package}': expected a published "
-            f"version, got a package with none. Fix: start the server with "
-            f"PUBLISHER_PACKAGE_VERSIONING=on and publish the package "
+            f"version, got a package with none: a watched folder, or one "
+            f"registered without a location. Fix: on a server that does not "
+            f"watch it, publish the package "
             f"(POST /api/v0/environments/{a.environment}/packages with its "
             f"location), or drop --target-version to score the working copy.")
     if a.target_version and pv["id"] != a.target_version:

@@ -66,10 +66,6 @@ CLONE = pathlib.Path(__file__).resolve().parents[3]
 SCHEMA: dict[str, dict[str, Any]] = {
     "model": {"environment": str, "package": str, "repo": "path",
               "port": int, "mcp_port": int, "publisher": str, "mcp_url": str,
-              # PUBLISHER_PACKAGE_VERSIONING for the model server: true
-              # publishes each edit as the version publisher.json names,
-              # false installs it in place. Unset, the server's default (on).
-              "versioning": bool,
               # A JSON file of the model environment's `connections` and
               # `storageDestinations`, which `eval.py serve model` writes into
               # the server's config: a managed DuckLake connection and its
@@ -470,9 +466,6 @@ class Config:
             return given
         here = CLONE / "packages" / "server"
         return here if (here / "dist" / "server.mjs").exists() else None
-
-    def versioned(self) -> bool:
-        return bool(self.get("model", "versioning"))
 
     def summary(self) -> dict[str, Any]:
         """What run.json records: the file read, and what it said."""
