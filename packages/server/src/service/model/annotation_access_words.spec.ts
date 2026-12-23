@@ -240,7 +240,7 @@ describe("the registry's `governs`", () => {
    });
 });
 
-describe("on the output of a named query or a query-shaped source", () => {
+describe("on a query's output", () => {
    const duckdb = new DuckDBConnection("duckdb");
    afterAll(async () => {
       await duckdb.close();
@@ -276,6 +276,21 @@ describe("on the output of a named query or a query-shaped source", () => {
          (note) =>
             `query: q is ${RAW} -> {\n  group_by:\n    ${note}\n    b is a\n}\n`,
       ],
+      [
+         "a view's output",
+         (note) =>
+            `source: s is ${RAW} extend {\n  view: v is {\n    group_by:\n      ${note}\n      b is a\n  }\n}\n`,
+      ],
+      [
+         "a view's earlier stage",
+         (note) =>
+            `source: s is ${RAW} extend {\n  view: v is {\n    group_by:\n      ${note}\n      b is a\n  } -> { group_by: b }\n}\n`,
+      ],
+      [
+         "a nested view's output",
+         (note) =>
+            `source: s is ${RAW} extend {\n  view: v is {\n    nest: n is {\n      group_by:\n        ${note}\n        b is a\n    }\n  }\n}\n`,
+      ],
    ];
    for (const [where, model] of shapes) {
       for (const note of [
@@ -296,24 +311,68 @@ describe("on the output of a named query or a query-shaped source", () => {
       }
    }
 
-   it("a misspelled gate on a named query's output warns, saying to move it", async () => {
-      for (const [note, route] of [
-         ["#(authorise) a = 1", "authorize"],
-         ["#(acess_filter) a = 1", "access_filter"],
-      ]) {
-         const found = await findings(shapes[2][1](note));
-         expect(found.map((f) => [f.codes, f.outcome])).toEqual([
-            [ACCESS_CODES, "unservable"],
-         ]);
-         expect(found[0].message).toContain(EVERY_LOAD);
-         expect(found[0].rewrite).toBe(
-            `write \`#(${route})\` on the \`source:\` statement it is for, or remove it`,
-         );
+   it("every listed word in a view's stage warns", async () => {
+      for (const [word] of WORDS) {
+         const found = await findings(shapes[3][1](`#(${word})`));
+         expect({ word, codes: found.map((f) => f.codes) }).toEqual({
+            word,
+            codes: [ACCESS_CODES],
+         });
+         expect(await findings(shapes[3][1](`#(acme/${word})`))).toEqual([]);
       }
    });
 
+   it("says where the route goes when it is not read there", async () => {
+      const [, , [, onQuery], [, onView]] = shapes;
+      for (const [model, note, rewrite] of [
+         [onQuery, '#(clasification) "x"', "write `#(classification)`"],
+         [
+            onView,
+            '#(clasification) "x"',
+            "write `#(classification)` on the field it classifies, in the source, or remove it",
+         ],
+         [
+            onView,
+            '#(Classification) "x"',
+            "write `#(classification)` on the field it classifies, in the source, or remove it",
+         ],
+         [
+            onView,
+            '#(carry) ["x"]',
+            "write `#(carries)` on a source or a join, or remove it",
+         ],
+         [onView, "#(secures)", "write `#(secure)` on a given, or remove it"],
+      ] as const) {
+         const [finding] = await findings(model(note));
+         expect(finding.rewrite).toBe(rewrite);
+      }
+   });
+
+   it.each([
+      ["a named query", 2],
+      ["a view", 3],
+   ])(
+      "a misspelled gate on the output of %s warns, saying to move it",
+      async (_where, shape) => {
+         for (const [note, route] of [
+            ["#(authorise) a = 1", "authorize"],
+            ["#(acess_filter) a = 1", "access_filter"],
+         ]) {
+            const found = await findings(shapes[shape][1](note));
+            expect(found.map((f) => [f.codes, f.outcome])).toEqual([
+               [ACCESS_CODES, "unservable"],
+            ]);
+            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found[0].rewrite).toBe(
+               `write \`#(${route})\` on a source, or remove it`,
+            );
+         }
+      },
+   );
+
    it("a near miss of any other route there still does not warn", async () => {
       expect(await findings(shapes[2][1]("#(docs) x"))).toEqual([]);
+      expect(await findings(shapes[3][1]("#(docs) x"))).toEqual([]);
    });
 });
 
@@ -366,6 +425,17 @@ describe("a loaded package", () => {
          "agent-hidden-deprecated",
       ]);
       expect(warning?.message).toContain(NEW_PUBLISH);
+   });
+
+   it("still loads with an access near miss in a view's stage", async () => {
+      const warnings = await load(
+         `${RAW}source: s is raw extend {\n  view: v is {\n    group_by:\n      #(authorise) a = 1\n      b is a\n  }\n}\n`,
+      );
+      expect(
+         warnings
+            .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
+            .map((w) => [w.subject, w.severity]),
+      ).toEqual([["s.v.b", "warn"]]);
    });
 
    it("still refuses a misspelled gate, with the words beside it or not", async () => {

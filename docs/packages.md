@@ -467,8 +467,8 @@ are the exceptions, because a declaration loaded inert builds nothing, and a gat
 leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`, `# (authorize)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
-edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a named
-query outputs, where no gate is read, it warns. A word that contains
+edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
+or a named query outputs, where no gate is read, it warns. A word that contains
 a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another application's route and
 only warns. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at

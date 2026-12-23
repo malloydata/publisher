@@ -94,6 +94,7 @@ import {
    deprecatedRouteFinding,
    enforced,
    invalidCode,
+   listed,
    misplacedRouteFindings,
    ownedTagFindings,
    routeAt,
@@ -267,9 +268,9 @@ interface ScannedNote extends PlacedNote {
    /**
     * On a query's or view's output field, where only the `#(column)` route,
     * a gate (`gateInStageFindings`), retired routes and bare route-word tags
-    * are checked, and, on a {@link sourceShaped} one, a near miss of a route
-    * that governs access or classification: the scan of every other route
-    * stops at a source's fields.
+    * are checked, and a near miss of a route that governs access or
+    * classification: the scan of every other route stops at a source's
+    * fields.
     */
    output?: true;
    /**
@@ -564,6 +565,24 @@ function unquotedProse(text: string): string {
    return quoted ? quoted[2].replace(/\\(.)/g, "$1") : text.trim();
 }
 
+/**
+ * What to write for a near miss of `route`, which governs access or
+ * classification: the route, and on a query's output, where it is not read
+ * or fails the load spelled right, where to move it. `#(classification)` is
+ * read on the outputs of a query-shaped source or a named query.
+ */
+function governanceRewrite(route: string, note: ScannedNote): string {
+   const spelled = `write \`#(${route})\``;
+   if (!note.output || (route === "classification" && note.sourceShaped)) {
+      return spelled;
+   }
+   const home =
+      route === "classification"
+         ? "the field it classifies, in the source"
+         : listed(PUBLISHER_ROUTES[route]?.attachesTo ?? []);
+   return `${spelled} on ${home}, or remove it`;
+}
+
 /** The first line of a note, shortened for a message. */
 function shown(text: string): string {
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
@@ -680,7 +699,7 @@ export function annotationNearMisses(
          // The gate check refuses a misspelled gate everywhere but on an
          // output field, which it does not read. No gate is read there
          // however it is spelled, so the fix is to move it.
-         if (note.output && note.sourceShaped) {
+         if (note.output) {
             findings.push({
                route: gate,
                outcome: "unservable",
@@ -689,7 +708,7 @@ export function annotationNearMisses(
                   `\`${shown(note.text)}\` is not read as \`#(${gate})\`, and is ` +
                   `written on a query's output, where no gate is read, so it ` +
                   `does nothing; ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`,
-               rewrite: `write \`#(${gate})\` on the \`source:\` statement it is for, or remove it`,
+               rewrite: governanceRewrite(gate, note),
                ...where,
             });
          }
@@ -717,17 +736,14 @@ export function annotationNearMisses(
                everyLoadRefused(NEAR_MISS_ENFORCED_IN),
             rewrite: glued
                ? `put a space after \`#(${governance})\``
-               : `write \`#(${governance})\``,
+               : governanceRewrite(governance, note),
             ...where,
          });
          continue;
       }
       // A word that sounds like an access rule and is no route
-      // (`#(private)`). A view's stage is left out, as for the near misses.
-      const advice =
-         note.output && !note.sourceShaped
-            ? undefined
-            : accessWordAdvice(note.text);
+      // (`#(private)`), wherever it is written.
+      const advice = accessWordAdvice(note.text);
       if (advice !== undefined) {
          findings.push({
             route: "",
@@ -752,15 +768,14 @@ export function annotationNearMisses(
             : { ...meant, route: at, spelling: `#(${at})` };
       // On an output field, `#(column)`'s near misses and a bare tag named
       // for a route (`# dbt …`, `# doc …` in a view's stage) are checked:
-      // the bare tag does nothing there as anywhere else. On the outputs of
-      // a query-shaped source or a named query, so is a near miss of a
-      // route that governs access or classification.
+      // the bare tag does nothing there as anywhere else. So is a near miss
+      // of a route that governs access or classification.
       if (
          note.output &&
          (intended === "malformed" ||
             (intended.route !== "column" &&
                !intended.bare &&
-               !(note.sourceShaped && isGovernanceRoute(intended.route))))
+               !isGovernanceRoute(intended.route)))
       ) {
          continue;
       }
@@ -869,7 +884,9 @@ export function annotationNearMisses(
                  `nothing (did you mean \`${intended.spelling}\`?)`) + later,
          rewrite: intended.glued
             ? `put a space after \`${intended.spelling}\``
-            : nearMissRewrite(note.text, intended) + beforeEach(note),
+            : governs
+              ? governanceRewrite(intended.route, note)
+              : nearMissRewrite(note.text, intended) + beforeEach(note),
          ...where,
       });
    }
