@@ -17,6 +17,7 @@ not need it.
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
 | Golden deriver (the golden agent) | `derive_keys.py` (`R sample-logs keys`, judge-sample, build-set); `golden_routes.py ask` for routes | opus (`--model`) | follow eval-import `reference/deriving-a-golden.md`; reply in one of three shapes, or with the routes `golden_routes.REQUEST` shows | eval-import `reference/deriving-a-golden.md`, `reference/framework.md` |
+| Confirming agent | `confirm_golden.py confirm`, one per golden; not the default way to verify | opus (`--model`), 40 turns; Read, Grep, Glob and the script's `query` command | the question, the golden's query and value, and the model's files, never what its writer reasoned; reply confirmed, wrong or cannot tell, with the checks it ran | malloy-analysis and malloy-queries `SKILL.md` |
 | Second deriver | the repair agent, with its own agent tool | the repair agent's choice | only the question and the raw tables (`reference/repair-agent.md` step 4.1) | nothing |
 | Repair agent | `optimize.py agent` (role `repair`), asked by `R repair` | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | follow `reference/repair-agent.md`; do not run `R repair`; reply with its JSON | `reference/repair-agent.md`, `workflows/concepts.md` "Who reads which golden", `reference/set-states.md` |
 | Coverage checker | `check_coverage.py` | sonnet (`--agent-model`), 2 turns | its four verdicts, complete in the prompt | nothing (its skill tools are blocked) |
@@ -46,6 +47,7 @@ this file must agree; the prompt should only point here.
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
 - Golden deriver: eval-import `reference/deriving-a-golden.md` (prompt: `derive_keys.py` `PROMPT`).
+- Confirming agent: its prompt (`confirm_golden.py` `PROMPT`) and malloy-analysis; what its reply comes to is `golden_rules.confirm_outcome`.
 - Second deriver: `reference/repair-agent.md` step 4.1, which the repair agent passes on.
 - Repair agent: `reference/repair-agent.md` (prompt: `optimize.py` `PROMPTS`).
 - Coverage checker: its prompt only (`check_coverage.py` `PROMPT`).
@@ -145,6 +147,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Collect | Sample size, window, draw, group (working, holdout, test), set audit | Script (`collect_rules`, `set_audit.py`) | Rules over stored data. |
 | Golden | Derive a golden: query, value, second query | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
 | Golden | Promote a golden to verified when its two queries return the same rows | Script (`verify_goldens.py --promote`, `golden_rules.rows_agree`) | Row comparison. Both queries come from one agent, so they agree with each other, not with an independent reading. |
+| Golden | Check a golden's value against the data | Agent (`confirm_golden.py`); script runs its checks again | What could make an answer wrong is judgement. Whether a check still gives its rows is not. |
 | Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable`, `run_baseline.expected_entity_lint`) | The agent types what the golden query already names. |
 | Golden | Search targets (`searchTargets`) | Agent (the importer); or a script copies one blind run's searches (`targets_from_run.py`) | How a question splits into searches is judgement. The copy is a replay fixture only. |
 | Golden | Re-derive values, find drift, check rubric numbers and names | Script (`verify_goldens.py`) | Row and text checks. |

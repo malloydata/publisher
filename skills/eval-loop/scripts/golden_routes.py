@@ -1219,10 +1219,11 @@ def line_unsettled(line: dict[str, Any] | None) -> bool:
     return golden_rules.unsettled([r.get("state") for r in golden_rules.own_routes((line or {}).get("routes"))])
 
 
-def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> None:
+def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]], revised: bool = True) -> None:
     """Write changed goldens back into cases.jsonl and seal the held-out ones again. Each is a new revision,
     and no longer the stored row its goldenSha names: with that stamp left on, the record would take the
-    golden as it was for the one this set holds."""
+    golden as it was for the one this set holds. Not `revised`: only its status changed, not what it says, so
+    earlier scores stay comparable (as verify_goldens.py --promote)."""
     f = set_dir / "cases.jsonl"
     sealed = ledger.sealed_keys(set_dir)
     lines = []
@@ -1231,8 +1232,9 @@ def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> 
         if isinstance(c, dict) and c.get("qid") in changed:
             full = ledger.unseal(c, sealed)
             full["golden"] = changed[c["qid"]]
-            full["goldenRevision"] = int(full.get("goldenRevision") or 1) + 1
-            full.pop("goldenSha", None)
+            if revised:
+                full["goldenRevision"] = int(full.get("goldenRevision") or 1) + 1
+                full.pop("goldenSha", None)
             line = json.dumps(full, ensure_ascii=False) + "\n"
         lines.append(line)
     f.write_text("".join(lines))

@@ -812,7 +812,10 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
                           required=value_columns(key, truth_rows))
     gold = set_dir / "gold"
     gold.mkdir(exist_ok=True)
+    had = ledger.gold_record(set_dir, case["qid"])
+    confirmation = json.loads(had.read_text()).get("confirmation") if had.is_file() else None
     (gold / f"{case['qid']}.json").write_text(json.dumps({
+        **({"confirmation": confirmation} if confirmation else {}),
         "qid": case["qid"], "truthQuery": (case.get("golden") or {}).get("canonicalQuery"),
         "verifyQuery": q, "truthRows": truth_rows, "verifyRows": rows,
         "agreement": {"agree": ok, "note": note},

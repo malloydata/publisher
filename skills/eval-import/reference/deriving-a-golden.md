@@ -136,6 +136,12 @@ What makes it verified depends on its authority: the framework's table "What ver
 | holds a value, authority `attested_value` | `--promote --attest "<who vouched, when and how>"` | `attested: ...` |
 | `kind: criteria` or `kind: unanswerable` | its `golden.rubric`, which says what a passing answer says; `--promote` marks it. An `unanswerable` golden also needs `evidence`: its queries run on the truth server (or, with no truth package, on a merged model), each gives a usable answer, a query that finds nothing reads a source that holds rows, and none contradicts the gap | `authored_criteria` |
 
+**On trial, not the default:** `confirm_golden.py confirm --set <set>` (eval-loop `scripts/`) verifies a provisional
+golden with a value without a second derivation. Its query must give the value now, in every column, on a merged
+model, and an agent that did not write it must record checks that give the same rows when run again. `verifiedBy`
+says whether the model's query alone gave the value, or a raw data query too. When the agent says it is wrong or
+cannot tell, the golden goes to `needs_review`, with what it found in `gold/<qid>.json`.
+
 A model is **merged** when a person let it in (`golden_routes.unmerged`, asked each time a golden is verified on
 the model alone or takes a definition from it): it equals the `[published]` version, or else the git remote's
 default branch (the set's folder, `evals/` and another package's folder are not compared). With neither, any version counts but one the loop made. A golden that

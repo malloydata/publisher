@@ -138,9 +138,26 @@ VERIFIED_BY_ATTESTED = "attested: "          # followed by who vouched, when and
 VERIFIED_BY_MODEL = "a query over the model's own fields gave the value, and no check on the raw data was made"
 
 
+# Verified by confirm_golden.py: its query ran on the served model and gave its value, and an agent that did not
+# write it recorded what it checked. By what gave the value: the model's query only, or a raw data query too.
+VERIFIED_BY_CONFIRMED = {
+    "model": "a query on the model gave the value and another agent confirmed it; no raw data query gave it",
+    "both": "a query on the model and one on the raw data gave the value, and another agent confirmed it",
+}
+RESTS_ON = {VERIFIED_BY_PROMOTE: "raw", VERIFIED_BY_MODEL: "model",
+            **{words: label for label, words in VERIFIED_BY_CONFIRMED.items()}}
+
+
+def rests_on(golden: dict[str, Any] | None) -> str | None:
+    """What gave a verified golden's value: `model` only, `raw` data only, or `both`. None when no query did
+    (a person or its rubric), or its `verifiedBy` does not say."""
+    by = str((golden or {}).get("verifiedBy") or "")
+    return "both" if by == VERIFIED_BY_ROUTE else RESTS_ON.get(by)
+
+
 def rests_on_model_alone(golden: dict[str, Any] | None) -> bool:
     """Whether a golden was verified from the model, with no raw data check: a report counts these."""
-    return (golden or {}).get("verifiedBy") == VERIFIED_BY_MODEL
+    return rests_on(golden) == "model"
 
 
 # ---------------------------------------------------------------- numbers
@@ -802,6 +819,47 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool | None, derivati
                 "differently shaped derivations have been run and agree (a golden.verification.verifyQuery "
                 "this run, or gold/<qid>.json with truthRows and verifyRows)")
     return None
+
+
+# ---------------------------------------------------------------- verified, by a confirming agent
+# The one rule confirm_golden.py applies to a golden with a value, beside verified_blocker, which stays the
+# default. What an agent may say of a golden it did not write:
+CONFIRM_VERDICTS = ("confirmed", "wrong", "cannot_tell")
+# What one check's query gave when a script ran it again.
+CHECK_HOLDS, CHECK_CHANGED, CHECK_UNKNOWN = "holds", "changed", "unknown"
+CONFIRM_OUTCOMES = {
+    "verified": "the agent confirmed it, and each check gave the same rows again",
+    "wrong": "the agent says it is wrong, and each check gave the same rows again: a person decides",
+    "cannot_tell": "the agent cannot tell, and says what is missing: a person decides",
+    "no_check": "the agent recorded no check of its own, so nothing backs its word",
+    "check_again": "a check gives other rows now, because the data changed or its rows vary: ask again",
+    "unknown": "a query had no usable answer, which says nothing for or against: ask again",
+    "unreadable": "the agent's reply does not say what it found: ask again",
+    "not_settled": "its authority or a definition is not settled, which no check on the data settles: a person does",
+    "not_its_value": "its query does not give its value on the model served, so no agent was asked",
+    "disagreed": "a raw data query gives another value than the model's: a person decides",
+}
+# Those that leave the golden for a person (needs_review). Any other but `verified` leaves it as it was.
+CONFIRM_FOR_A_PERSON = ("wrong", "cannot_tell", "disagreed")
+
+
+def confirm_outcome(reply: dict[str, Any] | None, checks: list[str]) -> str:
+    """What an agent's reply on one golden comes to (CONFIRM_OUTCOMES). `checks`: what each check's query gave
+    when it was run again (CHECK_HOLDS and the others)."""
+    said = reply if isinstance(reply, dict) else {}
+    verdict = said.get("verdict")
+    needs = "missing" if verdict == "cannot_tell" else "why"
+    if verdict not in CONFIRM_VERDICTS or not str(said.get(needs) or "").strip():
+        return "unreadable"
+    if verdict == "cannot_tell":
+        return "cannot_tell"
+    if not checks:
+        return "no_check"
+    if CHECK_UNKNOWN in checks:
+        return "unknown"
+    if CHECK_CHANGED in checks:
+        return "check_again"
+    return "verified" if verdict == "confirmed" else "wrong"
 
 
 # ---------------------------------------------------------------- a term nobody defines

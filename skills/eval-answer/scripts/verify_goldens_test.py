@@ -1244,6 +1244,18 @@ class Promotion(unittest.TestCase):
         gold = json.loads((self.tmp / "gold" / "q1.json").read_text())
         self.assertEqual((gold["agreement"]["agree"], gold["verifyRows"][0]["id"]), (True, 7))
 
+    def test_what_a_confirming_agent_found_stays_and_is_no_derivation(self):
+        """confirm_golden.py keeps it in the same record, which a second derivation writes whole."""
+        found = {"outcome": "check_again"}
+        for more, promoted in (({}, []), ({"verification": {"verifyQuery": "run: t -> other_route"}}, ["q1"])):
+            with self.subTest(promoted=promoted):
+                (self.tmp / "gold").mkdir(exist_ok=True)
+                (self.tmp / "gold" / "q1.json").write_text(json.dumps({"confirmation": found}))
+                with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"x": 42}], None)):
+                    r, _ = self.run_promote(self.case(**more))
+                self.assertEqual(r["promoted"], promoted)
+                self.assertEqual(json.loads((self.tmp / "gold" / "q1.json").read_text())["confirmation"], found)
+
     def test_a_verify_query_that_disagrees_blocks_promotion(self):
         case = self.case(verification={"primaryAxis": "a", "variesAxis": "b",
                                        "verifyQuery": "run: t -> other_route"})
