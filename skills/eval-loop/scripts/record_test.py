@@ -6625,6 +6625,12 @@ class StepsTest(Base):
              "golden": {"kind": "scalar", "authority": "data", "value": {"n": 1},
                         "status": status.get(q, "verified")}}) + "\n" for q in QIDS))
 
+    def check_of_this_run(self):
+        """The one check the open workflow run stored. A test that begins two runs reads it by the run's id: the rows
+        are read in the order of their files' names, and two runs begun in one second are named in no order."""
+        (ck,) = [r for r in self.rows("opt_check__") if r["workflow_run_id"] == self.state()["workflow"]]
+        return ck
+
     def counted(self):
         """The newest check's numbers, wherever a person reads them."""
         self.R("end")
@@ -6666,7 +6672,7 @@ class StepsTest(Base):
                 self.fake.after_run = None
                 self.goldens()
                 self.R("check")
-                ck = self.rows("opt_check__")[-1]
+                ck = self.check_of_this_run()
                 self.assertEqual((ck["no_golden"], ck["passed_a"], ck["passed_b"]), (str(len(sent)), total, total))
                 self.R("end")
 
@@ -6702,7 +6708,7 @@ class StepsTest(Base):
                 if words[0] == "check":
                     self.R("measure")
                 self.R(*words)
-                ck = self.rows("opt_check__")[-1]
+                ck = self.check_of_this_run()
                 self.assertEqual((ck["cases"], ck["no_golden"], ck["passed_a"]), ("10", "1", "9"))
                 self.R("end")
 
