@@ -613,6 +613,31 @@ describe("a loaded version", () => {
       }
    });
 
+   it("is loaded again by a re-check while a model file is refused, and serves the file once it compiles", async () => {
+      await published();
+      const file = path.join(envPath, PKG, V, "model.malloy");
+      const compiles = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, "source: t is nowhere\n");
+      const env = await server();
+      const first = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect(first.getInputContract()).toBeDefined();
+      expect([...first.refusedModelPaths()]).toEqual(["model.malloy"]);
+
+      const checked = await env.recheckVersion(PKG, V, "route");
+      expect(checked).not.toBe(first);
+      expect([...checked.refusedModelPaths()]).toEqual(["model.malloy"]);
+
+      fs.writeFileSync(file, compiles);
+      const reloaded = await env.recheckVersion(PKG, V, "reload");
+      expect(reloaded).not.toBe(checked);
+      expect([...reloaded.refusedModelPaths()]).toEqual([]);
+      expect(reloaded.getInputContract()).toBeDefined();
+      await inputChecksSettled(env, PKG, V);
+      // Nothing is refused now, so the same copy is checked where it is.
+      expect(await env.recheckVersion(PKG, V, "reload")).toBe(reloaded);
+   });
+
    it("is checked by a reload, which answers after the check, compiles nothing and takes no new column", async () => {
       await published();
       const env = await server();

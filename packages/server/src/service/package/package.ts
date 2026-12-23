@@ -3267,7 +3267,7 @@ export class Package implements LoadGatedPackage {
          !this.inputs?.contract ||
          this.leftContractInputsOut() ||
          this.upstreamTypesUnread.length > 0 ||
-         this.refusedModelCount() > 0 ||
+         this.refusedModelPaths().size > 0 ||
          extractBinderOf(this.malloyConfig)?.shapesUndecided() === true
       );
    }
