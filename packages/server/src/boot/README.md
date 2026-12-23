@@ -41,7 +41,7 @@ load-and-exit modes) and which listeners it opens, from settings.
 | [`check.ts`](./check.ts), [`check_signals.ts`](./check_signals.ts) | Check mode (`--check`) and its exit lines |
 | [`load_and_exit.ts`](./load_and_exit.ts) | The one-shot "load, report, exit" modes |
 | [`mcp_config.ts`](./mcp_config.ts) | Writes the `.mcp.json` an agent finds |
-| [`instrumentation.ts`](./instrumentation.ts), [`heap_check.ts`](./heap_check.ts), [`event_loop_lag.ts`](./event_loop_lag.ts) | OpenTelemetry setup, heap and event-loop lag gauges |
+| [`instrumentation.ts`](./instrumentation.ts), [`heap_check.ts`](./heap_check.ts), [`event_loop_lag.ts`](./event_loop_lag.ts), [`runtime_metrics.ts`](./runtime_metrics.ts) | OpenTelemetry setup, heap and event-loop lag gauges, and which of OpenTelemetry's runtime metrics Bun gets |
 
 Every layer is below it. R16 (`eslint.config.mjs`) lists its entry points among the adapters that
 reach the environment through its ports.
