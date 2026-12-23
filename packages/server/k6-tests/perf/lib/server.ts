@@ -105,6 +105,8 @@ export interface StartOptions {
    env: Record<string, string>;
    /** What runs the local build's server.mjs (default `bun run`). */
    runtime?: string[];
+   /** Put before the command, for one that runs it inside a memory limit (lib/proc.ts). */
+   wrap?: string[];
    /** Give up on PUBLISHER_READY after this long. */
    readyTimeoutMs?: number;
 }
@@ -195,7 +197,7 @@ export async function startServer(o: StartOptions): Promise<Server> {
    const baseUrl = `http://127.0.0.1:${o.port}`;
    const log = Bun.file(o.logFile).writer();
    const started = Date.now();
-   const proc = Bun.spawn(command(o), {
+   const proc = Bun.spawn([...(o.wrap ?? []), ...command(o)], {
       cwd: o.serverRoot,
       env: { ...process.env, NODE_ENV: "production", ...o.env },
       stdout: "pipe",

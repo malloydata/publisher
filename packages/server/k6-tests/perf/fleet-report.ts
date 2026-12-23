@@ -14,6 +14,7 @@ import path from "path";
 import type { FleetContext, FleetEntry } from "./fleet.ts";
 import { BUDGETS, versionsWithin, type M0Result } from "./lib/m0.ts";
 import type { FingerprintResult } from "./lib/fingerprint.ts";
+import type { Check } from "./lib/drive.ts";
 import { ms, opRows, pct, table, type OpRow, type Summary } from "./report.ts";
 
 /** docs/load-test.md S1, S5, C1: largest over smallest (or churn over baseline). */
@@ -49,6 +50,8 @@ export interface LoadedRun {
    m0: M0Result[];
    /** scale's entity fingerprint probe (fingerprints.json, #1727). */
    fingerprints: FingerprintResult[];
+   /** The duckdb and storage scenarios' checks (checks.json). */
+   checks: Check[];
 }
 
 const readJson = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
@@ -76,7 +79,9 @@ export function loadRun(dir: string): LoadedRun {
    const fingerprints = existsSync(fpPath)
       ? readJson<FingerprintResult[]>(fpPath)
       : [];
-   return { dir, context, entries, ops, summaries, m0, fingerprints };
+   const checksPath = path.join(dir, "checks.json");
+   const checks = existsSync(checksPath) ? readJson<Check[]>(checksPath) : [];
+   return { dir, context, entries, ops, summaries, m0, fingerprints, checks };
 }
 
 export const mib = (b: number | undefined): string =>
@@ -715,6 +720,39 @@ function churnSection(run: LoadedRun, e: FleetEntry): string[] {
    return out;
 }
 
+/** The duckdb and storage scenarios: every check, then every figure. */
+function checksSection(run: LoadedRun): string[] {
+   const out: string[] = [];
+   for (const scenario of ["duckdb", "storage"] as const) {
+      const checks = run.checks.filter((c) => c.scenario === scenario);
+      if (checks.length === 0) continue;
+      const cell = (s: string): string => s.replace(/[|\n]/g, " ");
+      const tally = new Map<string, number>();
+      for (const c of checks) {
+         tally.set(c.outcome, (tally.get(c.outcome) ?? 0) + 1);
+      }
+      out.push(
+         `## Scenario: ${scenario}`,
+         "",
+         `${[...tally].map(([outcome, n]) => `${n} ${outcome}`).join(", ")}. "known fault" fails and has a fix on its way; "pending" waits for work that has not landed; "not judged" is a question this run or this machine cannot answer. None of the three is a pass. Memory is judged on Linux only.`,
+         "",
+         table(
+            ["", "check", "outcome", "measured"],
+            checks.map((c) => [c.id, cell(c.claim), c.outcome, cell(c.detail)]),
+         ),
+         "",
+         table(
+            ["figure", "value"],
+            checks.flatMap((c) =>
+               Object.entries(c.figures).map(([k, v]) => [k, num(v, 2)]),
+            ),
+         ),
+         "",
+      );
+   }
+   return out;
+}
+
 export function buildFleetReport(dir: string): string {
    const run = loadRun(dir);
    const c = run.context;
@@ -752,17 +790,21 @@ export function buildFleetReport(dir: string): string {
       ),
       "",
    );
-   out.push("## Resources", "", resourcesTable(run), "");
-   out.push(
-      "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request (and, in brackets, the store's peak open connections) are counted only when the run put the catalog on Postgres (`--store-postgres`): Publisher exports no such metric, so the harness reads pg_stat_statements; k6 requests include setup and warm-up.",
-      "",
-   );
+   if (run.entries.length > 0)
+      out.push(
+         "## Resources",
+         "",
+         resourcesTable(run),
+         "",
+         "RSS is the server process's (ps: the largest process the runner started, so an npx wrapper is not counted), sampled each second. Heap, event-loop delay, query slots, database sessions and DuckDB instances are the server's own /metrics gauges: – where the server does not export one (0.25.5 exports none of the event-loop or session gauges). Rejections are counter deltas over the run. Catalog statements per request (and, in brackets, the store's peak open connections) are counted only when the run put the catalog on Postgres (`--store-postgres`): Publisher exports no such metric, so the harness reads pg_stat_statements; k6 requests include setup and warm-up.",
+         "",
+      );
    const tenants = run.entries.filter((e) => e.scenario === "tenants");
    if (tenants.length > 0) {
       out.push("## Scenario: tenants", "");
       for (const e of tenants) out.push(...tenantsSection(run, e));
    }
-   out.push(...scaleSection(run));
+   out.push(...scaleSection(run), ...checksSection(run));
    const churn = run.entries.filter((e) => e.scenario === "churn");
    if (churn.length > 0) {
       out.push("## Scenario: churn", "");

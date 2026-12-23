@@ -1,8 +1,8 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# The fleet load test (docs/load-test.md): the tenants, scale and churn
-# scenarios of packages/server/k6-tests/perf/fleet.ts, or the old-versus-new
+# The fleet load test (docs/load-test.md): the scenarios of
+# packages/server/k6-tests/perf/fleet.ts, or the old-versus-new
 # comparison (compare.ts), against this ref's build. The results directory,
 # report.md and m0.json included, is uploaded as an artifact.
 #
@@ -40,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       scenarios:
-        description: "tenants, scale, churn, a comma list, or all"
+        description: "tenants, scale, churn (all: those three), duckdb, storage, or a comma list"
         required: false
         default: "all"
       size:
@@ -48,7 +48,7 @@ on:
         required: false
         default: "smoke"
       compare:
-        description: "A released version to compare scale and tenants against (empty: no comparison)"
+        description: "A released version to compare against (empty: no comparison; all: scale and tenants)"
         required: false
         default: ""
       store_postgres:
@@ -125,8 +125,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/k6-v${K6_VERSION}-linux-amd64" >> "$GITHUB_PATH"
 
-      - name: Start Postgres for the catalog
-        if: ${{ inputs.store_postgres && inputs.compare == '' }}
+      - name: Start Postgres for the catalog, and for the duckdb scenario's extract
+        if: ${{ (inputs.store_postgres && inputs.compare == '') || contains(inputs.scenarios, 'duckdb') }}
         run: |
           set -euo pipefail
           docker run -d --name loadtest-pg -p 127.0.0.1:55432:5432 \
@@ -156,11 +156,16 @@ jobs:
           if [ "$STORE_POSTGRES" = "true" ] && [ -z "$COMPARE" ]; then
             args+=(--store-postgres postgres://pf:pf@127.0.0.1:55432/postgres)
           fi
+          if [[ "$SCENARIOS" == *duckdb* ]]; then
+            args+=(--extract-postgres postgres://pf:pf@127.0.0.1:55432/postgres)
+          fi
           # EXTRA is a list of options: split it on whitespace, without
           # expanding globs.
           read -ra extra <<< "$EXTRA"
           if [ -n "$COMPARE" ]; then
-            bun perf/compare.ts --baseline "$COMPARE" --scenarios scale,tenants "${args[@]}" "${extra[@]}"
+            compared="$SCENARIOS"
+            if [ "$compared" = "all" ]; then compared=scale,tenants; fi
+            bun perf/compare.ts --baseline "$COMPARE" --scenarios "$compared" "${args[@]}" "${extra[@]}"
           else
             bun perf/fleet.ts "$SCENARIOS" "${args[@]}" "${extra[@]}"
           fi

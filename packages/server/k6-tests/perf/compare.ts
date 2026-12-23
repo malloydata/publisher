@@ -27,6 +27,7 @@ import {
 } from "./fleet-report.ts";
 import { ms, table } from "./report.ts";
 import type { FleetEntry } from "./fleet.ts";
+import { BASELINE_BARS } from "./lib/drive.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 export const DEFAULT_BASELINE = "0.25.5";
@@ -97,6 +98,51 @@ const cmp = (a: number | undefined, b: number | undefined): string =>
       ? "–"
       : `${(b / a).toFixed(2)}×`;
 
+/** The duckdb and storage scenarios side by side, held to the bars set against the baseline. */
+function checksCompare(old: LoadedRun, cur: LoadedRun): string[] {
+   const before = new Map(old.checks.flatMap((c) => Object.entries(c.figures)));
+   const rows = cur.checks
+      .flatMap((c) => Object.entries(c.figures))
+      .map(([figure, now]) => {
+         const was = before.get(figure);
+         const bar = BASELINE_BARS.find(([p]) => figure.startsWith(p))?.[1];
+         const verdict =
+            bar === undefined
+               ? "–"
+               : was === undefined || was <= 0
+                 ? "no data"
+                 : now <= was * bar || (/ ms/.test(figure) && now - was < 5)
+                   ? "holds"
+                   : `over ${bar}×`;
+         return [
+            figure,
+            was === undefined ? "–" : was.toFixed(2),
+            now.toFixed(2),
+            cmp(was, now),
+            verdict,
+         ];
+      });
+   const failing = (run: LoadedRun): string[] =>
+      run.checks
+         .filter((c) => c.outcome === "FAILS" || c.outcome === "known fault")
+         .map((c) => `- ${c.id} ${c.outcome}: ${c.claim}: ${c.detail}`);
+   const list = (what: string, items: string[]): string[] => [
+      `**${what}**${items.length ? "" : ": none"}`,
+      "",
+      ...(items.length ? [...items, ""] : []),
+   ];
+   return [
+      "## duckdb and storage",
+      "",
+      ...list("Failing on the baseline", failing(old)),
+      ...list("Failing on this checkout", failing(cur)),
+      table(["figure", "old", "new", "new/old", "verdict"], rows),
+      "",
+      "A hosted runner varies by 10 to 20% from run to run: read a single result near its bar as undecided.",
+      "",
+   ];
+}
+
 export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
    const out: string[] = [];
    out.push(
@@ -111,42 +157,44 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
          (p): p is readonly [FleetEntry, FleetEntry] => p[0] !== undefined,
       );
 
-   out.push("## Boot and memory", "");
-   out.push(
-      table(
-         [
-            "run",
-            "boot old",
-            "boot new",
-            "new/old",
-            "warm old",
-            "warm new",
-            "new/old",
-            "RSS warm old MiB",
-            "RSS warm new MiB",
-            "RSS peak old",
-            "RSS peak new",
-         ],
-         pairs.map(([o, n]) => [
-            key(n),
-            String(o.bootMs),
-            String(n.bootMs),
-            cmp(o.bootMs, n.bootMs),
-            String(o.warmBootMs ?? "–"),
-            String(n.warmBootMs ?? "–"),
-            cmp(o.warmBootMs, n.warmBootMs),
-            mib(o.rssAfterWarmBootBytes),
-            mib(n.rssAfterWarmBootBytes),
-            mib(o.samples["server_rss_bytes"]?.max),
-            mib(n.samples["server_rss_bytes"]?.max),
-         ]),
-      ),
-      "",
-      old.context.server.endsWith("-npx")
-         ? "The release ran under Node through npx and this checkout under Bun: every ratio here also compares runtimes, and the old boot includes npx's start-up. Compare curves over N more than single cells, or re-run with --release-runtime bun."
-         : "Both ran under Bun (the release installed from npm). Compare curves over N more than single cells: one cell is one sample.",
-      "",
-   );
+   if (pairs.length > 0)
+      out.push(
+         "## Boot and memory",
+         "",
+         table(
+            [
+               "run",
+               "boot old",
+               "boot new",
+               "new/old",
+               "warm old",
+               "warm new",
+               "new/old",
+               "RSS warm old MiB",
+               "RSS warm new MiB",
+               "RSS peak old",
+               "RSS peak new",
+            ],
+            pairs.map(([o, n]) => [
+               key(n),
+               String(o.bootMs),
+               String(n.bootMs),
+               cmp(o.bootMs, n.bootMs),
+               String(o.warmBootMs ?? "–"),
+               String(n.warmBootMs ?? "–"),
+               cmp(o.warmBootMs, n.warmBootMs),
+               mib(o.rssAfterWarmBootBytes),
+               mib(n.rssAfterWarmBootBytes),
+               mib(o.samples["server_rss_bytes"]?.max),
+               mib(n.samples["server_rss_bytes"]?.max),
+            ]),
+         ),
+         "",
+         old.context.server.endsWith("-npx")
+            ? "The release ran under Node through npx and this checkout under Bun: every ratio here also compares runtimes, and the old boot includes npx's start-up. Compare curves over N more than single cells, or re-run with --release-runtime bun."
+            : "Both ran under Bun (the release installed from npm). Compare curves over N more than single cells: one cell is one sample.",
+         "",
+      );
 
    const scale = pairs.filter(([, n]) => n.scenario === "scale");
    if (scale.length > 0) {
@@ -271,6 +319,7 @@ export function buildCompare(old: LoadedRun, cur: LoadedRun): string {
          "",
       );
    }
+   if (cur.checks.length > 0) out.push(...checksCompare(old, cur));
    // docs/load-test.md T4: per-package ops no slower, memory lower.
    const verdicts: string[][] = [];
    const tenantPair = pairs.find(([, n]) => n.scenario === "tenants");

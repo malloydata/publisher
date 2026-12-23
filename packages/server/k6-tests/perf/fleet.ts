@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 // Fleet runner: the multitenant (`tenants`), environment-growth (`scale`) and
-// catalog-churn (`churn`) scenarios. Each boots its own Publisher — this
+// catalog-churn (`churn`) scenarios, and the checked loads of DuckDB (`duckdb`)
+// and of versions in memory and on disk (`storage`). Each boots its own Publisher — this
 // checkout's build, or a released version for a comparison — over a fleet
 // generated from a few templates, drives it with k6, samples memory,
 // event-loop delay and pool use throughout, and writes a results directory
 // with a report.md.
 //
-//   bun perf/fleet.ts <tenants|scale|churn|all> [options]
+//   bun perf/fleet.ts <tenants|scale|churn|duckdb|storage|all> [options]
 //
 // It builds nothing: run `bun run build` at the repo root first. See
 // docs/load-test.md for what each scenario is meant to falsify.
@@ -77,6 +78,14 @@ import {
    type M0Shape,
 } from "./lib/m0.ts";
 import type { HeapProbe } from "./lib/heap-probe.ts";
+import { runDuckdb } from "./duckdb-load.ts";
+import { runStorage } from "./storage-load.ts";
+import { sleep, type Check } from "./lib/drive.ts";
+import {
+   LOAD_SIZES,
+   type LoadContext,
+   type LoadSize,
+} from "./lib/load-context.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(K6_DIR, "..", "..", "..");
@@ -84,6 +93,15 @@ const TREND_STATS = "avg,min,med,max,p(90),p(95),p(99)";
 
 export const FLEET_SCENARIOS = ["tenants", "scale", "churn"] as const;
 export type FleetScenario = (typeof FLEET_SCENARIOS)[number];
+/** Driven from Bun, with every answer checked. `all` leaves them out: name them. */
+const LOAD_SCENARIOS = ["duckdb", "storage"] as const;
+type LoadScenario = (typeof LOAD_SCENARIOS)[number];
+type Scenario = FleetScenario | LoadScenario;
+const SCENARIOS: readonly Scenario[] = [...FLEET_SCENARIOS, ...LOAD_SCENARIOS];
+const isLoad = (s: Scenario): s is LoadScenario =>
+   (LOAD_SCENARIOS as readonly string[]).includes(s);
+/** What storage's S10 upgrades from, unless --upgrade-from names another. */
+const UPGRADE_FROM = "0.29.1";
 
 // ── Sizes ─────────────────────────────────────────────────────────────────
 
@@ -163,7 +181,7 @@ export const SIZE_PRESETS: Record<string, SizePreset> = {
 // ── CLI ───────────────────────────────────────────────────────────────────
 
 export interface FleetOptions {
-   scenarios: FleetScenario[];
+   scenarios: Scenario[];
    size: string;
    preset: SizePreset;
    server: ServerKind;
@@ -186,9 +204,16 @@ export interface FleetOptions {
    m0Roots?: string;
    /** Bytes; Infinity when no limit was given. */
    m0MaxRssBytes: number;
+   load: LoadSize;
+   /** duckdb, storage: phases to run; undefined runs them all. */
+   loadChecks?: Set<string>;
+   extractPostgres?: string;
+   upgradeFrom?: ServerKind;
 }
 
-const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
+const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|duckdb|storage|all> [options]
+
+all is tenants, scale and churn. Join several with commas.
 
   --size smoke|default|large    fleet size, durations and rates (default default)
   --server local|<version>      this checkout's build, or a released version (default local)
@@ -212,7 +237,10 @@ const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
   --fingerprint-loads N         scale, #1727: loads per variant in the entity fingerprint probe (0 skips)
   --store-postgres URL          put the catalog on Postgres (a fresh database per server root)
                                 and count catalog statements per request (docs/load-test.md)
-  --duration S                  seconds per measured run; churn uses S per window
+  --checks D1,S3,…              duckdb, storage: run only these phases (default all)
+  --extract-postgres URL        duckdb: a Postgres to make the extract's managed database in (D7 skips it without)
+  --upgrade-from V|none         storage: the release whose folder S10 upgrades (default 0.29.1)
+  --duration S                  seconds per measured run; churn uses S per window, duckdb S for its steady run
   --rate R                      tenants/churn arrival rate, req/s
   --vus N                       scale probe VUs
   --churn-vus N                 churn: VUs per churner
@@ -271,14 +299,14 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
 
    const which = positional[0];
    if (!which) throw new Error(USAGE);
-   const scenarios: FleetScenario[] =
+   const scenarios: Scenario[] =
       which === "all"
          ? [...FLEET_SCENARIOS]
          : which.split(",").map((s) => {
-              if (!(FLEET_SCENARIOS as readonly string[]).includes(s)) {
+              if (!(SCENARIOS as readonly string[]).includes(s)) {
                  throw new Error(`unknown scenario "${s}"\n\n${USAGE}`);
               }
-              return s as FleetScenario;
+              return s as Scenario;
            });
    const size = one("size") ?? "default";
    const base = SIZE_PRESETS[size];
@@ -334,6 +362,8 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       throw new Error(`--release-runtime must be bun or npx, got ${runtime}`);
    }
    const server = parseServerKind(one("server") ?? "local", runtime);
+   const load = LOAD_SIZES[size]!;
+   const upgradeFrom = one("upgrade-from") ?? UPGRADE_FROM;
    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
    return {
       scenarios,
@@ -366,6 +396,13 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       m0Load,
       m0Roots: one("m0-roots") && path.resolve(one("m0-roots")!),
       m0MaxRssBytes: num("m0-max-rss-mib", Infinity, 1) * 2 ** 20,
+      load: { ...load, steadyS: num("duration", load.steadyS, 1) },
+      loadChecks: one("checks")
+         ? new Set(one("checks")!.split(","))
+         : undefined,
+      extractPostgres: one("extract-postgres"),
+      upgradeFrom:
+         upgradeFrom === "none" ? undefined : parseServerKind(upgradeFrom),
    };
 }
 
@@ -445,8 +482,6 @@ export interface FleetContext {
 
 // ── Running ───────────────────────────────────────────────────────────────
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 function cmdOut(cmd: string[], cwd = REPO_ROOT): string {
    try {
       const r = spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
@@ -461,7 +496,7 @@ function cmdOut(cmd: string[], cwd = REPO_ROOT): string {
  * later read these; see CLAUDE.md on settings). Quiet logs, so log I/O is not
  * what is measured, and no .mcp.json written into the temp root.
  */
-function baseServerEnv(scenario: FleetScenario): Record<string, string> {
+function baseServerEnv(scenario: Scenario): Record<string, string> {
    const env: Record<string, string> = {
       PUBLISHER_LOGGING_LEVEL: "warn",
       PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED: "false",
@@ -502,6 +537,7 @@ class Runner {
    readonly entries: FleetEntry[] = [];
    readonly m0: M0Result[] = [];
    readonly fingerprints: FingerprintResult[] = [];
+   readonly checks: Check[] = [];
    private tmp: string;
    /** --store-postgres: the store, and the database each server root uses. */
    catalog: CatalogStore | undefined;
@@ -534,12 +570,16 @@ class Runner {
    }
 
    private async start(
-      scenario: FleetScenario,
+      scenario: Scenario,
       root: string,
       configPath: string,
       init: boolean,
       logName: string,
       extraEnv: Record<string, string> = {},
+      {
+         kind = this.o.server,
+         wrap,
+      }: { kind?: ServerKind; wrap?: string[] } = {},
    ): Promise<Server> {
       if (this.interrupted) throw new Error("interrupted");
       mkdirSync(root, { recursive: true });
@@ -556,7 +596,8 @@ class Runner {
          this.liveDb = db.name;
       }
       const server = await startServer({
-         server: this.o.server,
+         server: kind,
+         wrap,
          serverRoot: root,
          configPath,
          port: this.o.port,
@@ -575,7 +616,9 @@ class Runner {
       const s = await getJson<{ version?: string }>(
          `${server.baseUrl}/api/v0/status`,
       );
-      this.publisherVersion = s.version ?? this.publisherVersion;
+      if (kind === this.o.server) {
+         this.publisherVersion = s.version ?? this.publisherVersion;
+      }
       return server;
    }
 
@@ -583,6 +626,47 @@ class Runner {
       const s = this.live;
       this.live = undefined;
       await s?.stop();
+   }
+
+   /** The duckdb or storage scenario: their checks, whatever they came to. */
+   async runLoad(scenario: LoadScenario): Promise<void> {
+      const probePort = this.o.mcpPort + 1;
+      const probe = path.join(import.meta.dir, "lib", "memory-probe.mjs");
+      const context: LoadContext = {
+         size: this.o.load,
+         tmp: this.tmp,
+         dataDir: this.o.dataDir,
+         server: this.o.server,
+         only: this.o.loadChecks,
+         extractPostgres: this.o.extractPostgres,
+         upgradeFrom: this.o.upgradeFrom,
+         start: (s) =>
+            this.start(
+               scenario,
+               s.root,
+               s.configPath,
+               s.init,
+               `${s.log}.server.log`,
+               {
+                  M0_PROBE_PORT: String(probePort),
+                  // `bun run` reads a preload given as a separate word as its script.
+                  BUN_OPTIONS: `--preload=${probe}`,
+                  ...s.env,
+               },
+               { kind: s.kind, wrap: s.limit?.wrap },
+            ),
+         stop: () => this.stop(),
+         probe: async (what) => {
+            const res = await fetch(`http://127.0.0.1:${probePort}/${what}`);
+            if (!res.ok) throw new Error(`probe ${what}: ${await res.text()}`);
+         },
+      };
+      console.log(`[fleet] ${scenario}: size ${this.o.size}`);
+      this.checks.push(
+         ...(await (scenario === "duckdb"
+            ? runDuckdb(context)
+            : runStorage(context))),
+      );
    }
 
    private writeFleet(
@@ -1569,19 +1653,18 @@ export async function runFleet(o: FleetOptions): Promise<string> {
    process.on("SIGINT", onSignal);
    process.on("SIGTERM", onSignal);
    try {
-      const versions = Math.max(
-         o.preset.versions,
-         o.scenarios.includes("churn") ? 2 : 1,
-      );
-      console.log(
-         `[fleet] templates in ${o.dataDir} (versions ${versions}, seed ${o.seed})`,
-      );
-      const set = await buildTemplates(
-         o.dataDir,
-         o.preset.rows,
-         versions,
-         o.seed,
-      );
+      const fleets = o.scenarios.filter((s) => !isLoad(s));
+      let set: TemplateSet | undefined;
+      if (fleets.length > 0) {
+         const versions = Math.max(
+            o.preset.versions,
+            fleets.includes("churn") ? 2 : 1,
+         );
+         console.log(
+            `[fleet] templates in ${o.dataDir} (versions ${versions}, seed ${o.seed})`,
+         );
+         set = await buildTemplates(o.dataDir, o.preset.rows, versions, o.seed);
+      }
       const context: FleetContext = {
          startedAt: new Date().toISOString(),
          command: `bun perf/fleet.ts ${process.argv.slice(2).join(" ")}`,
@@ -1612,8 +1695,9 @@ export async function runFleet(o: FleetOptions): Promise<string> {
          ),
       };
       for (const s of o.scenarios) {
-         if (s === "scale") await runner.scale(set);
-         else await runner.tenants(set, s === "churn");
+         if (isLoad(s)) await runner.runLoad(s);
+         else if (s === "scale") await runner.scale(set!);
+         else await runner.tenants(set!, s === "churn");
       }
       context.publisherVersion = runner.publisherVersion;
       context.finishedAt = new Date().toISOString();
@@ -1640,8 +1724,19 @@ export async function runFleet(o: FleetOptions): Promise<string> {
             JSON.stringify(runner.m0, null, 2),
          );
       }
+      if (runner.checks.length > 0) {
+         writeFileSync(
+            path.join(o.out, "checks.json"),
+            JSON.stringify(runner.checks, null, 2),
+         );
+      }
       const report = writeFleetReport(o.out);
-      if (runner.entries.some((e) => e.k6ExitCode !== 0)) process.exitCode = 1;
+      if (
+         runner.entries.some((e) => e.k6ExitCode !== 0) ||
+         runner.checks.some((c) => c.outcome === "FAILS")
+      ) {
+         process.exitCode = 1;
+      }
       return report;
    } finally {
       await runner.cleanup();

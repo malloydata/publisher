@@ -1,0 +1,197 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// What fleet.ts hands the duckdb and storage scenarios: where to write, how to
+// start and stop the one server a scenario has at a time, and the size.
+
+import type { Server, ServerKind } from "./server.ts";
+import { MemoryLimit } from "./proc.ts";
+import { MIB, sleep, type Checks } from "./drive.ts";
+
+export interface LoadSize {
+   // duckdb
+   /** Small packages, each with a sandbox of its own (D1). */
+   sandboxes: number;
+   rows: { parquet: number; csv: number; json: number; small: number };
+   clients: number;
+   /** Seconds of each loaded window. */
+   loadS: number;
+   /** Seconds of the steady run (D10). */
+   steadyS: number;
+   /** Seconds of each run under a memory limit (D10b, S7). */
+   ceilingS: number;
+   ceilingMib: number;
+   maxRows: number;
+   maxBytes: number;
+   spill: { rows: number; memoryLimit: string };
+   /** Builds, and replacements, made under load. */
+   rounds: number;
+   // storage
+   /** Versions of each of the three packages. */
+   versions: number;
+   /** The gen-package preset of their models. */
+   preset: string;
+}
+
+export const LOAD_SIZES: Record<string, LoadSize> = {
+   smoke: {
+      sandboxes: 3,
+      rows: { parquet: 200_000, csv: 20_000, json: 20_000, small: 10_000 },
+      clients: 4,
+      loadS: 5,
+      steadyS: 15,
+      ceilingS: 15,
+      ceilingMib: 2048,
+      maxRows: 20_000,
+      maxBytes: 4_000_000,
+      spill: { rows: 4_000_000, memoryLimit: "128MB" },
+      rounds: 2,
+      versions: 3,
+      preset: "small",
+   },
+   default: {
+      sandboxes: 30,
+      rows: {
+         parquet: 5_000_000,
+         csv: 1_000_000,
+         json: 500_000,
+         small: 50_000,
+      },
+      clients: 16,
+      loadS: 60,
+      steadyS: 600,
+      ceilingS: 180,
+      ceilingMib: 4096,
+      maxRows: 100_000,
+      maxBytes: 50_000_000,
+      spill: { rows: 20_000_000, memoryLimit: "256MB" },
+      rounds: 10,
+      versions: 20,
+      preset: "medium",
+   },
+   large: {
+      sandboxes: 100,
+      rows: {
+         parquet: 50_000_000,
+         csv: 10_000_000,
+         json: 5_000_000,
+         small: 200_000,
+      },
+      clients: 32,
+      loadS: 180,
+      steadyS: 3600,
+      ceilingS: 900,
+      ceilingMib: 8192,
+      maxRows: 100_000,
+      maxBytes: 50_000_000,
+      spill: { rows: 100_000_000, memoryLimit: "1GB" },
+      rounds: 30,
+      versions: 100,
+      preset: "medium",
+   },
+};
+
+export interface StartRequest {
+   root: string;
+   configPath: string;
+   init: boolean;
+   log: string;
+   env?: Record<string, string>;
+   limit?: MemoryLimit;
+   /** Another build than the run's own: what S10 upgrades from. */
+   kind?: ServerKind;
+}
+
+export interface LoadContext {
+   size: LoadSize;
+   /** Gone when the run ends. */
+   tmp: string;
+   dataDir: string;
+   server: ServerKind;
+   /** Phases to run, by id; undefined runs them all. */
+   only?: Set<string>;
+   /** A Postgres the harness may create databases in, for the extract (D7). */
+   extractPostgres?: string;
+   /** The release S10 upgrades from; undefined skips it. */
+   upgradeFrom?: ServerKind;
+   start(o: StartRequest): Promise<Server>;
+   stop(): Promise<void>;
+   /** Ask the server's probe (lib/memory-probe.mjs) to collect, or to flush DuckDB's allocator. */
+   probe(what: "gc" | "flush"): Promise<void>;
+}
+
+/** Memory is judged on Linux: elsewhere resident size does not fall when memory is freed. */
+export const JUDGES_MEMORY = process.platform === "linux";
+
+export const wants = (x: LoadContext, id: string): boolean =>
+   !x.only || x.only.has(id);
+
+/** The settings of a run under a memory limit: the governor on, at the same figure. */
+export const ceilingEnv = (
+   mib: number,
+   workers?: number,
+): Record<string, string> => ({
+   PUBLISHER_MEMORY_MAX_BYTES: String(mib * MIB),
+   PUBLISHER_MEMORY_CHECK_INTERVAL_MS: "1000",
+   ...(workers ? { PUBLISHER_PACKAGE_LOAD_WORKERS: String(workers) } : {}),
+});
+
+/**
+ * Run `work` against a server inside a memory limit the kernel enforces, with
+ * the governor on, once with the default number of load workers and once with
+ * four. `work` answers what was wrong with the answers it got, if anything.
+ */
+export async function underCeiling(
+   x: LoadContext,
+   checks: Checks,
+   id: string,
+   start: { root: string; configPath: string; env?: Record<string, string> },
+   work: (
+      server: Server,
+      onSample: () => void,
+   ) => Promise<{ ok: boolean; detail: string }>,
+): Promise<void> {
+   const mib = x.size.ceilingMib;
+   for (const workers of [undefined, 4]) {
+      const named = workers
+         ? `${workers} load workers`
+         : "default load workers";
+      const limit = MemoryLimit.create(mib * MIB);
+      let peak = 0;
+      const sample = (): void => {
+         if (limit) peak = Math.max(peak, limit.unreclaimableBytes());
+      };
+      try {
+         const server = await x.start({
+            ...start,
+            init: false,
+            log: `${id}-${workers ?? "default"}`,
+            env: { ...start.env, ...ceilingEnv(mib, workers) },
+            limit,
+         });
+         const { ok, detail } = await work(server, sample);
+         // A killed server's exit reaches us a moment after its sockets close.
+         await sleep(500);
+         const alive = server.proc.exitCode === null && !server.proc.killed;
+         checks.add(
+            id,
+            `right answers under a ${mib} MiB limit, ${named}`,
+            ok && alive,
+            `${alive ? "" : "THE SERVER EXITED; "}${detail}`,
+         );
+         const kills = limit?.kills() ?? 0;
+         checks.add(
+            id,
+            `the process stays under ${mib} MiB, ${named}`,
+            limit ? kills === 0 && alive && peak < mib * MIB : "not judged",
+            limit
+               ? `most memory the kernel could not take back ${(peak / MIB).toFixed(0)} MiB, ${kills} killed for memory`
+               : "needs Linux and sudo, to make a memory limit",
+            { [`${id} peak MiB, ${named}`]: limit ? peak / MIB : undefined },
+         );
+      } finally {
+         await x.stop();
+         limit?.remove();
+      }
+   }
+}
