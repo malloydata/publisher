@@ -20,7 +20,7 @@ E="python3 skills/eval-loop/scripts/eval.py"
 $E check --set <set>                  # names every gap; ready when it says so
 $E serve model --set <set>            # no Publisher clone needed: see setting-up-a-set.md
 $E serve truth --set <set>
-$E verify --set <set> --promote       # each golden derived twice, then trusted
+$E verify --set <set> --promote       # paid: an agent that did not write a golden checks it
 $E run --set <set> --label baseline-01   # the first record
 ```
 

@@ -36,6 +36,7 @@ function, `golden_reads`, asked from both places.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -644,6 +645,9 @@ def golden_keys(cases: dict[str, Any], set_dir: pathlib.Path | None
         # `canonicalQuery` is the field the case format defines; there is no
         # `golden.query`, so reading that left every primary query unchecked.
         qs = [g.get("canonicalQuery"), (g.get("verification") or {}).get("verifyQuery")]
+        # And those an agent checked it with (confirm_golden.py), kept in its derivation record.
+        confirmed = ((ledger.read_gold_record(set_dir, qid) if set_dir else None) or {}).get("confirmation") or {}
+        qs += [confirmed.get("query"), *(x.get("query") for x in confirmed.get("checks") or [])]
         queries[qid] = [q for q in qs if isinstance(q, str)]
         accepted[qid] = golden_leak.accepted_text(g)
     return keys, queries, accepted

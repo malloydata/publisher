@@ -64,6 +64,11 @@
    "nobody": "Nobody"
   },
   "awaiting_signoff": "awaiting sign-off: its golden's fixed part changed since the run began",
+  "confirmed": {
+   "both": "a query on the model and one on the raw data gave the value, and another agent checked it",
+   "model": "a query on the model gave the value and another agent checked it; no raw data query gave it",
+   "raw": "a query on the raw data gave the value and another agent checked it; no query on the model gave it"
+  },
   "default_unclear_policy": "answer_and_state",
   "failure_groups": {
    "X1": "Search did not return a field that exists",
@@ -228,7 +233,7 @@
   "needs_review_because": {
    "disagreed": "two ways of working out the answer give different values; both are kept until someone says which is right, and why",
    "held": "the repair agent could not settle it during a run",
-   "unchecked": "no truth model checked it, or it rests on the model's definition and no route on the model gave its value"
+   "unchecked": "no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell (`confirmation` in its gold/ record says why)"
   },
   "scored": [
    "verified",

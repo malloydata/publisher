@@ -51,9 +51,9 @@ Two more steps are for other needs, and a run does not wait for them:
     R push
 
 A set that arrives with goldens needs each `rows` or `scalar` value in
-`golden.value` and both its queries written against the truth package before
-`verify_goldens.py --promote` can verify it (`skill:eval-import`,
-`reference/case-format.md`, "A set that arrives with keys").
+`golden.value` and the query that gives it before
+`verify_goldens.py --set <set> --promote` can verify it (`skill:eval-import`,
+`reference/case-format.md`, "A set that arrives with goldens").
 
     # 4. only to see the history app before the first run (no --target: one
     #    model reads every target). R publish-recording builds it after a run

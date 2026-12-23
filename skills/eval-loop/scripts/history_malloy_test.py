@@ -981,7 +981,7 @@ def page_later(d: pathlib.Path) -> None:
     work = values.Workload(set_name="q", version="v1", items=[{"qid": q, "question": f"question {q}"}
                                                               for q in ("q2", "q3")])
     verdict = {"status": "pass", "score": 1.0, "verdict": "match", "outcome": "pass", "counts": True, "split": "dev",
-               "judge_doubt": None, "doubted": False, "try_outcome": "right", "wrong_tag": None}
+               "judge_doubt": None, "doubted": False, "try_outcome": "right", "wrong_tag": None, "golden_sha": "g"}
     m = values.Measurement(instrument="answer", workload_id=work.id, subject_id=s.id, search_mode=s.search_mode,
                            started_at="2026-12-11T07:00:00+00:00", ended_at="2026-12-11T07:10:00+00:00", finished=True,
                            items=[{"qid": q, "request": {"question": f"question {q}", "settings": {}},

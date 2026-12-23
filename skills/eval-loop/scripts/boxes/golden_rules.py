@@ -1,5 +1,5 @@
 """Golden's rules: the list of key statuses, what "verified" takes, whether a
-golden can be scored, when two derivations agree, repair limits. Stdlib only.
+golden can be scored, when two queries' rows agree, repair limits. Stdlib only.
 
 Each rule is defined here once. verify_goldens.py, import_cases.py,
 set_store.py, record.py and run_baseline.py ask these functions; none keeps a
@@ -13,6 +13,7 @@ changes a status by itself.
 from __future__ import annotations
 
 import decimal
+import itertools
 import json
 import re
 from typing import Any, Iterable
@@ -25,8 +26,8 @@ from boxes.collect_rules import revision
 # Every status a golden may carry, in a set's files and in storage alike, with
 # what it means. The importer, storage and the scorer read this one list.
 STATUS_MEANING = {
-    "provisional": "derived or imported, and not yet checked by a second derivation",
-    "verified": "two derivations agreed (or a person attested it, or its rubric is the golden)",
+    "provisional": "derived or imported, and nobody but its writer has confirmed it yet",
+    "verified": "an agent that did not write it confirmed it (or a person attested it, or its rubric is the golden)",
     "repaired": "an agent re-derived it during a run; scored, and a person reviews it",
     "needs_review": "a person decides it (needsReviewBecause says why)",
     "invalid": "a person found the golden or the question wrong",
@@ -41,8 +42,8 @@ SCORED = ("verified", "repaired")
 NEEDS_REVIEW_BECAUSE = {
     "disagreed": "two ways of working out the answer give different values; both are kept until someone says "
                  "which is right, and why",
-    "unchecked": "no truth model checked it, or it rests on the model's definition and no route on the model "
-                 "gave its value",
+    "unchecked": "no query gave its value where it could be checked, or the agent that checked it called it "
+                 "wrong or could not tell (`confirmation` in its gold/ record says why)",
     "held": "the repair agent could not settle it during a run",
 }
 # What fixes each unscorable status, as a person or the conductor runs it.
@@ -131,16 +132,42 @@ def unscorable_message(qid: str, status: str | None) -> str | None:
 # ---------------------------------------------------------------- verified
 
 # How a golden came to be verified, kept in `verifiedBy`.
-VERIFIED_BY_PROMOTE = "verify_goldens.py --promote"
 VERIFIED_BY_CRITERIA = "authored_criteria"   # its rubric is the golden: nothing to re-derive
 VERIFIED_BY_ATTESTED = "attested: "          # followed by who vouched, when and how
-# The value rests on the model alone (`rests_on_model_alone`): a bug in the model's field is in the golden too.
-VERIFIED_BY_MODEL = "a query over the model's own fields gave the value, and no check on the raw data was made"
+# Verified by confirm_golden.py: a query gave its value, and an agent that did not write it recorded what it
+# checked. By what gave the value: a query on the model only, one on the raw data only, or both. With `model`, a
+# bug in the model's field is in the golden too.
+VERIFIED_BY_CONFIRMED = {
+    "model": "a query on the model gave the value and another agent checked it; no raw data query gave it",
+    "raw": "a query on the raw data gave the value and another agent checked it; no query on the model gave it",
+    "both": "a query on the model and one on the raw data gave the value, and another agent checked it",
+}
+RESTS_ON = {words: label for label, words in VERIFIED_BY_CONFIRMED.items()}
+
+
+def rests_on(golden: dict[str, Any] | None) -> str | None:
+    """What gave a verified golden's value: `model` only, `raw` data only, or `both`. None when no query did
+    (a person or its rubric), or its `verifiedBy` does not say."""
+    by = str((golden or {}).get("verifiedBy") or "")
+    return RESTS_ON.get(by)
 
 
 def rests_on_model_alone(golden: dict[str, Any] | None) -> bool:
     """Whether a golden was verified from the model, with no raw data check: a report counts these."""
-    return (golden or {}).get("verifiedBy") == VERIFIED_BY_MODEL
+    return rests_on(golden) == "model"
+
+
+def rests_on_counts(goldens: Iterable[dict[str, Any] | None]) -> str:
+    """What the scored goldens rest on, said beside every score a person reads. Empty when none says."""
+    scored = [g for g in goldens if g and scorable(status_of(g))]
+    n = {label: sum(1 for g in scored if rests_on(g) == label) for label in VERIFIED_BY_CONFIRMED}
+    of = lambda label: (f"{n[label]} of {len(scored)} golden{'' if len(scored) == 1 else 's'} "  # noqa: E731
+                        f"rest{'s' if n[label] == 1 else ''} on")
+    return " ".join([
+        *([f"{of('model')} the model's definition. For {'this one' if n['model'] == 1 else 'these'} the score shows "
+           f"the agent uses the model, not that the model is right."] if n["model"] else []),
+        *([f"{of('raw')} raw data only."] if n["raw"] else []),
+        *([f"{of('both')} both the model and raw data."] if n["both"] else [])])
 
 
 # ---------------------------------------------------------------- numbers
@@ -334,7 +361,7 @@ REPAIR_DERIVATIONS_AUTOMATIC = 3
 AUTHORITIES = {
     "T1": {"name": "data", "words": "The data",
            "example": "How many orders were placed in 2025?",
-           "raw_data": "Yes. Two independent derivations that agree are real verification."},
+           "raw_data": "Yes. No word of the question needs a choice, so the data alone settles it."},
     "T2": {"name": "model_definition", "words": "The model's definition",
            "example": "Revenue, where the model defines it",
            "raw_data": "No. The definition is the truth. Raw data can only check the model for bugs."},
@@ -719,21 +746,20 @@ def rubric_findings(golden: dict[str, Any]) -> list[str]:
 
 # ---------------------------------------------------------------- verified, by authority
 # What "verified" takes depends on the authority (GO1). verify_goldens.py
-# --promote asks `verified_blocker`; deriving-a-golden.md states it in words.
+# --promote asks `verified_blocker`, then has every golden with a value
+# confirmed (confirm_golden.py); deriving-a-golden.md states it in words.
 VERIFIED_BY_AUTHORITY = {
-    "data": "Two derivations on the raw data, by different routes, agree.",
-    "model_definition": "A route on the model gives the value and the raw data agrees. With no truth package: a "
-                        "route on a merged model gives it, the golden agent, which did not derive it, finds one "
-                        "field for each term (`settled`), and the golden says it rests on the model alone.",
+    "data": "A query gives the value, on a model a person let in or on the raw data, and an agent that did not write "
+            "the golden confirms it.",
+    "model_definition": "A query on a model a person let in gives the value, and an agent that did not write the "
+                        "golden confirms it. No raw data query is needed.",
     "business_definition": "Every definition it rests on that the model lacks is attested (a convention that "
-                           "names who or which document, and when), and two raw derivations under it agree; "
-                           "with no truth package, one over the model's fields.",
+                           "names who or which document, and when). Then as for the data.",
     "attested_value": "A person attests the value: --promote --attest '<who, when, how>'. The logic behind it "
                       "is not checked.",
     "nobody": "Its rubric states the readings it accepts, each with its value, or leaves the answer to the "
               "policy for an unclear question.",
 }
-VERIFIED_BY_ROUTE = "verify_goldens.py --promote, the model's route and the raw data agree"
 NO_AUTHORITY = ("it states no authority, so nothing says what would verify it. Fix: the golden agent states "
                 "`authority` (golden_rules.AUTHORITIES); convert_set.py lists the goldens that lack one")
 
@@ -756,24 +782,29 @@ def settled_blocker(settled: Any) -> str | None:
     return None
 
 
-def verified_blocker(golden: dict[str, Any], *, rederived: bool | None, derivations_agree: bool,
-                     route: str | None, attestation: str | None, definition_problems: list[str],
-                     settled: Any = None, derivation: str | None = None) -> str | None:
-    """Why a value-bearing golden may not be `verified` yet, by its authority,
-    or None when it may. `rederived`: its canonical query gave its value on
-    the raw data this run; None when nothing could run one (no truth package).
-    `derivations_agree`: a second raw derivation was run and agrees. `route`:
-    the best state of its stored routes (ROUTE_STATES), None when none is
-    stored; `settled` and `derivation` (its best state) are from the same
-    routes line. With `rederived` None the golden rests on that line alone, so
-    the caller made sure it is of the model served, and of one a person let in
-    (golden_routes.unmerged). `attestation`: who vouched for
-    the value. `definition_problems`: definition_findings and the attested
-    conventions' findings. A golden with no value goes by its rubric
-    (`verify_goldens.py`), not here."""
+# What a golden's value says beside its answer: its unit and how it is rounded.
+NOT_AN_ANSWER = ("currency", "round", "unit")
+STATES_NO_VALUE = ("it states no value: at most a unit, a currency or a rounding, which any query would match. Fix: "
+                   "give the golden its value")
+
+
+def states_value(value: Any) -> bool:
+    """Whether a golden's value, or each of its rows, says anything a query could contradict. No rows at all does."""
+    if isinstance(value, list):
+        return all(states_value(row) for row in value)
+    return any(k not in NOT_AN_ANSWER for k in value) if isinstance(value, dict) else value is not None
+
+
+def verified_blocker(golden: dict[str, Any], *, attestation: str | None,
+                     definition_problems: list[str]) -> str | None:
+    """What a person must settle before a golden that holds a value may be `verified`, by its authority; None when
+    nothing is left. `attestation`: who vouched for the value. `definition_problems`: definition_findings and the
+    attested conventions' findings. None is not yet verified: a confirming agent does that (confirm_outcome)."""
     a = authority_of(golden)
     if a is None:
         return NO_AUTHORITY
+    if golden.get("value") is not None and not states_value(golden["value"]):
+        return STATES_NO_VALUE
     if a == "attested_value":
         return None if attestation else ("its authority is an attested value, and nobody attested it. Fix: "
                                          "--promote --attest '<who, when, how it was checked>'")
@@ -782,26 +813,58 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool | None, derivati
                 "readings in its rubric")
     if definition_problems:
         return "its definitions are not settled: " + "; ".join(definition_problems[:3])
-    if rederived is False:
-        return "its canonical query did not give its value on the raw data this run"
-    if a == "model_definition":
-        if route == "differs":
-            return ("the model's route gives another value than the raw data: it needs review (disagreed). "
-                    "Fix: golden_routes.py resolve, with which is right and why")
-        if route != "reproduces":
-            return ("its authority is the model's definition, and no stored route on the model reproduces "
-                    "the value. Fix: golden_routes.py check with the golden agent's routes")
-        return None if rederived else settled_blocker(settled)
-    if rederived is None:
-        defs = [d.get("source") for d in golden.get("definitions") or [] if isinstance(d, dict)]
-        if a == "business_definition" and derivation == "reproduces" and "attested" in defs and "nobody" not in defs:
-            return None
-        return "no truth package is served, so nothing re-derived its value on the raw data"
-    if not derivations_agree:
-        return ("no second derivation on the raw data agrees: a golden is verified only after two "
-                "differently shaped derivations have been run and agree (a golden.verification.verifyQuery "
-                "this run, or gold/<qid>.json with truthRows and verifyRows)")
-    return None
+    terms = undefined_terms(golden)
+    return f"nobody defines {', '.join(terms)}: a person does, or the model" if terms else None
+
+
+# ---------------------------------------------------------------- verified, by a confirming agent
+# The one way a golden with a value is verified (confirm_golden.py). What an agent may say of a golden it did not
+# write:
+CONFIRM_VERDICTS = ("confirmed", "wrong", "cannot_tell")
+# What one check's query gave when a script ran it again.
+CHECK_HOLDS, CHECK_CHANGED, CHECK_UNKNOWN = "holds", "changed", "unknown"
+CONFIRM_OUTCOMES = {
+    "verified": "the agent confirmed it, and each check gave the same rows again",
+    "wrong": "the agent says it is wrong, and each check gave the same rows again: a person decides",
+    "cannot_tell": "the agent cannot tell, and says what is missing: a person decides",
+    "no_check": "the agent recorded no check of its own, so nothing backs its word",
+    "check_again": "a check gives other rows now, because the data changed or its rows vary: ask again",
+    "unknown": "a query had no usable answer, which says nothing for or against: ask again",
+    "unreadable": "the agent's reply does not say what it found: ask again",
+    "not_settled": "its authority or a definition is not settled, which no check on the data settles: a person does",
+    "not_its_value": "its query gives another value now, so no agent was asked",
+    "no_query": "no query of it runs on the model served, and none on the raw data stands in for one. Fix: "
+                "golden_routes.py ask stores one",
+    "not_merged": "the model served is not one a person let in, and no raw data query stands in for it",
+    "disagreed": "the raw data gives another value than the model: a person decides "
+                 "(golden_routes.py disagreements shows both)",
+}
+# Those that leave the golden for a person (needs_review). Any other but `verified` leaves it as it was.
+CONFIRM_FOR_A_PERSON = ("wrong", "cannot_tell", "disagreed")
+# Those after which an agent is asked again, by another run: none of them is a word on the golden.
+CONFIRM_ASK_AGAIN = ("unknown", "check_again", "unreadable")
+# The most confirming one golden may cost, all its tries together, and so what a budget must have left for it. The
+# trial of 2026-12-22 paid about $0.20 a golden.
+CONFIRM_USD = 1.0
+
+
+def confirm_outcome(reply: dict[str, Any] | None, checks: list[str]) -> str:
+    """What an agent's reply on one golden comes to (CONFIRM_OUTCOMES). `checks`: what each check's query gave
+    when it was run again (CHECK_HOLDS and the others)."""
+    said = reply if isinstance(reply, dict) else {}
+    verdict = said.get("verdict")
+    needs = "missing" if verdict == "cannot_tell" else "why"
+    if verdict not in CONFIRM_VERDICTS or not str(said.get(needs) or "").strip():
+        return "unreadable"
+    if verdict == "cannot_tell":
+        return "cannot_tell"
+    if not checks:
+        return "no_check"
+    if CHECK_UNKNOWN in checks:
+        return "unknown"
+    if CHECK_CHANGED in checks:
+        return "check_again"
+    return "verified" if verdict == "confirmed" else "wrong"
 
 
 # ---------------------------------------------------------------- a term nobody defines
@@ -864,15 +927,15 @@ def surely_new(golden: dict[str, Any], said_missing: bool, had: Any) -> bool:
 def defined_golden(golden: dict[str, Any], settled: list[dict[str, Any]], value: Any, query: str, *,
                    sure: bool = True) -> dict[str, Any]:
     """The golden once the model defines its undefined terms: the model's definition is the authority and the
-    value is what the route gave. The caller asked defined_blocker first. Not `sure` (surely_new), it is not
-    scored until a person accepts it."""
+    value is what the route gave. The caller asked defined_blocker first. A confirming agent verifies it, like
+    any golden with a value. Not `sure` (surely_new), a person accepts it instead."""
     fields = {str(s["term"]).lower(): s["field"] for s in settled}
     undefined = set(undefined_terms(golden))
     out = {k: v for k, v in golden.items() if k not in ("rubric", "mustState", "evidence", "canonicalQuery",
                                                         "verification", "path", "needsReviewBecause", "verifiedBy")}
     return {**out, "authority": "model_definition", "kind": "rows" if isinstance(value, list) else "scalar",
             "value": value, "modelQuery": query,
-            **({"status": "verified", "verifiedBy": VERIFIED_BY_MODEL} if sure else
+            **({"status": "provisional"} if sure else
                {"status": "needs_review", "needsReviewBecause": "unchecked"}),
             "definitions": [{"term": d["term"], "source": "model", "field": fields[d["term"].lower()]}
                             if isinstance(d, dict) and d.get("term") in undefined else d
@@ -906,6 +969,17 @@ ROUTE_STATE_ORDER = ("reproduces", "runs", "differs", "fails")
 ROUTE_STATES_READ = ("reproduces", "runs")
 # The states a rewrite after a model change keeps a question's new routes for.
 ROUTES_STATES_KEPT = ROUTE_STATES_READ
+# A route whose query the server gave no usable answer to (golden_routes.no_evidence): a timeout, a server or
+# database fault, a refusal for access, a result cut off before the comparison could be made, or another model
+# answering. The word a copy has for it (COPY_STATES). It is none of ROUTE_STATES, because each of those says
+# something of the model, and nothing may follow from this one.
+UNCHECKED = "unchecked"
+
+
+def unsettled(states: list[str]) -> bool:
+    """Whether a question's routes say nothing yet: none gives the value, and one could not be checked, which
+    may be the one that does. Such a question is run again, free. Nothing is asked and no golden changes."""
+    return UNCHECKED in states and not any(s in ROUTE_STATES_READ for s in states)
 
 
 # A question the model cannot answer as its authority asks has no route (GO6):
@@ -1062,6 +1136,20 @@ def route_state(want: Any, rows: list[dict[str, Any]] | None, error: str | None,
         why = rows_disagreement(want, rows, cols)
         return ("differs", why) if why else ("reproduces", "")
     return "differs", "the golden holds no value a route can reproduce"
+
+
+def only_names_differ(want: Any, rows: list[dict[str, Any]] | None) -> bool:
+    """Whether a route gives the golden's value and only names a column otherwise: with its other columns named as
+    the golden's missing ones, in some order, it reproduces the golden (route_state)."""
+    first = next((r for r in (want if isinstance(want, list) else [want]) if isinstance(r, dict)), {})
+    if not rows or not first:
+        return False
+    missing, other = [k for k in first if k not in rows[0]], [k for k in rows[0] if k not in first]
+    if not missing or len(missing) > 3:
+        return False
+    return any(route_state(want, [{dict(zip(names, missing)).get(k, k): v for k, v in r.items()} for r in rows],
+                           None, every_column=True)[0] == "reproduces"
+               for names in itertools.permutations(other[:8], len(missing)))
 
 
 # ---------------------------------------------------------------- where a route came from
@@ -1410,7 +1498,7 @@ def disagreement_lines(qid: str, first: tuple[str, Any, Any], second: tuple[str,
     """Two derivations of one golden that disagree, for a person: each side is (what it is, its query, its
     rows). Both queries and the shape of what each gave, then the question to answer. The rows themselves
     only with `values`, for a person who asked for them."""
-    out = [f"{qid}: two derivations of its golden disagree"]
+    out = [f"{qid}: the raw data and the model give its golden different values"]
     for name, query, rows in (first, second):
         out += [f"  {name}: {' '.join(str(query or 'no query kept').split())}", f"    gave {row_shape(rows)}"]
         if values:
@@ -1418,17 +1506,27 @@ def disagreement_lines(qid: str, first: tuple[str, Any, Any], second: tuple[str,
     return out + [f"  Which one is wrong? {fix}"]
 
 
-def mark_disagreed(golden: dict[str, Any], route: dict[str, Any], model_value: Any, at: str) -> dict[str, Any]:
-    """The golden set to needs_review because its model route and its raw
-    derivation disagree, with both values kept."""
+# The rows of a model's value kept to be read, when all of them are too many to be a golden.
+MODEL_VALUE_SHOWN = 20
+
+
+def mark_disagreed(golden: dict[str, Any], query: str | None, *, at: str, model_value: Any = None,
+                   raw_value: Any = None, cut: bool = False) -> dict[str, Any]:
+    """The golden set to needs_review because the model's `query` and the raw
+    data disagree, with both values kept. The side not given is the one the
+    golden's own value came from. `cut`: the value given is only the first
+    rows of what that side gave, so it can never become the golden's."""
+    raw = raw_value is not None
     return {**golden, "status": "needs_review", "needsReviewBecause": "disagreed",
-            "disagreement": {"rawValue": golden.get("value"), "modelValue": model_value,
-                             "modelRoute": route.get("query"), "at": at}}
+            "disagreement": {"rawValue": raw_value if raw else golden.get("value"),
+                             "modelValue": golden.get("value") if raw else model_value,
+                             "rawValueCut" if raw else "modelValueCut": cut, "goldenFrom": "model" if raw else "raw",
+                             "modelRoute": query, "at": at}}
 
 
 def resolve_disagreement(golden: dict[str, Any], side: str, by: str, why: str, at: str) -> dict[str, Any]:
-    """The golden once someone said which side is right and why. With `raw`
-    it keeps its value; with `model` it takes the model's. Refused without a
+    """The golden once someone said which side is right and why. It keeps its
+    value when that is the side it came from, and else takes that side's. Refused without a
     reason. Whoever calls it checks the signer first (may_sign, act
     "value_repair")."""
     if side not in DISAGREEMENT_SIDES:
@@ -1441,11 +1539,17 @@ def resolve_disagreement(golden: dict[str, Any], side: str, by: str, why: str, a
     out = {**golden, "status": "verified", "disagreement": {**d, "resolved": {
         "side": side, "by": by, "why": why, "at": at}}}
     out.pop("needsReviewBecause", None)
-    if side == "model":
-        out["value"] = d.get("modelValue")
-        out["verifiedBy"] = f"resolved by {by}: the model is right"
-    else:
-        out["verifiedBy"] = f"resolved by {by}: the raw data is right"
+    if side != d.get("goldenFrom", "raw"):
+        value, cut = d.get(f"{side}Value"), d.get(f"{side}ValueCut")
+        # One stored before `modelValueCut` was kept its first rows only, and nothing says whether there were more.
+        if cut or (cut is None and isinstance(value, list) and len(value) >= MODEL_VALUE_SHOWN):
+            raise ValueError(f"the {side} side's value was not kept whole, so it cannot become the golden's. Fix: "
+                             f"R repair with a golden that holds every row it gives")
+        if isinstance(value, list) and len(value) == 1 and isinstance(golden.get("value"), dict):
+            value = value[0]
+        out["value"], out["kind"] = value, "rows" if isinstance(value, list) else "scalar"
+        out.pop("path", None)
+    out["verifiedBy"] = f"resolved by {by}: the {'model' if side == 'model' else 'raw data'} is right"
     return out
 
 
@@ -1578,7 +1682,7 @@ def signs(act: str, setting: dict[str, Any] | None) -> str:
 
 def review_act(golden: dict[str, Any] | None) -> str:
     """The act a review of this golden signs: the one its repair recorded
-    (`repair.act`); for a golden two derivations disagreed on, a value
+    (`repair.act`); for a golden the raw data and the model disagreed on, a value
     repair; for any other golden that waits (no truth model checked it, the
     repair agent held it, an old repair with no act), attesting its value,
     which only a person does."""

@@ -52,12 +52,12 @@ CASES = [
      "golden": {"kind": "scalar", "status": "provisional", "value": {"n": SCALAR},
                 "canonicalQuery": "run: s -> { aggregate: n }", "rubric": f"Correct if it says {RUBRIC_FIGURE}.",
                 "verification": {"verifyQuery": "run: s -> { aggregate: n is count() }",
-                                 "primaryAxis": "the measure", "variesAxis": "a count"}}},
+                                 "note": "by the measure"}}},
     {"qid": "q-rows", "question": "Which?", "split": "holdout",
      "golden": {"kind": "rows", "status": "provisional", "value": [{"name": ROW_NAME, "n": ROW_COUNT}],
                 "canonicalQuery": "run: s -> { group_by: name; aggregate: n }",
                 "verification": {"verifyQuery": "run: s -> { group_by: name; aggregate: n is count() }",
-                                 "primaryAxis": "the measure", "variesAxis": "a count"}}},
+                                 "note": "by the measure"}}},
 ]
 
 

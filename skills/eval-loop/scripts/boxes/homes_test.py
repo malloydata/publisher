@@ -29,7 +29,7 @@ HOMES = {
                   "authority_of", "DEFINITION_SOURCES", "CONVENTION_FIELDS", "CONVENTION_SOURCE_FIELDS",
                   "convention_questions", "convention_findings", "definition_findings", "RUBRIC_PARTS",
                   "TOLERANCE_KINDS", "tolerance_words", "rubric_text", "rubric_findings", "VERIFIED_BY_AUTHORITY",
-                  "VERIFIED_BY_ROUTE", "VERIFIED_BY_MODEL", "NO_AUTHORITY", "verified_blocker", "SETTLED",
+                  "VERIFIED_BY_CONFIRMED", "CONFIRM_OUTCOMES", "CONFIRM_USD", "rests_on_counts", "NO_AUTHORITY", "verified_blocker", "SETTLED",
                   "settled_blocker", "undefined_terms", "undefined_golden", "defined_blocker", "defined_golden", "ROUTE_STATES", "ROUTE_STATE_ORDER",
                   "best_route_state", "reading_value", "route_state", "CHANGE_ACTIONS", "after_change",
                   "DISAGREEMENT_SIDES", "mark_disagreed", "resolve_disagreement", "signoff", "TO_SUPPLY",
@@ -147,7 +147,6 @@ HOMES = {
 # callers need. Each says what it adds.
 ADAPTERS = {
     ("eval-answer/scripts/verify_definitions.py", "close_enough"): "both sides are query results (written=False)",
-    ("eval-answer/scripts/verify_goldens.py", "rows_agree"): "returns the disagreement as a note too",
     ("eval-loop/scripts/run_baseline.py", "run_status"): "counts this run's void answers first",
     ("eval-loop/scripts/improve_mode.py", "run_status"): "reads the status a run stored; decides nothing",
     ("eval-loop/scripts/query_replay.py", "stale_refusal"): "names this script's override flag",

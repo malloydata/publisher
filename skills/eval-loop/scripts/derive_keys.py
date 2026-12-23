@@ -8,19 +8,17 @@ separate agent derives. Stdlib only, plus `claude`.
     --truth-package optimization --truth-model truth/feederwatch/truth.malloy [--truth-version 0.1.2]
 
 For each candidate question an agent derives the golden the way `eval-import`
-says to when nothing arrived with a question: a query, a second query by
-another route, the entities used, `status: provisional`. It answers with one
-JSON object, which this script turns into a case.
+says to when nothing arrived with a question: a query, its value, the
+entities used, `status: provisional`. It answers with one JSON object, which
+this script turns into a case. It never verifies its own golden: another agent
+does (verify_goldens.py --promote, which R sample-logs keys runs next).
 
 Where it derives: with the --truth-* flags, on the frozen truth model in
 the history package (`optimization`), over REST. The model's text is fetched into the
 agent's working directory, and its only shell command is `truth_query.py`,
 which runs one query there. Never on the package being optimized: a golden
 derived through a model with a flaw would carry the flaw. Without them (a
-set with no truth model), through the model server's MCP (`--mcp-url`): a
-golden that rests on the model's definition can still be verified from the
-model (verify_goldens.py --promote), and any other with a value needs a
-person's review.
+set with no truth model), through the model server's MCP (`--mcp-url`).
 
 You, the conductor, never read the goldens. This script prints only each
 question's id and outcome (`key`, `refusal_key`, `two_readings`, `not_answerable`,
@@ -99,10 +97,8 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
   "authority": "<who has the authority over the answer: data, model_definition,
   business_definition, attested_value or nobody>", "definitions": [{{"term":
   "<word>", "source": "model" | "attested" | "nobody", "field":
-  "<kind:source:name>"}}], "canonicalQuery": "<Malloy>", "status": "provisional", "verification":
-  {{"verifyQuery": "<a second Malloy query reaching the same answer by another
-  route>", "primaryAxis": "...", "variesAxis": "..."}}}}, "expectedEntities":
-  {{"required": ["kind:source:name", ...]}}}}
+  "<kind:source:name>"}}], "canonicalQuery": "<Malloy>", "status": "provisional"}},
+  "expectedEntities": {{"required": ["kind:source:name", ...]}}}}
 - Two or more defensible readings, because neither the question nor the model
   defines a term: {{"two_readings": {{"term": "<the undefined word>", "readings":
   [{{"reading": "<one reading, in words>", "value": <as for a golden, where you
@@ -118,26 +114,39 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
   rows). With two that agree, the case is scored: a refusal that names what
   is missing passes, and a figure fails. Without them it is only counted.
 
-A script re-runs both queries later and promotes the golden only when they
-return the same rows, so:
+A script runs your query again later, and an agent that did not write the
+golden checks it. It is told the question, the query and the value, and nothing
+you say about them, so:
 
 - `authority` is `model_definition` for a golden that uses any term, filter or
   measure the model defines, and `definitions` names each one with its field.
-  `data` is only for a question with no defined term or filter behind it (how
-  many rows, the latest date).
+  `data` is only for a question none of whose words needs a choice (how many
+  rows, the latest date). A word two people could read two ways is not data.
 - `value` is exactly what `canonicalQuery` returns. For `scalar`, one row:
   an object mapping its column name to the value, `{{"wins": 91}}`, never a
   bare number. For `rows`, the list of row objects as returned.
-- `verifyQuery` returns the SAME column names for the answer's columns
-  (alias them to match) and the same rows; a script pairs columns by name and
-  reads the rows in any order. Return nothing else: no extra rows.
+- Look for what would make it wrong before you answer: rows a join counts
+  twice, a filter value that matches nothing, nulls. If you cannot tell whether
+  the value is right, answer {{}}.
 - Return only what the question asks for: for "who has the most X", one row
   with the name and the figure, not a top ten. If the answer ties at the
-  cut-off, answer `two_readings` with how a tie is broken as the term. If the
-  two routes cannot agree on one set of rows, one is wrong: with no way to
-  tell which, answer {{}}.
+  cut-off, answer `two_readings` with how a tie is broken as the term.
 
 Never write a value you did not get from a query you ran."""
+
+
+def conventions_text(set_dir: pathlib.Path) -> str:
+    """The set's conventions, for the prompt: what the business said a word means, which neither the question nor
+    the model holds. The question ids a convention lists are left out: the deriver decides which one applies."""
+    f = set_dir / "set.json"
+    said = json.loads(f.read_text()).get("conventions") if f.is_file() else None
+    kept = [{k: c[k] for k in ("id", "term", "means") if c.get(k)} for c in said or [] if isinstance(c, dict)]
+    if not kept:
+        return ""
+    return ("\n\nThe business said what these words mean, and it is settled where one applies to the question. A "
+            "golden that uses one has the authority `business_definition`, and names it in `definitions` as "
+            '{"term": "<word>", "source": "attested", "convention": "<id>"}:\n\n'
+            + json.dumps(kept, indent=1, ensure_ascii=False))
 
 
 def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
@@ -170,6 +179,14 @@ def two_readings_golden(said: Any) -> dict[str, Any] | None:
     return golden_rules.undefined_golden([{"term": term, "source": "nobody"}], readings)
 
 
+def authority_said(g: dict[str, Any]) -> Any:
+    """The authority a deriver may claim: a golden that itself names a definition is not settled by the data."""
+    from_ = {d.get("source") for d in g.get("definitions") or [] if isinstance(d, dict)}
+    if g.get("authority") != "data" or not from_ & {"model", "attested"}:
+        return g.get("authority")
+    return "business_definition" if "attested" in from_ else "model_definition"
+
+
 def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
             set_size: int = 0, groups: tuple[str, ...] = ()) -> tuple[dict[str, Any], str]:
     """The case for one picked question. `set_size` is the set's size with
@@ -191,6 +208,7 @@ def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str,
             case["sourceNote"] = "The golden deriver gave a scalar with no column name"
             return case, "failed"
         g["status"] = "provisional"  # verify_goldens.py --promote alone marks a golden verified
+        g["authority"] = authority_said(g)
         case["golden"] = g
         if isinstance(got.get("expectedEntities"), dict):
             case["expectedEntities"] = got["expectedEntities"]
@@ -343,15 +361,16 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
     else:
         cwd, how = a.target_dir, ""
-        print(f"# no truth model: deriving through {a.mcp_url}; a golden that rests on data alone will need "
-              f"a person's review",
+        print(f"# no truth model: deriving through {a.mcp_url}; each golden will rest on the model only",
               file=sys.stderr)
+
+    conventions = conventions_text(a.set_dir)
 
     def derive(c: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
         if time.monotonic() > deadline:
             return None
         r = agent_harness.spawn_agent(
-            PROMPT.format(question=c["question"]) + ("\n\n" + how if how else ""),
+            PROMPT.format(question=c["question"]) + conventions + ("\n\n" + how if how else ""),
             skills=[], files=agent_harness.role_files("deriver"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=None if truth else a.mcp_url,

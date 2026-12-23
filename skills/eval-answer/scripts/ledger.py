@@ -616,6 +616,24 @@ def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
     return sealed if not work.is_file() and sealed.is_file() else work
 
 
+def read_gold_record(set_dir: pathlib.Path, qid: str) -> dict[str, Any] | None:
+    """A question's derivation record, or None when it has none. A damaged one is refused: it may hold what a paid
+    call said. A held-out question's file is not named, since its name is the question's id."""
+    f = gold_record(set_dir, qid)
+    if not f.is_file():
+        return None
+    try:
+        rec = json.loads(f.read_text())
+    except ValueError:
+        rec = None
+    if isinstance(rec, dict):
+        return rec
+    held = f.parent.parent.name == SEALED
+    raise SystemExit(f"Refused: {f'a held-out record in {f.parent}' if held else f} is damaged: it is not whole JSON.\n"
+                     f"Fix: restore it from git or a backup. With no copy of it, delete it: what an agent said of that "
+                     f"golden is lost with it, and confirming the golden again is a new paid call")
+
+
 def line_sha(line: str) -> str:
     return hashlib.sha256(line.encode()).hexdigest()
 

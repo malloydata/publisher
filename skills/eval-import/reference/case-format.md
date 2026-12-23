@@ -26,14 +26,14 @@ On the case:
 On `set.json`: `name`, `description`, `datasetVersion: 1`, `targetModelPath`,
 `targetPackage` (the package under test; it arms the guard that refuses a truth
 server also serving it), and a `sourceNote` saying where the questions came from
-and in what shape. `truthPackage` is usually absent at import. Until it exists
-no golden can be promoted. `init_truth_package.py` (eval-answer skill) scaffolds
-one.
+and in what shape. `truthPackage` is usually absent at import. A golden can be
+verified without one. With one, raw data checks the values too.
+`init_truth_package.py` (eval-answer skill) scaffolds it.
 
 ## A set that arrives with goldens
 
 Before `verify_goldens.py --promote` can verify a golden with a value, the golden holds the result:
-`golden.value` (or for rows, `golden.path` naming a file under `gold/`) is the truth query's result, the
+`golden.value` (or for rows, `golden.path` naming a file under `gold/`) is its query's result, the
 rows or `{"column": value}` for a scalar. With the query alone, the value check fails with "kind=rows but
 value is not a list". A query someone ran to get the number is provenance: put it in `sourceNote`.
 

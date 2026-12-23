@@ -149,11 +149,15 @@ def judged(c: values.Comparison) -> list[dict[str, Any]]:
 def scored_move(c: values.Comparison, i: dict[str, Any]) -> str:
     """gained, lost or same for one item judged on both sides, by its status
     first and its score second (compare.score_move), in the instrument's own
-    order of statuses. An item outside that order did not move."""
+    order of statuses. Refuses (ValueError) a status outside that order: nothing
+    says whether the item got better or worse, so it is never "no change"."""
     from boxes import compare, instruments
     order = instruments.get(c.instrument).statuses
-    if i.get("base_status") not in order or i.get("candidate_status") not in order:
-        return "same"
+    for side in ("base_status", "candidate_status"):
+        if i.get(side) not in order:
+            raise ValueError(f"Refused: {i['qid']} has {side} {i.get(side)!r}, which the {c.instrument} instrument "
+                             f"does not know (it knows {', '.join(order)}), so whether it got better or worse cannot "
+                             f"be said.\nFix: score both sides again, compare them, then decide.")
     return compare.score_move({"status": i["base_status"], "score": i.get("base_score")},
                               {"status": i["candidate_status"], "score": i.get("candidate_score")}, order,
                               instruments.get(c.instrument).found)

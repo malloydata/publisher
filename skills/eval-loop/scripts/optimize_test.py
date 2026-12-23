@@ -756,6 +756,24 @@ class OptimizeTest(OptimizeBase):
         self.assertIn("# optimize: the model was not read (", self.err)
         self.assertIn("the run goes on without the reader's findings", self.err)
 
+    def test_a_damaged_state_is_no_new_run_and_pays_nothing(self):
+        self.out.mkdir()
+        (self.out / "state.json").write_text('{"workflow": "2612')
+        self.assertEqual(self.optimize(), optimize.EXIT_CANNOT)
+        self.assertIn("is not valid JSON", self.err)
+        self.assertEqual((self.fake.calls, self.agent_calls, self.reader_calls), ([], [], []))
+        self.assertEqual((self.out / "state.json").read_text(), '{"workflow": "2612')
+
+    def test_a_state_damaged_during_the_run_stops_it_as_a_refusal_not_a_safety_breach(self):
+        def damage(*_):
+            (self.out / "state.json").write_text('{"workflow": "2612')
+        self.fake.after_run = damage
+        with mock.patch.object(optimize, "read_the_model", damage):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED)
+        self.assertIn("is not valid JSON", self.err)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual((self.out / "state.json").read_text(), '{"workflow": "2612')
+
     def test_a_resume_of_an_unattended_run_keeps_its_budget_its_agent_spend_and_whose_calls_to_audit(self):
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         before = self.state()

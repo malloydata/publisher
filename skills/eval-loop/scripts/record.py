@@ -217,6 +217,7 @@ import csv
 import io
 import datetime
 import hashlib
+import http.client
 import json
 import math
 import pathlib
@@ -228,7 +229,7 @@ import subprocess
 import sys
 import time
 import urllib.error
-from typing import Callable
+from typing import Callable, Iterable
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 # A golden's record_json holds its truth rows, uncapped: a long list key goes
@@ -449,6 +450,7 @@ DIFF_CAP = 200_000
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
+import run_state  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
@@ -486,9 +488,10 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 # What a `spend` row is for (spend).
-SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens")
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens", "confirmed_goldens")
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
-SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd"}
+SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd",
+             "confirmed_goldens": "confirmed_usd"}
 
 
 def spend_key(what: str, cid: str | None) -> str:
@@ -1096,7 +1099,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # that states none.
         ("authority", "varchar", (*golden_rules.AUTHORITY_OF_NAME, "")),
         ("value_json", "varchar", V), ("canonical_query", "varchar", V), ("verify_query", "varchar", V),
-        # Whether the two derivations returned the same rows on the truth model.
+        # Whether a repair's two queries returned the same rows (repair-agent.md). Empty for any other golden.
         ("agree", "boolean", V), ("agreement_note", "varchar", V),
         # As the derivation wrote it (a date or a time): text, so it comes back the same.
         ("derived_at", "varchar", V), ("data_as_of", "varchar", V), ("truth_package", "varchar", V),
@@ -1104,8 +1107,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # and how a golden came to be verified (golden_rules.VERIFIED_BY_*).
         ("needs_review_because", "varchar", (*golden_rules.NEEDS_REVIEW_BECAUSE, "")),
         ("verified_by", "varchar", V),
-        # The rest of the golden (rubric, mustState, evidence, ...), and both
-        # derivations' rows.
+        # The rest of the golden (rubric, mustState, evidence, ...), and its
+        # derivation record (gold/<qid>.json).
         ("golden_json", "varchar", V), ("record_json", "varchar", V),
         # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
@@ -2009,19 +2012,24 @@ class State(dict):
 
     @classmethod
     def load(cls, out: pathlib.Path) -> "State":
-        p = out / "state.json"
+        """The run in this out folder; empty when there is none. A file that cannot be read is refused."""
         try:
-            s = cls(json.loads(p.read_text()))
-        except (OSError, ValueError):
-            s = cls()
-        s.path = p
+            s = cls(run_state.read(out))
+        except run_state.StateUnreadable as exc:
+            raise Refused(exc.why, exc.fix) from None
+        s.path = pathlib.Path(out) / run_state.NAME
         return s
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self, indent=1))
-        tmp.replace(self.path)
+        # A temp file of this process's own: two commands of one run may save at once, and with one name for
+        # both, one renamed into place the file the other was still writing.
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(self, indent=1))
+            tmp.replace(self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @property
     def wf(self) -> str:
@@ -2163,7 +2171,7 @@ def batch_names_run(f: pathlib.Path, run_id: str) -> bool:
         return any(r.get("run_id") == run_id for r in csv.DictReader(fh))
 
 
-def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
+def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
@@ -2172,7 +2180,9 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     candidate's questions never reaches here with a recorded label:
     rerun_label gives the next try a label of its own. A run that stopped
     with every answer of its `asked` questions paid for is not set aside:
-    it is refused, with the free rebuild as the fix (stopped_after_paying)."""
+    it is refused, with the free rebuild as the fix (stopped_after_paying).
+    The step of an attempt that was killed has no end: it is ended here, stopped,
+    or the history would read it as done, with the new run's score."""
     if not (run / "run.json").is_file():
         return
     try:
@@ -2206,12 +2216,20 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
                       + (", ..." if len(stored) > 1 else "") + "). A stored row cannot be taken back, so any the "
                       "new run does not write again would read as the new run's.",
                       "R check --abandon drops this check; the next R measure measures under new labels")
+    steps = read_rows(out, "step", workflow_run_id=st.wf, run_id=run.name)
+    ended = {r["seq"] for r in steps if r["event"] != "started"}
+    last = datetime.datetime.fromtimestamp(max(f.stat().st_mtime for f in run.rglob("*") if f.is_file()),
+                                           datetime.timezone.utc).isoformat(timespec="seconds")
     aside = workdir(a) / "set-aside"
     aside.mkdir(parents=True, exist_ok=True)
     k = 1
     while (aside / f"{run.name}-{k}").exists():
         k += 1
     run.rename(aside / f"{run.name}-{k}")
+    for r in steps:
+        if r["seq"] not in ended:
+            write_step(a, st, int(r["seq"]), "ended", r["task"], command=True, status="stopped",
+                       reason="interrupted", run_id=run.name, label=r["label"], at=last)
     print(f"# {run.name} was {status!r}: moved to {aside / f'{run.name}-{k}'} and run again.",
           file=sys.stderr)
 
@@ -2411,7 +2429,7 @@ def write_facts(a) -> None:
                 fill_facts(out, whole=True)
         else:
             fill_hosted_facts(out)
-    except (KeyError, ValueError, TypeError, OSError) as exc:
+    except (KeyError, ValueError, TypeError, OSError, Refused) as exc:  # Refused: State.load, a damaged state
         print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
               f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}" + ("" if local else " --run-only"),
               file=sys.stderr)
@@ -2421,7 +2439,7 @@ def write_facts(a) -> None:
                 with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
                     write_workflow_row(a, st, {"facts_pending": True})
                 st.save()
-        except (KeyError, ValueError, TypeError, OSError) as again:
+        except (KeyError, ValueError, TypeError, OSError, Refused) as again:
             print(f"# The run's row could not say its facts are pending ({type(again).__name__}: {again}).",
                   file=sys.stderr)
 
@@ -2453,10 +2471,11 @@ def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
 # ---------------------------------------------------------------- steps
 
 def write_step(a, st: State, seq: int, event: str, task: str, command: bool = False,
-               status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "") -> None:
+               status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "",
+               at: str = "") -> None:
     write(a.out, "step", step_batch(st.wf, seq, event, task, command), [{
         **base_row(st), "seq": seq, "task": task, "kind": TASK_KIND[task], "event": event,
-        "at": now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
+        "at": at or now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
         "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True),
         "why": clip("step", "why", why, one_line=True)}])
 
@@ -2578,11 +2597,12 @@ def check_lines(a, st: State, n: str, ck: dict, splits: dict[str, str], per_ques
     """One check's scores for each group, and the working questions' verdicts
     in its runs. A holdout or test question is counted, never named."""
     lines, verdicts = [], {}
+    gone = check_left_out(a, st, n)
     for side in ("a", "b"):
         runs = []
         for label in ck.get(side) or []:
             try:
-                runs.append(with_summary(a, {"label": label}, st.get("rows_dir")))
+                runs.append(with_summary(a, {"label": label}, st.get("rows_dir"), gone))
             except SystemExit:
                 continue
         if runs:
@@ -2635,17 +2655,19 @@ def show_report(a, st: State) -> dict:
     # model first.
     rep["model_reading"] = model_reading(a, st) if base or (st.get("step") or {}).get("task") == "improve-quality" \
         else None
-    runs = set(base_check(st)[1]) if base else set()
+    # With no base check (measure-quality makes none), every run this workflow diagnosed.
+    runs, issue_runs = set(base_check(st)[1]) if base else set(), set()
     for r in issue_rows(a):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
             continue
+        issue_runs.add(r.get("run_id"))
         i = issues.setdefault(r.get("issue_id") or "", {"issue": r.get("issue_id"), "code": r.get("code"),
                                                         "owner": r.get("owner"), "working": set(), "held_out": 0})
         if splits.get(r.get("qid"), "") in WORKING_SPLITS:
             i["working"].add(r.get("qid"))
         else:
             i["held_out"] += 1
-    said = cluster_words(a, sorted(runs), {q for q, s in splits.items() if s not in WORKING_SPLITS})
+    said = cluster_words(a, sorted(runs or issue_runs), {q for q, s in splits.items() if s not in WORKING_SPLITS})
     rep["clusters"] = sorted(({**i, "working": sorted(i["working"]), **(said.get(i["issue"]) or {})}
                               for i in issues.values()), key=lambda i: -len(i["working"]))
     for k, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
@@ -2895,8 +2917,9 @@ def cmd_show(a) -> int:
                       if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
-        who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
-        out.append(f"check {ck['n']} ({who}{', the base' if ck['base'] else ''}): {ck['verdict']}"
+        who = ", ".join(filter(None, [(ck["role"] or "") + (f" c{ck['candidate']}" if ck["candidate"] else ""),
+                                      "the base" if ck["base"] else ""]))
+        out.append(f"check {ck['n']}{f' ({who})' if who else ''}: {ck['verdict']}"
                    + (f" ({', '.join(ck['failed'])})" if ck["failed"] else ""))
         out += ck["lines"]
     if rep["working"]:
@@ -2946,7 +2969,8 @@ def cmd_show(a) -> int:
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
                    f"stored; its runs were not diagnosed through R ({diagnose_words(a, st, rep['diagnose'])})")
     if rep["clusters"]:
-        out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model (diagnose):")
+        out.append("failure clusters of " + (f"check {rep['diagnose']}, the newest valid check of the base model"
+                                             if rep["diagnose"] else "the runs diagnosed") + " (diagnose):")
         for i in rep["clusters"]:
             group = diagnose_rules.group_of(i["code"] or "")
             out.append(f"  {i['issue']} {i['code']}" + (f" ({group})" if group else "")
@@ -3557,7 +3581,7 @@ def run_set_audit(a) -> dict | None:
     target = a.target or set_target(a.set_dir)
     try:
         # Pin says whether this set may be measured.
-        r, stop = pin_rules.set_audit(a.set_dir, baseline=stored_baseline(rows_dir, target) if rows_dir else None,
+        r, stop = pin_rules.set_audit(a.set_dir, baseline=stored_baseline(rows_dir, target, a.set_dir) if rows_dir else None,
                                       declared=model_entities(a), growing=growing)
     except (OSError, ValueError) as e:
         # Never skipped: a run on a set the audit cannot read is a run nobody checked.
@@ -3637,20 +3661,38 @@ def local_rows_dir(a) -> pathlib.Path | None:
     return pathlib.Path(d) if d and pathlib.Path(d).is_dir() else None
 
 
-def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]] | None:
-    """The newest VALID baseline check's runs, as verdict maps (run a, then
-    run b), from stored rows: what the audit's parity check compares."""
+def stored_baseline(rows_dir: pathlib.Path, target: str, set_dir: pathlib.Path) -> list[dict[str, dict]] | None:
+    """The VALID baseline check of this set, as its runs' verdict maps (run a, then run b), from stored rows:
+    what the audit's parity check compares. A package may have several sets, and a golden may be repaired
+    after it was scored, so an answer counts only when this set asks the same question and holds the same
+    golden now (pin.shared_questions, `golden_sha`). The check with the most such answers is this set's, the
+    newest of two with as many; with none there is no baseline. It may be of an earlier model version: parity
+    compares the set's groups with each other within one check, never with the model as it is."""
+    from boxes import pin, store as box_store
     checks = [c for c in read_rows(rows_dir, "check", target=target)
               if c.get("role") == "baseline" and c.get("result") == "valid"]
     if not checks:
         return None
-    c = max(checks, key=lambda r: r.get("at") or "")
-    runs = json.loads(c.get("runs_json") or "{}")
-    out = []
-    for run_id in [*runs.get("a", []), *runs.get("b", [])]:
-        out.append({x["qid"]: {"verdict": x["verdict"], "passed": x["passed"]}
-                    for x in stored_answers(rows_dir, run_id)})
-    return out or None
+    try:
+        w = pin.workload(set_dir)
+    except pin.PinRefused as exc:
+        print(f"# set audit: no stored baseline was read: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return None
+    goldens = {x["qid"]: x.get("golden_sha") for x in w.shas}
+    st = box_store.Store(rows_dir, "")
+    best: list[dict[str, dict]] = []
+    for c in sorted(checks, key=lambda r: r.get("at") or "", reverse=True):
+        runs = json.loads(c.get("runs_json") or "{}")
+        out = []
+        for run_id in [*runs.get("a", []), *runs.get("b", [])]:
+            sc = st.run_scorecard(run_id)
+            mine = {v["qid"] for v in sc.items if v.get("golden_sha") and v["golden_sha"] == goldens.get(v["qid"])} \
+                & pin.shared_questions(st, sc.workload_id, w) if sc else set()
+            out.append({x["qid"]: {"verdict": x["verdict"], "passed": x["passed"]}
+                        for x in stored_answers(rows_dir, run_id) if x["qid"] in mine})
+        if len({q for run in out for q in run}) > len({q for run in best for q in run}):
+            best = out
+    return best or None
 
 
 def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) -> list[str]:
@@ -5060,7 +5102,8 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
         for k, side, sc in (("start", "before", "base_scorecard_id"), ("now", "after", "current_scorecard_id"))}
     if not (start or now or search):
         return None
-    return {"answers": {"start": start, "now": now}, "search": search, "not_scored": not_scored(a)}
+    return {"answers": {"start": start, "now": now}, "search": search, "not_scored": not_scored(a),
+            "rests_on": goldens_rest_on(a)}
 
 
 def headline_lines(h: dict | None) -> list[str]:
@@ -5080,6 +5123,8 @@ def headline_lines(h: dict | None) -> list[str]:
         left = h.get("not_scored")
         out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}"
                    + (f"; {left}" if left else ""))
+        if h.get("rests_on"):
+            out.append(h["rests_on"])
         from boxes import loop_rules
         easy = loop_rules.too_easy_words((a1 or a0)["right"], (a1 or a0)["of"])
         if easy:
@@ -5117,7 +5162,8 @@ def standing_words(a, st: State) -> str:
             + (" Unstable, each a failure with a finding: "
                + ", ".join(f"{u['qid']} (finding {u['finding']}, {u['code']}, owner {u['owner']})"
                            for u in sd["unstable"]) + "."
-               if sd["unstable"] else "") + overfit_words(a, st))
+               if sd["unstable"] else "")
+            + (f" {rests}" if (rests := goldens_rest_on(a)) else "") + overfit_words(a, st))
 
 
 def overfit_notes(a, st: State) -> list[dict]:
@@ -5146,7 +5192,8 @@ def overfit_notes(a, st: State) -> list[dict]:
     routes = store.routes_of(None, final.subject_id) if final is not None else None
     if routes is not None:
         from boxes import pin
-        routes = pin.of_these_goldens(routes, a.set_dir, pin.workload(a.set_dir))
+        w = pin.workload(a.set_dir)
+        routes = pin.of_these_goldens(pin.of_these_questions(store, routes, w), a.set_dir, w)
     by_q = {i["qid"]: i for i in routes.items} if routes is not None else {}
     key = lambda fs: {(str(f.get("source")), str(f.get("name"))) for f in fs or []}  # noqa: E731
     out = []
@@ -5506,6 +5553,34 @@ def audit_first(a) -> None:
         raise void_refusal(a, st, then)
 
 
+def diagnosed_run(a, st: State, words: list[str]) -> tuple[list[str], pathlib.Path]:
+    """The run an `EVAL diagnose` reads, by --run or --label, and the command with that run's folder and the
+    set in it, so what is diagnosed is the run its findings are stored on. Refuses before the call, which is
+    paid for, when the command names no run R knows: its findings would be stored nowhere."""
+    from eval import flag_value
+    said = flag_value(words, "--run") or flag_value(words, "--label")
+    run = next((d for d in (pathlib.Path(said), run_dir(a, said)) if d.is_dir()), None) if said else None
+    if run is None:
+        raise Refused((f"there is no run {said} in {workdir(a) / 'runs'}" if said else "this diagnose names no run")
+                      + ", so R could not store what it finds. Nothing was run.",
+                      f"R exec -- EVAL diagnose --set {shlex.quote(str(a.set_dir))} --run <a run's name, as R check "
+                      f"prints it, or its folder>")
+    for i, w in enumerate(words):
+        other = flag_value(words[i:i + 2], "--set") if w.split("=", 1)[0] == "--set" else None
+        if other and pathlib.Path(other).resolve() != pathlib.Path(a.set_dir).resolve():
+            raise Refused(f"{other} is not this workflow's set. Nothing was run.", f"--set {a.set_dir}")
+    of = {m.get("workflow_run_id") for m in stored_rows(a, "measurement") if m.get("run_id") == run.name}
+    if of and st.wf not in of:
+        raise Refused(f"{run.name} is a run of another workflow ({', '.join(sorted(map(str, of)))}), and its findings "
+                      f"would be stored on this one. Nothing was run.", "name a run of this workflow (R show)")
+    out, skip = [], False
+    for w in words:
+        if not skip and w.split("=", 1)[0] not in ("--run", "--label", "--set"):
+            out.append(w)
+        skip = not skip and w in ("--run", "--label", "--set")
+    return [*out, "--set", str(a.set_dir), "--run", str(run)], run
+
+
 def cmd_exec(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -5513,9 +5588,8 @@ def cmd_exec(a) -> int:
     if not words:
         raise Refused("nothing to run.", "R exec -- <command ...>")
     diagnosed = None
-    if words[:2] == ["EVAL", "diagnose"] and "--run" in words[:-1]:
-        diagnosed = pathlib.Path(words[words.index("--run") + 1])
-        diagnosed = diagnosed if diagnosed.is_dir() else run_dir(a, str(diagnosed))
+    if words[:2] == ["EVAL", "diagnose"]:
+        words, diagnosed = diagnosed_run(a, st, words)
     rc, _, _ = command_step(a, st, words, run_id=diagnosed.name if diagnosed else "")
     # A diagnosis adds issues to a run: record them, as ids and codes only.
     if diagnosed and rc == 0:
@@ -6057,17 +6131,18 @@ wilson = score_rules.wilson
 split_counts = score_rules.split_counts
 
 
-def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
+def quality_summary(run: pathlib.Path, set_dir: pathlib.Path, gone: Iterable[str] = ()) -> dict:
     """One quality run's answer rows and the numbers a check needs, from its
     folder: for a run the record does not hold (a judged copy, or improve
-    mode's runs). R reads a stored run from the record (with_summary)."""
+    mode's runs). R reads a stored run from the record (with_summary). The questions `gone` are in none."""
     import export_run as ex
     from ledger import read_jsonl
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     import set_store
     cases = {c["qid"]: c for c in set_store.read_cases(set_dir)}
     from boxes import score_rules
-    rows = ex.rows_attempts(run, events, cases)
+    events = [e for e in events if e.get("qid") not in gone]
+    rows = [r for r in ex.rows_attempts(run, events, cases) if r["qid"] not in gone]
     # Whether each answer counts (score_rules.counts) is read off its score
     # event; one that does not is in no total, so it is not passed either.
     scores = {(e.get("qid"), e.get("sample")): e for e in events if e.get("kind") == "score"}
@@ -6202,11 +6277,11 @@ class _NoRows(dict):
     """A state that names no rows folder: answer_search_lines then reads the out folder."""
 
 
-def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
+def with_summary(a, r: dict, rows_dir: str | None = None, gone: Iterable[str] = ()) -> dict:
     """A run entry of a check, with its numbers read again when state was
     rebuilt: from the run's stored verdicts (the record, or the rows of `R
     begin --resume ... --rows DIR`), else, for a judged copy the record never
-    holds, from its run folder."""
+    holds, from its run folder. The questions `gone` are in none of them."""
     if "outcomes" not in r:
         rows = run_answers(a, r["label"], rows_dir)
         run = run_dir(a, r["label"])
@@ -6214,7 +6289,8 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
             raise Refused(f"run {r['label']} is in neither the stored rows{' in ' + rows_dir if rows_dir else ''} "
                           f"nor its run folder.", "fetch its stored answers (pull_set.py --answers <W>), or "
                           "R check --abandon and measure again")
-        q = stored_summary(rows) if rows else quality_summary(run, a.set_dir)
+        q = stored_summary([x for x in rows if x["qid"] not in gone]) if rows else \
+            quality_summary(run, a.set_dir, gone)
         r.update({k: v for k, v in q.items() if k != "rows"})
     return r
 
@@ -7101,6 +7177,18 @@ def say_questions_at_fault(a) -> None:
         print(f"# {said}.", file=sys.stderr)
 
 
+def goldens_rest_on(a) -> str:
+    """What the set's working goldens rest on (golden_rules.rests_on_counts), said beside a score. Empty when none
+    says, or when the set cannot be read."""
+    import ledger
+    from boxes import golden_rules
+    try:
+        cases = ledger.read_cases(a.set_dir)
+    except (OSError, ValueError):
+        return ""
+    return golden_rules.rests_on_counts(c.get("golden") for c in cases if not ledger.is_held_out(c))
+
+
 def not_scored(a) -> str:
     """The working questions no run scores, and why (golden_rules.not_scored_words), said beside the count of
     right answers. Empty with none, or when the set cannot be read."""
@@ -7377,6 +7465,7 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     add("the search probe", float(st.get("probe_usd") or 0))
     add("the golden agent's routes, for no one candidate", float(st.get("routes_usd") or 0))
     add("deriving the sampled questions' goldens", float(st.get("derived_usd") or 0))
+    add("confirming goldens", float(st.get("confirmed_usd") or 0))
     return out
 
 
@@ -7593,7 +7682,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     rc = 0
     set_aside_bound(a, label, "R measure again")
     moved_run_guard(a, st, run, label, "R measure again")
-    set_aside_unfinished(a, run, size)
+    set_aside_unfinished(a, st, run, size)
     if not (run / "run.json").is_file():
         task = st.task()
         seq = st.next_seq()
@@ -9715,7 +9804,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     task = st.task()
     set_aside_bound(a, label, "R measure --rerun again")
     moved_run_guard(a, st, run, label, "R measure --rerun again")
-    set_aside_unfinished(a, run, len(qs))
+    set_aside_unfinished(a, st, run, len(qs))
     if not (run / "run.json").is_file():
         seq = st.next_seq()
         st.save()
@@ -10387,12 +10476,41 @@ def check_scorecards(a, st: State, p: dict) -> dict:
     return cards
 
 
-def check_comparison(p: dict, cards: dict):
+def check_questions(a, p: dict, rows_dir: str | None) -> tuple[list[str], set[str]]:
+    """The one set of questions a check counts: those whose golden can be scored now, and could in every
+    run. Returns the questions left out, and those of them a run had scored (the golden went to review since), which are
+    taken out of each run's numbers here, so the right answers and the total are of the same questions."""
+    runs = p["a"] + p["b"]
+    left = set(unscorable_in_set(a.set_dir, p.get("members"))) | {q for r in runs for q in r.get("no_golden") or []}
+    gone = {q for r in runs for q, v in (r.get("verdicts") or {}).items() if v is not None and q in left}
+    for r in runs:
+        if gone & set(r.get("verdicts") or {}):
+            r.update(with_summary(a, {"label": r["label"]}, rows_dir, gone))
+    return sorted(left), gone
+
+
+def never_scored(a, p: dict) -> int:
+    """How many questions of a check that compared nothing (abandoned, or of one try) have no golden that can be
+    scored and no verdict of a run. Nothing chose its questions again, so what its runs scored stays counted."""
+    runs = p["a"] + p["b"]
+    left = set(unscorable_in_set(a.set_dir, p.get("members"))) | {q for r in runs for q in r.get("no_golden") or []}
+    return len(left - {q for r in runs for q, v in (r.get("verdicts") or {}).items() if v is not None})
+
+
+def check_left_out(a, st: State, n: str) -> set[str]:
+    """The questions check `n` took out of its runs' numbers (compare_rules.left_out), from its stored Comparison."""
+    ck = next((c for c in stored_rows(a, "check") if c.get("workflow_run_id") == st.wf
+               and str(c.get("check_n")) == str(n)), {})
+    return compare_rules.left_out(i for i in stored_rows(a, "comparison_item")
+                                  if ck.get("comparison_id") and i.get("comparison_id") == ck["comparison_id"])
+
+
+def check_comparison(p: dict, cards: dict, gone: set[str] = frozenset()):
     """The Comparison of a check: run a's Scorecards pooled against run b's
-    (boxes/compare.pool), each side one model."""
+    (boxes/compare.pool), each side one model. `gone`: check_questions' second."""
     from boxes import compare
     try:
-        return compare.pool([cards[r["label"]] for r in p["a"]], [cards[r["label"]] for r in p["b"]])
+        return compare.pool([cards[r["label"]] for r in p["a"]], [cards[r["label"]] for r in p["b"]], gone=gone)
     except compare.CompareRefused as e:
         raise Refused(str(e).removeprefix("Refused: "), "measure run a and run b of one model the same way")
 
@@ -10461,7 +10579,10 @@ def cmd_check(a) -> int:
         with_summary(a, r, st.get("rows_dir"))
     cases = check_size(a, p)
     cards = check_scorecards(a, st, p)
-    cmp_ = check_comparison(p, cards)
+    # Every doubt counts toward the check's limit, one about a golden sent to review since included.
+    doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])
+    no_golden, gone = check_questions(a, p, st.get("rows_dir"))
+    cmp_ = check_comparison(p, cards, gone)
     flips: list[dict] = []
     flip_findings: list = []
     untriaged = 0  # flips in a pair compared from stored rows: never classified
@@ -10504,12 +10625,9 @@ def cmd_check(a) -> int:
     changed = [i["qid"] for i in cmp_.items if flipped(i) and i["qid"] not in aside]
     va = {q: v for r in p["a"] for q, v in r["verdicts"].items()}
     vb = {q: v for r in p["b"] for q, v in r["verdicts"].items()}
-    no_golden = sorted({q for r in p["a"] + p["b"] for q in r.get("no_golden") or []}
-                       | set(unscorable_in_set(a.set_dir, p.get("members"))))
     unscored = max(cases - sum(r["scored"] for r in side) for side in (p["a"], p["b"])) if cases else \
         max(sum(1 for v in side_v.values() if v is None) for side_v in (va, vb))
     unscored = max(unscored - len(no_golden), 0)
-    doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])
     run_failed = sum(f.get("class") == "run_failed" for f in flips)
     voided, recovered = {}, {}
     for r in p["a"] + p["b"]:
@@ -10577,6 +10695,8 @@ def cmd_check(a) -> int:
                   f"95% range: {ranges_line(p[side])}", file=sys.stderr)
     if tries_line([p["a"], p["b"]]):
         print(f"# check {p['n']}, its two tries: {tries_line([p['a'], p['b']])}", file=sys.stderr)
+    if goldens_rest_on(a):
+        print(f"# {goldens_rest_on(a)}", file=sys.stderr)
     held_out_failures(a.set_dir, [va, vb])
     repaired = repaired_keys(a.set_dir)
     if repaired:
@@ -10811,7 +10931,7 @@ def abandon_check(a, st: State, p: dict | None) -> int:
                 with_summary(a, r, st.get("rows_dir"))
             except SystemExit:
                 r.update(verdicts={}, scored=0, passed=0, splits={}, doubted=[])
-    numbers = {"cases": check_size(a, p),
+    numbers = {"cases": check_size(a, p), "no_golden": never_scored(a, p),
                "passed_a": sum(r.get("passed") or 0 for r in p["a"]) if p["a"] else None,
                "passed_b": sum(r.get("passed") or 0 for r in p["b"]) if p["b"] else None}
     finish_check(a, st, p, "INVALID", ["abandoned"], numbers)
@@ -11291,7 +11411,9 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
     if not numbers:
         r = p["a"][0]
         cases = count_lines(a.set_dir / "cases.jsonl")
-        numbers = {"cases": cases, "unscored": cases - r["scored"] if cases else None,
+        no_golden = never_scored(a, p)
+        numbers = {"cases": cases, "no_golden": no_golden,
+                   "unscored": max(cases - no_golden - r["scored"], 0) if cases else None,
                    "doubted": len(r.get("doubted") or []), "passed_a": r["passed"]}
     if cmp_ is not None:
         record_store(a, st).write_comparison(cmp_)
@@ -13013,46 +13135,87 @@ class ReloadUnanswered(Exception):
     """R asked for a reload and the server has not said how it ended. It may still be running."""
 
 
+def says_loading(base: str, env: str, target: str) -> bool | None:
+    """Whether the server says it is loading the package now. None when it does not say: it did not answer, or it
+    is an older one."""
+    try:
+        d = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}/status")
+    except Exception:  # noqa: BLE001
+        return None
+    said = (d.get("status") or {}).get("loading") if isinstance(d, dict) else None
+    return said if isinstance(said, bool) else None
+
+
 def ask_reload(st: State, base: str, env: str, tree: str | None) -> str | None:
     """Ask the server to reload the target, and return the content hash of the files it read. It waits
     RELOAD_WAIT_S for the reply. With none, the reload is kept in the state (`reload_open`) and is not sent
     again while it may still run: a load the server made since is that reload's, so its hash is the one of
-    the files, when they are the same tree. Raises ReloadUnanswered while there is no such load, and what
-    urllib raises when the server refused the reload (an HTTPError: a model that does not compile, say) or
-    could not be reached."""
+    the files, when they are the same tree. A connection that drops says nothing of the reload, so the server
+    is asked how it stands: a load under way is waited for, and with none the reload is sent once more. Raises
+    ReloadUnanswered while there is no such load, and what urllib raises when the server refused the reload
+    (an HTTPError: a model that does not compile, say) or could not be reached."""
     target = st.get("target")
 
     def closed() -> None:
         st.pop("reload_open")
         st.save()  # also when the caller refuses next: the reload ended
-    now_ = publisher_rest.package_identity(base, env, target) or {}
+
+    def newer(open_: dict) -> dict | None:
+        """What is served, when it is another load than the one served as the reload was asked for."""
+        now_ = publisher_rest.package_identity(base, env, target) or {}
+        return now_ if now_.get("servedRevision") not in (None, open_.get("revision")) else None
     open_ = st.get("reload_open") or {}
     if open_:
-        new = now_.get("servedRevision") not in (None, open_.get("revision"))
-        ago = time.time() - open_["at"]
+        new, ago = newer(open_), time.time() - open_["at"]
+        # Refuse on what the server says. One that does not say may still be loading, unless the connection dropped.
         if not new and ago < 2 * RELOAD_WAIT_S:
-            raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for {ago:.0f} s ago, "
-                                   f"and still serves the load from before it")
+            loading = says_loading(base, env, target)
+            if loading or (loading is None and not open_.get("dropped")):
+                raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for {ago:.0f} s "
+                                       f"ago, and still serves the load from before it")
         closed()
         if new and open_.get("revision") and open_.get("tree") == tree:
-            return now_.get("sourceContentSha")
-    st["reload_open"] = {"tree": tree, "revision": now_.get("servedRevision"), "at": time.time()}
-    st.save()
-    print(f"# asking the server to load {target}'s files again: waiting for its answer, {RELOAD_WORDS}",
-          file=sys.stderr)
-    try:
-        got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true",
-                                      timeout=RELOAD_WAIT_S)
-    except Exception as exc:  # noqa: BLE001
-        cause = exc if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "reason", None) or exc
-        if getattr(cause, "code", None) in (502, 504) or isinstance(cause, (TimeoutError, ConnectionError)) \
-                and not isinstance(cause, ConnectionRefusedError):
-            raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for ({cause}). That "
-                                   f"says nothing of whether the model compiles: the load may still be running") from exc
+            return new.get("sourceContentSha")
+    for sent in (1, 2):
+        open_ = st["reload_open"] = {
+            "tree": tree, "at": time.time(),
+            "revision": (publisher_rest.package_identity(base, env, target) or {}).get("servedRevision")}
+        st.save()
+        print(f"# asking the server to load {target}'s files again: waiting for its answer, {RELOAD_WORDS}",
+              file=sys.stderr)
+        try:
+            got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true",
+                                          timeout=RELOAD_WAIT_S)
+        except Exception as exc:  # noqa: BLE001
+            cause = exc if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "reason", None) or exc
+            slow = isinstance(cause, TimeoutError) or getattr(cause, "code", None) == 504
+            dropped = getattr(cause, "code", None) == 502 or isinstance(
+                cause, (ConnectionError, http.client.HTTPException)) and not isinstance(cause, ConnectionRefusedError)
+            if not slow and not dropped:
+                closed()
+                raise
+            unanswered = ReloadUnanswered(
+                f"the server has not answered the reload of {target} R asked for ({cause}). That says nothing of "
+                f"whether the model compiles: the load may still be running")
+            if slow:
+                raise unanswered from exc
+            open_["dropped"] = True
+            st.save()
+            until, loading = time.monotonic() + RELOAD_WAIT_S, True
+            while loading and time.monotonic() < until:
+                time.sleep(WATCH_ADOPT_PAUSE_S)
+                new = newer(open_) if open_.get("revision") else None
+                if new:
+                    closed()
+                    return new.get("sourceContentSha")
+                loading = says_loading(base, env, target)
+            if loading or sent == 2:
+                raise unanswered from exc
+            print(f"# the connection dropped ({cause}) and {target} is not loading: asking once more", file=sys.stderr)
+            continue
         closed()
-        raise
-    closed()
-    return got.get("sourceContentSha") if isinstance(got, dict) else None
+        return got.get("sourceContentSha") if isinstance(got, dict) else None
+    return None
 
 
 def reload_read(a, st: State, base: str, env: str, tree: str | None) -> str | None:
@@ -13322,7 +13485,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
                                  "--recover", "--only", ",".join(qs)], len(qs))
             set_aside_bound(a, label, "R decide again")
             moved_run_guard(a, st, run, label, "R decide again")
-            set_aside_unfinished(a, run, len(qs))
+            set_aside_unfinished(a, st, run, len(qs))
             seq = st.next_seq()
             st.save()
             said = (f"Rerun {i} of {len(plan)} for confirm check {cf['check']}, round {round_}, on the model "
@@ -14338,13 +14501,11 @@ def cmd_sample_logs(a) -> int:
         print("# exit 3: the goldens are derived, and too little of this turn is left to write their routes. "
               "Run R sample-logs keys again: nothing is derived or paid for twice.", file=sys.stderr)
         return 3
-    # The only writer of golden.status. It re-runs both derivations on the
-    # truth model the set's eval.toml [truth] names (the history package's truth/<target>/,
-    # often over REST) and marks a golden verified where they agree. A refusal key has
-    # no value to re-derive and is verified here. Exit 3 means no truth model:
-    # expected, and every golden with a value then needs a person's review.
-    call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
-          "--set", str(a.set_dir), "--promote"], a.env_file)
+    # An agent that wrote none of them confirms each golden with a value. One it cannot confirm needs a person.
+    if confirm_goldens(a, st, new, started):
+        print("# exit 3: too little of this turn is left, or of the budget to ask about them all at once, to have every "
+              "golden confirmed. Run R sample-logs keys again: nothing is paid for twice.", file=sys.stderr)
+        return 3
     store_new_cases(a, st, new)
     for line in routes_for_keys_words(a, routes):
         print(f"# {line}", file=sys.stderr)
@@ -14353,9 +14514,67 @@ def cmd_sample_logs(a) -> int:
     return 0
 
 
+def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: float = 0.0) -> list[str]:
+    """Verify the goldens of `qids` the one way there is (verify_goldens.py --promote, a paid call for each that holds
+    a value) and charge the run for it. What an agent said before is used where it still answers, free, and a run asks
+    about a golden once (confirm_golden.answers_now decides both). Returns those there was no time, or not yet the
+    budget, to ask about. Each call reserves the most it may cost, so a small budget asks a few in each turn. When it
+    cannot pay for one, none is asked, and it says so: they stay unverified. `reserve_usd` is what must be left in
+    the run's budget after it."""
+    import confirm_golden
+    import golden_routes
+    from boxes import golden_rules
+    cases = {q: c for q, c in golden_routes.cases_by_qid(a.set_dir).items() if q in qids}
+    if not cases:
+        return []
+
+    def found(q: str) -> dict:
+        return confirm_golden.confirmation(a.set_dir, q)
+
+    def charge() -> None:
+        # `goldens_asking`: how many confirmations each golden had when this run went to ask. One kept since is this
+        # run's, and is charged here, or by the next turn when this one is cut off.
+        for q, had in (st.get("goldens_asking") or {}).items():
+            c = found(q)
+            if c.get("n", 0) > had and "costUsd" in c:
+                st["goldens_asking"] = {k: v for k, v in st["goldens_asking"].items() if k != q}
+                spend(a, st, "confirmed_goldens", c["costUsd"], estimated=c.get("costEstimatedUsd") or 0)
+        st["goldens_asking"] = {}
+        st.save()
+    charge()
+    waits, calls, broke = confirm_golden.awaiting(cases), None, ""
+    each = golden_rules.CONFIRM_USD
+    try:
+        if waits:
+            budget_refusal(a, st, each + reserve_usd, f"confirming one of {len(waits)} golden(s)"
+                           + (", with the answers that follow," if reserve_usd else ""))
+            if st.get("budget_usd"):
+                calls = int((float(st["budget_usd"]) - spent_usd(a, st) - reserve_usd + 1e-9) / each)
+    except Refused as exc:   # one whose verdict is kept still gets its status: that is free
+        calls, broke = 0, clip_line(str(exc))
+    left = max(0.0, a.minutes - (time.monotonic() - started) / 60)
+    st["goldens_asking"] = {q: found(q).get("n", 0) for q in waits}
+    st.save()
+    try:
+        call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
+              "--set", str(a.set_dir), "--promote", "--for-run", st.wf, "--minutes", f"{left:.1f}",
+              *(["--max-calls", str(calls)] if calls is not None else []),
+              *(w for q in cases for w in ("--qid", q))], a.env_file)
+    finally:
+        charge()
+    unasked = [q for q in confirm_golden.awaiting(golden_routes.cases_by_qid(a.set_dir), waits)
+               if found(q).get("by") != st.wf]
+    if broke:
+        if unasked:
+            print(f"# {len(unasked)} golden(s) not confirmed, so not scored: {broke}", file=sys.stderr)
+        return []
+    # With none of them looked at it was not the time: it refused, and said why.
+    return unasked if len(unasked) < len(waits) else []
+
+
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
     """Routes for the new goldens the model must be asked about: those that hold a value and rest on the
-    model's definition, which only a route can verify (golden_rules.verified_blocker), and those that call a
+    model's definition, which are confirmed on a query of the model's fields, and those that call a
     term undefined, whose deriver may have seen the raw data alone. One paid call for them all, and none when
     there are none. first_routes has it made; what it returns is this function's too."""
     from boxes import golden_rules
@@ -14389,15 +14608,16 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     Returns None when too little of the turn's --minutes is left to start the call: the next turn makes
     it, and waits no further. Else {"want", "model": the served model's content hash, "why": what stopped
     it, "reply": the agent's saved reply, "carried": how many an earlier version's line settled, "actions":
-    {qid: what golden_rules.after_change says of its earlier routes}, "moved": the goldens whose undefined
+    {qid: what golden_rules.after_change says of its earlier routes}, "unsettled": the goldens whose routes the
+    server gave no usable answer to (golden_rules.unsettled): nobody is asked about them, "moved": the goldens whose undefined
     term the model now defines, "review": those of them a person must accept, "waiting": the goldens only a
     merged model can settle (golden_routes.awaits_merge) while the one served is not, "unmerged": why it is
     not}. Nobody is asked about those that wait, so nothing is paid for them. Nothing that goes wrong here
     stops the step."""
     from boxes import golden_rules
     import golden_routes
-    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "moved": [],
-                 "review": [], "waiting": [], "unmerged": None}
+    out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}, "unsettled": [],
+                 "moved": [], "review": [], "waiting": [], "unmerged": None}
     if not want:
         return out
     store_first = lambda: store_set_routes(a, a.set_dir, st["target"], st.wf, only=want)  # noqa: E731
@@ -14411,7 +14631,7 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
 
         cases = golden_routes.cases_by_qid(a.set_dir)
         undefined = [q for q in want if q in cases and golden_rules.undefined_terms(cases[q].get("golden"))]
-        waiting = [q for q in want if q in cases and golden_routes.awaits_merge(a.set_dir, cases[q].get("golden"))]
+        waiting = [q for q in want if q in cases and golden_routes.awaits_merge(cases[q].get("golden"))]
         out["unmerged"] = golden_routes.unmerged(a.set_dir, server) if waiting else None
         if out["unmerged"]:
             out["waiting"], want = waiting, [q for q in want if q not in waiting]
@@ -14422,13 +14642,17 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
         def without() -> list[str]:
             have = golden_routes.routes_for(a.set_dir, out["model"])
             return [q for q in want if q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE
-                    or (q in undefined and golden_rules.STILL_UNDEFINED not in have[q])]
+                    or (q in undefined and golden_rules.STILL_UNDEFINED not in have[q])
+                    or golden_routes.line_unsettled(have[q])]
         todo = without()
         if set(todo) & set(golden_routes.latest_routes(a.set_dir)):
             # What moved since is a model a person merged or published: no edit of this run is served here.
-            out["actions"] = golden_routes.rerun(a.set_dir, server, changed_by="person")["actions"]
+            again = golden_routes.rerun(a.set_dir, server, changed_by="person")
             left_ = without()
-            out["carried"], todo = len(todo) - len(left_), left_
+            out["actions"], out["carried"] = again["actions"], len(todo) - len(left_)
+            # Routes the server could not run are there already: writing them again would be paid for nothing.
+            out["unsettled"] = [q for q in left_ if q in again["unsettled"]]
+            todo = [q for q in left_ if q not in out["unsettled"]]
         if not todo:
             store_first()   # nothing to store twice: a turn cut off before it stored them is made good here
             return out
@@ -14460,7 +14684,8 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
         got = golden_routes.check(
             a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict) and q.get("qid") in todo]},
             server, by=f"golden agent, for {whose}")
-        out.update(moved=got["moved"], review=got["review"])
+        out.update(moved=got["moved"], review=got["review"], unsettled=out["unsettled"] + [
+            q["qid"] for q in got["questions"] if q["kept"] and q["state"] == golden_rules.UNCHECKED])
         store_first()
     except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
         out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
@@ -14486,6 +14711,11 @@ def note_looked_fields(a, st: State, qids: list[str]) -> None:
 def first_routes_later(a, res: dict, qids: list[str]) -> str:
     """The command that has the routes of `qids` written or run later (qid_words)."""
     at = shlex.quote(str(a.set_dir))
+    if set(qids) & set(res["unsettled"]):
+        # Their routes are written and were not run: running them again is free.
+        rest = [q for q in qids if q not in res["unsettled"]]
+        return f"R exec -- SCRIPT golden_routes.py rerun --set {at} (free)" + (
+            f", and for the other {len(rest)}: {first_routes_later(a, {**res, 'unsettled': []}, rest)}" if rest else "")
     paid = {q.get("qid") for q in json.loads(res["reply"].read_text()).get("questions") or []
             if isinstance(q, dict)} if res["reply"] else set()
     # A saved reply is already paid for: `check` runs it for free.
@@ -14496,7 +14726,8 @@ def first_routes_later(a, res: dict, qids: list[str]) -> str:
 
 
 def routes_before_baseline(a, st: State, started: float) -> bool:
-    """Before run a of a baseline check: every scorable golden that holds a value, or calls a term undefined,
+    """Before run a of a baseline check: a golden the model now defines is confirmed (confirm_goldens), and
+    every scorable golden that holds a value, or calls a term undefined,
     has a routes line on the served model version (first_routes), or Score could not say how any try got its fields, and Diagnose
     could not say whether search caused a wrong answer. Done before the server's load and index are read
     (search_ready): the routes files are in the package's folder, and a server that watches it may load
@@ -14519,8 +14750,17 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
     if res["unmerged"]:
         print(f"# a term a golden calls undefined stays so on the model served: {res['unmerged']}, then measure",
               file=sys.stderr)
+    # One the model defines now, on this check or an earlier one that did not get to confirm it.
+    defined = [q for q, c in golden_routes.cases_by_qid(a.set_dir).items()
+               if golden_rules.status_of(c.get("golden")) == "provisional"
+               and ((c["golden"] or {}).get("repair") or {}).get("act") == "defined"] if res["model"] else []
+    if defined and confirm_goldens(a, st, defined, started,
+                                   reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a)):
+        print("# exit 3: too little of this turn is left to have the goldens the model now defines confirmed before "
+              "the baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
+        return False
     want = res["want"]
-    if not want or not (res["why"] or res["carried"] or res["reply"]):
+    if not want or not (res["why"] or res["carried"] or res["reply"] or res["unsettled"]):
         return True   # every golden has its line on this version already
     goldens = {c["qid"]: c.get("golden") or {} for c in set_store.read_cases(a.set_dir)}
     lines = golden_routes.routes_for(a.set_dir, res["model"]) if res["model"] else {}
@@ -14543,7 +14783,7 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
           file=sys.stderr)
     if res["moved"]:
         print(f"#   now defined: {named_questions(a, res['moved'])}. The model defines a term the golden called undefined, so the "
-              f"golden takes the field's value"
+              f"golden takes the field's value, and is scored once an agent that did not write it confirmed it"
               + (f". Not scored until a person accepts it (R review): {named_questions(a, res['review'])}, because nothing kept "
                  f"shows the field is new" if res["review"] else ". Applied without a person"), file=sys.stderr)
     if by.get("disagreed"):
@@ -14558,10 +14798,14 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
             print(f"#   {q}: its earlier route gives another value on this model version. "
                   f"{golden_rules.CHANGE_ACTIONS[res['actions'][q]]}", file=sys.stderr)
     if by.get("none"):
-        print(f"#   not written: {res['why'].rstrip('.') or 'the golden agent gave no route that runs'}. The baseline goes on, "
+        why = res["why"].rstrip(".") or (UNSETTLED_WHY if res["unsettled"] else "the golden agent gave no route that runs")
+        print(f"#   {'not checked' if res['unsettled'] else 'not written'}: {why}. The baseline goes on, "
               f"and what search did for these reads undecided. To have them written later: "
               f"{first_routes_later(a, res, by['none'])}", file=sys.stderr)
     return True
+
+
+UNSETTLED_WHY = "the model server gave no usable answer for them, which says nothing of the goldens"
 
 
 def clip_line(text: str) -> str:
@@ -14607,10 +14851,10 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
            + (f"{n('undefined')} with a term nobody defines, so each reading is kept, " if n("undefined") else "")
            + f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
            f"model lacks a definition, {n('unchecked')} could not be checked"
-           + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
+           + (f", {n('held back')} with a route that gives the value but not confirmed (verify_goldens.py says why "
               f"above)" if n("held back") else "")]
     if by.get("unchecked"):
-        out += [f"not checked: {res['why'] or 'no route the golden agent wrote runs on the served model'}",
+        out += [f"not checked: {res['why'] or (UNSETTLED_WHY if res['unsettled'] else '') or 'no route the golden agent wrote runs on the served model'}",
                 f"to run them later: {later(by['unchecked'])}"]
     return out
 
@@ -14659,39 +14903,35 @@ def truth_flags(set_dir: pathlib.Path) -> list[str]:
             *(["--truth-version", str(version)] if version else [])]
 
 
-def golden_status_to_store(case: dict) -> str | None:
-    """A new golden is stored verified only when verify_goldens promoted it (both
-    derivations agreed on the truth model); any other golden needs a person's
-    review and is not scored until one accepts it."""
+def golden_status_to_store(case: dict, confirmation: dict | None = None) -> str | None:
+    """A new golden is stored verified only when verify_goldens promoted it
+    (confirm_goldens). One whose check came to nothing (`confirmation`, what
+    was kept of it) stays provisional, because there is nothing for a person
+    to decide. Any other golden needs a person's review and is not scored
+    until one accepts it."""
+    from boxes import golden_rules
     g = case.get("golden")
     if not isinstance(g, dict):
         return None
+    # `verified` and still provisional: the server gave no answer when that verdict was to be applied.
+    if golden_rules.status_of(g) == "provisional" and (confirmation or {}).get("outcome") in (
+            *golden_rules.CONFIRM_ASK_AGAIN, "verified"):
+        return "provisional"
     return "verified" if g.get("status") == "verified" else "needs_review"
-
-
-def needs_review_because(set_dir: pathlib.Path, qid: str) -> str:
-    """Why a new golden needs a review (golden_rules.NEEDS_REVIEW_BECAUSE):
-    `disagreed` when its derivation record shows the two derivations
-    disagreeing, else `unchecked` (no truth model checked it)."""
-    import ledger
-    f = ledger.gold_record(set_dir, qid)
-    try:
-        agree = (json.loads(f.read_text()).get("agreement") or {}).get("agree") if f.is_file() else None
-    except (OSError, ValueError):
-        agree = None
-    return "disagreed" if agree is False else "unchecked"
 
 
 def store_new_cases(a, st: State, qids: list[str]) -> None:
     """case, golden and case_ask rows for the cases this sample added. The
     goldens go to storage, never to the screen."""
+    import confirm_golden
     import set_store
     if not qids:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
-    statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
-    # A golden its route marked says why itself (golden_rules.mark_disagreed).
-    because = {q: cases[q]["golden"].get("needsReviewBecause") or needs_review_because(a.set_dir, q)
+    statuses = {q: s for q in qids if q in cases
+                for s in (golden_status_to_store(cases[q], confirm_golden.confirmation(a.set_dir, q)),) if s}
+    # One the raw data and the model disagree on says so itself (golden_rules.mark_disagreed).
+    because = {q: cases[q]["golden"].get("needsReviewBecause") or "unchecked"
                for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
                                    meta=False, because=because)
@@ -14711,6 +14951,10 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         k = statuses.get(q, "no golden")
         told[k] = told.get(k, 0) + 1
     print("# stored: " + ", ".join(f"{v} {k}" for k, v in sorted(told.items())), file=sys.stderr)
+    if told.get("provisional"):
+        print(f"# {told['provisional']} golden(s) stay provisional: their check had no usable answer, which says nothing "
+              f"for or against. To ask again: verify_goldens.py --set {shlex.quote(str(a.set_dir))} --promote, then R set-rows",
+              file=sys.stderr)
 
 
 def cmd_set_rows(a) -> int:
@@ -15610,7 +15854,7 @@ def cmd_repair(a) -> int:
                         "person vouched for. Nothing is changed.",
                       "R repair --hold, with the evidence in --reason; the person then changes it in the set "
                       "themselves (verify_goldens.py --attest for a value). A golden that states no authority "
-                      "states it first (data or model_definition, where two derivations can settle the value). "
+                      "states it first (data or model_definition, where queries can settle the value). "
                       "A field the model only renamed is applied without a person once the model serves the "
                       "new name")
     rename = act in golden_rules.SIGNED_BY_NOBODY
@@ -15682,8 +15926,7 @@ def cmd_repair(a) -> int:
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
-            gp = set_store.ledger.gold_record(a.set_dir, a.qid)
-            rec = json.loads(gp.read_text()) if gp.is_file() else None
+            rec = set_store.ledger.read_gold_record(a.set_dir, a.qid)
         row = set_store.golden_row(case, rec, target, wf, at)
         case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
         rows_golden.append(row)
@@ -16411,7 +16654,7 @@ def keyed_table(csv_name: str) -> tuple[str, str] | None:
 
 def duckdb(sql: str) -> None:
     """Run DuckDB SQL: the `duckdb` command where there is one (a laptop),
-    else `uv run --with duckdb` (a hosted machine has uv and no DuckDB).
+    else `uv run --with duckdb` (where there is no `duckdb` command).
     Parquet needs DuckDB to write and to read, so with neither it refuses."""
     import shutil
     if shutil.which("duckdb"):
@@ -17329,7 +17572,7 @@ def record_crash(a, exc: Exception) -> None:
               f"--reason blocked --why '<the error and what you tried>', then store the rows (R flush or R push), so "
               f"the app shows it to a person.",
               file=sys.stderr)
-    except Exception as again:  # noqa: BLE001 -- the first error is the one to show
+    except (Exception, Refused) as again:  # noqa: BLE001 -- the first error is the one to show
         print(f"# The error could not be stored ({type(again).__name__}: {again}).", file=sys.stderr)
 
 

@@ -136,7 +136,7 @@ older shape is refused, never read in part or converted: start a new record.
 
 <!-- end of the stored tables -->
 
-- **The set.** Questions (`case`), their goldens with both derivation queries
+- **The set.** Questions (`case`), their goldens with their queries
   (`golden`), a person's review of a golden (`review`), how often each was
   asked in a log sample (`case_ask`), and the set's description (`set_meta`).
   How revisions are numbered and read is `set-states.md`.
@@ -263,6 +263,9 @@ answerer: `R measure` refuses otherwise.
   suffix. A step that went wrong: `R void --step <n> --why "<text>"`; the open
   step is refused, `R end` it first. Never redo a run by hand under its old
   label, and never edit `state.json`.
+- **A damaged `state.json`**: every `R` command refuses it, changes nothing and
+  pays for nothing, and prints the commands that move it aside and rebuild the
+  run from its stored rows. Never begin another run over it.
 
 Each workflow row names the skills commit it ran with (`harness_commit`, and
 `harness_dirty` when the skills differed).

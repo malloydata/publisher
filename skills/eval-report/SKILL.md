@@ -220,8 +220,8 @@ command, so nothing is skipped silently:
 | If the run shows | Then the next step is |
 |---|---|
 | `coverage: unmeasured` | re-run without `--no-coverage`; until then the score cannot tell a model gap from a bad answer |
-| `goldenCheck: skipped`, or no `truthPackage` | build one with `init_truth_package.py`; until then the goldens certify themselves |
-| any golden still `provisional` | derive it and run `verify_goldens.py --promote` |
+| `goldenCheck: skipped`, or no `truthPackage` | build one with `init_truth_package.py` where raw data exists; until then nothing checks the model's own definitions |
+| any golden still `provisional` | run `verify_goldens.py --set <set> --promote` |
 | a stale entity name warning | fix `expectedEntities` (here only, not as a section) |
 | a passing case with recall below 1.0 | check whether `required` over-specifies one path |
 | a golden search target never asked, or asked as the wrong type, on several cases | an `agent-skill` finding for `malloy-phrase-detection` |

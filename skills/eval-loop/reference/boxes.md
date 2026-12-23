@@ -131,8 +131,7 @@ Which source a join reads is the served model's word: Pin stores it with the mod
 of each card (`rankedSummary.cards`), and Score is handed both (`score_rules.joins_of`). Each stored field
 says whether Pin could read that route (`subject_field.joins_read`): fields stored without it say nothing
 of the joins, and the next pin that reads them replaces those rows. A Scorecard says whether Score had the
-model's joins (`settings.joins`), and Compare refuses a pair that differs. A Scorecard stored before the
-rule says neither, and is read as scored without them.
+model's joins (`settings.joins`), and Compare refuses a pair that differs.
 
 Measure sends each stored try's calls again, each as it was sent: a search under its own scope, a listing
 as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item
@@ -144,7 +143,7 @@ Score reads each try against the item's routes for the Subject's model version (
 how the try got its fields: `first_search`, `later_search`, `listing` or `never`. A question with no field
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
 item's status is the worst search outcome of its tries, its score their mean. Each try keeps the
-source that held everything, its rank, the fields still missing, the fields held by a joined source's own
+source that held everything, its rank, the fields missing, those held by a joined source's own
 card (`by_join`), how the searches were ranked, and whether its very first call was a search that held
 everything (`first_call_complete`), and which stored values a right answer filters on came back
 (`stored_values`, from the route's query and the values each stored call keeps, `rankedSummary.values`). Compare
@@ -154,6 +153,7 @@ A question has several routes (`golden_routes.py`): the golden agent's, a publis
 route's source where the same query gives the golden's value, and the source and fields a right answer's
 final query read. The last `reproduces` when a script finds the value, else it `runs`, marked
 `attested_by: judges`, and `R show` lists it. The same name on another source is not the field.
+An `unchecked` route got no usable answer; `golden_routes.py rerun` runs it again, free.
 
 The number is said in one sentence, per stored try (`score_rules.search_sentence`). The answer run's Score
 reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its

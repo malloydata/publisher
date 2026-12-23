@@ -13,7 +13,8 @@ transcripts.
 - A question's case is in `<set>/cases.jsonl`, its golden the case's `golden`.
   For a holdout or test question it is in `<set>/held-out/cases.jsonl`, same
   qid.
-- The golden's second derivation, when the set has one, is in
+- The rows the golden's queries gave, and what the agent that checked it
+  found, are in
   `<set>/gold/<qid>.json`, or `<set>/held-out/gold/<qid>.json`.
 - You read the truth model. You never read this run's model edits (the
   editable copy, a candidate's diff), so the edit and the golden cannot agree
@@ -115,8 +116,9 @@ lead as something to check.
         beside the golden: `truthQuery` and `truthRows` (yours),
         `independent: {"saw": ["question", "tables"], "query": "...", "rows":
         [...]}` (its), `derivedAt`, `truthPackage`. `R repair` compares the
-        rows itself (`golden_rules.rows_agree`; the rule is in
-        `skill:eval-import`, `reference/deriving-a-golden.md`). When they
+        rows itself (`golden_rules.rows_agree`): the same number of rows, each
+        paired with one of the other in any order, and every shared column
+        equal. The answer's column must have the same name in both. When they
         differ, the golden is not changed: hold the question (3, below) with
         both derivations in the reason.
       - **A new rubric** only widens to accept a labelled reading the question

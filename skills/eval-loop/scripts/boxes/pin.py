@@ -106,6 +106,26 @@ def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) ->
             for q in sorted(lines) if q in shas]
 
 
+def shared_questions(st: Any, workload_id: str, w: values.Workload) -> set[str]:
+    """The questions of `w` another stored Workload asks too, word for word (pin_rules.asked). A qid is unique in one set
+    only: two sets of one package may both have a `q1`. Empty when the record does not hold that Workload:
+    nothing then says what its questions were."""
+    if workload_id == w.id:
+        return {it["qid"] for it in w.items}
+    asked = pin_rules.asked
+    theirs = {r["qid"]: asked(json.loads(r["item_json"])) for r in st.rows("workload_item", workload_id=workload_id)}
+    return {it["qid"] for it in w.items if theirs.get(it["qid"]) == asked(it)}
+
+
+def of_these_questions(st: Any, got: values.Routes | None, w: values.Workload) -> values.Routes | None:
+    """`got`, stored for whichever set was measured last, with only the routes of questions `w` asks too."""
+    if got is None:
+        return None
+    mine = shared_questions(st, got.workload_id, w)
+    items = [it for it in got.items if it["qid"] in mine]
+    return got if len(items) == len(got.items) else dataclasses.replace(got, workload_id=w.id, items=items)
+
+
 def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: values.Workload,
                      only_held: bool = False) -> values.Routes:
     """`got` with only the routes checked against the goldens of `w`. A Workload keeps its id when a golden is
@@ -125,9 +145,11 @@ def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: 
 
 
 def routes_now(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, s: values.Subject) -> values.Routes:
-    """The Routes of one Subject as Score may read them, storing nothing: the newest stored for it, each still
-    of its golden (of_these_goldens), else those of the set's routes files (`routes`)."""
-    got = (st.routes_of(w.id, s.id) or st.routes_of(None, s.id)) if st is not None else None
+    """The Routes of one Subject as Score may read them, storing nothing: the newest stored for it, each of a
+    question of this set (of_these_questions) and still of its golden (of_these_goldens), else those of the
+    set's routes files (`routes`)."""
+    got = (st.routes_of(w.id, s.id) or of_these_questions(st, st.routes_of(None, s.id), w)) \
+        if st is not None else None
     return of_these_goldens(got, set_dir, w) if got is not None else routes(pathlib.Path(set_dir), w, s)
 
 
@@ -404,15 +426,14 @@ def run_signoff(section: Any, out: pathlib.Path | str | None = None) -> tuple[di
     workflow run is open in R's out folder: then it is what that run began
     with (golden_rules.signoff_in_force), so a setting changed during a run
     turns nothing on. The out folder is `out`, else $R_OUT, which R sets for
-    everything it starts and the conductor's shell holds."""
+    everything it starts and the conductor's shell holds. A state there that
+    cannot be read is refused (run_state): who signs would be a guess."""
     import os
+    import run_state
     now, note = golden_rules.signoff(section)
     where = out or os.environ.get("R_OUT")
-    try:
-        st = json.loads((pathlib.Path(where) / "state.json").read_text()) if where else {}
-    except (OSError, ValueError):
-        st = {}
-    if not (isinstance(st, dict) and st.get("workflow") and st.get("step")):
+    st = run_state.read(where) if where else {}
+    if not (st.get("workflow") and st.get("step")):
         return now, note
     pinned = st.get("signoff") if isinstance(st.get("signoff"), dict) else None
     got = golden_rules.signoff_in_force(now, pinned, unknown=bool(st.get("signoff_unknown")))

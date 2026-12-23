@@ -763,6 +763,33 @@ class ImproveQualityTest(Base):
         (row,) = self.rows("opt_candidate__")
         return row, self.err
 
+    def test_the_set_audit_reads_the_baseline_of_this_set_s_questions_and_goldens(self):
+        """It read the newest baseline of the package. Another set's, with the same question ids, said whether
+        this set's held-out questions were harder; so did answers scored before a golden was repaired."""
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+
+        def asks(words, repaired=()):
+            (self.set / "cases.jsonl").write_text("".join(json.dumps(
+                {"qid": q, "split": "dev", "question": f"{words} {q}?",
+                 "golden": {**golden, "rubric": "another"} if q in repaired else golden}) + "\n" for q in QIDS))
+        read = lambda: record.stored_baseline(self.out, TARGET, self.set)  # noqa: E731
+        asks("How many in")
+        self.assertIsNone(read())
+        self.baseline()
+        self.R("end")
+        mine = read()
+        self.assertEqual([set(run) for run in mine], [set(QIDS)] * 2)
+        asks("What share of")
+        self.assertIsNone(read())
+        self.fake.default = {q: "no_match" for q in QIDS}
+        self.baseline()
+        self.R("end")
+        self.assertEqual({x["passed"] for run in read() for x in run.values()}, {False})
+        asks("How many in")
+        self.assertEqual(read(), mine)
+        asks("How many in", repaired=("q1", "q2"))
+        self.assertEqual([set(run) for run in read()], [set(QIDS) - {"q1", "q2"}] * 2)
+
     def test_r_end_stores_and_says_the_overfit_note_of_each_kept_edit(self):
         """CO3, paid run 6 item 7: a sibling counts only when it rests on what the edit changed."""
         row, said = self.overfit_run("define")
@@ -1460,6 +1487,143 @@ class CrashTest(Base):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("end", "--status", "stopped", "--reason", "blocked", "--why", "the host is down")
         self.assertIn("the host is down", [r["why"] for r in self.steps()])
+
+
+class DamagedStateTest(Base):
+    """A state.json that is there and cannot be read is refused, never read as no run: a command that took it
+    for a new folder would begin a run over the record of answers already paid for."""
+
+    DAMAGE = {"truncated": lambda t: t[:len(t) // 2], "empty": lambda t: "", "a list": lambda t: "[1, 2]"}
+
+    def damage(self, how="truncated") -> str:
+        f = self.out / "state.json"
+        f.write_text(self.DAMAGE[how](f.read_text()))
+        return f.read_text()
+
+    def files(self):
+        return {str(f.relative_to(self.tmp)): f.read_bytes() for f in sorted(self.tmp.rglob("*")) if f.is_file()}
+
+    def follow(self, message: str) -> None:
+        """Run every command of the Fix line, as it is printed."""
+        fix = message.split("Fix: ", 1)[1]
+        for line in re.findall(r"^  (.+)$", fix, re.M):
+            words = shlex.split(line)
+            if words[0] == "R":
+                self.assertEqual(self.R(*words[1:])[0], 0, line)
+            else:
+                subprocess.run(words, check=True)
+
+    def test_a_missing_state_is_a_new_run(self):
+        self.assertEqual(record.State.load(self.out), {})
+        self.assertIn("no workflow run is open here", self.refused("show"))
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertTrue(self.state()["workflow"])
+
+    def test_every_command_refuses_a_damaged_state_and_changes_and_pays_nothing(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("measure")
+        whole, wf = (self.out / "state.json").read_text(), self.state()["workflow"]
+        why = {"truncated": "is not valid JSON (", "empty": "is empty", "a list": "holds a JSON list, not an object"}
+        for how in self.DAMAGE:
+            (self.out / "state.json").write_text(whole)
+            self.damage(how)
+            before, calls = self.files(), len(self.fake.calls)
+            for argv in (("measure",), ("show",), ("show", "--json"), ("unlock",), ("push",), ("end",),
+                         ("exec", "--", "true"),
+                         ("begin", "--task", "improve-quality", "--target", TARGET),
+                         ("begin", "--task", "improve-quality", "--target", TARGET, "--new"),
+                         ("begin", "--mark"), ("begin", "--resume", wf, "--rows", str(self.out))):
+                with self.subTest(how=how, argv=argv):
+                    said = self.refused(*argv)
+                    self.assertIn(f"Refused: the run's state file {self.out / 'state.json'} {why[how]}", said)
+                    self.assertIn(f"R begin --resume {wf} --rows {self.out}", said)
+                    self.assertEqual(self.files(), before)
+                    self.assertEqual(len(self.fake.calls), calls)
+
+    def test_the_fix_it_prints_brings_the_run_back(self):
+        self.baseline()
+        before = self.state()
+        for how in self.DAMAGE:
+            with self.subTest(how=how):
+                damaged, calls = self.damage(how), len(self.fake.calls)
+                self.follow(self.refused("measure"))
+                after = self.state()
+                for k in ("workflow", "target", "step", "check_n", "baseline_check"):
+                    self.assertEqual(after.get(k), before.get(k), k)
+                self.assertEqual(len(self.fake.calls), calls)
+                self.assertIn(damaged, [f.read_text() for f in self.out.glob("state.json.damaged*")])
+                self.assertIn(before["workflow"], self.R("show")[1])
+
+    def test_a_run_resumed_from_rows_elsewhere_is_not_sent_to_this_folder_alone(self):
+        # The out folder holds only what was written since: a resume from it alone would lose the rest.
+        self.baseline()
+        elsewhere = self.tmp / "rows"
+        self.out.rename(elsewhere)
+        wf = json.loads((elsewhere / "state.json").read_text())["workflow"]
+        self.R("begin", "--resume", wf, "--rows", str(elsewhere), "--target", TARGET)
+        for how in self.DAMAGE:
+            with self.subTest(how=how):
+                whole = (self.out / "state.json").read_text()
+                self.damage(how)
+                said = self.refused("show")
+                self.assertNotIn(f"--rows {self.out}", said)
+                self.assertIn("--rows <dir>", said)
+                (self.out / "state.json").write_text(whole)
+
+    def test_a_folder_with_no_rows_says_how_to_begin_again(self):
+        self.out.mkdir()
+        (self.out / "state.json").write_text("")
+        said = self.refused("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertIn("When the run stored no rows, begin again once the file is moved", said)
+        subprocess.run(shlex.split(re.search(r"^  (mv .+)$", said, re.M).group(1)), check=True)
+        self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET)[0], 0)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a file with no read permission")
+    def test_a_state_with_no_read_permission_is_refused_and_works_once_it_is_readable(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        f = self.out / "state.json"
+        f.chmod(0)
+        self.addCleanup(lambda: f.exists() and f.chmod(0o600))
+        said = self.refused("measure")
+        self.assertIn("cannot be read (Permission denied)", said)
+        self.assertEqual(self.fake.calls, [])
+        self.follow(said)
+        self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_crash_with_a_damaged_state_shows_the_crash_and_leaves_the_file(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+
+        def boom(a):
+            st = record.State.load(a.out)
+            record.write_step(a, st, st.next_seq(), "started", st.task(), command=True, label="x")  # rows to fill
+            self.damage()
+            raise TypeError("the first error")
+        with mock.patch.dict(record.VERBS, {"exec": boom}), self.assertRaisesRegex(TypeError, "the first error"):
+            self.R("exec", "--", "true")
+        self.assertIn("The error could not be stored", self.err)
+        with self.assertRaises(ValueError):
+            self.state()
+
+    def test_two_saves_at_once_leave_a_whole_state(self):
+        # Two commands of one run (R push beside R measure) shared one temp file: the second renamed the
+        # file the first was still writing, so state.json held a mix of both.
+        self.out.mkdir()
+        first, second = record.State(workflow="w", pad="x" * 9000), record.State(workflow="w", pad="y")
+        first.path = second.path = self.out / "state.json"
+        real = pathlib.Path.write_text
+
+        def halfway(path, text, *args, **kw):
+            with path.open("w") as f:
+                f.write(text[:4000])
+                f.flush()
+                with mock.patch.object(pathlib.Path, "write_text", real), mock.patch("os.getpid", lambda: 999999):
+                    second.save()
+                f.write(text[4000:8000])
+            raise KeyboardInterrupt  # and the first is killed before it ends
+        with mock.patch.object(pathlib.Path, "write_text", halfway), self.assertRaises(KeyboardInterrupt):
+            first.save()
+        self.assertEqual(self.state(), second)
+        self.assertEqual([f.name for f in self.out.iterdir()], ["state.json"])
 
 
 class ModelRepoBase(Base):
@@ -5408,6 +5572,19 @@ class SearchFirstTest(Base):
                       f"a person found the golden or the question wrong (bad)", got[0])
         self.assertIn("too easy to drive improvement", got[1])
 
+    def test_a_score_says_what_its_goldens_rest_on(self):
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        by = golden_rules.VERIFIED_BY_CONFIRMED
+        for c, side in zip(cases, ("model", "model", "both")):
+            c["golden"]["verifiedBy"] = by[side]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        said = record.goldens_rest_on(argparse.Namespace(set_dir=self.set))
+        self.assertRegex(said, r"^2 of \d+ goldens rest on the model's definition\. For these the score shows the agent "
+                               r"uses the model, not that the model is right\. 1 of \d+ goldens rests on both")
+        self.baseline()
+        self.assertIn(said, self.err)                 # beside the check's score
+        self.assertIn(f"headline: {said}", self.R("show")[1])
+
     def test_the_first_search_count_is_a_headline_beside_answers_right_at_the_start_and_now(self):
         REPLAY = "the search phase's last replay of stored searches"
         self.baseline()
@@ -6402,6 +6579,147 @@ class StepsTest(Base):
         self.assertEqual(self.R("exec", "--", "slow")[0], 3)
         self.assertNotIn(f"opt_workflow_event__st_{wf}_{seq}_e", self.tables())
 
+    def test_a_diagnosis_named_by_its_label_is_stored(self):
+        # A diagnosis is paid for: named by --label (an equals sign or not) it was stored nowhere, silently.
+        self.baseline(task="measure-quality")
+        run = f"q-{self.state()['workflow']}-1a"
+        for flag in (["--label", run], [f"--label={run}"]):
+            with self.subTest(flag=flag):
+                for f in self.out.glob("opt_finding*"):
+                    f.unlink()
+                self.assertEqual(self.R("exec", "--", "EVAL", "diagnose", *flag)[0], 0)
+                # The call is given the folder R stores from, and the set.
+                self.assertEqual(self.fake.calls[-1], ["EVAL", "diagnose", "--set", str(self.set), "--run",
+                                                       str(self.work / "runs" / run)])
+                self.assertEqual({i["run_id"] for i in record.read_rows(self.out, "issue")}, {run})
+
+    def test_a_diagnosis_of_no_run_r_knows_is_refused_before_the_call(self):
+        self.baseline(task="measure-quality")
+        self.fake.calls.clear()
+        for flag, said in (([], "this diagnose names no run"), (["--label", "nope"], "there is no run nope in"),
+                           (["--run", "nope"], "there is no run nope in")):
+            with self.subTest(flag=flag):
+                msg = self.refused("exec", "--", "EVAL", "diagnose", *flag)
+                self.assertIn(said, msg)
+                self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run <a run's name", msg)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_diagnosis_of_another_set_or_another_workflows_run_is_refused_before_the_call(self):
+        self.baseline(task="measure-quality")
+        run = f"q-{self.state()['workflow']}-1a"
+        other = self.tmp / "other-set"
+        other.mkdir()
+        self.fake.calls.clear()
+        for words in (["--set", str(other), "--run", run], ["--set", str(self.set), f"--set={other}", "--run", run]):
+            with self.subTest(words=words):
+                self.assertIn("is not this workflow's set", self.refused("exec", "--", "EVAL", "diagnose", *words))
+        self.R("end")
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+        self.assertIn(f"{run} is a run of another workflow", self.refused("exec", "--", "EVAL", "diagnose", "--run", run))
+        self.assertEqual(self.fake.calls, [])
+
+    def goldens(self, **status):
+        """The set, every golden verified but the ones named."""
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"{q}?", "split": "holdout" if q == "q9" else "dev",
+             "golden": {"kind": "scalar", "authority": "data", "value": {"n": 1},
+                        "status": status.get(q, "verified")}}) + "\n" for q in QIDS))
+
+    def counted(self):
+        """The newest check's numbers, wherever a person reads them."""
+        self.R("end")
+        ck = self.rows("opt_check__")[-1]
+        run = next(r for r in self.rows("opt_workflow__") if r["quality_out_of"])
+        run = [run[k] for k in ("quality_low", "quality_high", "quality_right_every", "quality_out_of")]
+        (whole,) = self.model(
+            "run: quality_verdicts -> { aggregate: n is v.count(), passes is v.count() { where: v.outcome_now = 'pass' } }")
+        return ({k: ck[k] for k in ("cases", "no_golden", "unscored", "passed_a", "passed_b")}, run,
+                (whole["passes"], whole["n"]),
+                [r["detail"] for r in self.model("run: timeline -> { select: seq, what, detail }") if r["what"] == "check"],
+                {(r["side"], r["passed"], r["scored"]) for r in self.rows("opt_check_try_split__") if r["split"] == "all"})
+
+    def test_a_golden_sent_to_review_after_the_answers_leaves_both_the_right_answers_and_the_total(self):
+        # The app said "10 and 10 of 9 right": the check took the question out of the total alone.
+        self.goldens()
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.goldens(q1="needs_review")
+        self.assertEqual(self.R("check")[0], 0)
+        self.assertIn("run a: all 9 of 9 right", self.R("show")[1])
+        ck, run, whole, said, splits = self.counted()
+        self.assertEqual(ck, {"cases": "10", "no_golden": "1", "unscored": "0", "passed_a": "9", "passed_b": "9"})
+        self.assertEqual(run, ["9", "9", "9", "9"])
+        self.assertEqual(whole, (18, 18))   # the quality page, over both tries
+        self.assertEqual(said, ["9 and 9 of 9 right, 1 question left out"])
+        self.assertEqual(splits, {("a", "9", "9"), ("b", "9", "9")})
+
+    def test_a_golden_in_review_while_one_try_was_scored_leaves_both_tries(self):
+        # Verified again before the check, it was still in the first try's right answers: "10 and 9 of 9".
+        for sent, total in ((["q1"], "9"), (QIDS, "0")):
+            with self.subTest(sent=len(sent)):
+                self.goldens()
+                self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+                self.R("measure")
+                self.fake.after_run = lambda: self.goldens(**{q: "needs_review" for q in sent})
+                self.R("measure")
+                self.fake.after_run = None
+                self.goldens()
+                self.R("check")
+                ck = self.rows("opt_check__")[-1]
+                self.assertEqual((ck["no_golden"], ck["passed_a"], ck["passed_b"]), (str(len(sent)), total, total))
+                self.R("end")
+
+    def test_a_question_out_of_the_total_hides_no_other_that_nothing_scored(self):
+        self.goldens()
+        self.fake.default = {**self.fake.default, "q2": None}
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.goldens(q1="needs_review")
+        self.R("check")
+        ck = self.rows("opt_check__")[-1]
+        self.assertEqual((ck["no_golden"], ck["unscored"], ck["passed_a"]), ("1", "1", "8"))
+
+    def test_a_golden_verified_after_the_answers_is_in_the_total_and_unscored(self):
+        self.goldens(q1="needs_review")
+        self.fake.qids = [q for q in QIDS if q != "q1"]   # a run asks no question whose golden cannot be scored
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.goldens()
+        self.R("check")
+        ck = self.rows("opt_check__")[-1]
+        self.assertEqual({k: ck[k] for k in ("cases", "no_golden", "unscored", "passed_a", "passed_b")},
+                         {"cases": "10", "no_golden": "0", "unscored": "1", "passed_a": "9", "passed_b": "9"})
+
+    def test_a_check_given_up_or_of_one_try_counts_the_same_way(self):
+        self.goldens(q1="needs_review")
+        self.fake.qids = [q for q in QIDS if q != "q1"]   # a run asks no question whose golden cannot be scored
+        for words in (["measure", "--quick"], ["check", "--abandon"]):
+            with self.subTest(words=words):
+                self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+                if words[0] == "check":
+                    self.R("measure")
+                self.R(*words)
+                ck = self.rows("opt_check__")[-1]
+                self.assertEqual((ck["cases"], ck["no_golden"], ck["passed_a"]), ("10", "1", "9"))
+                self.R("end")
+
+    def test_r_show_of_a_measure_quality_run_names_its_check_and_gives_the_causes(self):
+        # A plain measurement has no role and no base check: it read "check 1 ():" and "failure clusters of check
+        # None", with no cause under any.
+        self.baseline(task="measure-quality")
+        run = f"q-{self.state()['workflow']}-1b"
+        self.R("exec", "--", "EVAL", "diagnose", "--run", run)
+        said = {"i1": {"diagnosis": "The model defines no season.", "evidence": "Two answers took June."}}
+        with mock.patch.object(record, "cluster_words", lambda a, labels, held: said if labels == [run] else {}):
+            shown = self.R("show")[1]
+        self.assertIn("\ncheck 1: VALID\n", shown)
+        self.assertIn("\nfailure clusters of the runs diagnosed (diagnose):\n", shown)
+        self.assertIn("    cause: The model defines no season.\n", shown)
+        self.assertNotIn("check None", shown)
+
     def test_sample_logs_writes_to_the_workdir_by_default(self):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         rows = self.tmp / "q.json"
@@ -6462,7 +6780,7 @@ class StepsTest(Base):
         self.assertEqual(rc, 0, self.import_out)
 
     def test_new_keys_are_stored_verified_only_when_promoted(self):
-        """A golden both derivations agreed on is stored verified; any other
+        """A golden another agent confirmed is stored verified; any other
         needs review. The new cases, their goldens and their asks are stored."""
         import derive_keys
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
@@ -6570,10 +6888,44 @@ class StepsTest(Base):
         self.assertNotIn("--mcp-url", derive)
 
 
-class RoutesForKeysTest(Base):
+class ConfirmBase(Base):
+    """The real promotion (verify_goldens.py --promote), with a stand-in for the confirming agent."""
+
+    def confirming(self):
+        import confirm_golden
+        self.verdict, self.confirmed = "confirmed", []   # what the agent says; the question of each paid call
+
+        def agent(item, server, files, **kw):
+            self.confirmed.append(item["question"])
+            return {"reply": {"verdict": self.verdict, "why": "w", "checks": [{"n": 1, "shows": "s"}]}, "error": None,
+                    "ran": {1: {"query": "run: check", "rows": [{"n": 41907}], "outcome": "rows"}}, "costUsd": 0.25}
+        send, query = golden_routes.SEND, confirm_golden.verify_goldens.try_query
+        same = {"rows": [{"n": 41907}], "error": None, "path": None}
+        for p in (mock.patch.object(confirm_golden, "ask_agent", agent),
+                  mock.patch.object(golden_routes, "SEND", lambda *a: same if a[4] == "run: check" else send(*a)),
+                  mock.patch.object(confirm_golden.verify_goldens, "try_query",
+                                    lambda *a, **kw: (same["rows"], None) if a[-1] == "run: check" else query(*a, **kw)),
+                  mock.patch.object(confirm_golden, "raw_server", lambda a, givens: (a, {}, givens)),
+                  mock.patch.object(golden_routes.publisher_rest, "served_model_files", lambda *a: ({}, None))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def promote(self, words):
+        import verify_goldens
+        qids = {words[i + 1] for i, w in enumerate(words) if w == "--qid"}
+        truth = json.loads((self.set / "set.json").read_text()).get("truthPackage")
+        with contextlib.redirect_stdout(sys.stderr):
+            verify_goldens.verify(self.set, "http://truth" if truth else "", "e", promote=True, qids=qids,
+                                  minutes=float(words[words.index("--minutes") + 1]),
+                                  for_run=words[words.index("--for-run") + 1],
+                                  calls=int(words[words.index("--max-calls") + 1]) if "--max-calls" in words else None)
+        return 0, ""
+
+
+class RoutesForKeysTest(ConfirmBase):
     """`R sample-logs keys` has the routes of the new goldens that rest on the model's definition written and
-    run before it promotes: a route is the only thing that verifies one (golden_rules.verified_blocker). The
-    checks and the promotion are the real ones; the agent and the two servers are stood in for."""
+    run, and then every golden with a value confirmed. The checks and the promotion are the real ones; the
+    agents and the two servers are stood in for."""
 
     QUERY = "run: t -> { aggregate: n is secret_measure }"
 
@@ -6600,9 +6952,7 @@ class RoutesForKeysTest(Base):
 
         def call(words, env_file, capture=False):
             if len(words) > 1 and str(words[1]).endswith("verify_goldens.py"):
-                with contextlib.redirect_stdout(sys.stderr):
-                    verify_goldens.verify(self.set, "http://truth", "e", promote=True)
-                return 0, ""
+                return self.promote(words)
             got = self.fake(words, env_file, capture)
             if words[:2] == ["SCRIPT", "derive_keys.py"] and not got[0]:
                 (self.logs / "new_cases.jsonl").write_text("".join(
@@ -6620,6 +6970,7 @@ class RoutesForKeysTest(Base):
                   mock.patch.object(verify_goldens, "try_query", lambda *a, **kw: ([{"n": 41907}], None))):
             p.start()
             self.addCleanup(p.stop)
+        self.confirming()
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         self.logs, rows = self.tmp / "logs", self.tmp / "q.json"
         rows.write_text("[]")
@@ -6629,8 +6980,7 @@ class RoutesForKeysTest(Base):
     def case(qid, split):
         return {"qid": qid, "question": f"how many for {qid}?", "split": split, "state": "selected", "golden": {
             "authority": "model_definition", "kind": "scalar", "value": {"n": 41907}, "status": "provisional",
-            "canonicalQuery": "run: t -> { aggregate: n is count() }",
-            "verification": {"verifyQuery": "run: t -> { aggregate: n is sum(1) }"}}}
+            "canonicalQuery": "run: t -> { aggregate: n is count() }"}}
 
     def keys(self, *more):
         return self.R("sample-logs", "keys", "--logs", str(self.logs), *more)[0]
@@ -6656,25 +7006,146 @@ class RoutesForKeysTest(Base):
         self.assertNotIn("q-held", (self.set / "routes.jsonl").read_text())
         self.assertIn("q-held", (self.set / ledger_sealed() / "routes.jsonl").read_text())
         self.assertEqual([(r["what"], float(r["usd"])) for r in self.rows("opt_spend__")],
-                         [("derived_goldens", 0.75), ("golden_routes", 0.5)])
+                         [("derived_goldens", 0.75), ("golden_routes", 0.5), ("confirmed_goldens", 0.25),
+                          ("confirmed_goldens", 0.25)])
         self.assertIn({"step": "the golden agent's routes, for no one candidate", "usd": 0.5},
                       json.loads(self.R("show", "--json")[1])["spend"])
         # Run again, nothing is asked or stored twice.
         self.assertEqual(self.keys(), 0)
-        self.assertEqual((len(self.asked), len(self.rows("opt_golden__"))), (1, 2))
+        self.assertEqual((len(self.asked), len(self.confirmed), len(self.rows("opt_golden__"))), (1, 2, 2))
+        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_CONFIRMED["both"]})
+
+    def test_a_golden_the_agent_does_not_confirm_needs_a_person(self):
+        self.verdict = "wrong"
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
+
+    def confirm_in(self, run, qids=("q-dev",), **state):
+        """One call of the step in a workflow run of its own; the same name is the same run."""
+        self.sts = getattr(self, "sts", {})
+        st = self.sts.setdefault(run, record.State({"target": TARGET, "workflow": run, **state}))
+        st.path = self.tmp / run / "state.json"
+        a = argparse.Namespace(set_dir=self.set, out=self.tmp / run, minutes=7, env_file=None, workdir=None)
+        left = record.confirm_goldens(a, st, list(qids), record.time.monotonic())
+        return left, len(self.confirmed), round(float(st.get("confirmed_usd") or 0), 2)
+
+    def confirmable(self, *qids):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**self.case(q, "dev"), "golden": {**self.case(q, "dev")["golden"], "authority": "data"}}) + "\n" for q in qids))
+        shutil.rmtree(self.set / "gold", ignore_errors=True)
+
+    def test_a_golden_with_no_verdict_is_asked_about_again_by_another_run_and_once_by_each(self):
+        self.confirmable("q-dev")
+        self.verdict = "?"
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+        self.verdict = "confirmed"
+        self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_golden_no_agent_was_asked_about_is_looked_at_again(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_routes, "SEND", lambda *a: {"rows": None, "error": "timed out"}):
+            self.assertEqual(self.confirm_in("w1"), ([], 0, 0.0))
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+
+    def test_a_verdict_is_charged_once_to_the_run_that_asked(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_rules, "confirm_outcome", lambda *a: "no_check"):   # still provisional after it
+            self.assertEqual([self.confirm_in(w) for w in ("w1", "w2", "w3")], [([], 1, 0.25), ([], 1, 0.0), ([], 1, 0.0)])
+
+    def test_a_turn_cut_off_while_it_asked_is_charged_by_the_next(self):
+        import confirm_golden
+        self.confirmable("q-dev")
+        with mock.patch.object(confirm_golden, "ask_agent", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.confirm_in("w1")
+        del self.sts["w1"]   # the state as a kill leaves it: nothing charged yet
+        self.assertEqual(self.confirm_in("w1", goldens_asking={"q-dev": 0})[1:], (0, 1.0))
+        self.assertEqual(self.confirm_in("w1")[1:], (0, 1.0))      # charged once, and asked once by this run
+        self.assertEqual(self.confirm_in("w2")[1:], (1, 0.25))
+
+    def test_a_kept_verdict_whose_status_was_never_written_is_applied_free_by_any_run(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_routes, "rewrite_cases", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.confirm_in("w1")
+        self.assertEqual(self.confirm_in("w2", budget_usd=0.1), ([], 1, 0.0))   # with nothing to pay a call from
+        self.assertEqual(golden_routes.cases_by_qid(self.set)["q-dev"]["golden"]["status"], "verified")
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+
+    def test_a_kept_verdict_on_an_older_model_is_asked_for_again_by_the_next_run(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_routes, "rewrite_cases", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.confirm_in("w1")
+        self.served = "another version"
+        self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_question_edited_after_a_verdict_is_asked_about_again(self):
+        """Even by the same run, and with the same value: nobody has checked it as it reads now."""
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_rules, "confirm_outcome", lambda *a: "no_check"):
+            self.assertEqual([self.confirm_in(w) for w in ("w1", "w2")], [([], 1, 0.25), ([], 1, 0.0)])
+        [case] = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text(json.dumps({**case, "question": "how many, in 2020?"}) + "\n")
+        self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_golden_whose_kept_verdict_could_not_be_applied_yet_stays_provisional(self):
+        case = {"golden": {"status": "provisional", "value": {"n": 1}}}
+        self.assertEqual([record.golden_status_to_store(case, {"outcome": o}) for o in ("verified", "wrong", "no_check")],
+                         ["provisional", "needs_review", "needs_review"])
+
+    def test_a_damaged_record_stops_it_with_the_file_and_asks_nobody(self):
+        self.confirmable("q-dev")
+        (self.set / "gold").mkdir()
+        (self.set / "gold" / "q-dev.json").write_text('{"confirmation": {"costUsd": 1')
+        with self.assertRaisesRegex(SystemExit, "Refused: .*q-dev.json"):
+            self.confirm_in("w1")
+        self.assertEqual(self.confirmed, [])
+
+    def test_each_golden_reserves_the_most_it_may_cost(self):
+        self.confirmable("q-0", "q-1", "q-2")
+        qids = ["q-0", "q-1", "q-2"]
+        self.assertEqual(self.confirm_in("w1", qids, budget_usd=2.1), (["q-2"], 2, 0.5))
+        self.assertEqual(self.confirm_in("w1", qids), ([], 3, 0.75))
+        self.confirmable("q-0")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.confirm_in("w2", ["q-0"], budget_usd=0.9), ([], 3, 0.0))
+        self.assertIn("1 golden(s) not confirmed, so not scored", err.getvalue())
+
+    def test_a_check_that_came_to_nothing_is_stored_provisional_and_not_for_a_person(self):
+        self.verdict = "?"
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("provisional", "")})
+        self.assertIn("2 golden(s) stay provisional", self.err)
+
+    def test_a_budget_too_small_confirms_nothing_and_says_so(self):
+        with mock.patch.object(golden_rules, "CONFIRM_USD", 1e6):
+            self.R("begin", "--new", "--task", "sample-logs", "--target", TARGET, "--budget-usd", "50")
+            self.R("sample-logs", "pick", "--rows", str(self.tmp / "q.json"), "--logs", str(self.logs), "--until", "2026-12-01")
+            self.assertEqual(self.keys(), 0)
+        self.assertEqual((self.confirmed, set(self.stored().values())), ([], {("needs_review", "unchecked")}))
+        self.assertIn("2 golden(s) not confirmed, so not scored", self.err)
+
+    def test_goldens_left_when_the_turn_is_over_are_confirmed_by_the_next(self):
+        self.cases = [self.case(f"q-{i}", "dev") for i in range(6)]
+        real = self.promote
+        with mock.patch.object(self, "promote", lambda words: real([*words[:words.index("--minutes") + 1], "0",
+                                                                    *words[words.index("--minutes") + 2:]])):
+            self.assertEqual(self.keys(), 3)   # the routes are in time, and no time is left after them
+        self.assertEqual((len(self.confirmed), self.stored()), (4, {}))
+        self.assertIn("Run R sample-logs keys again", self.err)
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((len(self.confirmed), len(self.asked)), (6, 1))
+        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})
+        self.assertEqual(sum(float(r["usd"]) for r in self.rows("opt_spend__") if r["what"] == "confirmed_goldens"), 1.5)
 
     def test_a_set_with_no_truth_package_verifies_from_the_model_and_says_so(self):
         (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
         self.assertEqual(self.keys(), 0)
         self.assertEqual(self.stored(), {"q-dev": ("verified", ""), "q-held": ("verified", "")})
-        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_MODEL})
+        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_CONFIRMED["model"]})
         self.assertIn("2 verified (2 on the model alone, with no raw data check)", self.err)
-
-    def test_words_the_agent_did_not_settle_leave_a_golden_on_the_model_alone_unverified(self):
-        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
-        self.reply = {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in ("q-dev", "q-held")]}
-        self.assertEqual(self.keys(), 0)
-        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
 
     def test_a_route_is_stored_when_it_is_made_and_a_pull_into_an_empty_folder_has_it(self):
         # No run has measured anything: a machine that starts from storage paid the golden agent for them again.
@@ -6771,11 +7242,13 @@ class RoutesForKeysTest(Base):
         self.assertEqual(len(self.asked), 1)
 
     def test_a_truth_server_checks_a_golden_on_a_model_that_is_not_merged(self):
+        """Not one the model defines: only a model a person let in says what its words mean."""
+        self.cases[1]["golden"]["authority"] = "data"
         with open(self.set / "eval.toml", "a") as f:
             f.write('[truth]\npublisher = "http://truth"\nenvironment = "e"\n')
         golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
         self.assertEqual(self.keys(), 0)
-        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})
+        self.assertEqual(self.stored(), {"q-dev": ("needs_review", "unchecked"), "q-held": ("verified", "")})
 
     def test_a_definition_the_model_lacks_is_said_and_needs_review(self):
         self.reply = {"questions": [{"qid": q, "routes": [], "missing": [{"term": "x", "why": "no such field"}]}
@@ -6784,61 +7257,51 @@ class RoutesForKeysTest(Base):
         self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
         self.assertIn("2 where the model lacks a definition, 0 could not be checked", self.err)
 
-    def test_a_stored_route_verifies_only_the_golden_and_the_model_it_was_run_on(self):
-        # A route from an earlier run gave 41906 on hash-0. It says nothing of a golden that holds 41907, nor
-        # of a model nobody has run it on. Nothing can be asked: the agent has no more to give.
+    def test_a_stored_route_is_only_a_query_to_run_again(self):
+        """What it gave once, on whatever version, verifies nothing: what it gives now does."""
+        import verify_goldens
         case = self.cases[0]
-        was = copy.deepcopy(case)
-        was["golden"]["value"]["n"] = 41906
-        # what is stored: the golden it was checked against, the model version, what is served now -> verified?
-        for why, golden, model, served, want in (
-                ("the answer changed", was, "hash-1", "hash-1", False),
-                ("the model changed", case, "hash-0", "hash-1", False),
-                ("the server is not reached", case, "hash-1", None, False),
-                ("both are the ones it was run on", case, "hash-1", "hash-1", True)):
+        for why, gives, served, want in (("it gives the value now", 41907, "hash-1", ["q-dev"]),
+                                         ("it gives another now", 41906, "hash-1", []),
+                                         ("the server is not reached", 41907, None, [])):
             with self.subTest(why):
                 (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-                (self.set / "routes.jsonl").write_text("")
-                golden_routes.write_line(self.set, golden, {
-                    "qid": "q-dev", "model": model, "goldenSha": golden_routes.golden_sha(self.set, golden),
+                golden_routes.write_line(self.set, case, {
+                    "qid": "q-dev", "model": "hash-0", "goldenSha": golden_routes.golden_sha(self.set, case),
                     "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
                     "routes": [{"state": "reproduces", "query": self.QUERY}]})
-                self.served = served
-                import verify_goldens
+                self.modelled, self.served = gives, served
                 got = verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)
-                self.assertEqual(got["promoted"], ["q-dev"] if want else [])
-                status = json.loads((self.set / "cases.jsonl").read_text())["golden"]["status"]
-                self.assertEqual(status, "verified" if want else "provisional")
+                self.assertEqual(got["promoted"], want)
 
-    def test_a_route_says_nothing_of_rows_changed_since_or_of_another_reading(self):
+    def test_a_route_of_another_reading_says_nothing_of_the_golden_s_value(self):
+        import verify_goldens
+        send = golden_routes.SEND
+        no = {"rows": None, "error": "HTTP 400: 't' is not defined", "path": None}
+        with mock.patch.object(golden_routes, "SEND", lambda *a: send(*a) if a[4] in (self.QUERY, "run: check") else no):
+            for reading, want in ((1, []), (0, ["q-dev"])):
+                (self.set / "cases.jsonl").write_text(json.dumps(self.cases[0]) + "\n")
+                golden_routes.write_line(self.set, self.cases[0], {
+                    "qid": "q-dev", "model": "hash-1", "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces",
+                    "missing": [], "goldenSha": sha_of(self.set, "q-dev"),
+                    "routes": [{"state": "reproduces", "query": self.QUERY, "reading": reading}]})
+                self.assertEqual(verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)["promoted"],
+                                 want)
+
+    def test_a_golden_whose_rows_file_changed_or_is_gone(self):
         import golden_rows
         import ledger
-        import verify_goldens
         case = copy.deepcopy(self.cases[0])
-        golden = case["golden"]
-
-        def promoted(line: dict) -> list:
-            golden["status"] = "provisional"
-            (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-            (self.set / "routes.jsonl").write_text(json.dumps(line) + "\n")
-            return verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)["promoted"]
-        line = lambda **r: {"qid": "q-dev", "model": "hash-1", "goldenSha": sha_of(self.set, "q-dev"),  # noqa: E731
-                            "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
-                            "routes": [{"state": "reproduces", "query": self.QUERY, **r}]}
-        # A route of the rubric's second reading gives that reading's value, not the golden's.
-        self.assertEqual([promoted(line(reading=n)) for n in (1, 0)], [[], ["q-dev"]])
-        # Rows kept in a file: the path is the same, and the golden is another once they change.
-        golden.update(kind="rows", path="key.csv")
-        del golden["value"]
+        case["golden"].update(kind="rows", path="key.csv")
+        del case["golden"]["value"]
         rows = self.set / "key.csv"
         rows.write_text("n\n41906\n")
         (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-        old, version = line(), ledger.dataset_sha(self.set)
+        old, version = sha_of(self.set, "q-dev"), ledger.dataset_sha(self.set)
         rows.write_text("n\n41907\n")
-        self.assertNotEqual(ledger.dataset_sha(self.set), version)
-        self.assertEqual(promoted(old), [])
-        self.assertEqual(promoted(line()), ["q-dev"])
-        # With the file gone no line counts, nothing is written or asked for, and the refusals say what to do.
+        # The path is the same, and the golden is another once its rows change.
+        self.assertNotEqual((sha_of(self.set, "q-dev"), ledger.dataset_sha(self.set)), (old, version))
+        # With the file gone nothing is written or asked for, and the refusals say what to do.
         rows.unlink()
         self.assertEqual(golden_routes.routes_for(self.set, "hash-1"), {})
         with self.assertRaises(golden_rows.GoldenRowsError):
@@ -6867,11 +7330,11 @@ class RoutesForKeysTest(Base):
         self.assertIn(f"golden_routes.py ask --set {self.set} --qid q-dev --held-out (one paid call)", self.err)
         self.assertNotIn("q-held", self.err[self.err.index("# routes for"):])
 
-    def test_an_agent_call_that_fails_still_stores_the_goldens(self):
+    def test_a_failed_call_for_routes_does_not_stop_the_confirming(self):
         with mock.patch.object(golden_routes, "SPAWN", side_effect=OSError("no claude")):
             self.assertEqual(self.keys(), 0)
-        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
-        self.assertIn("not checked: no claude", self.err)
+        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})   # its own query runs on the model
+        self.assertIn("2 verified", self.err)
 
     def test_a_turn_with_too_little_time_left_waits_once_and_loses_nothing(self):
         # Deriving took 5 of the 7 minutes: the call waits for the next turn, with the cases kept to store.
@@ -6890,7 +7353,7 @@ class RoutesForKeysTest(Base):
         self.assertEqual((len(self.asked), {s for s, _ in self.stored().values()}), (1, {"verified"}))
 
 
-class FirstRoutesTest(Base):
+class FirstRoutesTest(ConfirmBase):
     """`R measure` has the routes of goldens that have none on the served model version written before run a
     of a baseline check. Without them the record held no route, every wrong answer's search outcome read
     `undecided`, and nothing could say whether search caused it. The agent, the model server and the answer
@@ -6937,6 +7400,9 @@ class FirstRoutesTest(Base):
                   mock.patch.object(record, "search_ready", lambda a, st: None)):
             x.start()
             self.addCleanup(x.stop)
+        self.confirming()
+        record.call = lambda words, env_file, capture=False: self.promote(words) if len(words) > 1 and str(
+            words[1]).endswith("verify_goldens.py") else self.fake(words, env_file, capture)
 
     def begin(self, *more):
         self.R("begin", "--task", "improve-quality", "--target", TARGET, *more)
@@ -6974,6 +7440,24 @@ class FirstRoutesTest(Base):
         self.R("measure")
         self.assertEqual(self.asked, [self.want[-1:]])
         self.assertEqual(set(golden_routes.routes_for(self.set, "c0ffee")), set(self.want))
+
+    def test_routes_the_server_could_not_run_are_not_paid_for_again(self):
+        by = golden_routes.cases_by_qid(self.set)
+        for q in self.want:
+            golden_routes.write_line(self.set, by[q], {"qid": q, "model": "older", "state": "reproduces", "missing": [],
+                                                       "routes": [{"query": f"run: s -> {{ aggregate: n is total }} // {q}",
+                                                                   "state": "reproduces"}]})
+        self.begin()
+        with mock.patch.object(golden_routes, "SEND", lambda *a: {"rows": [], "error": "timed out", "path": None}):
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(self.asked, [])
+        self.assertIn("not checked: the model server gave no usable answer", self.err)
+        self.assertIn("golden_routes.py rerun --set", self.err)
+        # Each golden keeps its place in the score: nothing was learned about it.
+        self.assertEqual({c["golden"]["status"] for q, c in golden_routes.cases_by_qid(self.set).items()
+                          if q in self.want}, {"verified"})
+        golden_routes.rerun(self.set, golden_routes.Server(self.set), changed_by="person")
+        self.assertEqual({x["state"] for x in golden_routes.routes_for(self.set, "c0ffee").values()}, {"reproduces"})
 
     def test_routes_checked_against_a_golden_repaired_since_are_written_again(self):
         by = golden_routes.cases_by_qid(self.set)
@@ -7031,10 +7515,12 @@ class FirstRoutesTest(Base):
         self.assertEqual(self.asked[1:], [["q9"]])   # the rest carried over, free
         g = self.q9()
         self.assertEqual((g["authority"], g["value"], g["status"], g["verifiedBy"], g["repair"]["act"]),
-                         ("model_definition", {"n": 41907}, "verified", golden_rules.VERIFIED_BY_MODEL, "defined"))
+                         ("model_definition", {"n": 41907}, "verified", golden_rules.VERIFIED_BY_CONFIRMED["model"], "defined"))
         self.assertIn("now defined: q9", self.err)
         self.assertNotIn("41907", self.err)
-        self.assertIn("2", [r["revision"] for r in self.rows("opt_golden__") if r["qid"] == "q9"])
+        # Verified once an agent confirmed it, and stored so.
+        self.assertIn(("2", "verified"), [(r["revision"], r["status"]) for r in self.rows("opt_golden__") if r["qid"] == "q9"])
+        self.assertEqual(self.confirmed, ["how many q9?"])
         self.R("measure")
         self.assertEqual(len(self.asked), 2)
 
@@ -8922,6 +9408,27 @@ class AbandonTest(Base):
         self.assertAlmostEqual(steps[label], aside, places=4)
         self.assertAlmostEqual(record.spent_usd(a, st), 6.0, places=2)
 
+    def test_an_interrupted_attempt_set_aside_reads_as_a_first_attempt_with_no_score(self):
+        # Its step had no end, so it read done, with the later attempt's score beside it.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+
+        def killed():
+            (d,) = (self.work / "runs").iterdir()
+            m = json.loads((d / "run.json").read_text())
+            (d / "run.json").write_text(json.dumps({**m, "status": None}))
+            shutil.rmtree(d / "artifacts")   # stopped before its answers were saved
+            raise KeyboardInterrupt
+        self.fake.after_run = killed
+        with self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.fake.after_run = None
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = [r for r in self.model("run: timeline -> { select: seq, label, status, detail, what }") if r["what"] == "step"]
+        first, second = sorted(rows, key=lambda r: r["seq"])
+        self.assertEqual((first["status"], first["detail"]), ("retried", None))
+        self.assertTrue(first["label"].startswith("First attempt to measure "), first)
+        self.assertEqual((second["status"], second["detail"]), ("done", "10 of 10 right"))
+
     def test_a_run_set_aside_keeps_its_measurement_row_under_the_name_of_its_folder(self):
         """Paid run 10 (FeederWatch): an aborted run was recorded, set aside and run again under the same
         label. The new run's measurement row replaced the first one's, so the first run's Scorecard named
@@ -9503,6 +10010,46 @@ class ServedGuardTest(Base):
         self.assertEqual(self.R("measure")[0], 0, self.err)
         self.assertEqual((len(asked), len(self.answered())), (1, 1))
         self.assertEqual(list(self.state()["served_shas"].values()), ["new"])
+
+    def test_a_dropped_reload_is_asked_for_again_and_refused_only_on_what_the_server_says(self):
+        """One dropped connection had R refuse a healthy server for 20 minutes, without asking it anything."""
+        import http.client
+        repo = self.edited()
+        idle = {"sourceContentSha": "old", "servedRevision": "r1", "status": {"loading": False}}
+        self.loads = [idle]
+        drops = [ConnectionResetError("reset by peer"), http.client.RemoteDisconnected("closed without response"),
+                 http.client.IncompleteRead(b"{"), urllib.error.HTTPError("u", 502, "Bad Gateway", {}, None),
+                 urllib.error.URLError(ConnectionResetError("reset by peer"))]
+        fails: list = []
+
+        def answer(timeout):
+            if fails:
+                raise fails.pop(0)
+            self.loads = [{"sourceContentSha": "new", "servedRevision": f"r{len(asked) + 1}", "status": {"loading": False}}]
+            return {"sourceContentSha": "new"}
+        asked = self.reloads(repo, answer)
+        st = record.State.load(self.out)
+        ask = lambda: record.ask_reload(st, "http://box", "box", "t1")  # noqa: E731
+        for drop in drops:
+            with self.subTest(drop=repr(drop)):
+                fails[:], asked[:], self.loads = [drop], [], [idle]
+                self.assertEqual((ask(), len(asked), st.get("reload_open")), ("new", 2, None))
+        # Loading still: waited for, and its load is the answer. It is not asked twice.
+        fails[:], asked[:] = [drops[0]], []
+        busy = {**idle, "status": {"loading": True}}
+        self.loads = [idle] + [busy] * 6 + [{"sourceContentSha": "new", "servedRevision": "r9"}]
+        self.assertEqual((ask(), len(asked)), ("new", 1))
+        # Dropped twice: refused, and the next call asks again at once.
+        fails[:], asked[:], self.loads = [drops[0], drops[1]], [], [idle]
+        self.assertRaises(record.ReloadUnanswered, ask)
+        self.assertEqual((ask(), len(asked)), ("new", 3))
+        # A reload with no answer in time is not sent again while the server says it is loading, and is once it is not.
+        fails[:], asked[:], self.loads = [TimeoutError("timed out")], [], [idle]
+        self.assertRaises(record.ReloadUnanswered, ask)
+        self.loads = [busy]
+        self.assertRaises(record.ReloadUnanswered, ask)
+        self.loads = [idle]
+        self.assertEqual((ask(), len(asked)), ("new", 2))
 
     def test_a_long_load_after_a_save_is_waited_for_past_the_minute(self):
         repo = self.edited()

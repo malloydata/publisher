@@ -65,7 +65,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-loop" / "scripts"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
-from agent_harness import (NO_EDITS, NO_SHELL, manifest_skills,  # noqa: E402
+from agent_harness import (NO_EDITS, NO_SHELL, set_denied, manifest_skills,  # noqa: E402
                            role_files, skills_roots, spawn_agent)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-improve" / "scripts"))
@@ -112,18 +112,6 @@ def skill_codes() -> set[str]:
     """The codes a quality case may carry (the skill's tables, outside
     `### performance`)."""
     return {c for c, kind in diagnose_rules.CODES.items() if kind == "quality"}
-
-
-def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
-    """Permission rules that keep an agent out of the set's folder, where
-    every case's key is. A set usually sits under the model package, the
-    diagnosing agent's working directory, so Read over the model would
-    otherwise reach them. `//` marks an absolute path in a Claude Code
-    permission rule, and the CLI applies a Read rule to Grep and Glob too
-    (its own best effort, not checked here)."""
-    if set_dir is None:
-        return ()
-    return (f"Read(/{pathlib.Path(set_dir).resolve()}/**)",)
 
 
 def evidence_for(qid: str, case: dict[str, Any],
@@ -765,6 +753,39 @@ def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
     return out
 
 
+def checked_model_issues(cases: dict[str, dict[str, Any]], set_dir: pathlib.Path, run: pathlib.Path,
+                         only: set[str] = frozenset()) -> list[dict[str, Any]]:
+    """One `WRONG-DEFINITION` issue per field that an agent checking a golden said is wrong in the model
+    (`confirmation.modelFinding`, confirm_golden.py). Filed on a run of the model version it was seen on, for dev
+    cases only (of `only`, when it names any). No probe checked it, so its sufficiency is `unknown`, and it moves no
+    score."""
+    from confirm_golden import confirmation
+    info = json.loads((run / "run.json").read_text()) if (run / "run.json").is_file() else {}
+    by_field: dict[str, dict[str, Any]] = {}
+    for qid, case in cases.items():
+        c = confirmation(set_dir, qid) if case.get("split") == "dev" and (not only or qid in only) else {}
+        said = c.get("modelFinding")
+        if not isinstance(said, dict) or not str(said.get("what") or "").strip() or not c.get("model") \
+                or c["model"] != (info.get("packageSha") or c["model"]):
+            continue
+        said = redacted(said, list(cases.values()), set_dir)
+        # One field, however it is spelled: letter case, backticks and spaces do not make another.
+        field = re.sub(r"\s*\.\s*", ".", " ".join(str(said.get("field") or "").replace("`", "").split())) or qid
+        item = by_field.setdefault(field.lower(), {"field": field, "what": str(said["what"]).strip(), "qids": []})
+        item["qids"].append(qid)
+    out: list[dict[str, Any]] = []
+    for field, item in sorted(by_field.items()):
+        issue_id = f"{run.name}:model-gap-checked-{re.sub(r'[^a-z0-9]+', '-', field).strip('-')[:48]}"
+        out.append(ledger.event(
+            "issue", issue_id=issue_id, qids=item["qids"], primary_code="WRONG-DEFINITION",
+            contributing_codes=["WRONG-DEFINITION"], component="model-definition", owner="model", severity="medium",
+            confidence="medium", sufficiency="unknown", traceIds=[], subject=item["field"], diagnosis=item["what"],
+            evidence=[f"the agent that checked {len(item['qids'])} golden(s) reported it"],
+            diagnosedBy="confirming agent"))
+        out.append(ledger.event("issue_status", issue_id=issue_id, status="open", at=ledger.now()))
+    return out
+
+
 def mark_passing(new: list[dict[str, Any]], events: list[dict[str, Any]], unstable: Iterable[str] = ()) -> None:
     """Mark each issue whose questions were all answered right on every try (`passing`), and each one another
     issue covers (diagnose_rules.fold_issues). `unstable`: questions that failed in the other run."""
@@ -790,7 +811,7 @@ def say_to_improve(run: pathlib.Path) -> None:
     print(f"{len({q for e in todo for q in e.get('qids') or []})} question(s) in {len(todo)} issue(s) are open "
           f"to improve ({by_owner})")
     if len(found) > len(todo):
-        print(diagnose_rules.left_out_line(len(found) - len(todo)))
+        print(diagnose_rules.left_out_line(found, todo))
 
 
 def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]], only: set[str] = frozenset()) -> None:
@@ -1063,6 +1084,11 @@ def main(argv: list[str] | None = None) -> int:
         for g in gaps:
             if g["kind"] == "issue":
                 print(f"  {g['issue_id']}  {', '.join(g['qids'])}")
+    checked = [] if a.limit is not None else checked_model_issues(cases, a.set_dir, a.run, only)
+    if checked:
+        print(f"{len(checked) // 2} mistake(s) in the model, reported by an agent that checked a golden "
+              f"(one WRONG-DEFINITION issue each, owner model)")
+        gaps += checked
     if not to_diagnose:
         if gaps:
             mark_passing(gaps, events)

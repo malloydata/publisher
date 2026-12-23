@@ -129,7 +129,7 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
         "set_name": "VARCHAR", "qid": "VARCHAR", "question": "VARCHAR", "tags": "VARCHAR",
         "split": "VARCHAR", "golden_kind": "VARCHAR", "golden_status": "VARCHAR",
         "golden_value": "VARCHAR", "rubric": "VARCHAR", "must_state": "VARCHAR",
-        "derived_first": "VARCHAR", "derived_second": "VARCHAR", "verify_note": "VARCHAR",
+        "verify_note": "VARCHAR",
         "canonical_query": "VARCHAR", "verify_query": "VARCHAR", "source_note": "VARCHAR",},
     "answers": {
         "run_id": "VARCHAR", "qid": "VARCHAR", "sample": "VARCHAR", "phase": "VARCHAR",
