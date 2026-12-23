@@ -64,8 +64,8 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets two jobs to Windows' five. In a gate run that cancellation is retried, never passed:
-  `rerun-preempted.yml` reruns it (see _Publishing_). The Windows shards are the long pole; the unit and
+  macOS gets three jobs to Windows' five. In a gate run that cancellation is retried
+  (`rerun-preempted.yml`), and a Mac that never ran holds nothing meanwhile (see _Publishing_). The Windows shards are the long pole; the unit and
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
@@ -590,7 +590,10 @@ it is the merge base and not the tag.
   run's name, `Release gates on <sha>`, names the commit it tested, and its `concurrency` group
   (`release-gates-<ref>-<sha>`, `cancel-in-progress: false`) is that commit's, so two dispatches of
   one commit run one after the other (the second reuses the first) and dispatches of different
-  commits do not displace each other. A cancelled gate leaves no mark, and so does a gate whose
+  commits do not displace each other. A platform gate that lacks only Macs that never got a machine passes,
+  and its mark names them (`unavailable-macs.mjs`): none of them failed the last time it ran, on this commit or one in its
+  history, and every Windows job passed. `mark` runs in a cancelled run too, so a run left with only queued Macs is
+  cancelled to post its marks. Otherwise a cancelled gate leaves no mark, and so does a gate whose
   every job that did not pass, beside the roll-up over them, was cancelled because GitHub found no
   runner for it ("The job was not acquired by Runner of type hosted"): none of them ran a test. A job
   cancelled any other way (a timeout, a person, `concurrency`), or one that failed, marks the gate
@@ -619,7 +622,7 @@ it is the merge base and not the tag.
   commit's history (`git merge-base --is-ancestor`): the branch a run reports is whatever its
   dispatcher named (a tag called `release/9.9`, a new `release/*` branch), and only history the
   tested commit holds ran reviewed code. A landing's tip is a parent of its merge commit. For each such run it hashes `release-gates.yml`, every local workflow it calls, and the code
-  that writes and reads the record (`RECORD_CODE`: `gate-reuse.mjs`, `github.mjs`, `statuses.mjs`) at
+  that writes and reads the record (`RECORD_CODE`: `gate-reuse.mjs`, `github.mjs`, `statuses.mjs`, `unavailable-macs.mjs`) at
   the run's head commit, from git, never from the run's record, and skips the run unless that hash
   and the record's both equal the hash of this run's own checkout (a head commit the clone cannot
   read skips it too). Then it reads each one's `gate-marks` artifact and, for each context, picks

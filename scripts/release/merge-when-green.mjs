@@ -84,7 +84,8 @@
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them), the minor's upgrade guide assembled and current in the
+//        among them; a Mac job GitHub never gave a machine is named and left
+//        out, unavailable-macs.mjs), the minor's upgrade guide assembled and current in the
 //        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
 //        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
@@ -163,6 +164,7 @@ import {
 } from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS, ASK_PATHS } from "./security-paths.mjs";
 import { parseTitle } from "./titles.mjs";
+import { GATE_PREFIX, macNames, macsToSkip, NOTE, ROLLUP } from "./unavailable-macs.mjs";
 import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
@@ -897,10 +899,10 @@ export function decide({
   }
   if (why) {
     const p = platformDecision({ gh, pinned, now, why });
-    if (p) return p;
+    if (p && !p.macs) return p;
     return {
       action: "merge", method: "squash", title: pull.title,
-      why: `required checks pass${approved}; macOS and Windows passed at ${pinned.slice(0, 10)}`,
+      why: `required checks pass${approved}; ${p ? "Windows" : "macOS and Windows"} passed at ${pinned.slice(0, 10)}${macNote(p?.macs)}`,
     };
   }
   return { action: "merge", method: "squash", title: pull.title, why: "required checks pass" + approved };
@@ -979,10 +981,38 @@ function defaultPlatformMatch({ gh, pr }) {
   return platformRuleMatch(fromPullRequestFiles(entries));
 }
 
+/** The job-name prefixes of the workflows that run the macOS and Windows suite. */
+const PLATFORM_PREFIXES = [GATE_PREFIX, PLATFORM_CHECK.slice(0, -ROLLUP.length)];
+
+/** What a decision says of the Macs it went ahead without. */
+const macNote = (macs) => (macs?.length ? `; ${NOTE}, so not run: ${macNames(macs)}` : "");
+
+/**
+ * The Mac jobs under `prefix` that GitHub gave no machine at `sha`, from the
+ * newest run there; one that failed the last time it ran, on `sha` or before
+ * it, leaves none (macsToSkip, which `branch` is for). Throws when they cannot
+ * be read.
+ */
+function macsUnavailableAt({ gh, sha, prefix, branch }) {
+  const read = (args) => {
+    const r = ghCall(gh, args);
+    if (r.status !== 0) throw new Error(`could not read the ${prefix}jobs at ${sha.slice(0, 10)}: ${r.stderr.trim()}`);
+    return r.stdout;
+  };
+  const urls = read([
+    "api", "--paginate", `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
+    "--jq", `.check_runs[] | select(.name | startswith(${JSON.stringify(prefix)})) | .details_url // ""`,
+  ]);
+  // A reused gate's roll-up links a whole run, not a job of one at this commit.
+  const runs = [...urls.matchAll(/\/actions\/runs\/(\d+)\/job\//g)].map((m) => Number(m[1]));
+  return runs.length ? macsToSkip({ run: Math.max(...runs), sha, prefix, branch, gh: read }) : [];
+}
+
 /**
  * A flagged PR into main at its pinned head: null when PLATFORM_CHECK passed
- * on that commit, else the decision. Only that commit's runs are read, so a
- * pass at an older head never counts.
+ * on that commit, `{ macs }` when all it lacks is Macs that never ran, else the
+ * decision. Only that commit's runs are read, so a pass at an older head never
+ * counts.
  */
 function platformDecision({ gh, pinned, now, why: flagged }) {
   const short = pinned.slice(0, 10);
@@ -998,6 +1028,8 @@ function platformDecision({ gh, pinned, now, why: flagged }) {
   // The shared status logic, on this commit only (markers.mjs).
   const v = platformAtHead(rows);
   if (v === "pass") return null;
+  const macs = macsUnavailableAt({ gh, sha: pinned, prefix: PLATFORM_PREFIXES[1], branch: now.headRefName });
+  if (macs.length) return { macs };
   if (v === "fail") {
     return {
       action: "skip",
@@ -1277,6 +1309,24 @@ export function tipVerdict(checks) {
   return v;
 }
 
+/**
+ * The tip's checks with each Mac that never ran left out, and its roll-up,
+ * failed or not yet reported for want of it, counted as passed; and those Macs.
+ */
+function withoutUnavailableMacs({ gh, sha, checks }) {
+  let kept = checks;
+  const macs = [];
+  for (const prefix of PLATFORM_PREFIXES) {
+    if (!checks.some((c) => c.name.startsWith(prefix))) continue;
+    const missing = macsUnavailableAt({ gh, sha, prefix });
+    if (!missing.length) continue;
+    macs.push(...missing);
+    kept = kept.filter((c) => c.name !== prefix + ROLLUP && !missing.includes(c.name));
+    kept.push({ name: prefix + ROLLUP, bucket: "pass" });
+  }
+  return { checks: kept, macs };
+}
+
 /** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
 const PATCH_LINE = /^\d+\.\d+\.[1-9]\d*$/;
 
@@ -1325,7 +1375,14 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   const all = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
-  const tip = tipVerdict(all ?? []);
+  let tip = tipVerdict(all ?? []);
+  let macs = [];
+  if (tip.state !== "pass") {
+    const without = withoutUnavailableMacs({ gh, sha: pinned, checks: all ?? [] });
+    macs = without.macs;
+    tip = tipVerdict(without.checks);
+  }
+  const green = `required checks pass, ${now.headRefName} green at its tip${macNote(macs)}`;
   if (tip.state === "fail") {
     return { action: "skip", why: `${now.headRefName} is not green at ${short}: ${tip.names.join("; ")} failed` };
   }
@@ -1392,7 +1449,7 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   if (approvers.length) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; landing approved at ${short} by ${approvers.join(", ")}, who wrote no commit on ${now.headRefName}`,
+      why: `${green}; landing approved at ${short} by ${approvers.join(", ")}, who wrote no commit on ${now.headRefName}`,
     };
   }
   const maintainers = ownersOf(rules, ".github/CODEOWNERS") ?? [];
@@ -1411,7 +1468,7 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
   if (maintainer && reviewed && (patch || logged)) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, ` +
+      why: `${green}; maintainer approved at ${short} with the independent review, ` +
         (patch ? "a patch needs no exception file" : `exception logged in ${exceptionPath(pr)}`),
     };
   }

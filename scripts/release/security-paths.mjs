@@ -95,6 +95,7 @@ export const SECURITY_PATHS = [
   "/scripts/release/train.mjs", // merge train
   "/scripts/release/statuses.mjs", // requires marks from a named creator
   "/scripts/release/gate-reuse.mjs", // marks a commit from an earlier gate run
+  "/scripts/release/unavailable-macs.mjs", // lets a gate pass without a Mac that never ran
   "/scripts/release/check.mjs", // the Release check
   "/scripts/release/release-candidate.mjs", // has --skip-gates
   "/scripts/release/publish-npm.mjs", // npm publish
@@ -216,6 +217,7 @@ export const ASK_PATHS = [
   "/scripts/release/required-checks.mjs", // which checks a merge needs
   "/scripts/release/review-tier.mjs", // how deep a review it needs
   "/scripts/release/release-candidate.mjs", // has --skip-gates
+  "/scripts/release/unavailable-macs.mjs", // lets a merge or a gate pass without a Mac
   "/scripts/release/process-decisions.mjs",
   "/scripts/release/identities.mjs",
   "/scripts/release/agent-identities.json",

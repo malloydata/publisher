@@ -334,8 +334,130 @@ describe("release-gates.yml runs on release candidates", () => {
 
   it("marks nothing when reuse refused the commit", () => {
     expect(gates.jobs.mark.if).toBe(
-      "${{ !cancelled() && needs.reuse.result == 'success' }}",
+      "${{ always() && needs.reuse.result == 'success' }}",
     );
+  });
+
+  // The mark step itself, run with a gh that answers the run's jobs.
+  const markWith = (jobs: object[], result: string, passed: string[]) => {
+    const bin = scratch("gates-mark-");
+    const answer = (name: string, rows: string[]) => {
+      writeFileSync(`${bin}/${name}`, rows.join("\n") + "\n");
+      return `cat "${bin}/${name}"`;
+    };
+    const all = jobs.map((j) => JSON.stringify(j));
+    writeFileSync(
+      `${bin}/gh`,
+      `#!/bin/sh
+case "$*" in
+  *filter=latest*) ${answer(
+    "latest",
+    passed.map((n, i) => `${i}\tsuccess\t${n}`),
+  )} ;;
+  *filter=all*) ${answer("all", all)} ;;
+  */actions/workflows/*) ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const run = (gates.jobs.mark.steps ?? []).find((s) =>
+      s.run?.includes("statuses.mjs set"),
+    )!.run!;
+    const r = Bun.spawnSync(["bash", "-c", run], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        GITHUB_REPOSITORY: "o/r",
+        GITHUB_RUN_ID: "1",
+        RUN_TOKEN: "t",
+        SHA: "a".repeat(40),
+        CROSS_PLATFORM: result,
+        MAIN_THREAD: "success",
+        UPGRADE: "success",
+        UPGRADE_FROM: "0.29.0",
+        UPGRADE_DOWNGRADE: "passed",
+        REUSED: "{}",
+        MARKS: `${bin}/marks.tsv`,
+        ON_MAIN: "false",
+        RUN_URL: "https://example.test/runs/1",
+      },
+    });
+    expect(r.exitCode).toBe(0);
+    return Object.fromEntries(
+      readFileSync(`${bin}/marks.tsv`, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => l.split("\t"))
+        .map(([context, state, description]) => [
+          context,
+          [state, description],
+        ]),
+    );
+  };
+  const job = (os: string, suites: string, over: object = {}) => ({
+    name: `Gate (macOS, Windows) / Platform: (${os}) ${suites}`,
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    runner_id: 7,
+    labels: [os],
+    steps: [{}],
+    ...over,
+  });
+  const lost = { conclusion: "cancelled", runner_id: 0, steps: [] };
+  const others = [
+    "Gate (main thread) / main-thread regression",
+    "Gate (upgrade) / upgrade test",
+  ];
+
+  // Not on Windows: node cannot start the shell script that stands in for gh.
+  const posix = it.skipIf(process.platform === "win32");
+
+  posix(
+    "marks the platform gate passed without a Mac that never ran, and names it",
+    () => {
+      // Given up by GitHub (the roll-up fails), and a run a person cancelled.
+      for (const result of ["failure", "cancelled"]) {
+        const marks = markWith(
+          [
+            job("windows-latest", "server (1/4)"),
+            job("macos-latest", "server (1/3)", lost),
+            job("macos-latest", "server (2/3)"),
+          ],
+          result,
+          others,
+        );
+        expect(marks["publisher/cross-platform"]).toEqual([
+          "success",
+          "success; Macs unavailable: server (1/3)",
+        ]);
+        expect(marks["publisher/main-thread"][0]).toBe("success");
+        expect(marks["publisher/upgrade"][1]).toBe(
+          "success from 0.29.0; downgrade passed",
+        );
+      }
+    },
+  );
+
+  posix("does not when a Mac failed, or a Windows machine never came", () => {
+    for (const [os, over] of [
+      ["macos-latest", { conclusion: "failure" }],
+      ["windows-latest", lost],
+    ] as const) {
+      const marks = markWith(
+        [
+          job("windows-latest", "server (1/4)"),
+          job("macos-latest", "server (1/3)", lost),
+          job(os, "server (2/3)", over),
+        ],
+        "cancelled",
+        others,
+      );
+      expect(marks["publisher/cross-platform"]).toBeUndefined();
+      expect(marks["publisher/upgrade"][0]).toBe("success");
+    }
   });
 
   it("posts a reused gate's roll-up on the commit, under the names a landing reads", () => {
