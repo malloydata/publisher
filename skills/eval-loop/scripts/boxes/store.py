@@ -21,8 +21,8 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import (instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules, propose_rules,
-                   score_rules, search_loop, values)
+from boxes import (compare_rules, instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules,
+                   propose_rules, score_rules, search_loop, values)
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -215,6 +215,24 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
                             "picked_by_model": c.get("picked_by_model"),
                             "cut_by": c.get("cut_by") or ""})
     return out
+
+
+def decision_items(questions: list[dict], items: list[dict], names: dict) -> list[dict]:
+    """A decision's reading of each question as its decision_item rows, with
+    how the question changed (compare_rules.question_change) over the tries
+    its Comparison item pooled on each side. `names` holds the rows' own
+    columns (the candidate, the round, the Comparison)."""
+
+    def tally(i: dict, side: str) -> tuple | None:
+        try:
+            t, p, f = (int(float(i[f"{side}_{k}"])) for k in ("tries", "passes", "fails"))
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (p, f, t)
+    by_qid = {i.get("qid"): i for i in items or []}
+    return [{**names, **q, "change": compare_rules.question_change(
+                q.get("role"), tally(by_qid.get(q["qid"]) or {}, "base"), tally(by_qid.get(q["qid"]) or {}, "candidate"))}
+            for q in questions]
 
 
 class Store:
@@ -623,7 +641,7 @@ class Store:
             "rerun_plan_json": json.dumps({k: v for k, v in plan.items() if k != "done"}) if plan else None,
             **(loop or {})}])
         if questions:
-            self.put("decision_item", batch or d.id, record.decision_items(
+            self.put("decision_item", batch or d.id, decision_items(
                 questions, c.items if c is not None else [],
                 {"candidate_id": d.candidate_id, "target": self.target, "round": round,
                  "comparison_id": d.comparison_id}))

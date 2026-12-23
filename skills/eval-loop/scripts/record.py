@@ -232,11 +232,6 @@ import urllib.error
 from typing import Callable, Iterable
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
-# A golden's record_json holds its truth rows, uncapped: a long list key goes
-# past csv's default 131,072 characters. Every reader of the record's CSVs
-# (pull_set.py, and history_model.py through it) imports this module.
-csv.field_size_limit(sys.maxsize)
-
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
@@ -245,8 +240,6 @@ from boxes import facts as fact_columns  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 from boxes import loop_rules, measure_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
-
-NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 TASK_CODE = {"measure-quality": "mq", "sample-logs": "sl", "improve-quality": "iq",
              "measure-latency": "ml", "improve-latency": "il", "build-history-app": "bh", "review-set": "rs"}
@@ -288,6 +281,8 @@ import costmodel  # noqa: E402
 import rules  # noqa: E402
 import run_state  # noqa: E402
 from boxes.score_rules import answer_outcome  # noqa: E402
+import record_io  # noqa: E402
+from record_io import *  # noqa: E402,F401,F403
 from record_schema import *  # noqa: E402,F401,F403  (every name, until its callers are pointed there)
 from record_text import clip  # noqa: E402
 from refusals import *  # noqa: E402,F401,F403
@@ -334,195 +329,6 @@ def measure_label(role: str, cand: int | None, check_n: int, side: str, slice_: 
     parts = [p for p in (slice_, "focus" if selection == "focus" else "") if p]
     return ((f"{who}, run {side}" if who else f"Run {side}") + f" of check {check_n}"
             + (f" ({', '.join(parts)})" if parts else ""))
-
-
-def slug(s: str) -> str:
-    return re.sub(r"[^a-z0-9_]+", "_", str(s).lower()).strip("_")
-
-
-def utcnow() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-def now() -> str:
-    return utcnow().isoformat(timespec="seconds")
-
-
-def digests(path: pathlib.Path) -> tuple[str, str]:
-    sha, md5 = hashlib.sha256(), hashlib.md5()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            sha.update(chunk)
-            md5.update(chunk)
-    return sha.hexdigest(), base64.b64encode(md5.digest()).decode()
-
-
-def check_row(table: str, row: dict, stored: bool = False) -> dict:
-    """Refuse a value outside a column's allowed set; fill `key`. `stored`: `table` names a stored table, not a
-    kind of the same name."""
-    keys, cols = SCHEMA[table] if stored else kind_of(table)
-    for c, _, allowed in cols:
-        v = row.get(c)
-        if allowed is not None and v not in (None, "") and v not in allowed:
-            raise SystemExit(f"Invalid {table}.{c}: expected one of {', '.join(a for a in allowed if a)}, "
-                             f"got {v!r}. Fix: use one of the allowed values.")
-    for k in keys:
-        if row.get(k) in (None, ""):
-            raise SystemExit(f"Missing {table}.{k}: it is part of the key.")
-    row["key"] = "|".join(str(row[k]) for k in keys)
-    if table in CONTENT_TABLES:
-        row["content_sha"] = content_sha(row)
-        row["key"] += "|" + row["content_sha"][:16]
-    return row
-
-
-# The eval set's revisioned tables carry a hash of their content, in their
-# key too: two rows of one question at one revision with different content
-# then stay two rows in a keyed table, and a review names the content it saw.
-CONTENT_TABLES = ("case", "golden")
-CONTENT_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha", "target")
-
-
-def content_sha(row: dict) -> str:
-    norm = {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))
-            for k, v in row.items() if k not in CONTENT_SKIP}
-    return hashlib.sha256(json.dumps(norm, sort_keys=True).encode()).hexdigest()
-
-
-def table_name(table: str, batch: str, stored: bool = False) -> str:
-    """A batch's file name, without its suffix. A kind of a shared table (ROW_KINDS) is written in that table's
-    batches, its own mark (KIND_CODE) first; `stored`: `table` names the stored table, not a kind."""
-    if table in ROW_KINDS and not stored:
-        table, batch = MERGED_INTO[table], f"{KIND_CODE[table]}_{batch}"
-    name = f"{PREFIX}{table}__{slug(batch)}"
-    if not NAME.match(name):
-        raise SystemExit(f"Table name {name!r} is {len(name)} characters, over 63, or not a plain name.")
-    return name
-
-
-# Loading in batches (`R begin --origin hosted`). Each verb still writes its
-# own CSV, one per batch, which every local reader uses; but it prints no load
-# line. `R flush`, once a turn, prints what to load: each table's batches
-# merged into one table per flush. A hosted load
-# takes about 13 seconds a table, so this cuts a run's loading by the number of
-# batches merged.
-BATCHING = ".batching"   # in <out>: present when loads wait for R flush
-WRITTEN = ".written"     # every batch CSV written, in order
-FLUSHED = ".flushed"     # every batch CSV R flush has printed
-
-
-# A strict write refuses a row whose columns differ from the table's: a
-# column it lacks, or one the table does not have. Without it a missing column is null and an unknown
-# one is dropped without a word, so a misspelt column name loses its value:
-# R_REFUSE_UNKNOWN_COLUMNS=1 refuses an unknown column in every write
-# (record_test sets it), while a writer may still leave a column out.
-REFUSE_UNKNOWN_COLUMNS = "R_REFUSE_UNKNOWN_COLUMNS"
-
-
-def row_mismatch(fields: list[str], row: dict) -> str | None:
-    """Why `row` does not have exactly `fields`, or None."""
-    extra, missing = sorted(set(row) - set(fields)), sorted(set(fields) - set(row))
-    if not (extra or missing):
-        return None
-    return "; ".join(x for x in (f"not a column: {', '.join(extra)}" if extra else "",
-                                 f"missing: {', '.join(missing)}" if missing else "") if x)
-
-
-def write_csv(path: pathlib.Path, fields: list[str], rows: list[dict], strict: bool = False) -> None:
-    if strict:
-        for i, r in enumerate(rows):
-            why = row_mismatch(fields, r)
-            if why:
-                raise SystemExit(f"Invalid row {i + 1} of {path.name}: {why}. Expected exactly the columns "
-                                 f"{', '.join(fields)}. Fix: write every column, null where unknown, "
-                                 f"and no other.")
-    # Written beside it, then renamed over it: a run killed mid-write leaves
-    # the old file whole, never a half batch that reads as complete.
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        with tmp.open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-            w.writeheader()
-            for r in rows:
-                w.writerow({k: ("true" if v is True else "false" if v is False else v) for k, v in r.items()})
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def load_line(path: pathlib.Path, table: str, rows: int) -> str:
-    sha, md5 = digests(path)
-    return json.dumps({"table": path.stem, "dir": str(path.parent), "filename": path.name,
-                       "size_bytes": path.stat().st_size, "sha256": sha, "content_md5": md5, "rows": rows,
-                       "keyed_table": record_tables("hosted")[table][2], "load_key": list(LOAD_KEYS[table])})
-
-
-def shipped(out: pathlib.Path) -> set[str]:
-    """The batch files a push loaded or a flush printed."""
-    names: set[str] = set()
-    for f, cut in ((out / ".loaded", True), (out / FLUSHED, False)):
-        if f.is_file():
-            names |= {(l.split("\t")[0] if cut else l) for l in f.read_text().splitlines() if l.strip()}
-    return names
-
-
-# What `write` adds to the name of a batch written again after it was loaded.
-REWRITE_MARK = re.compile(r"(?:_w\d+)+$")
-
-
-def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False,
-          stored: bool = False) -> None:
-    """Write one batch of `table`'s rows. `strict` refuses a row that lacks
-    one of the table's columns or has one it does not; otherwise a missing
-    column is null, and an unknown one is dropped unless the environment
-    sets REFUSE_UNKNOWN_COLUMNS to 1."""
-    if not rows:
-        return
-    # `stored`: the rows are already as their stored table holds them (write_stored).
-    kind = table if table in ROW_KINDS and not stored else None
-    if kind:
-        table, batch = MERGED_INTO[kind], f"{KIND_CODE[kind]}_{batch}"
-    name = table_name(table, batch, stored=True)
-    if strict or os.environ.get(REFUSE_UNKNOWN_COLUMNS) == "1":
-        for i, r in enumerate(rows):
-            fields = (columns(kind) if kind else table_columns(table))[1:]
-            # Not strict: only a column the table lacks is refused.
-            why = row_mismatch(fields, r if strict else {**dict.fromkeys(fields), **r})
-            if why:
-                raise SystemExit(f"Invalid {kind or table} row {i + 1} in batch {batch}: {why}. Fix: write every "
-                                 f"column of record.SCHEMA[{kind or table!r}], null where unknown, and no other.")
-    rows = ([as_stored(kind, check_row(kind, dict(r))) for r in rows] if kind
-            else [check_row(table, dict(r), stored=True) for r in rows])
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{name}.csv"
-    if path.is_file() and path.name in shipped(out):
-        tmp = out / f".{name}.new"
-        write_csv(tmp, table_columns(table), rows)
-        if tmp.read_bytes() == path.read_bytes():
-            tmp.unlink()
-            return
-        # Counted from the batch's own name: a rewrite of `<batch>_w2` is `<batch>_w3`. Added to the rewrite's
-        # name it would be `_w2_w2`, and a few rewrites later no table can be named that.
-        batch, n = REWRITE_MARK.sub("", batch), 2
-        while (out / f"{table_name(table, f'{batch}_w{n}', stored=True)}.csv").exists():
-            n += 1
-        name = table_name(table, f"{batch}_w{n}", stored=True)
-        path = out / f"{name}.csv"
-        tmp.rename(path)
-    else:
-        write_csv(path, table_columns(table), rows)
-    with (out / WRITTEN).open("a") as f:
-        f.write(path.name + "\n")
-    if (out / BATCHING).exists():
-        print(f"# {name}: written; R flush prints it to load", file=sys.stderr)
-        return
-    print(load_line(path, table, len(rows)), flush=True)
-
-
-def write_stored(out: pathlib.Path, table: str, batch: str, rows: list[dict]) -> None:
-    """Write a stored table's batch whose rows are already as stored (a shared table's file written again whole,
-    each kind's row as its kind wrote it): each row is checked as its table, not as a kind."""
-    write(out, table, batch, [{k: v for k, v in r.items() if k != "key"} for r in rows], stored=True)
 
 
 # ---------------------------------------------------------------- batch names
@@ -1807,7 +1613,7 @@ def take_lock_file(place: pathlib.Path, name: str, body: dict, ttl_s: float, gon
 
 def lock_age(lock: dict) -> float:
     t = parse_at(lock.get("at"))
-    return (utcnow() - t).total_seconds() if t else float("inf")
+    return (record_io.utcnow() - t).total_seconds() if t else float("inf")
 
 
 def lock_holders(a) -> list[tuple[pathlib.Path, dict]]:
@@ -2093,7 +1899,7 @@ def begin(a) -> int:
     audit = run_set_audit(a) if quality else None
     if quality:
         set_behind_check(a)
-    wf = workflow_id(utcnow())
+    wf = workflow_id(record_io.utcnow())
     known = {**st.get("known", {}), **{c["id"]: candidate_pin(c, st.get("target"))
                                        for c in st.get("candidates", {}).values()}}
     st = State()
@@ -2567,7 +2373,7 @@ def issue_mark(st: State) -> None:
     output still shows it."""
     import golden_audit
     m = golden_audit.new_mark()
-    st["audit_marks"] = [*st.get("audit_marks", []), {**golden_audit.mark_record(m, utcnow()), "at": now()}]
+    st["audit_marks"] = [*st.get("audit_marks", []), {**golden_audit.mark_record(m, record_io.utcnow()), "at": now()}]
     st.save()
     print(f"# golden audit mark {m}: the golden audit reads the transcript of the agent that sees this line",
           file=sys.stderr)
@@ -2582,102 +2388,7 @@ def storage_note(a) -> None:
         print("# " + str(exc).replace("\n", "\n# "), file=sys.stderr)
 
 
-# ---------------------------------------------------------------- reading stored rows
-# `R begin --resume` and a check whose run folders are gone read the run's
-# own rows, never table names: the facts are columns. A folder of rows is any
-# of: R's out folder (`opt_<table>__<batch>.csv`), a local store
-# (`<table>.parquet`, read with DuckDB), or files the conductor saved from the
-# history package, one per table (`<table>.jsonl`, or `<table>.json` holding a
-# list), which `R begin --resume <W> --print-queries` says how to fetch.
-
-class OlderRecord(SystemExit):
-    """A record (a folder of batches, or a store) written by a loop of an older record shape."""
-
-
-def table_of(f: pathlib.Path) -> str | None:
-    """The stored table a batch or a store's file holds; None for a file that is not one. A file of a table an
-    older record shape had, which is now a kind of a shared table (ROW_KINDS), is refused: an older loop wrote it,
-    and its rows would be read by no one."""
-    stem = f.stem
-    if stem.startswith(PREFIX) and "__" in stem:
-        t = stem[len(PREFIX):].split("__", 1)[0]
-    elif f.suffix in (".jsonl", ".json", ".parquet"):
-        t = stem
-    else:
-        return None
-    if t in MERGED_AWAY:
-        raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote. "
-                          f"This loop stores them as columns of {MERGED_AWAY[t]} (record shape "
-                          f"{RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record (a new local "
-                          f"store, or the hosted tables loaded empty), and run the loop again.")
-    if t in ROW_KINDS and t not in SCHEMA:
-        raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote "
-                          f"(an older record shape). This loop stores them in {MERGED_INTO[t]} "
-                          f"(record shape {RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record "
-                          f"(a new local store, or the hosted tables loaded empty), and run the loop again.")
-    return t if t in SCHEMA else None
-
-
-def name_order(f: pathlib.Path) -> list:
-    """A file's place in name order, with each run of digits compared as a
-    number: a batch's tenth rewrite (`_row10`, `_w10`) comes after its
-    ninth, where plain text order put it before."""
-    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(f))]
-
-
-def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
-    """One table's rows in a folder of rows, one per key (the last read
-    wins: a stored table first, then a nested folder's files, then the
-    folder's own batches, each in name order, and a later batch holds the
-    later row), kept where every `where` column equals its value.
-    A Parquet file is a local store's table, or batches R flush merged for a
-    load (`load/opt_<table>__<batch>.parquet`). A kind (ROW_KINDS) is read from
-    the table it is stored in, as its kind holds it."""
-    if table in ROW_KINDS:
-        return [as_kind(table, r) for r in stored_rows_of(rows_dir, MERGED_INTO[table], from_table=table)
-                if all(as_kind(table, r).get(c) == v for c, v in where.items())]
-    return stored_rows_of(rows_dir, table, **where)
-
-
-def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
-    """read_rows of a stored table, as the table holds them (a shared table's rows of every kind)."""
-    keys = SCHEMA[table][0]
-    out: dict[tuple, dict] = {}
-    files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json", ".parquet")
-                    and table_of(f) == table and not f.name.startswith(".")),
-                   # A stored table first; then a nested folder's files (a fetched snapshot, a flush's merge)
-                   # before the folder's own batches, which are newer; name order within each.
-                   key=lambda f: (f.stem != table, f.parent == rows_dir, name_order(f)))
-    for f in files:
-        if f.suffix == ".parquet":
-            rows = parquet_rows(f)
-        elif f.suffix == ".csv":
-            with f.open(newline="") as fh:
-                rows = list(csv.DictReader(fh))
-        elif f.suffix == ".jsonl":
-            rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
-        else:
-            data = json.loads(f.read_text())
-            rows = data if isinstance(data, list) else data.get("rows") or []
-        stamps = {c for c, t, _ in SCHEMA[table][1] if t == "timestamp"} if f.suffix in (".jsonl", ".json") else ()
-        for r in rows:
-            r = {k: ("" if v is None else ("true" if v is True else "false" if v is False else str(v)))
-                 for k, v in r.items()}
-            for c in stamps:
-                # A row fetched through the history model says a timestamp as "2026-12-14T15:07:23.000Z"; the
-                # store says the same instant as "2026-12-14T15:07:23+00:00" (parquet_rows). One form.
-                if r.get(c):
-                    try:
-                        r[c] = datetime.datetime.fromisoformat(r[c].replace("Z", "+00:00")).astimezone(
-                            datetime.timezone.utc).isoformat()
-                    except ValueError:
-                        pass
-            if all(r.get(c) == v for c, v in where.items()):
-                k = tuple(r.get(c) for c in keys) + ((r.get("revision"),) if "revision" in r else ())
-                out.pop(k, None)
-                out[k] = r
-    return list(out.values())
-
+# ---------------------------------------------------------------- resuming a run
 
 cand_n = loop_rules.cand_n
 
@@ -4179,7 +3890,7 @@ def owe_model(a, st: State, side: str, who: str, tree: str | None, what: str, ah
         files = snapshot_tree(a)
     except (Refused, OSError):
         files = None
-    debt = utcnow().isoformat(timespec="microseconds")
+    debt = record_io.utcnow().isoformat(timespec="microseconds")
     st["owed"] = {"side": side, "id": who, "tree": tree, "files": files, "what": what, "debt": debt,
                   **({"ahead": True} if ahead else {})}
     st.save()
@@ -4952,12 +4663,6 @@ def issue_key(target: str, issue: dict) -> str:
     what it is about (diagnose_rules.finding_key)."""
     return diagnose_rules.finding_key(target, issue.get("primary_code"), issue.get("component"),
                                       diagnose_rules.subject_of(issue))
-
-
-def host_of(url: str | None) -> str | None:
-    """The host a run's Publisher answered on, `localhost:4000` or a hostname."""
-    import urllib.parse
-    return urllib.parse.urlparse(url).netloc or None if url else None
 
 
 # The one definition of a full measurement (measurement.full) is Measure's (boxes/measure_rules.py).
@@ -10878,7 +10583,7 @@ def earlier_baseline(a, st: State, label: str) -> str:
     started = meta.get("started")
     try:
         aware = lambda t: t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)  # noqa: E731
-        age = aware(utcnow()) - aware(datetime.datetime.fromisoformat(str(started).replace("Z", "+00:00")))
+        age = aware(record_io.utcnow()) - aware(datetime.datetime.fromisoformat(str(started).replace("Z", "+00:00")))
         said = (f"{age.days} day(s)" if age.days else f"{round(age.total_seconds() / 3600, 1)} hour(s)") + " old"
     except (TypeError, ValueError):
         said = "of unknown age"
@@ -12385,24 +12090,6 @@ def store_decision(a, st: State, dec, c_value, r: dict | None = None, round_: in
         store.write_comparison(c_value)
     store.write_decision(dec, c_value, round=round_, batch=batch, keep=r,
                          workflow={"rerun_plan": rerun_plan, "questions": questions or {}})
-
-
-def decision_items(questions: list[dict], items: list[dict], names: dict) -> list[dict]:
-    """A decision's reading of each question as its decision_item rows, with
-    how the question changed (compare_rules.question_change) over the tries
-    its Comparison item pooled on each side. `names` holds the rows' own
-    columns (the candidate, the round, the Comparison)."""
-
-    def tally(i: dict, side: str) -> tuple | None:
-        try:
-            t, p, f = (int(float(i[f"{side}_{k}"])) for k in ("tries", "passes", "fails"))
-        except (KeyError, TypeError, ValueError):
-            return None
-        return (p, f, t)
-    by_qid = {i.get("qid"): i for i in items or []}
-    return [{**names, **q, "change": compare_rules.question_change(
-                q.get("role"), tally(by_qid.get(q["qid"]) or {}, "base"), tally(by_qid.get(q["qid"]) or {}, "candidate"))}
-            for q in questions]
 
 
 def quality_decisions(a) -> list[dict]:
@@ -15173,30 +14860,6 @@ def keyed_table(csv_name: str) -> tuple[str, str] | None:
     return (record_tables("hosted")[t][2], ",".join(LOAD_KEYS[t])) if t in SCHEMA else None
 
 
-def duckdb(sql: str) -> None:
-    """Run DuckDB SQL: the `duckdb` command where there is one (a laptop),
-    else `uv run --with duckdb` (where there is no `duckdb` command).
-    Parquet needs DuckDB to write and to read, so with neither it refuses."""
-    import shutil
-    if shutil.which("duckdb"):
-        argv = ["duckdb", "-batch", "-bail"]
-    elif shutil.which("uv"):
-        argv = ["uv", "run", "-q", "--with", "duckdb", "python3", "-c",
-                "import duckdb, sys; duckdb.connect().execute(sys.stdin.read())"]
-    else:
-        raise Refused("the stored record is Parquet, and neither the `duckdb` command nor `uv` is on PATH, so "
-                      "it cannot be written or read.",
-                      "install the DuckDB CLI (https://duckdb.org/docs/installation), or uv, which runs DuckDB "
-                      "from Python")
-    r = subprocess.run(argv, input=sql, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise OSError(f"DuckDB failed: {(r.stderr or r.stdout).strip()[-600:]}")
-
-
-def sql_text(s: str) -> str:
-    return "'" + str(s).replace("'", "''") + "'"
-
-
 def typed_columns(table: str, raw: bool, lacks: frozenset[str] | set[str] = frozenset()) -> str:
     """The table's columns in their SCHEMA types: cast from a CSV batch's
     text (`raw`), or as stored. A timestamp's offset is applied: it is stored
@@ -15283,43 +14946,6 @@ def missing_columns(stored: list[tuple[str, pathlib.Path]]) -> dict[str, list[st
         if cols:
             lacks[table] = cols
     return lacks
-
-
-# Rows read back from a Parquet file, by (path, its change time and size): R
-# reads the same stored table many times in one verb.
-_PARQUET_ROWS: dict[tuple, list[dict]] = {}
-
-
-def parquet_rows(path: pathlib.Path) -> list[dict]:
-    """A stored Parquet file's rows as record.py's CSVs hold them: every value
-    text, null as "", a boolean as true or false, a timestamp in ISO form, UTC."""
-    st = path.stat()
-    got = _PARQUET_ROWS.get((str(path), st.st_mtime_ns, st.st_size))
-    if got is not None:
-        return [dict(r) for r in got]
-    import tempfile
-    table = path.stem
-    types = {c: t for c, t, _ in SCHEMA[table][1]} if table in SCHEMA else {}
-    with tempfile.TemporaryDirectory() as d:
-        out = pathlib.Path(d) / "rows.json"
-        duckdb(f"set TimeZone = 'UTC';\ncopy (select * from read_parquet({sql_text(path)})) "
-               f"to {sql_text(out)} (format json);\n")
-        raw = [json.loads(l) for l in out.read_text().splitlines() if l.strip()] if out.is_file() else []
-    rows = []
-    for r in raw:
-        row = {}
-        for k, v in r.items():
-            if v is None:
-                row[k] = ""
-            elif isinstance(v, bool):
-                row[k] = "true" if v else "false"
-            elif types.get(k) == "timestamp":
-                row[k] = datetime.datetime.fromisoformat(str(v)).replace(tzinfo=datetime.timezone.utc).isoformat()
-            else:
-                row[k] = str(v)
-        rows.append(row)
-    _PARQUET_ROWS[(str(path), st.st_mtime_ns, st.st_size)] = rows
-    return [dict(r) for r in rows]
 
 
 def to_parquet(src: pathlib.Path) -> pathlib.Path:
@@ -15660,7 +15286,7 @@ def cmd_push(a) -> int:
         else:
             load = a.out / "load"
             load.mkdir(parents=True, exist_ok=True)
-            stamp = utcnow().strftime("%Y%m%d%H%M%S")
+            stamp = record_io.utcnow().strftime("%Y%m%d%H%M%S")
             jobs = [(t, files, None, load / f"{PREFIX}{t}__push_{stamp}.parquet") for t, files in groups.items()]
             write_parquet(jobs)
             hosted = record_tables("hosted")

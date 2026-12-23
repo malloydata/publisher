@@ -1,7 +1,7 @@
 """What the record holds: each stored table, its columns, types and key, the codes a column may hold and their
 words, and where the tables are read. Stdlib only.
 
-One definition for the writer and reader (record_rows.py), the boxes' Store, the history model, and set import and
+One definition for the writer and reader (record_io.py), the boxes' Store, the history model, and set import and
 export. The words are here because a code and what it says belong together. Nothing here reads or writes a row.
 """
 from __future__ import annotations

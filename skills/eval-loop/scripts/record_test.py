@@ -37,6 +37,7 @@ import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import history_server  # noqa: E402
 import record  # noqa: E402
+import record_io  # noqa: E402
 import record_text  # noqa: E402
 import golden_routes  # noqa: E402
 from boxes import golden_rules  # noqa: E402
@@ -448,7 +449,7 @@ class Base(unittest.TestCase):
                                                           "half-b": {"qids": QIDS[5:]}}))
         (self.set / "workload.jsonl").write_text("{}\n")
         self.fake = FakeEval(self.work)
-        self._call, self._utcnow = record.call, record.utcnow
+        self._call, self._utcnow = record.call, record_io.utcnow
         record.call = self.fake
         # The judge check before a candidate has its own test (JudgeCheckTest).
         self._jcr = record.judge_check_refusal
@@ -458,7 +459,7 @@ class Base(unittest.TestCase):
         record.run_set_audit = lambda a: None
 
     def tearDown(self):
-        record.call, record.utcnow = self._call, self._utcnow
+        record.call, record_io.utcnow = self._call, self._utcnow
         record.judge_check_refusal = self._jcr
         record.run_set_audit = self._audit
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -3006,7 +3007,7 @@ class AuditFixtures:
 
     def hit(self):
         """A transcript of this run's conductor in which a call named the sealed folder, after R begin."""
-        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        later = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         return self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
 
 
@@ -3044,7 +3045,7 @@ class GoldenAuditTest(AuditFixtures, Base):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
         wf = self.state()["workflow"]
-        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        later = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.R("measure"), self.R("measure"), self.R("check")
         self.assertIn("read a held-out golden", self.refused("decide", "--transcript", t))
@@ -3065,7 +3066,7 @@ class GoldenAuditTest(AuditFixtures, Base):
         # cannot carry it: the step does, and R end exits non-zero.
         self.baseline(task="measure-quality")
         wf = self.state()["workflow"]
-        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        later = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.assertIn("read a held-out golden", self.refused("end", "--transcript", t))
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
@@ -3078,7 +3079,7 @@ class GoldenAuditTest(AuditFixtures, Base):
         """The conductor may read the dev goldens: the set's working copy."""
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
-        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        later = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later),
                             self.read_of(str(self.set / "gold" / "q1.json"), later))
         self.R("measure"), self.R("measure"), self.R("check")
@@ -3251,7 +3252,7 @@ class GoldenAuditTest(AuditFixtures, Base):
 
     def test_a_key_read_says_to_start_from_a_fresh_session(self):
         self.baseline(task="measure-quality")
-        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        later = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.assertIn("fresh agent session that has never read a held-out golden", self.refused("end", "--transcript", t))
 
@@ -3355,7 +3356,7 @@ class TakeOverTest(AuditFixtures, Base):
         self.stopped()
         with self.served():
             self.R("begin", "--take-over")
-        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        later = (record_io.utcnow() + datetime.timedelta(minutes=1)).isoformat()
         t = self.fresh(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.assertIn("this run is void", self.refused("measure", "--search", "--transcript", t))
 
@@ -5038,8 +5039,8 @@ class SearchFirstTest(Base):
 
     def test_resume_rebuilds_an_edit_a_confirm_check_dropped_and_one_reopened_to_be_confirmed_again(self):
         # A second a call, as a run's steps are apart: resume orders a reopen and what came after it by time.
-        t0, ticks = record.utcnow(), itertools.count()
-        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        t0, ticks = record_io.utcnow(), itertools.count()
+        record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
         self.baseline()
         wf = self.state()["workflow"]
         self.R("measure", "--search")
@@ -5281,8 +5282,8 @@ class SearchFirstTest(Base):
     def test_a_resume_after_a_confirm_check_kept_the_edits_still_stands_on_that_check(self):
         """The edits kept at search were confirmed: the next candidate is compared with the confirm check's
         runs. A resume that fell back to the first baseline check would credit it with their gains."""
-        t0, ticks = record.utcnow(), itertools.count()
-        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        t0, ticks = record_io.utcnow(), itertools.count()
+        record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
         wf = self.confirmed_at_search()
         before = self.resume()
         after = self.state()
@@ -6223,7 +6224,7 @@ class SelectionTest(SelectionBase):
         """The reruns a confirm check ran on its base are measurements that name the check (confirm_reruns).
         A resume reads them back with their rounds, so R decide pays for no round a second time."""
         wf = self.kept_on_focus()
-        later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+        later = (record_io.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
         for side in "ab":  # a run says when it started, which the fake leaves out: after the keep
             self.fake.run_meta[f"q-{wf}-3{side}-k"] = {"started": later}
         self.R("measure"), self.R("measure"), self.R("check")
@@ -6231,8 +6232,8 @@ class SelectionTest(SelectionBase):
         self.fake.accept_extra = {"heldOutShort": {"s07": 1}}
         self.serving()
         before = len(self.runs())
-        decided_at = record.utcnow() + datetime.timedelta(hours=2)  # R decide runs after the check's runs started
-        record.utcnow = lambda: decided_at
+        decided_at = record_io.utcnow() + datetime.timedelta(hours=2)  # R decide runs after the check's runs started
+        record_io.utcnow = lambda: decided_at
         self.R("decide")
         labels = [f"q-{wf}-k3r1b1", f"q-{wf}-k3r2b1"]
         cf = self.state()["confirm"]
@@ -6260,7 +6261,7 @@ class SelectionTest(SelectionBase):
 
     def test_a_resume_after_one_round_of_a_confirm_checks_reruns_goes_on_to_the_second(self):
         wf = self.kept_on_focus()
-        later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+        later = (record_io.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
         for side in "ab":
             self.fake.run_meta[f"q-{wf}-3{side}-k"] = {"started": later}
         self.R("measure"), self.R("measure"), self.R("check")
@@ -6452,7 +6453,7 @@ class SelectionHistoryTest(SelectionBase):
 
     def test_the_recently_asked_headline_is_holdout_and_test_only(self):
         wf = self.baseline_of_every_question(task="measure-quality")
-        now = record.utcnow()
+        now = record_io.utcnow()
         at = lambda days: (now - datetime.timedelta(days=days)).isoformat(timespec="seconds")  # noqa: E731
         ask = lambda q, n, users, days=1: {"target": TARGET, "qid": q, "sample_id": "s1", "workflow_run_id": wf,  # noqa: E731
                                            "asks": n, "users": users, "first_seen": at(days + 1), "last_seen": at(days)}
@@ -8012,8 +8013,8 @@ class LatencyTest(Base):
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--merged", "--version", "2")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
-        later = record.utcnow() + datetime.timedelta(days=1)
-        record.utcnow = lambda: later
+        later = record_io.utcnow() + datetime.timedelta(days=1)
+        record_io.utcnow = lambda: later
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertNotEqual(self.state()["workflow"], wf)
         # The candidate's aim (w0) came with it from the run that opened it: a table answers it, faster.
@@ -8116,7 +8117,7 @@ class LatencyTest(Base):
         self.assertIn("w1 200 -> 900 ms (noise 800 ms: replays 200, base calls 30, confirm calls 800)", self.err)
         # Every replay of the unchanged model counts, not the newest two.
         self.R("end")
-        record.utcnow = (lambda t: (lambda: t))(record.utcnow() + datetime.timedelta(minutes=5))
+        record_io.utcnow = (lambda t: (lambda: t))(record_io.utcnow() + datetime.timedelta(minutes=5))
         self.noisy_confirm({0: table, 1: {**live, "median_ms": 600.0}, 2: live}, w1=(700.0, 220.0, 200.0))
         (_, c) = sorted((r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"),
                         key=lambda r: r["at"])
@@ -8241,7 +8242,7 @@ class LatencyTest(Base):
             (old / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete",
                                                       "started": "2026-12-01T10:00:00+00:00",
                                                       "packageVersion": {"id": "1.0.0", "contentHash": "h1"}}))
-        record.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
+        record_io.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
         watch = {"enabled": True, "environmentName": "e"}
         with mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch), \
                 mock.patch.object(record.publisher_rest, "package_version",
@@ -8305,7 +8306,7 @@ class LatencyTest(Base):
             (self.work / "runs" / f"l-old-{n}").mkdir(parents=True)
             (self.work / "runs" / f"l-old-{n}" / "run.json").write_text(json.dumps(meta))
         old = self.work / "runs" / "l-old-1"
-        record.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
+        record_io.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
         watch = {"enabled": True, "environmentName": "e"}
 
         def served(sha):
@@ -8350,7 +8351,7 @@ class LatencyTest(Base):
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
-        record.utcnow = lambda: datetime.datetime(2030, 1, 1)
+        record_io.utcnow = lambda: datetime.datetime(2030, 1, 1)
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertIn("--baseline-package", self.refused("measure", "--baseline-package", "x"))
         # The untouched package answers live; the candidate's table answers w0, faster.
@@ -8386,7 +8387,7 @@ class LatencyTest(Base):
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
-        record.utcnow = lambda: datetime.datetime(2030, 1, 1)
+        record_io.utcnow = lambda: datetime.datetime(2030, 1, 1)
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertIn("--candidate-package", self.refused("measure", "--candidate-package", "x"))
         test_pkg = f"{TARGET}_test"
@@ -8434,8 +8435,8 @@ class LatencyTest(Base):
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2", "--target", TARGET)
         self.R("end")
-        later = record.utcnow() + datetime.timedelta(days=1)
-        record.utcnow = lambda: later
+        later = record_io.utcnow() + datetime.timedelta(days=1)
+        record_io.utcnow = lambda: later
         if lose_state:
             (self.out / "state.json").unlink()
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
@@ -8805,7 +8806,7 @@ class BatchedLoadTest(Base):
         per_batch = self.walk("local", False)
         shutil.rmtree(self.out)
         shutil.rmtree(self.work)
-        record.utcnow = lambda: self._utcnow() + datetime.timedelta(minutes=2)  # a new workflow id
+        record_io.utcnow = lambda: self._utcnow() + datetime.timedelta(minutes=2)  # a new workflow id
         batched = self.walk("hosted", True)
         print(f"\n# tables loaded: {len(per_batch)} one per batch, {len(batched)} flushed once a turn: "
               f"{sorted(t.split('__')[0] for t in batched)}",
@@ -8981,7 +8982,7 @@ class StepStatusTest(Base):
         self.assertEqual(self.state()["step"]["seq"], 2)
 
     def test_begin_names_when_this_runs_own_asks_start(self):
-        record.utcnow = lambda: datetime.datetime(2026, 12, 2, 19, 5, 30, tzinfo=datetime.timezone.utc)
+        record_io.utcnow = lambda: datetime.datetime(2026, 12, 2, 19, 5, 30, tzinfo=datetime.timezone.utc)
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         self.assertIn("own asks in the logs are those since @2026-12-02 19:05:30 (UTC)", self.err)
 
@@ -11314,7 +11315,7 @@ class ReopenTest(Base):
         def tick():
             self.clock += datetime.timedelta(seconds=1)
             return self.clock
-        record.utcnow = tick
+        record_io.utcnow = tick
 
     def rejected(self, rule_version=None):
         self.baseline()
@@ -11466,7 +11467,7 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
     def setUp(self):
         Base.setUp(self)
         t0, ticks = datetime.datetime(2026, 12, 10, 4, 0, tzinfo=datetime.timezone.utc), itertools.count()
-        record.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
+        record_io.utcnow = lambda: t0 + datetime.timedelta(seconds=next(ticks))
 
     def checked(self, targets: str) -> None:
         self.R("candidate", "--targets", targets, "--title", f"edit for {targets}")
