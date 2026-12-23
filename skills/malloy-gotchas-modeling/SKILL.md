@@ -149,7 +149,7 @@ Chain `nullif` for multiple sentinels: `nullif(nullif(score, 'NA'), '')::number`
 count() { where: complaint = 'true' }        count() { where: complaint }
 ```
 
-Check schema: if `BOOL`, use the field itself, or `not complaint` (SQL Server refuses `= true`). If `STRING`, use `'true'`/`'false'`. A SQL Server `bit` is a number: use `complaint = 1`.
+`BOOL`: the field alone, or `not` it. `STRING`: `= 'true'`. SQL Server `bit`: `= 1`.
 
 ## `greatest()` / `least()` Are Null-Poisoning
 
