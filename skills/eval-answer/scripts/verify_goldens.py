@@ -822,13 +822,14 @@ def served_lines(set_dir: pathlib.Path, merged: bool = False) -> tuple[dict[str,
 def definition_problems(golden: dict[str, Any], conventions: Any) -> list[str]:
     """What keeps a golden's definitions from being settled: its own
     definition findings, and a convention it rests on that names nobody who
-    attested it."""
+    attested it. Whether a convention's `questions` agree with the goldens is
+    not one golden's to settle: import_cases.py checks it over the set."""
     out = golden_rules.definition_findings(golden, conventions)
     named = {str(d.get("convention")) for d in golden.get("definitions") or []
              if isinstance(d, dict) and d.get("source") == "attested"}
-    for c in conventions if isinstance(conventions, list) else []:
+    for i, c in enumerate(conventions if isinstance(conventions, list) else []):
         if isinstance(c, dict) and str(c.get("id")) in named:
-            out += golden_rules.convention_findings([c], [])
+            out += [f"set.json conventions[{i}]{why}" for why in golden_rules.convention_entry_findings(c)]
     return out
 
 
