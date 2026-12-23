@@ -12,7 +12,10 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
-import type { StoredAddressPort } from "../../materialization/domain/plan_input";
+import {
+   modelsOfTables,
+   type StoredAddressPort,
+} from "../../materialization/domain/plan_input";
 import { storedAddressFilesOf } from "../stored_address_files";
 import { compileFacts } from "../../model/compile_facts";
 import {
@@ -2507,6 +2510,8 @@ async function workerStoredAddressPort(
       | "overlay"
       | "replacement"
    >,
+   /** The models that declare its tables. */
+   models: readonly string[],
 ): Promise<StoredAddressPort> {
    // A compile dry-run's draft is the text its models compile: the
    // overlay's files, then the replacement over them.
@@ -2517,6 +2522,7 @@ async function workerStoredAddressPort(
    }
    const port = await storedAddressFilesOf({
       packagePath: job.packagePath,
+      models,
       environmentName: job.environmentName,
       packageName: job.packageName,
       versionId: job.version?.versionId,
@@ -2588,7 +2594,9 @@ async function finishWorkerBuildPlan(
          if (!own) throw new Error(`Model ${modelPath} did not compile`);
          mergeBuildPlanParts(parts, own);
       }
-      const storedAddressPort = await workerStoredAddressPort(job);
+      const models = modelsOfTables(parts.tables);
+      const storedAddressPort =
+         models && (await workerStoredAddressPort(job, models));
       const finished = await collectPlanDiagnostics(diagnostics, () =>
          finishPackagePlan(parts, {
             getMalloyConnection: (name: string) =>
