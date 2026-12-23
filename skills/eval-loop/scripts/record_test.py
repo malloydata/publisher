@@ -6604,6 +6604,20 @@ class StepsTest(Base):
                 self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run <a run's name", msg)
         self.assertEqual(self.fake.calls, [])
 
+    def test_r_show_of_a_measure_quality_run_names_its_check_and_gives_the_causes(self):
+        # A plain measurement has no role and no base check: it read "check 1 ():" and "failure clusters of check
+        # None", with no cause under any.
+        self.baseline(task="measure-quality")
+        run = f"q-{self.state()['workflow']}-1b"
+        self.R("exec", "--", "EVAL", "diagnose", "--run", run)
+        said = {"i1": {"diagnosis": "The model defines no season.", "evidence": "Two answers took June."}}
+        with mock.patch.object(record, "cluster_words", lambda a, labels, held: said if labels == [run] else {}):
+            shown = self.R("show")[1]
+        self.assertIn("\ncheck 1: VALID\n", shown)
+        self.assertIn("\nfailure clusters of the runs diagnosed (diagnose):\n", shown)
+        self.assertIn("    cause: The model defines no season.\n", shown)
+        self.assertNotIn("check None", shown)
+
     def test_sample_logs_writes_to_the_workdir_by_default(self):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         rows = self.tmp / "q.json"

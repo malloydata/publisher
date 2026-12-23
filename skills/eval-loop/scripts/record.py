@@ -2643,17 +2643,19 @@ def show_report(a, st: State) -> dict:
     # model first.
     rep["model_reading"] = model_reading(a, st) if base or (st.get("step") or {}).get("task") == "improve-quality" \
         else None
-    runs = set(base_check(st)[1]) if base else set()
+    # With no base check (measure-quality makes none), every run this workflow diagnosed.
+    runs, issue_runs = set(base_check(st)[1]) if base else set(), set()
     for r in issue_rows(a):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
             continue
+        issue_runs.add(r.get("run_id"))
         i = issues.setdefault(r.get("issue_id") or "", {"issue": r.get("issue_id"), "code": r.get("code"),
                                                         "owner": r.get("owner"), "working": set(), "held_out": 0})
         if splits.get(r.get("qid"), "") in WORKING_SPLITS:
             i["working"].add(r.get("qid"))
         else:
             i["held_out"] += 1
-    said = cluster_words(a, sorted(runs), {q for q, s in splits.items() if s not in WORKING_SPLITS})
+    said = cluster_words(a, sorted(runs or issue_runs), {q for q, s in splits.items() if s not in WORKING_SPLITS})
     rep["clusters"] = sorted(({**i, "working": sorted(i["working"]), **(said.get(i["issue"]) or {})}
                               for i in issues.values()), key=lambda i: -len(i["working"]))
     for k, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
@@ -2903,8 +2905,9 @@ def cmd_show(a) -> int:
                       if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
-        who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
-        out.append(f"check {ck['n']} ({who}{', the base' if ck['base'] else ''}): {ck['verdict']}"
+        who = ", ".join(filter(None, [(ck["role"] or "") + (f" c{ck['candidate']}" if ck["candidate"] else ""),
+                                      "the base" if ck["base"] else ""]))
+        out.append(f"check {ck['n']}{f' ({who})' if who else ''}: {ck['verdict']}"
                    + (f" ({', '.join(ck['failed'])})" if ck["failed"] else ""))
         out += ck["lines"]
     if rep["working"]:
@@ -2954,7 +2957,8 @@ def cmd_show(a) -> int:
         out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model: none "
                    f"stored; its runs were not diagnosed through R ({diagnose_words(a, st, rep['diagnose'])})")
     if rep["clusters"]:
-        out.append(f"failure clusters of check {rep['diagnose']}, the newest valid check of the base model (diagnose):")
+        out.append("failure clusters of " + (f"check {rep['diagnose']}, the newest valid check of the base model"
+                                             if rep["diagnose"] else "the runs diagnosed") + " (diagnose):")
         for i in rep["clusters"]:
             group = diagnose_rules.group_of(i["code"] or "")
             out.append(f"  {i['issue']} {i['code']}" + (f" ({group})" if group else "")
