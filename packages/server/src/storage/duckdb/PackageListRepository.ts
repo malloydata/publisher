@@ -224,7 +224,8 @@ export function compileColumns(
 
 /**
  * What `compile` changes on a package's or a version's row. A failed read
- * leaves the last result as it is, and is cleared by any later outcome.
+ * leaves the last result as it is, never replaces a later one, and is cleared
+ * by any later outcome.
  */
 function outcomeUpdate(compile: LastCompile | ReadOutcome): {
    set: string;
@@ -234,8 +235,8 @@ function outcomeUpdate(compile: LastCompile | ReadOutcome): {
    const at = compile.finishedAt.toISOString();
    if (compile.result === "unread") {
       return {
-         set: "last_read_failure_at = CAST(? AS TIMESTAMP)",
-         values: [at],
+         set: "last_read_failure_at = CASE WHEN last_read_failure_at > CAST(? AS TIMESTAMP) THEN last_read_failure_at ELSE CAST(? AS TIMESTAMP) END",
+         values: [at, at],
          at,
       };
    }
@@ -294,7 +295,11 @@ async function writeFailedFirstPublish(
         WHERE EXISTS (SELECT 1 FROM environments WHERE id = ?)
           AND NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND lower(name) = lower(?))
        ON CONFLICT (environment_id, package_name) DO UPDATE SET
-          location = excluded.location, last_read_failure_at = excluded.last_read_failure_at${failed ? ", error = excluded.error, finished_at = excluded.finished_at" : ""}`,
+          location = excluded.location, ${
+             failed
+                ? "last_read_failure_at = excluded.last_read_failure_at, error = excluded.error, finished_at = excluded.finished_at"
+                : "last_read_failure_at = CASE WHEN failed_first_publishes.last_read_failure_at > excluded.last_read_failure_at THEN failed_first_publishes.last_read_failure_at ELSE excluded.last_read_failure_at END"
+          }`,
       [
          environmentId,
          packageName,

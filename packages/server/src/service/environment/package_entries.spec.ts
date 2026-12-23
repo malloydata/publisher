@@ -24,6 +24,8 @@ import { installSettings } from "../../test_helpers/settings_env";
 import type { ApiConnection } from "../connections/types/types";
 import { parsePackageName } from "../core/identity";
 import { getPackageLoadPool } from "../package/load/package_load_pool";
+import type { SerializedError } from "../package/load/protocol";
+import type { Package } from "../package/package";
 import { Environment } from "./environment";
 
 const ENV_ID = "env-1";
@@ -87,6 +89,34 @@ const publish = (
    });
 
 const load = (env: Environment) => env.getPackage(parsePackageName(PKG));
+
+/**
+ * The entry after `pkg`'s models compile again in place, reading the columns
+ * again as when the ones kept have expired. `fault`: how each file ends.
+ */
+async function recompiled(
+   env: Environment,
+   pkg: Package,
+   fault?: SerializedError,
+) {
+   const pool = getPackageLoadPool();
+   const compile = pool.loadPackage.bind(pool);
+   const reads = spyOn(pool, "loadPackage").mockImplementation(async (job) => {
+      const outcome = await compile({ ...job, refreshSchemas: true });
+      for (const model of fault ? outcome.models : []) {
+         model.compilationError = fault;
+      }
+      return outcome;
+   });
+   try {
+      await env.withPackageLock(PKG, () =>
+         env["bindingCoordinator"].goLive(pkg, true),
+      );
+   } finally {
+      reads.mockRestore();
+   }
+   return entry(env);
+}
 
 async function entry(env: Environment) {
    const entries = await env.packageEntries();
@@ -358,6 +388,23 @@ describe("a package whose first publish failed", () => {
       }
    }
 
+   it("keeps the entry of an unversioned copy that still serves", async () => {
+      const env = await newEnvironment();
+      const location = source(undefined);
+      await env.installPackage(PKG, copyFrom(location), {
+         update: { location },
+      });
+      const before = await entry(env);
+      for (const model of [
+         BROKEN,
+         "source: t is duckdb.table('data/zzz.csv')\n",
+      ]) {
+         await expect(publish(env, source("1.0.0", model))).rejects.toThrow();
+         expect(await entry(env)).toEqual(before);
+      }
+      expect((await load(env)).getVersionId()).toBeUndefined();
+   });
+
    it("is listed when the publish checks refused it, with their codes", async () => {
       const env = await newEnvironment();
       await expect(
@@ -416,30 +463,51 @@ describe("a package with no version", () => {
       const data = path.join(envPath, PKG, "data", "t.csv");
       const kept = fs.readFileSync(data);
       const pkg = await load(env);
-      // Reading the columns again, as when the ones kept have expired.
-      const pool = getPackageLoadPool();
-      const compile = pool.loadPackage.bind(pool);
-      const recompile = async () => {
-         const reads = spyOn(pool, "loadPackage").mockImplementation((job) =>
-            compile({ ...job, refreshSchemas: true }),
-         );
-         try {
-            await env.withPackageLock(PKG, () =>
-               env["bindingCoordinator"].goLive(pkg, true),
-            );
-         } finally {
-            reads.mockRestore();
-         }
-         return entry(env);
-      };
       fs.rmSync(data);
-      expect(await recompile()).toEqual({ ...before, lastReadFailure: UNREAD });
+      const unread = { ...before, lastReadFailure: UNREAD };
+      expect(await recompiled(env, pkg)).toEqual(unread);
       fs.writeFileSync(data, kept);
-      const { lastCompile, lastReadFailure } = await recompile();
+      // An error of no known kind says nothing, so it clears nothing.
+      const unknown = { name: "Error", message: "a fault of the server's" };
+      expect(await recompiled(env, pkg, unknown)).toEqual(unread);
+      const { lastCompile, lastReadFailure } = await recompiled(env, pkg);
       expect(lastCompile?.result).toBe("succeeded");
       expect(lastCompile).not.toEqual(before.lastCompile);
       expect(lastReadFailure).toBeUndefined();
    });
+
+   for (const surface of [false, true]) {
+      it(`lists a mistake a recompile over a manifest's tables found, ${surface ? "naming and quoting no file of a package with a published surface" : "as its error"}`, async () => {
+         const env = await newEnvironment();
+         const location = source(
+            undefined,
+            "source: t is duckdb.table('data/t.csv') extend { dimension: secret_name is label }\n",
+         );
+         if (surface) {
+            fs.writeFileSync(
+               path.join(location, "index.malloy"),
+               "source: shown is duckdb.sql('SELECT 1 AS id')\nexport { shown }\n",
+            );
+         }
+         await env.installPackage(PKG, copyFrom(location), {
+            update: { location },
+         });
+         const pkg = await load(env);
+         fs.writeFileSync(
+            path.join(envPath, PKG, "data", "t.csv"),
+            "id,other\n1,a\n",
+         );
+         const { lastCompile } = await recompiled(env, pkg);
+         expect(lastCompile?.result).toBe("failed");
+         const message = lastCompile?.error?.message ?? "";
+         if (surface) {
+            expect(message).toStartWith("A model file no longer compiles");
+            expect(message).not.toMatch(/label|secret_name|model\.malloy/);
+         } else {
+            expect(message).toContain("label");
+         }
+      });
+   }
 
    it("lists a description a request changed", async () => {
       const env = await newEnvironment();

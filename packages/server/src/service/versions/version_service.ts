@@ -1490,7 +1490,8 @@ export class VersionService<P = unknown> {
                   );
             }
             failed ??= host.compileFailureOf?.(err);
-            if (first && failed) {
+            // An unversioned copy put back still serves: its own result stands.
+            if (first && failed && !held) {
                try {
                   await this.registry.recordFailedFirstPublish(
                      this.environmentId,

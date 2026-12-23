@@ -60,18 +60,21 @@ afterEach(async () => {
    if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function source(name: string, version: string): string {
+function source(name: string, version: string, model = GOOD): string {
    const dir = path.join(root, "sources", `${name}-${version}`);
    fs.rmSync(dir, { recursive: true, force: true });
    writePackageFiles(
       dir,
-      { "model.malloy": GOOD },
+      { "model.malloy": model },
       { manifest: { name, description: `${name} package`, version } },
    );
    return dir;
 }
 
-async function boot(): Promise<Environment> {
+async function boot(
+   /** Further configured packages, their sources written once `root` is. */
+   more: () => { name: string; location: string }[] = () => [],
+): Promise<Environment> {
    root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "status-per-version-")),
    );
@@ -87,6 +90,7 @@ async function boot(): Promise<Environment> {
                name: "org",
                packages: [
                   { name: "anchor", location: source("anchor", "1.0.0") },
+                  ...more(),
                ],
                connections: [],
             },
@@ -298,6 +302,55 @@ describe("/status: loading is per version", () => {
          compile.release();
          await loading;
       }
+   });
+});
+
+describe("/status: a package whose first publish failed", () => {
+   const BROKEN = `source: numbers is duckdb.sql("SELECT 1 AS answer") extend { dimension: x is zz }\n`;
+
+   it("is under no environment, only in loadErrors when it is configured, and in the package lists with its failure", async () => {
+      const environment = await boot(() => [
+         {
+            name: "configured",
+            location: source("configured", "1.0.0", BROKEN),
+         },
+      ]);
+      const sent = source("sent", "1.0.0", BROKEN);
+      await expect(
+         versionsOf(environment).publish(
+            "sent",
+            (staging) => fs.promises.cp(sent, staging, { recursive: true }),
+            { sourceLocation: sent, promotion: "on-publish" },
+         ),
+      ).rejects.toThrow("'zz' is not defined");
+
+      for (const includeLoading of [false, true]) {
+         const status = await store!.getStatus({ includeLoading });
+         expect(
+            status.environments.flatMap((e) =>
+               (e.packages ?? []).map((p) => p.name),
+            ),
+         ).toEqual(["anchor"]);
+         // One a request sent failed in that request's answer.
+         expect(status.loadErrors).toEqual([
+            {
+               environment: "org",
+               package: "configured",
+               message: expect.stringContaining("'zz' is not defined"),
+            },
+         ]);
+      }
+      expect(
+         (await environment.packageEntries()).map((p) => [
+            p.name,
+            p.lastCompile?.result,
+            p.lastCompile?.error?.message?.includes("'zz' is not defined"),
+         ]),
+      ).toEqual([
+         ["anchor", "succeeded", undefined],
+         ["configured", "failed", true],
+         ["sent", "failed", true],
+      ]);
    });
 });
 

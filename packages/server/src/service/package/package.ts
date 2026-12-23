@@ -708,20 +708,29 @@ function compileOfText(error: { malloyProblems?: unknown[] }): boolean {
    );
 }
 
-/** How a recompile in place ended: a file that failed keeps its last good model. */
-function recompileResult(outcome: LoadPackageOutcome) {
-   const failures = outcome.models
-      .flatMap((m) => m.compilationError ?? [])
-      .map((error) =>
-         compileFailureOf(Model.deserializeCompilationError(error)),
-      );
-   return (
-      failures.find((failure) => failure?.result === "unread") ??
-      failures.find((failure) => failure !== undefined) ?? {
-         result: "succeeded" as const,
-         finishedAt: new Date(),
-      }
+/** A recompile in place that failed, of a package with a published surface: it names and quotes no file. */
+const RECOMPILE_FAILED =
+   "A model file no longer compiles against the tables it reads now, so its sources are served from the model it last compiled. loadErrors in the server's status has the error.";
+
+/**
+ * How a recompile in place ended: a file that failed keeps its last good
+ * model. Undefined when a file failed with an error that says nothing of the
+ * package, as a load records nothing of one.
+ */
+function recompileResult(outcome: LoadPackageOutcome, hasSurface: boolean) {
+   const errors = outcome.models.flatMap((m) => m.compilationError ?? []);
+   if (errors.length === 0) {
+      return { result: "succeeded" as const, finishedAt: new Date() };
+   }
+   const failures = errors.map((error) =>
+      compileFailureOf(Model.deserializeCompilationError(error)),
    );
+   const failure =
+      failures.find((f) => f?.result === "unread") ??
+      failures.find((f) => f !== undefined);
+   return failure?.result === "failed" && hasSurface
+      ? failedCompile(RECOMPILE_FAILED)
+      : failure;
 }
 
 /** `file` with every symlink on its path resolved, as far as it exists. */
@@ -5908,7 +5917,10 @@ export class Package implements LoadGatedPackage {
          if (this.getVersionId() === undefined) {
             this.packageMetadata.manifestLocation =
                outcome.packageMetadata.manifestLocation ?? null;
-            this.compile = recompileResult(outcome);
+            // One that says nothing leaves the last one's, already recorded.
+            this.compile =
+               recompileResult(outcome, this.exploresDeclared()) ??
+               this.compile;
          }
          this.applyDiscoveryPolicyToModels();
          this.applySiblingModelResolverToModels();

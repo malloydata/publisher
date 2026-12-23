@@ -260,6 +260,7 @@ describe("the package lists' rows", () => {
       // One older than the result says nothing of now.
       expect(await record(unread(0))).toEqual([ok(1), null]);
       expect(await record(unread(4))).toEqual([ok(1), at(4)]);
+      expect(await record(unread(2))).toEqual([ok(1), at(4)]);
       expect(await record(read(3))).toEqual([ok(1), at(4)]);
       expect(await record(read(5))).toEqual([ok(1), null]);
       expect(await record(unread(6))).toEqual([ok(1), at(6)]);
@@ -281,12 +282,14 @@ describe("the package lists' rows", () => {
       };
       // Never read: listed with no result, then beside its first one.
       expect(await record(unread(1))).toEqual([true, null, at(1)]);
+      expect(await record(unread(0))).toEqual([true, null, at(1)]);
       expect(await record(failed(2))).toEqual([true, failed(2), null]);
       expect(await record(unread(3))).toEqual([true, failed(2), at(3)]);
       expect(await record(ok(4))).toEqual([false, ok(4), null]);
       expect(await record(unread(5))).toEqual([false, ok(4), at(5)]);
-      // The loaded copy's own result, written again beside it.
+      // The loaded copy's own result, or failed read, written again.
       expect(await record(ok(4))).toEqual([false, ok(4), at(5)]);
+      expect(await record(unread(4))).toEqual([false, ok(4), at(5)]);
       expect(await record(failed(6))).toEqual([false, failed(6), null]);
    });
 

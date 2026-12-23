@@ -2160,7 +2160,6 @@ async function loadPackage(
    // Read before the binding check, whose own reads are always live.
    const compiledFromContract =
       job.inputs?.contract !== undefined &&
-      job.inputs.mode === "enforce" &&
       jobInputs?.readPastContract === false;
 
    const compileEnd = performance.now();
