@@ -25,6 +25,7 @@ paginator that would loop, or stop while `has_more_path` reads true, fails it. S
 `limit`, before any full one, is followed by another or has more after it by `has_more_path` or `total_path`, and where
 an empty page ends the pull below `total_path`.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: without them a page the API caps or empties can read as the end.
+A page the API cuts short after a full one, for its size say, reads as hidden rows, so the rows it left out are not read: keep `limit` low enough that it cuts none.
 """
 
 from __future__ import annotations
