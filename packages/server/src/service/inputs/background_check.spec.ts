@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import type { EnvironmentStore } from "../server_root/environment_store";
+import { EnvironmentNotFoundError } from "../../errors";
 import { PackageController } from "../../controller/package.controller";
 import type {
    ResourceRepository,
@@ -30,7 +31,13 @@ import {
 } from "../../test_helpers/temp_storage";
 import { parsePackageName, VersionRef } from "../core/identity";
 import { Environment } from "../environment/environment";
+import type { InputCheckQueue } from "../environment/input_check_queue";
 import { ExtractBinder } from "../extracts/extract_binding";
+import {
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../sessions/package_load_deadline";
+import { currentSessionScope } from "../sessions/scope";
 import { Package } from "../package/package";
 import { getPackageLoadPool } from "../package/load/package_load_pool";
 import * as bindingCheck from "../package/load/run_binding_check";
@@ -386,6 +393,115 @@ describe("a check the store could not take", () => {
    });
 });
 
+describe("a check whose caller goes away", () => {
+   /**
+    * Checks whose reads stop with their caller, as the session broker's do;
+    * the first `cut` find no time left. Each waits for `release` first.
+    */
+   function brokeredChecks(cut: number) {
+      const original = bindingCheck.runBindingCheck;
+      const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+      const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementation(
+         async (job) => {
+            const late = spy.mock.calls.length <= cut;
+            await gate;
+            return original(
+               late || currentSessionScope()?.signal?.aborted
+                  ? { ...job, deadline: performance.now() - 1 }
+                  : job,
+            );
+         },
+      );
+      return { spy, release };
+   }
+
+   /** A reload a client abandons, as the controller runs one. */
+   function reloadUntil(env: Environment, client: AbortSignal) {
+      return withPackageLoadDeadline(
+         PKG,
+         () =>
+            waitUnlessAborted(
+               undefined,
+               env.recheckVersion(PKG, V, "reload"),
+               () => undefined,
+            ),
+         { disconnect: client, startedAt: performance.now() },
+      ).catch((error: unknown) => error);
+   }
+
+   it("is run again on the timer, which the caller's cancel does not reach", async () => {
+      await published();
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      quickTimer(env);
+      table(COLUMN_GONE);
+      const { spy, release } = brokeredChecks(1);
+      try {
+         const client = new AbortController();
+         const reload = reloadUntil(env, client.signal);
+         expect(await pollUntil(() => spy.mock.calls.length === 1)).toBe(true);
+         client.abort(new Error("the client went away"));
+         expect(await reload).toBeInstanceOf(Error);
+         release();
+         expect(
+            await pollUntil(() => loaded.refusedInputCount() === 1, 5_000),
+         ).toBe(true);
+         expect(loaded.inputCheckUnfinished()).toBe(false);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   }, 30_000);
+
+   it("still answers the others who share it", async () => {
+      await published();
+      const env = await server();
+      const { spy, release } = brokeredChecks(0);
+      try {
+         await load(env);
+         expect(await pollUntil(() => spy.mock.calls.length === 1)).toBe(true);
+         table(COLUMN_GONE);
+         const client = new AbortController();
+         const reload = reloadUntil(env, client.signal);
+         const other = env.recheckVersion(PKG, V, "route");
+         client.abort(new Error("the client went away"));
+         expect(await reload).toBeInstanceOf(Error);
+         release();
+         const answered = await other;
+         expect(answered.inputCheckUnfinished()).toBe(false);
+         expect(answered.refusedInputCount()).toBe(1);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("refuses those who wait for it when the environment closes", async () => {
+      await published();
+      const env = await server();
+      const { spy, release } = brokeredChecks(0);
+      try {
+         await load(env);
+         expect(await pollUntil(() => spy.mock.calls.length === 1)).toBe(true);
+         const waiting = [
+            env.recheckVersion(PKG, V, "reload"),
+            env.recheckVersion(PKG, V, "route"),
+         ].map((check) => check.catch((error: unknown) => error));
+         const closed = env.closeAllConnections();
+         release();
+         await closed;
+         for (const error of await Promise.all(waiting)) {
+            expect(error).toBeInstanceOf(EnvironmentNotFoundError);
+         }
+         expect(spy.mock.calls.length).toBe(1);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+});
+
 describe("a loaded version", () => {
    it("is checked after an edit of a connection it reads, and not of another", async () => {
       await published();
@@ -405,6 +521,19 @@ describe("a loaded version", () => {
       edited("duckdb");
       await inputChecksSettled(env, PKG, V);
       expect(loaded.refusedInputCount()).toBe(1);
+   });
+
+   it("holds no shared place for its own duckdb", async () => {
+      await published();
+      const env = await server();
+      const { inputCheckQueue } = env as unknown as {
+         inputCheckQueue: InputCheckQueue;
+      };
+      const add = spyOn(inputCheckQueue, "add");
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect([...loaded.checkedConnections()]).toEqual(["duckdb"]);
+      expect([...add.mock.calls[0][1].connections()]).toEqual([]);
    });
 
    it("is checked again when a connection changes under a running check", async () => {

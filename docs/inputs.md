@@ -547,7 +547,7 @@ no stored table satisfies. The freshness keys follow the annotation pass
   and a manifest bind that recompiles the version. The version serves first, from what its last
   check found, and the check runs in the background: no load and no query waits for it, and a slow
   warehouse holds up neither. At most four run at once in an environment, and two of those that read
-  one connection, so a connection that does not answer does not hold up the versions on the others.
+  one connection (each package's own `duckdb` aside), so a connection that does not answer does not hold up the versions on the others.
   Until it ends, drift that began while the version was not loaded can
   answer. A version whose publish captured its contract is checked again after it too. A bind that
   names the same tables and moves only their freshness reuses the compiled models and starts no
@@ -561,7 +561,8 @@ no stored table satisfies. The freshness keys follow the annotation pass
 - **Until it finishes** (0.30.0): a check that failed or could not read everything
   (`load-check-incomplete`) runs again on the timer below, with the same backoff, until one does.
 - **On a re-check** (since 0.30.0 its answer, too, comes from a check that started after the request;
-  requests that arrive while one runs share the next): `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
+  requests that arrive while one runs share the next, which a caller that goes away does not stop, and
+  are refused with 404 if the environment closes first): `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare.
 - **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
   (`load-table-missing`), or, since 0.27.0, a contract column dropped or retyped

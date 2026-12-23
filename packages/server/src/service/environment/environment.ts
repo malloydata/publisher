@@ -306,6 +306,7 @@ import {
    enterLoadPhase,
    loadCancelledByClient,
    logLoadFailure,
+   outsideAnyLoad,
    outsideLoadSignal,
    packageLoadSignal,
    runExclusiveUnlessAborted,
@@ -5552,9 +5553,14 @@ export class Environment {
       }
       const served = () =>
          this.versionService?.cache.peek(packageName, versionId);
-      locks.detach(async () =>
+      const add = async () =>
          this.inputCheckQueue.add(JSON.stringify([packageName, versionId]), {
-            connections: () => served()?.checkedConnections() ?? new Set(),
+            connections: () => {
+               // Each package's sandbox is its own, so it is no shared limit.
+               const names = new Set(served()?.checkedConnections());
+               names.delete(PACKAGE_SANDBOX_CONNECTION);
+               return names;
+            },
             run: async () => {
                if (this.closed || !served()) return;
                try {
@@ -5575,8 +5581,8 @@ export class Environment {
                   if (copy) this.reconcileRefusedRecheck(packageName, copy);
                }
             },
-         }),
-      );
+         });
+      locks.detach(() => outsideAnyLoad(add));
    }
 
    /**
@@ -5692,7 +5698,8 @@ export class Environment {
     * the package's lock and then the version's, as a reload is. Returns the
     * copy now served. One runs at a time per version: a caller that waits for
     * the answer gets one read after it asked, so while one runs it shares the
-    * next with any other such caller; the rest join the one running.
+    * next with any other such caller; the rest join the one running. Once
+    * the environment closes, whoever waits is refused with 404.
     */
    public recheckVersion(
       packageName: string,
@@ -5736,11 +5743,9 @@ export class Environment {
             },
          );
       }
-      const started = this.recheckVersionOnce(
-         packageName,
-         versionId,
-         trigger,
-         scheduledFor,
+      // Outside its caller's load: others share it, and its timer outlives it.
+      const started = outsideAnyLoad(() =>
+         this.recheckVersionOnce(packageName, versionId, trigger, scheduledFor),
       );
       const slot = this.stateSlot(packageName, versionId);
       slot.inputs.recheck = {
@@ -5772,12 +5777,21 @@ export class Environment {
       return started;
    }
 
+   /** 404 once closed: a check has no connections left to read. */
+   private assertOpenForChecks(): void {
+      if (!this.closed) return;
+      throw new EnvironmentNotFoundError(
+         `Environment ${this.environmentName} not found: it is closed`,
+      );
+   }
+
    private async recheckVersionOnce(
       packageName: string,
       versionId: string,
       trigger: RecheckTrigger,
       scheduledFor?: Package,
    ): Promise<Package> {
+      this.assertOpenForChecks();
       const versions = this.versionService;
       if (!versions) {
          throw new BadRequestError(
@@ -5883,7 +5897,7 @@ export class Environment {
          const generation = this.connectionGeneration;
          check = await copy.readInputCheck();
          // Closing: its connections are going, so what it read says nothing.
-         if (this.closed) return copy;
+         this.assertOpenForChecks();
          const now = served();
          if (now && now !== copy) {
             copy = now;
@@ -6212,7 +6226,7 @@ export class Environment {
               this.refusedRecheckMaxMs,
            );
       const copy = new WeakRef(loaded);
-      const timer = setTimeout(() => {
+      const due = () => {
          const served = copy.deref();
          // The version unloaded, or another copy took its place (which
          // schedules its own): nothing to re-check here.
@@ -6274,7 +6288,7 @@ export class Environment {
          void running.catch((error) => {
             // The copy it was scheduled for left service before the
             // re-check reached it: nothing to re-check.
-            if (error instanceof StaleRecheckError) return;
+            if (error instanceof StaleRecheckError || this.closed) return;
             logger.warn(
                sweep
                   ? "A sweep's re-check of a version's inputs failed"
@@ -6292,7 +6306,9 @@ export class Environment {
                this.scheduleRefusedRecheck(packageName, served);
             }
          });
-      }, delay);
+      };
+      // Not in the scope of the check or load that sets it, which may be cut.
+      const timer = outsideAnyLoad(() => setTimeout(due, delay));
       timer.unref?.();
       slot.inputs.refusedRecheck = { copy, attempt, timer, sweep };
    }
