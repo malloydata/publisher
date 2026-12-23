@@ -25,6 +25,8 @@ import tempfile
 import shlex
 import types
 import unittest
+import urllib.error
+import urllib.parse
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -9279,13 +9281,15 @@ class ServedGuardTest(Base):
                 raise got
             return got
         pkgs = self.served if base == "http://box" else self.published
+        path, _, asked = path.partition("?")
+        if "includeHidden" in asked:
+            raise urllib.error.HTTPError("u", 400, "Bad Request", {}, None)  # a server that hides them
         parts = path.split("/")
         if path.endswith("/packages"):
             return [{"name": n} for n in pkgs]
         pkg = parts[5]
         if parts[-1] == "models":
             return [{"path": m} for m in pkgs[pkg]]
-        import urllib.parse
         return {"sourceText": pkgs[pkg][urllib.parse.unquote(parts[-1])]}
 
     def test_an_improve_loop_needs_a_model_server_that_watches_the_target(self):
@@ -9381,7 +9385,7 @@ class ServedGuardTest(Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         (repo / "m.malloy").write_text("source: s is d.table('x') extend { measure: n is count() }")
         for name, value in (("WATCH_SETTLE_S", 0.05), ("WATCH_ADOPT_PAUSE_S", 0.01), ("WATCH_QUIET_S", 0.1),
-                            ("WATCH_ADOPT_S", 1.0)):
+                            ("WATCH_ADOPT_S", 1.0), ("RELOAD_WAIT_S", 1.0)):
             p = mock.patch.object(record, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -9393,7 +9397,7 @@ class ServedGuardTest(Base):
     def test_a_measure_right_after_an_edit_waits_for_the_server_to_serve_it(self):
         """A watching server loads an edit a moment after the save. A run begun before that was answered, paid
         for, and refused at its end because the server had loaded again under it."""
-        self.edited()
+        repo = self.edited()
         old, new = {"sourceContentSha": "old", "servedRevision": "r1"}, {"sourceContentSha": "new", "servedRevision": "r2"}
         self.loads = [old, {**old, "status": {"loading": True}}, new]
         asked, base = [], self.http
@@ -9402,6 +9406,7 @@ class ServedGuardTest(Base):
             if path.endswith("?reload=true"):
                 asked.append(path)
                 self.loads = [{"sourceContentSha": "new", "servedRevision": "r3"}]
+                self.served[TARGET] = {"m.malloy": (repo / "m.malloy").read_text()}
                 return {"sourceContentSha": "new"}
             return base(server, path, timeout)
         record.publisher_rest.get_json = http
@@ -9413,14 +9418,19 @@ class ServedGuardTest(Base):
         self.assertEqual((len(asked), len(self.answered())), (1, 2))
 
     def test_a_measure_is_refused_unpaid_when_the_server_does_not_serve_the_files(self):
-        import urllib.error
-        self.edited()
+        repo = self.edited()
+        self.served[TARGET] = {"m.malloy": (repo / "m.malloy").read_text()}
         base = self.http
         load = {"sourceContentSha": "old", "servedRevision": "r1"}
 
         def fails(server, path, timeout=30):
             if path.endswith("?reload=true"):
                 raise urllib.error.HTTPError("u", 424, "Failed Dependency", {}, None)
+            return base(server, path, timeout)
+
+        def down(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
             return base(server, path, timeout)
 
         def turns(server, path, timeout=30):
@@ -9433,6 +9443,7 @@ class ServedGuardTest(Base):
         turns.n = 0
         for http, loads, why in (
                 (fails, [load], "could not load the files on disk (HTTP Error 424"),
+                (down, [load], "did not answer the reload"),
                 (base, [{**load, "status": {"loading": True}}], "still loading"),
                 (turns, [load], "did not hold one load")):
             with self.subTest(why):
@@ -9442,6 +9453,109 @@ class ServedGuardTest(Base):
                 self.assertIn(why, msg)
                 self.assertIn("Nothing was measured and nothing was paid for", msg)
                 self.assertEqual(self.answered(), [])
+
+    def reloads(self, repo, answer):
+        """The server's reload route answers with `answer(timeout)`, and it serves the files in `repo`."""
+        asked, base = [], self.http
+        self.served[TARGET] = {f.name: f.read_bytes().decode() for f in repo.glob("*.malloy")}
+
+        def http(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                asked.append(timeout)
+                return answer(timeout)
+            return base(server, path, timeout)
+        record.publisher_rest.get_json = http
+        return asked
+
+    def test_a_package_that_loads_slowly_is_waited_for_and_asked_to_reload_once(self):
+        """Its reload took over 30 s, R's own limit: R said the model did not compile, remembered nothing, and
+        every next R measure sent the same reload and was refused the same way."""
+        repo = self.edited()
+        self.loads = [{"sourceContentSha": "old", "servedRevision": "r1"}]
+
+        def slow(timeout):
+            if timeout < 120:
+                raise TimeoutError("timed out")
+            self.loads = [{"sourceContentSha": "new", "servedRevision": "r2"}]
+            return {"sourceContentSha": "new"}
+        with mock.patch.object(record, "RELOAD_WAIT_S", 600.0):
+            asked = self.reloads(repo, slow)
+            self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 1))
+        self.assertIn("up to 10 minutes", self.err)
+
+    def test_a_reload_with_no_answer_yet_is_not_sent_again_nor_called_a_model_that_does_not_compile(self):
+        repo = self.edited()
+        self.loads = [{"sourceContentSha": "old", "servedRevision": "r1"}]
+
+        def silent(timeout):
+            raise TimeoutError("timed out")
+        asked = self.reloads(repo, silent)
+        for _ in range(2):
+            msg = self.refused("measure")
+            self.assertIn("has not answered the reload", msg)
+            self.assertIn("Nothing was measured and nothing was paid for", msg)
+            self.assertNotIn("compile the model and fix", msg)
+        self.assertEqual((len(asked), self.answered()), (1, []))
+        # It finished: the new load is the one R asked for, of the files as they still are.
+        self.loads = [{"sourceContentSha": "new", "servedRevision": "r2"}]
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 1))
+        self.assertEqual(list(self.state()["served_shas"].values()), ["new"])
+
+    def test_a_long_load_after_a_save_is_waited_for_past_the_minute(self):
+        repo = self.edited()
+        now = {"sourceContentSha": "new", "servedRevision": "r2"}
+        self.loads = [{"sourceContentSha": "old", "servedRevision": "r1", "status": {"loading": True}}] * 60 + [now]
+        self.reloads(repo, lambda timeout: {"sourceContentSha": "new"})
+        with mock.patch.object(record, "WATCH_ADOPT_S", 0.2), mock.patch.object(record, "RELOAD_WAIT_S", 30.0):
+            self.assertEqual(self.R("measure")[0], 0, self.err)
+
+    def test_a_watched_server_that_reads_another_folder_is_refused_and_its_hash_not_kept(self):
+        """Its reload answered for its own folder, and R kept that hash as the hash of the files in [model] repo."""
+        repo = self.edited()
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.reloads(repo, lambda timeout: {"sourceContentSha": "c1"})
+        self.served[TARGET] = {"m.malloy": "source: s is d.table('x')"}
+        for _ in range(2):
+            msg = self.refused("measure")
+            self.assertIn("m.malloy", msg)
+            self.assertIn("another folder", msg)
+        self.assertEqual((self.answered(), self.state().get("served_shas") or {}), ([], {}))
+
+    def test_a_file_the_server_hides_is_said_not_checked_and_its_hash_is_not_kept_as_checked(self):
+        """A package with an index.malloy shows only that file. A healthy run goes on, and says so."""
+        repo = self.edited()
+        (repo / "index.malloy").write_text("import 'm.malloy'")
+        (repo / "page.malloy").write_text("## artifact { layout=grid }\nimport 'm.malloy'")  # a report, no model
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        asked = self.reloads(repo, lambda timeout: {"sourceContentSha": "c1"})
+        self.served[TARGET] = {"index.malloy": "import 'm.malloy'"}
+        for _ in range(2):
+            self.assertEqual(self.R("measure")[0], 0, self.err)
+            self.assertIn("cannot tell whether", self.err)
+            self.assertIn("it does not show m.malloy, so", self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 2))
+        self.assertEqual(self.state().get("served_shas") or {}, {})
+        # A model edit the server answers with the same content is one it did not read.
+        (repo / "m.malloy").write_text("source: s is d.table('y')")
+        self.assertIn("did not read the edit", self.refused("measure"))
+        self.assertEqual(len(self.answered()), 2)
+        # Nor is a wrong index.malloy taken: what the server does show is compared.
+        self.served[TARGET] = {"index.malloy": "import 'other.malloy'"}
+        self.assertIn("index.malloy", self.refused("measure"))
+
+    def test_line_endings_are_compared_as_they_are(self):
+        """A model saved with CRLF was read back with LF, and a healthy server was refused as another model."""
+        repo = self.edited()
+        text = "source: s is d.table('x')\r\n  extend {}\r\n"
+        (repo / "m.malloy").write_bytes(text.encode())
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.served[TARGET] = {"m.malloy": text}
+        self.watch = {"enabled": False, "environmentName": ""}
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.served[TARGET] = {"m.malloy": text.replace("\r\n", "\n")}
+        self.assertIn("m.malloy", self.refused("measure"))
 
     def test_a_published_version_that_is_not_the_files_on_disk_is_refused_unpaid(self):
         """A published version never changes, so waiting or reloading would answer for the wrong files."""

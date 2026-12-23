@@ -227,6 +227,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 from typing import Callable
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
@@ -5643,16 +5644,19 @@ def serve_kept_edits(a, st: State, kept: dict) -> bool:
 
 
 def files_served(a, st: State, base: str, env: str, target: str) -> None:
-    """Wait, up to WATCH_ADOPT_S, until the model server serves the model's files as they are on disk now and
-    holds one load of them for WATCH_SETTLE_S; refuse when it does not. A run begun while a watching server is
-    about to load a saved edit is refused when it ends (moved_during), after its answers were paid for.
+    """Wait until the model server serves the model's files as they are on disk now and holds one load of them
+    for WATCH_SETTLE_S; refuse when it does not. A run begun while a watching server is about to load a saved
+    edit is refused when it ends (moved_during), after its answers were paid for. The wait is WATCH_ADOPT_S,
+    and the time the server spends loading is not counted in it: that has a limit of its own, RELOAD_WAIT_S.
 
     No route says which files a load read, but a reload's reply carries the hash of what it read. So for files
-    R has not seen served (served_shas) a watching server is asked to reload once, and what it serves is held
+    R has not seen served (seen_shas) a watching server is asked to reload once, and what it serves is held
     to that hash; for files R has seen served, only when it has not come back with their hash in WATCH_QUIET_S.
-    A server that does not watch answers a reload with the version it has, so its models are compared with the
-    files instead (not when R has a command that serves them). With no [model] repo there is nothing on disk
-    to compare, and only the hold is checked."""
+    Then the text of each model it shows is compared with the file on disk, watched or not: a server that
+    reads another folder, or a published version, answers a reload for its own files. A model it does not show
+    cannot be compared: that is said, and the run goes on, because a package with an index.malloy hides every
+    other file on a healthy server. The files are not compared when R has a command that serves them to a
+    server that does not watch, nor with no [model] repo: only the hold is checked."""
     unpaid = "Nothing was measured and nothing was paid for."
     if not identity_or_none(base, env, target):
         print(f"# {base} does not say which load of {target} it serves: not checked against the files on disk",
@@ -5661,54 +5665,99 @@ def files_served(a, st: State, base: str, env: str, target: str) -> None:
     repo = model_repo(a)
     watched = repo is not None and watched_environment(base) == env
     tree = snapshot_tree(a) if watched else None
-    start = quiet_from = time.monotonic()
+    start = quiet_from = looked = time.monotonic()
+    loading = 0.0  # how long the server was seen loading
     asked = None  # the tree the server was asked to reload for
     held, since = None, start
     while True:
-        now = None if publisher_rest.package_loading(base, env, target) else identity_or_none(base, env, target)
+        busy = publisher_rest.package_loading(base, env, target)
+        now = None if busy else identity_or_none(base, env, target)
+        last, looked = looked, time.monotonic()
+        if busy:
+            if not loading:
+                print(f"# the server is loading {target}: waiting for it, {RELOAD_WORDS}", file=sys.stderr)
+            loading += looked - last
         if now != held:
-            held, since = now, time.monotonic()
-        if now and time.monotonic() - since >= WATCH_SETTLE_S:
+            held, since = now, looked
+        if now and looked - since >= WATCH_SETTLE_S:
             on_disk = snapshot_tree(a) if watched else None
             if on_disk != tree:  # saved again while R waited
-                tree, quiet_from, held = on_disk, time.monotonic(), None
+                tree, quiet_from, held = on_disk, looked, None
                 continue
-            known = served_shas(st).get(tree) if tree else None
+            known = seen_shas(st).get(tree) if tree else None
             if not tree or known == now.get("sourceContentSha"):
                 break
-            if asked != tree and (not known or time.monotonic() - quiet_from >= WATCH_QUIET_S):
+            if asked != tree and (not known or looked - quiet_from >= WATCH_QUIET_S):
                 asked, held = tree, None
                 try:
-                    why = reload_read(st, base, env, tree)
-                except Exception as exc:  # noqa: BLE001
+                    why = reload_read(a, st, base, env, tree)
+                except ReloadUnanswered as exc:
+                    raise Refused(f"{exc}. {unpaid}", "wait for the load to finish, then measure. R does not send "
+                                  "that reload again while it runs") from None
+                except urllib.error.HTTPError as exc:
                     raise Refused(f"the model server could not load the files on disk ({exc}), so it serves an "
                                   f"earlier model. {unpaid}",
                                   f"compile the model and fix what it names (GET {base.rstrip('/')}/api/v0/status "
                                   f"names it under loadErrors), then measure") from None
+                except (OSError, ValueError) as exc:
+                    raise Refused(f"the model server did not answer the reload R asked for ({exc}). {unpaid}",
+                                  "check that the server runs and answers, then measure") from None
                 if why:
                     raise Refused(f"{why}. {unpaid}", "check that the server watches [model] repo's folder, then "
                                                       "measure")
+                looked = time.monotonic()
+                start += looked - since  # the reload had a limit of its own
                 continue
-        if time.monotonic() - start >= WATCH_ADOPT_S:
-            waited = f"after {WATCH_ADOPT_S:.0f} s"
-            raise Refused((f"the model server is still loading {target} {waited}" if not now else
+        waited = f"after {looked - start:.0f} s"
+        if loading >= RELOAD_WAIT_S or not busy and looked - start - loading >= WATCH_ADOPT_S:
+            raise Refused((f"the model server is still loading {target} {waited}" if busy else
                            f"the model server does not serve the files on disk {waited}" if held and
-                           time.monotonic() - since >= WATCH_SETTLE_S else
+                           looked - since >= WATCH_SETTLE_S else
                            f"the model server did not hold one load of {target} for {WATCH_SETTLE_S:g} s, {waited}")
                           + f". {unpaid}", "stop whatever is saving the model's files or reloading the server, then "
                                            "measure")
         time.sleep(WATCH_ADOPT_PAUSE_S)
-    if repo is None or watched or serve_command(a):
+    if repo is None or not watched and serve_command(a):
         return
-    import config
-    disk = {f.relative_to(repo).as_posix(): f.read_text() for f in config.malloy_files(repo)}
-    differ = sorted(p for p, text in publisher_rest.package_models(base, env, target).items()
-                    if text and disk.get(p) != text)
+    differ, unseen = served_against_disk(base, env, target, repo)
     if differ:
-        raise Refused(f"the model server does not serve the files in {repo}: {', '.join(differ)} differ(s), and it "
-                      f"does not watch {env}, so it never will. {unpaid}",
-                      f"serve them (publish them as a new version, or start the server with --watch-env {env}), or "
-                      f"point [model] repo in eval.toml at the files it serves, then measure")
+        raise Refused(f"the model server does not serve the files in {repo}: {some_paths(differ)} differ(s), "
+                      + ("so it reads another folder" if watched else
+                         f"and it does not watch {env}, so it never will") + f". {unpaid}",
+                      (f"start the server on {repo}" if watched else
+                       f"serve them (publish them as a new version, or start the server with --watch-env {env})")
+                      + ", or point [model] repo in eval.toml at the files it serves, then measure")
+    if unseen:
+        print(f"# cannot tell whether {base} serves {repo} as it is on disk: it does not show {some_paths(unseen)}, "
+              f"so R did not compare {'it' if len(unseen) == 1 else 'them'}. The run goes on."
+              + (" Its index.malloy hides them. Fix: start the server with "
+                 "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true and R compares every file"
+                 if (repo / "index.malloy").is_file() else ""), file=sys.stderr)
+
+
+def some_paths(paths: list[str]) -> str:
+    return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+def served_against_disk(base: str, env: str, target: str, repo: pathlib.Path) -> tuple[list[str], list[str]]:
+    """(the models the server shows with other text than the file in `repo`, the models of `repo` it does not
+    show). Bytes are compared, line endings included. A package with an index.malloy shows only that, unless
+    the server is set to show the files it hides, and a host may withhold a text: such a file is in the
+    second list, never the first. A report (a file with an ## artifact tag) is no model, and is in neither
+    when the server does not list it."""
+    import config
+    disk = {f.relative_to(repo).as_posix(): f.read_bytes() for f in config.malloy_files(repo)}
+    try:
+        served = publisher_rest.package_models(base, env, target, hidden=True)
+    except (OSError, ValueError):
+        try:
+            served = publisher_rest.package_models(base, env, target)
+        except (OSError, ValueError):
+            served = {}
+    shown = {p: text for p, text in served.items() if text}
+    return (sorted(p for p, text in shown.items() if disk.get(p, b"").decode("utf-8", "replace") != text),
+            sorted(p for p, text in disk.items()
+                   if p not in shown and not domains.ARTIFACT.search(text.decode("utf-8", "replace"))))
 
 
 def served_guards(a, st: State, role: str) -> None:
@@ -12837,6 +12886,9 @@ WATCH_SETTLE_S = 1.0
 # How long a watching server may go on serving the load from before R wrote before R asks it to reload: a
 # write that changes no file the server recompiles for (a data file) never makes a new load.
 WATCH_QUIET_S = 5.0
+# How long R waits for one load of a package, its own reload or a watching server's: a large one takes minutes.
+RELOAD_WAIT_S = 600.0
+RELOAD_WORDS = f"up to {RELOAD_WAIT_S / 60:.0f} minutes for a large package"
 
 
 def served_load(a, st: State) -> dict | None:
@@ -12870,6 +12922,37 @@ def served_shas(st: State) -> dict:
     return st.setdefault("served_shas", {})
 
 
+def seen_shas(st: State) -> dict:
+    """served_shas, and the hash of each tree R could not compare with what is served, because the server does
+    not show every model (`served_unchecked`): what a tree came back as before, checked or not."""
+    return {**(st.get("served_unchecked") or {}), **served_shas(st)}
+
+
+def keep_sha(a, st: State, base: str, env: str, tree: str | None, sha: str | None) -> str | None:
+    """Keep `sha` as the content hash the server serves `tree` as, once the text it serves is the files'
+    (served_against_disk). Otherwise why not, with nothing kept: a server that reads another folder answers a
+    reload with that folder's hash. When it does not show every model, the hash is kept apart
+    (`served_unchecked`), and an edit to a model that left the hash as it was is one the server did not read."""
+    repo = model_repo(a)
+    if not tree or not sha:
+        return None
+    differ, unseen = served_against_disk(base, env, st.get("target"), repo) if repo else ([], [])
+    if differ:
+        return (f"the server loaded {st.get('target')} and does not serve the files in {repo} "
+                f"({some_paths(differ)} differ(s)): it reads another folder")
+    if unseen:
+        for was, h in seen_shas(st).items():
+            if h == sha and was != tree and (git(repo, "diff-tree", "-r", "--name-only", was, tree, "--",
+                                                 "*.malloy") or "").strip():
+                return (f"the server loaded {st.get('target')} and did not read the edit in {repo}: a model file "
+                        f"changed, and it still serves content {sha[:12]}, so it reads another folder")
+        st.setdefault("served_unchecked", {})[tree] = sha
+    else:
+        served_shas(st)[tree] = sha
+    st.save()
+    return None
+
+
 def reload_target(a, st: State, tree: str | None = None, was: dict | None = None,
                   force: bool = False) -> str | None:
     """Make the model server serve the target's files, which hold `tree`. None once the server is seen to
@@ -12895,30 +12978,72 @@ def reload_target(a, st: State, tree: str | None = None, was: dict | None = None
             watched = None
         if watched == env:
             return adopted(a, st, base, env, tree, was)
-        return reload_read(st, base, env, tree)
+        return reload_read(a, st, base, env, tree)
     except Exception as exc:  # noqa: BLE001
         return f"the reload of {target} was not confirmed ({exc})"
 
 
-def reload_read(st: State, base: str, env: str, tree: str | None) -> str | None:
+class ReloadUnanswered(Exception):
+    """R asked for a reload and the server has not said how it ended. It may still be running."""
+
+
+def ask_reload(st: State, base: str, env: str, tree: str | None) -> str | None:
+    """Ask the server to reload the target, and return the content hash of the files it read. It waits
+    RELOAD_WAIT_S for the reply. With none, the reload is kept in the state (`reload_open`) and is not sent
+    again while it may still run: a load the server made since is that reload's, so its hash is the one of
+    the files, when they are the same tree. Raises ReloadUnanswered while there is no such load, and what
+    urllib raises when the server refused the reload (an HTTPError: a model that does not compile, say) or
+    could not be reached."""
+    target = st.get("target")
+
+    def closed() -> None:
+        st.pop("reload_open")
+        st.save()  # also when the caller refuses next: the reload ended
+    now_ = publisher_rest.package_identity(base, env, target) or {}
+    open_ = st.get("reload_open") or {}
+    if open_:
+        new = now_.get("servedRevision") not in (None, open_.get("revision"))
+        ago = time.time() - open_["at"]
+        if not new and ago < 2 * RELOAD_WAIT_S:
+            raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for {ago:.0f} s ago, "
+                                   f"and still serves the load from before it")
+        closed()
+        if new and open_.get("revision") and open_.get("tree") == tree:
+            return now_.get("sourceContentSha")
+    st["reload_open"] = {"tree": tree, "revision": now_.get("servedRevision"), "at": time.time()}
+    st.save()
+    print(f"# asking the server to load {target}'s files again: waiting for its answer, {RELOAD_WORDS}",
+          file=sys.stderr)
+    try:
+        got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true",
+                                      timeout=RELOAD_WAIT_S)
+    except Exception as exc:  # noqa: BLE001
+        cause = exc if isinstance(exc, urllib.error.HTTPError) else getattr(exc, "reason", None) or exc
+        if getattr(cause, "code", None) in (502, 504) or isinstance(cause, (TimeoutError, ConnectionError)) \
+                and not isinstance(cause, ConnectionRefusedError):
+            raise ReloadUnanswered(f"the server has not answered the reload of {target} R asked for ({cause}). That "
+                                   f"says nothing of whether the model compiles: the load may still be running") from exc
+        closed()
+        raise
+    closed()
+    return got.get("sourceContentSha") if isinstance(got, dict) else None
+
+
+def reload_read(a, st: State, base: str, env: str, tree: str | None) -> str | None:
     """Ask the server to reload the target: the reply carries the content hash of the files it read then.
     None when that is `tree`'s (or `tree` was never seen served, and the hash is learned as its own);
-    otherwise why not. Raises when the server does not answer."""
+    otherwise why not. Raises when the server does not answer (ask_reload)."""
     target = st.get("target")
-    got = publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{target}?reload=true")
-    sha = got.get("sourceContentSha") if isinstance(got, dict) else None
-    known = served_shas(st).get(tree) if tree else None
+    sha = ask_reload(st, base, env, tree)
+    known = seen_shas(st).get(tree) if tree else None
     if known and sha and sha != known:
         return (f"the reload of {target} serves content {sha[:12]}, and model tree {tree[:12]} was served "
                 f"as {known[:12]}: the server did not read the files R wrote")
-    if tree and sha:
-        served_shas(st)[tree] = sha
-        st.save()
-    return None
+    return keep_sha(a, st, base, env, tree, sha)
 
 
 def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | None) -> str | None:
-    """Wait, up to WATCH_ADOPT_S, for a watching server to serve `tree`, which R just wrote over the load
+    """Wait, up to WATCH_ADOPT_S (RELOAD_WAIT_S while it is loading), for a watching server to serve `tree`, which R just wrote over the load
     `was` (None when R wrote nothing: the files held it already, so only a known content hash is checked).
     None once it does; otherwise why not.
 
@@ -12937,7 +13062,7 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
     a write that changes only a file the server does not recompile for (a data file) makes no new load, and
     a save that does not compile makes the reload fail, which R refuses on."""
     target = st.get("target")
-    shas = served_shas(st)
+    shas = seen_shas(st)
     known = shas.get(tree) if tree else None
     if was is None and not known:
         return None  # nothing written, and nothing known to check what is served against
@@ -12955,28 +13080,29 @@ def adopted(a, st: State, base: str, env: str, tree: str | None, was: dict | Non
                 if sha == known:
                     return None
             elif sha in others:
-                return reload_read(st, base, env, tree)
+                return reload_read(a, st, base, env, tree)
             else:
                 if now != held:
                     held, since = now, time.monotonic()
                 if time.monotonic() - since >= WATCH_SETTLE_S:
-                    if tree:
-                        shas[tree] = sha
-                        st.save()
-                    return None
+                    return keep_sha(a, st, base, env, tree, sha)
         else:
             # An unreadable answer, or one that is not the new load, ends the hold: the settle interval counts
             # only looks in a row that each saw the same new load.
             held = since = None
-            if was is not None and now == was and time.monotonic() - start >= WATCH_QUIET_S:
+            if was is not None and now == was and time.monotonic() - start >= WATCH_QUIET_S \
+                    and not publisher_rest.package_loading(base, env, target):
                 try:
-                    return reload_read(st, base, env, tree)
+                    return reload_read(a, st, base, env, tree)
+                except ReloadUnanswered as exc:
+                    return str(exc)
                 except Exception as exc:  # noqa: BLE001
                     return (f"the watching server still serves the load it had before R wrote {target}'s files "
                             f"({WATCH_QUIET_S:.0f} s), and R's own reload of it failed ({exc}): a save that "
                             f"does not compile keeps the earlier model. GET {base.rstrip('/')}/api/v0/status "
                             f"names it under loadErrors")
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline and not (time.monotonic() < start + RELOAD_WAIT_S and
+                                                 publisher_rest.package_loading(base, env, target)):
             break
         time.sleep(WATCH_ADOPT_PAUSE_S)
     sha = (last or {}).get("sourceContentSha")
@@ -13014,7 +13140,7 @@ def write_and_reload(a, st: State, tree: str) -> bool:
         print(f"# the model's files could not be made model tree {tree[:12]} (git in the model's repository)",
               file=sys.stderr)
         return False
-    if wrote and was is None and served_shas(st).get(tree) is None and served_load(a, st) is not None:
+    if wrote and was is None and seen_shas(st).get(tree) is None and served_load(a, st) is not None:
         # The server answers now but did not before the write: R cannot tell its next load from the last.
         print(f"# {st.get('target')}: not served: the model server did not say what it served before R wrote "
               f"model tree {tree[:12]}, so R cannot tell the load of it from the one before. Fix: check the "

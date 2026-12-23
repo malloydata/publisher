@@ -66,7 +66,7 @@ LAKE_SLOTS = 4
 WAREHOUSE_SLOTS = 8
 DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 LOAD_BASIS = "estimate"
-ARTIFACT = re.compile(r"^\s*##\s*artifact\b", re.M)
+ARTIFACT = re.compile(r"^\s*##\|?\s*artifact\b", re.M)
 
 
 def settings(get: Any) -> dict[str, Any]:
