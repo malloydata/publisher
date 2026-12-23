@@ -83,7 +83,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LANDING_DRY_RUN } from "./branch-watch.mjs";
+import { isPullRequestRun, LANDING_DRY_RUN } from "./branch-watch.mjs";
 import { repo } from "./github.mjs";
 import { ARTIFACT } from "./gate-reuse.mjs";
 import { appsOn, prComments } from "./identities.mjs";
@@ -811,11 +811,14 @@ export function collect(opts, io) {
     "--limit",
     "100",
     "--json",
-    "databaseId,workflowName,event,status,conclusion,url,createdAt",
+    "databaseId,workflowName,event,headBranch,status,conclusion,url,createdAt",
   ]).filter(
     // The landing dry run is advisory, never the tip's CI (branch-watch.mjs).
+    // Nor is a pull request's run: the open landing PR's head is the tip, and
+    // its newer run, skipped or passed, would hide the push run's failure.
     (r) =>
       r.workflowName !== LANDING_DRY_RUN &&
+      !isPullRequestRun({ event: r.event, branch: r.headBranch }) &&
       (opts.skipRun === undefined || r.databaseId !== opts.skipRun),
   );
   // The gate marks on the tip. A patch reads the commit statuses the gates

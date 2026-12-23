@@ -238,7 +238,7 @@ export function withFirstFailure(runs) {
  * entries"). CodeQL's default setup runs on a PR with the event `dynamic`, on
  * the PR's ref.
  */
-const isPullRequestRun = (r) =>
+export const isPullRequestRun = (r) =>
   String(r.event ?? "").startsWith("pull_request") ||
   String(r.branch ?? "").startsWith("refs/pull/");
 
