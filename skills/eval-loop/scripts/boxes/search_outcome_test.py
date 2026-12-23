@@ -239,6 +239,9 @@ class TheStoredValues(unittest.TestCase):
                 ("{ where: (team_code ? 'GB' | 'NYG') and not teams.nick != \"Bears\" }",
                  [(self.CODE, "GB"), (self.CODE, "NYG"), (self.NAME, "Bears")]),
                 ("{ aggregate: n is c { where: teams.nick = 'O\\'Hare' } / c -- 'x'\n }", [(self.NAME, "O'Hare")]),
+                # An escape is read as the server reads it, and one that is not whole is not guessed at.
+                (r"{ where: team_code = '\u0047B' | '\u0032\u0030' }", [(self.CODE, "GB")]),
+                (r"{ where: team_code = '\u00B' }", None),
                 ("{ where: teams.nick = 'a, b} and c' }", [(self.NAME, "a, b} and c")]),
                 # A number, a date and a period code are not named values, and a text outside a filter is none.
                 ("{ where: season = '2023-24', day = @2024-01-02 group_by: x is concat(team_code, ' of') }", []),
@@ -284,6 +287,10 @@ class TheStoredValues(unittest.TestCase):
         for text, state in ((long, "returned"), (long + "b", "")):
             got = R.value_reading([cut], routes({**self.BY_CODE, "query": f"run: plays -> {{ where: team_code = '{text}' }}"}))
             self.assertEqual(got["values"][0]["state"], state)
+        # And a stored value the record clipped may only start as the filter's does.
+        got = R.value_reading([{**cut, "values_clipped": [self.CODE]}],
+                              routes({**self.BY_CODE, "query": f"run: plays -> {{ where: team_code = '{long}' }}"}))
+        self.assertEqual((got["values"][0]["state"], got["unknown"]), ("", "not_recorded"))
         # Outside the count: no text in the filter, and no route.
         self.assertIsNone(R.value_reading([wrong], routes({**self.BY_CODE, "query": "run: plays -> { where: season = 1 }"})))
         self.assertIsNone(R.value_reading([wrong], None))

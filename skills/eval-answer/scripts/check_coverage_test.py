@@ -449,18 +449,24 @@ class ServedModelText(unittest.TestCase):
     INDEX = 'import "models/orders.malloy"\nexport { orders }'
     ORDERS = 'import "../base.malloy"\nsource: orders is base'
 
-    def test_a_folder_on_this_machine_is_read_whole(self):
+    def test_a_published_version_s_own_folder_is_read_whole_and_a_leftover_one_never(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             (root / "models").mkdir()
             (root / "index.malloy").write_text(self.INDEX)
             (root / "models" / "orders.malloy").write_text(self.ORDERS)
-            with mock.patch("publisher_rest.served_package_dir", return_value=root):
+            with mock.patch("publisher_rest.served_package_dir", return_value=root), \
+                 mock.patch("publisher_rest.package_version", return_value={"id": "1.0.0"}):
                 text, partial = cc.served_model_text("http://p", "e", "p")
-        self.assertIn("source: orders", text)
+            # Unversioned: the folder may be a copy an earlier start left, so the server is asked.
+            served = {"index.malloy": self.INDEX, "models/orders.malloy": "source: orders is served"}
+            now, _ = self.over_rest(True, served, root)
+        self.assertIn("source: orders is base", text)
         self.assertIsNone(partial)
+        self.assertIn("source: orders is served", now)
+        self.assertNotIn("source: orders is base", now)
 
-    def over_rest(self, allowed, files):
+    def over_rest(self, allowed, files, folder=None):
         def fake(base, path, timeout=30):
             if "Hidden" in path and not allowed:
                 raise urllib.error.HTTPError(path, 400, "refused", {}, None)
@@ -469,7 +475,8 @@ class ServedModelText(unittest.TestCase):
             if not name:
                 return [{"path": p} for p in shown]
             return {"sourceText": shown[urllib.parse.unquote(name)]}
-        with mock.patch("publisher_rest.served_package_dir", return_value=None), \
+        with mock.patch("publisher_rest.served_package_dir", return_value=folder), \
+             mock.patch("publisher_rest.package_version", return_value={"id": None}), \
              mock.patch("publisher_rest.get_json", side_effect=fake):
             return cc.served_model_text("http://p", "e", "p")
 

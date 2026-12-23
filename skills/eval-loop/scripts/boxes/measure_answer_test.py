@@ -585,13 +585,14 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def rebuild(self, blocks):
+    def rebuild(self, blocks, finished=True):
         d = self.tmp / "art" / "q1"
         d.mkdir(parents=True)
         events = [{"type": kind, "message": {"content": content}}
                   for kind, content in blocks]
-        events.append({"type": "result", "subtype": "success",
-                       "is_error": False, "usage": {}, "num_turns": 1})
+        if finished:
+            events.append({"type": "result", "subtype": "success",
+                           "is_error": False, "usage": {}, "num_turns": 1})
         (d / "answerer.jsonl").write_text(
             "\n".join(json.dumps(e) for e in events) + "\n")
         a = argparse.Namespace(rebuild=True, target="local",
@@ -636,6 +637,54 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
             ("assistant", [{"type": "text", "text": "Done."}])])
         self.assertEqual(got["calls"][0]["rankedSummary"]["values"]["dimension:flights:arrives_at"][1],
                          ["Denver International (DIA)", "Denver"])
+
+    def test_a_call_keeps_the_place_it_was_sent_in(self):
+        # Two calls sent together: what came back first says nothing about which was sent first, and a
+        # call with no response keeps its place, unmeasured. First-call search is read off that place.
+        from boxes import score_answer, search_outcome_test
+        from boxes.measure_search_test import FLIGHTS
+        listing = {**self.use("list"), "input": {"search_targets": [{"target_type": "source"}]}}
+        search = {**self.use("search"), "input": {
+            "search_targets": [{"target_type": "dimension", "search_text": "arrival"}]}}
+        body = {"list": json.dumps({"sources": []}), "search": json.dumps(FLIGHTS)}
+        routes = search_outcome_test.routes(search_outcome_test.route("flights", ["arrives_at"]))
+        ok = lambda *ids: [self.res(x, body[x], False) for x in ids]  # noqa: E731
+        for why, sent, came, want in (
+                ("in order", (listing, search), ok("list", "search"), "failed"),
+                ("reversed", (listing, search), ok("search", "list"), "failed"),
+                ("the listing has no response", (listing, search), ok("search"), "failed"),
+                ("the listing errored", (listing, search), [*ok("search"), self.res("list", "refused", True)], "failed"),
+                ("a whole search first, reversed", (search, listing), ok("list", "search"), "passed"),
+                ("the search has no response", (search, listing), ok("list"), "unknown"),
+                ("the search errored", (search, listing), [*ok("list"), self.res("search", "refused", True)], "unknown"),
+                ("nothing came back", (search,), [], "unknown")):
+            with self.subTest(why):
+                shutil.rmtree(self.tmp / "art", ignore_errors=True)
+                att = self.rebuild([("assistant", list(sent)), ("user", came)])
+                self.assertEqual([bool((c["search_targets"][0]).get("search_text")) for c in att["calls"]],
+                                 [u is search for u in sent])
+                self.assertEqual(att["n_get_context"], len(att["calls"]))
+                self.assertEqual(score_answer.retrieval({"qid": "q1"}, att, routes)[0]["first_call_complete"], want)
+
+    def test_a_transcript_cut_off_before_its_end_does_not_say_there_was_no_search(self):
+        from boxes import score_answer, search_outcome_test
+        routes = search_outcome_test.routes(search_outcome_test.route("flights", ["arrives_at"]))
+        said = ("assistant", [{"type": "text", "text": "Let me look."}])
+        for finished, want in ((False, "unknown"), (True, "failed")):
+            with self.subTest(want):
+                shutil.rmtree(self.tmp / "art", ignore_errors=True)
+                att = self.rebuild([said], finished)
+                self.assertEqual(score_answer.retrieval({"qid": "q1"}, att, routes)[0]["first_call_complete"], want)
+
+    def test_a_query_with_no_response_keeps_its_place_and_is_not_read_as_answered(self):
+        q = lambda tid, text: {"type": "tool_use", "id": tid, "name": "mcp__publisher__execute_query",  # noqa: E731
+                               "input": {"query": text, "modelPath": f"{tid}.malloy"}}
+        att = self.rebuild([("assistant", [q("a", "run: a"), q("b", "run: b"), q("c", "run: c")]),
+                            ("user", [self.res("b", '{"result": "[]"}', False), self.res("a", '{"result": "[]"}', False)])])
+        self.assertEqual([(c["query"], c["error"]) for c in att["calls"]],
+                         [("run: a", None), ("run: b", None), ("run: c", ma.NO_RESPONSE)])
+        self.assertEqual((att["final_query"], att["final_query_source"], att["final_model_path"]),
+                         ("run: b", "last_ok", "b.malloy"))
 
     def test_the_targets_are_recorded_as_sent(self):
         # `targets` alone drops the bare target and the type of each one

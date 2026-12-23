@@ -183,7 +183,7 @@ class TruthMode(unittest.TestCase):
 
         def spawn(prompt, **kw):
             spawned.append(kw)
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps({"two_readings": ["a", "b"]})
             r.cost_usd = 0.4213
             return r
@@ -230,7 +230,7 @@ class TruthMode(unittest.TestCase):
             return served[path]
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps({"two_readings": ["a", "b"]})
             r.cost_usd = None
             return r
@@ -342,7 +342,7 @@ class JsonAndCost(unittest.TestCase):
         served = {base: [{"path": "truth.malloy"}], f"{base}/truth.malloy": {"sourceText": truth_text}}
 
         def spawn(prompt, **kw):
-            r = mock.Mock()
+            r = mock.Mock(cost_estimated_usd=0.0)
             r.text = json.dumps({"two_readings": ["a", "b"]})
             r.cost_usd = 0.25
             return r

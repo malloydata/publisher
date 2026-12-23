@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
+import ledger  # noqa: E402
 import slices  # noqa: E402
 
 # A flip is movement between pass and fail. What is a pass, a fail or neither,
@@ -192,6 +193,8 @@ def pin_report(ca: dict, cb: dict) -> list[str]:
         return []
     out = [f"\nthe arms differ in {len(differing)} pin(s): {', '.join(differing)}"]
     out += [f"    {k:<20} {ca.get(k)}  ->  {cb.get(k)}" for k in differing]
+    if not ledger.same_hashing(ca.get("datasetSha"), cb.get("datasetSha")):
+        out.append(f"  one arm ran before {ledger.HASHING_CHANGED}: its datasetSha says nothing of whether the set did")
     other = [k for k in differing if k not in MODEL_PINS + SET_PINS]
     model_moved = any(k in MODEL_PINS for k in differing)
     changes = len(other) + model_moved
@@ -570,7 +573,10 @@ def retrieval_report(args: argparse.Namespace, la: str, lb: str, phases: list[An
               "this comparison needs two retrieval replays.")
         return 2
     ca, cb = config(args.a), config(args.b)
-    if ca.get("datasetSha") != cb.get("datasetSha"):
+    if not ledger.same_hashing(ca.get("datasetSha"), cb.get("datasetSha")):
+        print(f"note: one replay ran before {ledger.HASHING_CHANGED}, so their set hashes cannot be compared; "
+              "targets whose search or label changed are set aside")
+    elif ca.get("datasetSha") != cb.get("datasetSha"):
         print("note: the two replays ran different versions of the set; targets whose search "
               "or label changed are set aside")
     A = [json.loads(x) for x in (args.a / "results.jsonl").read_text().splitlines() if x.strip()]

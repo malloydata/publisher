@@ -401,10 +401,35 @@ def warn_model(asked: str | None, used: str | None) -> None:
               f"`claude --version` and the model setting, or ask for {used}", file=sys.stderr, flush=True)
 
 
+# What one agent call is counted at when it reported no cost, for a caller that names no estimate of its own.
+CUT_OFF_USD = 0.25
+# A line beside a call's events (cost_of): what it spent that no `result` event of its reply says.
+OTHER_COST = "other_cost"
+
+
+def result_of(events: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The last `result` event, which says what the call cost and how it ended; {} with none."""
+    return next((e for e in reversed(list(events)) if e.get("type") == "result"), {})
+
+
+def cost_of(events: Iterable[dict[str, Any]]) -> tuple[float | None, float]:
+    """(what the call cost, how much of that is an estimate): its `result` event's cost and its OTHER_COST
+    lines. None when nothing says."""
+    events = list(events)
+    known = result_of(events).get("total_cost_usd")
+    more = [e for e in events if e.get("type") == OTHER_COST]
+    if known is None and not more:
+        return None, 0.0
+    return (float(known or 0) + sum(e["usd"] for e in more),
+            sum(e["usd"] for e in more if e.get("estimated")))
+
+
 def run_cli(cmd: list[str], *, cwd: str, timeout: int,
             retry_when: Any = no_events, retries: int = 2,
             backoff: float = 20.0,
-            env: dict[str, str] | None = None) -> tuple[list[dict[str, Any]],
+            env: dict[str, str] | None = None,
+            estimate_usd: float = CUT_OFF_USD,
+            bill: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]],
                                                         str, str, int, float]:
     """Run one stream-json `claude -p` command; retry while `retry_when` holds.
 
@@ -420,6 +445,12 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
     Every agent the scripts start goes through here, so this is where the CLI
     itself is checked (`check_cli`, before the first call) and where a model
     other than the one asked for is said.
+
+    What was paid is never lost with the reply. `bill` gets an OTHER_COST line for each attempt that was
+    retried, and for one that reported no cost although it ran: a call cut off by the timeout, or killed
+    partway, may have been billed, so `estimate_usd` is counted for it, marked `estimated`, and said on
+    stderr. An attempt that printed nothing and was not cut off is taken as never billed. A call whose
+    `result` event had arrived when the time ran out is read as the finished call it is.
     """
     if cmd[0] == "claude":
         check_cli(cmd[0])
@@ -427,12 +458,16 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
     text, stderr, attempt, wall = "", "", 1, 0.0
     for attempt in range(1, retries + 2):
         t0 = time.time()
+        cut = False
         try:
             p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                                timeout=timeout, env=env)
             stdout, stderr = p.stdout, p.stderr
-        except subprocess.TimeoutExpired:
-            stdout, stderr = "", f"timeout after {timeout}s"
+        except subprocess.TimeoutExpired as exc:
+            # What it had printed comes back as bytes, whatever `text` says.
+            stdout = (exc.stdout or b"").decode("utf-8", "replace") if not isinstance(exc.stdout, str) else exc.stdout
+            cut = not re.search(r'^\s*\{"type":\s*"result"', stdout, re.M)
+            stdout, stderr = "" if cut else stdout, f"timeout after {timeout}s"
         except OSError as exc:                      # claude not on PATH, etc.
             stdout, stderr = "", str(exc)
         wall = round(time.time() - t0, 1)
@@ -452,7 +487,20 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
                     if c.get("type") == "text":
                         text += c["text"]
 
-        if not retry_when(events, text):
+        again = retry_when(events, text)
+        paid = result_of(events).get("total_cost_usd")
+        line = None
+        if paid is None and (cut or events):
+            line = {"type": OTHER_COST, "usd": estimate_usd, "estimated": True, "why": stderr[-200:] if cut else
+                    "the call ended with no cost reported"}
+            print(f"# an agent call {'was cut off (' + stderr + ')' if cut else 'ended partway'} and reported no "
+                  f"cost. It may have been billed, so ${estimate_usd:.2f} is counted for it, as an estimate.",
+                  file=sys.stderr)
+        elif paid and again and attempt <= retries:
+            line = {"type": OTHER_COST, "usd": float(paid), "estimated": False, "why": "an attempt made again"}
+        if line and bill is not None:
+            bill.append(line)
+        if not again:
             break
         if attempt <= retries:
             time.sleep(backoff * attempt)
@@ -467,7 +515,9 @@ class AgentResult:
     text: str = ""
     json: dict[str, Any] | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
+    # What every attempt of the call cost, and how much of it is an estimate (cost_of).
     cost_usd: float | None = None
+    cost_estimated_usd: float = 0.0
     num_turns: int | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -750,7 +800,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 mcp_server: str = "publisher",
                 files: Iterable[str] | None = None,
                 subagents: bool = False,
-                builtins: Iterable[str] | None = None) -> AgentResult:
+                builtins: Iterable[str] | None = None,
+                estimate_usd: float = CUT_OFF_USD) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
@@ -772,6 +823,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     and stay with `tools`. None leaves the built-ins as they were. An MCP
     server's tools all exist in the session unless `blocked` names them: a
     role that holds only some passes `mcp_denied(...)` there.
+
+    `estimate_usd` is what a call that reports no cost is counted at (run_cli).
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
@@ -818,17 +871,19 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
         cmd += ["--add-dir", str(work)]
 
     res = AgentResult()
+    bill: list[dict[str, Any]] = []
     events, text, stderr, res.attempts, res.wall_seconds = run_cli(
         cmd, cwd=run_cwd, timeout=timeout, retry_when=no_text,
-        retries=retries, backoff=backoff, env=env)
+        retries=retries, backoff=backoff, env=env, estimate_usd=estimate_usd, bill=bill)
     res.events = events
+    res.cost_usd, res.cost_estimated_usd = cost_of([*events, *bill])
+    if res.cost_usd is None and not events and not text:
+        res.cost_usd = 0.0  # nothing ran: run_cli bills a call that was cut off
     if text.strip():
-        result = next((e for e in reversed(events)
-                       if e.get("type") == "result"), {})
+        result = result_of(events)
         usage = result.get("usage") or {}
         res.text = text
         res.json = last_json_object(text)
-        res.cost_usd = result.get("total_cost_usd")
         res.num_turns = result.get("num_turns")
         res.input_tokens = usage.get("input_tokens")
         res.output_tokens = usage.get("output_tokens")
@@ -839,7 +894,7 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     if save_transcript is not None:
         save_transcript.parent.mkdir(parents=True, exist_ok=True)
         save_transcript.write_text(
-            "".join(json.dumps(e) + "\n" for e in res.events))
+            "".join(json.dumps(e) + "\n" for e in [*res.events, *bill]))
     shutil.rmtree(work, ignore_errors=True)
     return res
 
@@ -880,7 +935,8 @@ def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
     """One `claude -p` run. `resume` continues that session (a follow-up
     question after the earlier ones), with every fence below set again. With `skills=True` the workspace's
     `.claude/skills/` is loaded; see ISOLATION in the module docstring for how
-    the answerer is confined once `--restricted` is off."""
+    the answerer is confined once `--restricted` is off. What an attempt cost beyond the reply returned
+    follows the events as OTHER_COST lines: read the cost with `cost_of`."""
     cmd = ["claude", "-p", prompt, "--model", model,
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns)]
@@ -929,11 +985,12 @@ def claude(prompt: str, cwd: str, model: str, *, mcp: str | None,
     # default and not a constant: instrumentation callers pass their own, and
     # the parameter is what reaches `run_cli` -- passing the default literally
     # here would silently disable every caller's predicate.
+    bill: list[dict[str, Any]] = []
     events, _text, stderr, _attempts, _wall = run_cli(
         cmd, cwd=cwd, timeout=timeout, retry_when=retry_when,
-        retries=retry, backoff=backoff)
+        retries=retry, backoff=backoff, bill=bill)
     if not events:
         subtype = "timeout" if "timeout after" in (stderr or "") else "no_output"
         events = [{"type": "result", "subtype": subtype, "is_error": True,
                    "stderr": (stderr or "")[-500:]}]
-    return events
+    return [*events, *bill]

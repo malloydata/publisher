@@ -59,6 +59,7 @@ import pathlib
 import posixpath
 import re
 import time
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -729,12 +730,14 @@ def imports_of(path: str, text: str) -> list[str]:
 def served_model_files(base: str, environment: str, package: str) -> tuple[dict[str, str], str | None]:
     """Every model file of the served package, path -> text, and what of it could not be read, or None.
 
-    The folder the server reads the package from (`served_package_dir`) holds every file. When it is not on
-    this machine, the REST route is asked for them all: a package with an `index.malloy` lists only that one
+    A published version's own folder (`served_package_dir`) holds every file, and a version never changes. No
+    other folder is read, as in `served_model`: one under the server's root may be a copy an earlier start
+    left. Without it, the REST route is asked for them all: a package with an `index.malloy` lists only that one
     unless asked to include the files it hides, which a server may refuse. A file that one of those read
     imports and the server did not give is named: a judge shown part of a model cannot say what it lacks.
     """
-    folder = served_package_dir(base, environment, package)
+    folder = (served_package_dir(base, environment, package)
+              if package_version(base, environment, package).get("id") else None)
     if folder:
         import config
         files = {f.relative_to(folder).as_posix(): f.read_text() for f in config.malloy_files(folder)}
@@ -805,21 +808,48 @@ def package_skill_names(base: str, environment: str, package: str) -> list[str]:
                   and isinstance(r.get("name"), str))
 
 
-def served_model_path(base: str, environment: str, package: str,
-                      model_path: str) -> pathlib.Path | None:
-    """Where the running Publisher reads this model from, or None.
+def served_model(base: str, environment: str, package: str,
+                 model_path: str) -> tuple[bytes | None, str]:
+    """(the model file the running Publisher answers from, "") or (None, why
+    it is unknown).
 
-    A snapshot host serves a copy, so the working tree is not the answer and a
-    judge shown the working tree may be reading a model the run never used.
+    Asked of the server, never read from the working tree: a judge shown the
+    working tree may be reading a model the run never used. When the server
+    gives no text, only a published version's own folder is read, because a
+    version never changes. No other folder is: a watched package is mounted
+    from one no route names, and what sits under the server's root in its
+    name may be a copy an earlier start left.
     """
     try:
-        root = served_package_dir(base, environment, package)
+        text = package_models(base, environment, package, [model_path])[model_path]
+        if text:
+            return text.encode(), ""
+        why = "the server withholds the file's text"
+    except urllib.error.HTTPError as exc:
+        why = ("the server has no such model file in the package (HTTP 404)" if exc.code == 404 else
+               f"the server refused the file (HTTP {exc.code})")
+    except (OSError, ValueError) as exc:
+        cause = getattr(exc, "reason", None) or exc
+        why = ("the server did not answer in time" if isinstance(cause, TimeoutError) else
+               "the server's reply is not JSON" if isinstance(exc, ValueError) else
+               f"the server could not be reached ({cause})")
+    try:
+        if package_version(base, environment, package).get("id"):
+            root = served_package_dir(base, environment, package)
+            if root:
+                return (root / model_path).read_bytes(), ""
     except Exception:            # noqa: BLE001 - absence is reported, not fatal
-        return None
-    if root is None:
-        return None
-    p = root / model_path
-    return p if p.exists() else None
+        pass
+    return None, why
+
+
+def served_model_bytes(base: str, environment: str, package: str,
+                       model_path: str) -> bytes | None:
+    """served_model's file, or None with a line that says why it is unknown."""
+    got, why = served_model(base, environment, package, model_path)
+    if got is None:
+        print(f"  ! served model unknown: {model_path} of {package}: {why}", file=sys.stderr)
+    return got
 
 
 def package_version(base: str, environment: str, package: str) -> dict[str, Any]:

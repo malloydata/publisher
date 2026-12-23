@@ -1169,7 +1169,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # later run can tell the same model from another when no version
         # names it (an unversioned package has no contentHash).
         **pin_rules.served_pins(a.publisher, a.environment, a.package,
-                                rb.served_model_path(a.publisher, a.environment, a.package, default_model)
+                                rb.served_model_bytes(a.publisher, a.environment, a.package, default_model)
                                 if default_model else None),
         "packageSha": sha, "bootId": served_model.get("bootId"),
         "setName": cfg.set_meta.get("name") or cfg.set_name,

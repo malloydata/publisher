@@ -109,8 +109,32 @@ class Check(Base):
         with contextlib.redirect_stdout(out):
             rc = gr.main(["check", "--set", str(self.set), "--publisher", "http://model", "--reply", str(f)])
         self.assertEqual(rc, 1)
-        self.assertIn("! held: held out, something to act on", out.getvalue())
+        self.assertIn("! 1 held out: something to act on", out.getvalue())
+        self.assertNotIn("held:", out.getvalue())
         self.assertNotIn("secret", out.getvalue())
+
+    def test_the_held_out_questions_with_no_route_are_asked_for_without_being_named(self):
+        import contextlib
+        import io
+        asked = []
+
+        def agent(text, **kw):
+            asked.append([q["qid"] for q in json.loads((kw["cwd"] / "questions.json").read_text())["questions"]])
+            return mock.Mock(text='{"questions": []}', cost_usd=0.1, cost_estimated_usd=0.0, error=None)
+        out = io.StringIO()
+        words = ["ask", "--set", str(self.set), "--publisher", "http://model", "--held-out", "--out", str(self.root / "w")]
+        with mock.patch.object(gr, "SPAWN", agent), contextlib.redirect_stdout(out):
+            gr.main(words)
+            [held] = asked[0]
+            case = gr.cases_by_qid(self.set)[held]
+            gr.write_line(self.set, case, {"qid": held, "model": gr.Server(self.set, "http://model").content_hash(),
+                                           "goldenSha": gr.golden_sha(self.set, case), "state": "reproduces", "missing": [],
+                                           "routes": [{"query": "run: x", "state": "reproduces"}]})
+            self.assertEqual(gr.main(words), 0)
+        self.assertTrue(gr.ledger.is_held_out(case))
+        self.assertEqual(len(asked), 1)
+        self.assertIn("every held-out question has its routes", out.getvalue())
+        self.assertNotRegex(out.getvalue(), rf"(?m)^\W*{held}\b")
 
     HAND_BUILT = "run: order_items -> { where: status = 'Complete'; aggregate: n is count(customers.customer_id) }"
     LACKS = [{"term": "customer", "why": "no delivered field"}]
@@ -134,7 +158,7 @@ class Check(Base):
         import contextlib
         import io
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(gr.print_result(res), 1)
+            self.assertEqual(gr.print_result(res, set()), 1)
 
     def test_the_query_that_gives_the_value_is_kept_as_its_derivation_and_is_no_route(self):
         self.answers[self.HAND_BUILT] = answer([{"n": 943}], filtered=["status"], measures=["customers.customer_id"])
@@ -302,7 +326,7 @@ class Settled(Base):
         line = self.line()
         self.assertEqual((line["routes"], [m["term"] for m in line["missing"]], [d["state"] for d in line["derivation"]]),
                          ([], ["revenue"], ["reproduces", "reproduces"]))
-        self.assertEqual(line["goldenSha"], gr.golden_sha({"golden": g}))
+        self.assertEqual(line["goldenSha"], gr.golden_sha(self.set, {"golden": g}))
 
     def test_a_verified_golden_is_only_flagged_and_the_same_value_is_no_other_reading(self):
         before = (self.set / "cases.jsonl").read_text()
@@ -785,7 +809,7 @@ class Rewrite(Checked):
         def agent(text, **kw):
             self.asked.append((text, kw))
             kw["save_transcript"].write_text("{}\n")
-            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, error=None)
+            return mock.Mock(text=json.dumps(self.said), cost_usd=0.83, cost_estimated_usd=0.0, error=None)
         p = mock.patch.object(gr, "SPAWN", agent)
         p.start()
         self.addCleanup(p.stop)
@@ -892,7 +916,7 @@ class AfterAnEditInTheLoop(Checked):
 
         def agent(text, **kw):
             self.calls.append(kw)
-            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, error=None)
+            return mock.Mock(text=json.dumps(self.reply(count=[self.NEW])), cost_usd=0.83, cost_estimated_usd=0.0, error=None)
         p = mock.patch.object(gr, "SPAWN", agent)
         p.start()
         self.addCleanup(p.stop)
@@ -1666,7 +1690,7 @@ class Givens(Base):
     def test_a_changed_given_makes_a_stored_route_stale(self):
         """The value is right for one caller: its hash covers which."""
         c = gr.cases_by_qid(self.set)["rev"]
-        self.assertNotEqual(gr.golden_sha(c), gr.golden_sha({**c, "givens": {"STORES": ["south"]}}))
+        self.assertNotEqual(gr.golden_sha(self.set, c), gr.golden_sha(self.set, {**c, "givens": {"STORES": ["south"]}}))
 
 
 if __name__ == "__main__":

@@ -108,6 +108,8 @@ class TheStoredValuesOfACall(unittest.TestCase):
         [values] = got["values"].values()
         self.assertEqual((len(values), len(values[0][0]), got["values_cut"]),
                          (measure_rules.MAX_VALUES_KEPT, measure_rules.MAX_VALUE_CHARS, 2))
+        self.assertEqual(got["values_clipped"], ["dimension:flights:arrives_at"])
+        self.assertNotIn("values_clipped", kept)
 
 
 class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
