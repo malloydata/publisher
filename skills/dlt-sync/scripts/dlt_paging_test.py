@@ -187,7 +187,7 @@ def misnumbered(case: Case, pull: Pull, row: int) -> bool:
         return False
     if case.base < case.first:
         return type(pull.total) is int and row >= (case.right_total - 1) * case.size
-    return row < case.began
+    return row < case.began and not (type(pull.total) is int and pull.total > 1)
 
 
 def cut_first(case: Case, row: int) -> bool:
