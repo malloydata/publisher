@@ -43,13 +43,13 @@ A pull lands every row the API gives for the range, or fails, except that `maxim
 
 **However a pull stops, it is held to the newest `total_path` and `has_more_path` the API sent.** That covers a short or empty page, a `204`, a `has_more_path` that reads false, and no next cursor or link. The pull fails `source-error` when `has_more_path` last read true, when the total is above the row or page it reached, and when the total is below the rows read. A page that leaves a value out does not clear it, and an empty page is not one reached, whatever `stop_after_empty_page` says.
 
-`total_path` counts rows under `offset`, and pages under `page_number`, over the whole range and not this page. It is a number: a boolean fails the pull. If the API counts one page too many, or rows it does not send, leave `total_path` out. `paginator.offset: 1` means that the API counts rows from 1. A larger one skips the rows before it.
+`total_path` counts rows under `offset`, and pages under `page_number`, over the whole range and not this page. It is a whole number of zero or more, or text of its digits: anything else fails the pull, `2.5` and a boolean included. Each page must hold it, except that an empty one that ends the pull may leave it out or send `null`. `has_more_path` is true or false, or text such as `"true"`, and never a number. If the API counts one page too many, or rows it does not send, leave `total_path` out. `paginator.offset: 1` means that the API counts rows from 1. A larger one skips the rows before it.
 
 An API can still leave out or get wrong what would show that a pull ended early:
 
 | Setting | Rows are missed, and nothing shows it, where |
 |---|---|
-| neither `total_path` nor `has_more_path` | an empty page, no next cursor or link, or a first `offset` page the API caps comes before the end. Give the one the API sends, and set `limit` to its documented maximum |
+| neither `total_path` nor `has_more_path` | an empty page (a first one whose total is `null` or left out too), no next cursor or link, or a first `offset` page the API caps comes before the end. Give the one the API sends, and set `limit` to its documented maximum |
 | `has_more_path` alone | it reads false before the end |
 | `total_path` | the total is not exact: one the API caps, one that counts this page's rows, or a `page_number` total that is the last page's number counted from 0. The pull ends where the total does |
 | `total_path` of one page | the first `page_number` page is empty: that reads as an empty range |

@@ -27,9 +27,10 @@ drops the rows outside a range itself. Every other brace is sent as written.
 A pull lands every row the API gives for the range or fails: each row is an object that holds a declared column, and a
 paginator that would loop, or read more than EMPTY_PAGES_MAX pages in a row with no rows, fails it. However it stops, a
 pull is held to the newest `has_more_path` and `total_path` the API sent: a true, a total above the position reached, or
-one below the rows read fails it. `total_path` counts rows under `offset` and pages under `page_number`; leave it out if
-the API counts one page too many. `maximum_page` and `maximum_offset` truncate: a pull that reaches one passes, with the
-rows after it left out. `references/builtin-sources.md` lists what an API can leave out or get wrong and not be caught.
+one below the rows read fails it. `total_path` counts rows under `offset` and pages under `page_number`, as a whole
+number or its digits; leave it out if the API counts one page too many. `maximum_page` and `maximum_offset` truncate: a
+pull that reaches one passes, with the rows after it left out. `references/builtin-sources.md` lists what an API can
+leave out or get wrong and not be caught.
 An `offset` of 1 means that the API counts from 1; a larger one skips rows.
 `offset` and `page_number` count from the front, so a row that moves to a page already read is missed: a `total_path`
 that falls fails the pull, and nothing else shows it.
@@ -454,7 +455,7 @@ class _Checked(BasePaginator):
             return
         try:
             self.paginator.update_state(response, data)
-        except ValueError:  # a total or a has_more dlt cannot read, whose message quotes the page
+        except ValueError:  # a total or a has_more the page does not hold, in a message that quotes the page
             option = "total_path" if total is None and getattr(self.paginator, "total_path", None) else "has_more_path"
             if getattr(self.paginator, option, None) is None:
                 raise
@@ -540,19 +541,27 @@ class _Checked(BasePaginator):
         return next(iter(jsonpath.find_values(path, self._response.json())), None) if path else None
 
     def _says_total(self) -> int | None:
+        """The total in the last page: a whole number of zero or more, or its digits as text. dlt reads the same one with `int()`, which would cut 2.5 to 2."""
         total = self._says("total_path")
-        if isinstance(total, bool):  # which int() and dlt read as 0 or 1
-            raise self._unreadable("total_path")
-        try:
-            return None if total is None else int(total)
-        except (TypeError, ValueError):
+        if total is None:
             return None
+        if isinstance(total, str):
+            whole = total.isascii() and total.isdigit()
+        else:
+            whole = (type(total) is int or (type(total) is float and total.is_integer())) and total >= 0
+        try:
+            if whole:
+                return int(total)
+        except ValueError:  # more digits than int() takes
+            pass
+        raise self._unreadable("total_path")
 
     def _says_more(self) -> bool | None:
+        """What dlt reads as has_more in the last page, on an empty one too, where dlt may not look."""
         more = self._says("has_more_path")
         try:
-            return None if more is None else str2bool(str(more))
-        except ValueError:  # which quotes it
+            return None if more is None else str2bool(more)
+        except (AttributeError, ValueError):  # no boolean or text, or text that is neither, which it quotes
             raise self._unreadable("has_more_path") from None
 
     @staticmethod

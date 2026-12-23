@@ -56,8 +56,10 @@ class Case(NamedTuple):
         return -(-self.rows // self.unit)
 
     @property
-    def total_sent(self) -> int:
-        return {"right": self.right_total, "one more": self.right_total + 1, "one less": self.right_total - 1, "a page's rows": self.size, "true": True}[self.total or "right"]
+    def total_sent(self) -> Any:
+        right = self.right_total
+        counts = {"right": right, "one more": right + 1, "one less": right - 1, "a page's rows": self.size, "2.0": float(right), "'2'": str(right)}
+        return (counts | {"true": True, "2.5": right - 0.5, "'2.5'": str(right - 0.5), "'abc'": "abc", "null": None, "-1": -1})[self.total or "right"]
 
     def span(self, at: int) -> range:
         """The rows of the page at row `at`."""
@@ -80,7 +82,8 @@ class Case(NamedTuple):
         if self.total:
             body["total"] = self.total_sent
         if self.more:
-            body["more"] = {"right": not ends, "true": True, "early": not ends and not at, "false": False}[self.more]
+            right = not ends
+            body["more"] = {"right": right, "true": True, "early": right and not at, "false": False, "'true'": str(right).lower(), "1": int(right), "1 at the end": right if ids else int(right)}[self.more]
         if not ends or (ids and form != "nothing"):
             body["next"] = self.span(at).stop
         return 200, body
@@ -98,31 +101,37 @@ class Case(NamedTuple):
         return {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "missing_is_empty": True, "paginator": {"type": self.kind, **paginator, **named}}
 
 
+# A right total and has_more, spelled in another way the source may send, and what is neither. Each is named by one value it may be.
+SPELLED_TOTALS, NO_TOTALS = ["2.0", "'2'"], ["2.5", "'2.5'", "'abc'", "null", "-1"]
+SPELLED_MORES, NO_MORES = ["'true'"], ["1", "1 at the end"]
+
+
 def cases() -> Iterator[Case]:
     lasts = ["list", "204", "error", "list!", "204!", "error!"]
     totals = [None, "right", "one more", "one less", "a page's rows", "true"]
     mores = [None, "right", "true", "early", "false"]
+    signs = [*itertools.product(totals, mores), *itertools.product(SPELLED_TOTALS + NO_TOTALS, mores[:2]), *itertools.product(totals[:2], SPELLED_MORES + NO_MORES)]
     sizes = [(rows, 1) for rows in range(3)] + [(rows, 3) for rows in (0, 1, 3, 4, 5, 6, 7)]
     starts = [(0, 0), (1, 1), (0, 1), (1, 0), (2, 0), (2, 1)]
-    for (rows, size), (start, first), total, more, last, stop in itertools.product(sizes, starts, totals, mores, lasts, (True, False)):
+    for (rows, size), (start, first), (total, more), last, stop in itertools.product(sizes, starts, signs, lasts, (True, False)):
         if not (stop or total or more):
             continue  # nothing would end the pull, and dlt refuses it
-        for cap in (None, "each", "later") if size > 2 else (None,):
+        for cap in (None, "each", "later") if size > 2 and total in totals and more in mores else (None,):
             yield Case("offset", rows, size, cap, start, first, total, more, last, stop)
         if start >= first:
             yield Case("page_number", rows, size, None, start, first, total, more, last, stop)
-    for (rows, size), more, last, stop in itertools.product(sizes, mores, ["nothing", *lasts], (True, False)):
+    for (rows, size), more, last, stop in itertools.product(sizes, mores + SPELLED_MORES + NO_MORES, ["nothing", *lasts], (True, False)):
         yield Case("cursor", rows, size, None, 0, 0, None, more, last, stop)
     for kind, (rows, size), last in itertools.product(("json_link", "header_link", "header_cursor"), sizes, ["nothing", *lasts]):
         yield Case(kind, rows, size, None, 0, 0, None, None, last, False)
 
 
 class Pull(NamedTuple):
-    """What one pull lands, and the total and has_more the API sent last."""
+    """What one pull lands, and the total and has_more the API sent last, each as the value it spells."""
 
     landed: list[int]
-    total: int | bool | None
-    more: bool | None
+    total: Any
+    more: Any
 
 
 def after(pull: Pull, row: int) -> bool:
@@ -147,8 +156,8 @@ def cut(case: Case, row: int) -> bool:
 
 # What `builtin-sources.md` says a pull can miss, row for row of its table, as whether it is why the pull lacks `row`.
 EXCEPTIONS: dict[str, Callable[[Case, Pull, int], bool]] = {
-    "neither `total_path` nor `has_more_path`": lambda case, pull, row: not case.total and not case.more and after(pull, row),
-    "`has_more_path` alone": lambda case, pull, row: not case.total and pull.more is False and after(pull, row),
+    "neither `total_path` nor `has_more_path`": lambda case, pull, row: case.total in (None, "null") and not case.more and after(pull, row),
+    "`has_more_path` alone": lambda case, pull, row: case.total in (None, "null") and pull.more is False and after(pull, row),
     "`total_path`": lambda case, pull, row: low(case, pull),
     "`total_path` of one page": lambda case, pull, row: case.kind == "page_number" and type(pull.total) is int and pull.total == 1 and only_page(case, pull),
     "`offset: 0`": lambda case, pull, row: case.kind == "offset" and case.start < case.first and type(pull.total) is int and row == case.rows - 1,
@@ -162,7 +171,7 @@ def healthy(case: Case) -> bool:
     """Whether the API is right in all it sends and the settings suit it, so every row must land."""
     # An API whose empty first page leaves out a value the settings name, where the stop does not end the pull before that is read.
     unsaid = case.rows <= case.skipped and (case.total or case.more) and case.last in ("204", "error") and not (case.stop or (case.kind, case.last) == ("cursor", "204"))
-    honest = case.total in (None, "right") and case.more in (None, "right") and case.cap is None and not case.last.endswith("!")
+    honest = case.total in (None, "right", *SPELLED_TOTALS) and case.more in (None, "right", *SPELLED_MORES) and case.cap is None and not case.last.endswith("!")
     return honest and not unsaid and (case.start == case.first or (case.first == 0 and (case.kind == "page_number" or case.start > 1)))
 
 
@@ -219,25 +228,28 @@ class PagingTableTests(Support):
         self.case, self.requests, self.said = case, 0, {}
         try:
             landed = [row["id"] for row in self.rest_api.pull(dlt_sync_support.PullRequest(case.settings(), {"id": "number"}, None, True, False))]
-            return Pull(landed, self.said.get("total"), self.said.get("more"))
         except dlt_sync_support.Refusal as refusal:
             self.assertEqual(refusal.code, "source-error", case)
             return str(refusal)
+        total, more = self.said.get("total"), self.said.get("more")
+        return Pull(landed, int(total) if case.total in SPELLED_TOTALS and total is not None else total, more == "true" if isinstance(more, str) else more)
 
     def test_every_row_lands_or_the_pull_fails(self):
-        lost, refused, met = [], [], set()
+        lost, refused, misread, met = [], [], [], set()
         for case in cases():
             pull = self.pull(case)
             if isinstance(pull, str):
                 if healthy(case):
                     refused.append((case, pull))
                 continue
+            if (case.total in (*NO_TOTALS, "true") and pull.total is not None) or type(pull.more) is int:
+                misread.append((case, pull))
             missing = set(range(case.skipped, case.rows)) - set(pull.landed)
             why = [{name for name, explains in EXCEPTIONS.items() if explains(case, pull, row)} for row in missing]
             met.update(*why)
             if missing and (healthy(case) or not all(why)):
                 lost.append((case, pull))
-        for name, found in (("lose rows", lost), ("are healthy and fail", refused)):
+        for name, found in (("lose rows", lost), ("are healthy and fail", refused), ("take what is no total or has_more", misread)):
             with self.subTest(name):
                 if found:
                     self.fail(f"{len(found)} combinations {name}, such as\n" + "\n".join(f"{case}: {result}" for case, result in found[:: len(found) // 12 + 1]))

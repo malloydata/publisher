@@ -1015,10 +1015,13 @@ page, a `204`, a `has_more_path` that reads false, or no next cursor or link. It
 the rows read. A page that leaves a value out does not clear it. An empty page is not one reached, whatever
 `stop_after_empty_page` says, but a total of one page whose first page is empty is an empty range.
 
-**`total_path` counts the whole range, not this page:** rows under `offset`, pages under `page_number`. It is a number,
-so a boolean fails the pull. If the API counts one page too many, or rows it does not send, leave `total_path` out. One
-that is not exact ends the pull where it says and can't be told from the end: one the API caps, one that counts this
-page's rows, or a `page_number` total that is the last page's number counted from 0.
+**`total_path` counts the whole range, not this page:** rows under `offset`, pages under `page_number`. It is a whole
+number of zero or more, `10.0` included, or text of its digits. Anything else fails the pull, `2.5` and a boolean
+included, and so does a page that leaves it out or sends `null`, unless it is an empty one that ends the pull.
+`has_more_path` is true or false, or text such as `"true"`, and never a number. If the API counts one page too many, or
+rows it does not send, leave `total_path` out. One that is not exact ends the pull where it says and can't be told from
+the end: one the API caps, one that counts this page's rows, or a `page_number` total that is the last page's number
+counted from 0.
 `skills/dlt-sync/references/builtin-sources.md` lists, by setting, each way an API can still end a pull early with
 nothing to show it, and the paging table test (`dlt_paging_test.py`) holds that list to what the module does.
 

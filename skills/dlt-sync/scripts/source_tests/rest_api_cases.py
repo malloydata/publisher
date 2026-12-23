@@ -357,7 +357,7 @@ class RestApiTests(Support):
         self.assertIn("the API returned 2 rows for limit=5; set paginator.limit to 2", message)
 
     @parametrize("paginator", [{"type": "offset", "limit": 5}, {"type": "page_number"}])
-    @parametrize("last", [page([], total=None), page([], total=""), page([]), (200, {}, b"{}"), (204, {}, b"")])
+    @parametrize("last", [page([], total=None), page([]), (200, {}, b"{}"), (204, {}, b"")])
     def test_an_empty_page_with_no_total_is_held_to_the_newest_total_the_api_sent(self, paginator, last):
         for answers, total, read in (
             ([page(rows(1, 2, 3, 4, 5), total=12), last], 12, 5),
@@ -376,12 +376,10 @@ class RestApiTests(Support):
     @parametrize(
         "paginator, answers",
         [
-            ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=-1)]),
             ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=0)]),
             ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=1)]),
             ({"type": "offset", "limit": 2, "offset": 1}, [page(rows(1, 2), total=1)]),
             ({"type": "offset", "limit": 2}, [page(rows(1, 2), total=5), page(rows(3, 4), total=5), page(rows(5, 6), total=5)]),  # 10 rows, counted as pages
-            ({"type": "page_number"}, [page(rows(1), total=-1)]),
             ({"type": "page_number", "base_page": 1}, [page(rows(1), total=0)]),
         ],
     )
@@ -423,14 +421,41 @@ class RestApiTests(Support):
         settings = self.settings(mock, {"type": "offset", "limit": 1, "total_path": "total"})
         self.assertEqual((self.pull(settings), self.pull(settings)), (rows(1), []))
 
+    @parametrize("paginator", [{"type": "offset", "limit": 2}, {"type": "page_number"}])
+    def test_a_total_is_a_whole_number_or_its_digits_on_every_page(self, paginator):
+        for total in ("2", "2.0", "2e0", '"2"', '"02"'):
+            body = f'{{"items": [{{"id": 1}}, {{"id": 2}}], "total": {total}}}'.encode()
+            stop = {"offset": [], "page_number": [(200, {}, body.replace(b'{"id": 1}, {"id": 2}', b'{"id": 3}'))]}[paginator["type"]]
+            with self.subTest(total=total):
+                mock = self.pages((200, {}, body), *stop)
+                self.assertEqual(self.pull(self.settings(mock, {**paginator, "total_path": "total"})), rows(1, 2, 3) if stop else rows(1, 2))
+        for total in ("2.5", '"2.5"', '"2.0"', "2.0000000000000000001", "-1", f"-{'9' * 400}", '"-1"', '"+2"', '" 2 "', '"1_0"', '"\u00b2"', '"\u0662"', '"abc"', '""', "true", "{}", "[2]", "1e400", f'"{"9" * 5000}"'):
+            for items in ('[{"id": 1}]', "[]"):
+                with self.subTest(total=total[:30], items=items):
+                    mock = self.pages((200, {}, f'{{"items": {items}, "total": {total}}}'.encode()))
+                    code, message = self.code_of(self.settings(mock, {**paginator, "total_path": "total"}))
+                    self.assertEqual(code, "source-error", message)
+                    self.assertIn("paginator.total_path finds no number in a page", message)
+
+    @parametrize("paginator", [{"type": "offset", "limit": 1}, "page_number", {"type": "cursor", "stop_after_empty_page": True}])
+    def test_has_more_is_read_alike_on_a_page_with_rows_and_an_empty_last_one(self, paginator):
+        paginator = {"has_more_path": "more", **({"type": paginator} if isinstance(paginator, str) else paginator)}
+        for items in (rows(1), []):
+            for more in (False, "false", "No", "f", "0"):
+                with self.subTest(items=items, more=more):
+                    self.assertEqual(self.pull(self.settings(self.pages(page(items, more=more, cursors={"next": "b"})), paginator)), items)
+            for more in (0, 1, 1.0, "", "2", "off", {}, []):
+                with self.subTest(items=items, more=more):
+                    code, message = self.code_of(self.settings(self.pages(page(items, more=more, cursors={"next": "b"})), paginator))
+                    self.assertEqual(code, "source-error", message)
+                    self.assertIn("paginator.has_more_path finds no true or false in a page", message)
+
     @parametrize(
         "paginator, extra, said",
         [
             ({"type": "offset", "limit": 1, "total_path": "total"}, {}, "paginator.total_path finds no number in a page"),
             ({"type": "page_number", "total_path": "total"}, {"total": {"note": "LEAK"}}, "paginator.total_path finds no number in a page"),
             ({"type": "offset", "limit": 1, "total_path": "total"}, {"total": "LEAK"}, "paginator.total_path finds no number in a page"),
-            ({"type": "offset", "limit": 1, "total_path": "total"}, {"total": True}, "paginator.total_path finds no number in a page"),
-            ({"type": "page_number", "total_path": "total"}, {"total": True}, "paginator.total_path finds no number in a page"),
             ({"type": "offset", "limit": 1, "total_path": "total", "has_more_path": "more"}, {"total": 3}, "paginator.has_more_path finds no true or false in a page"),
             ({"type": "page_number", "has_more_path": "more"}, {"more": "LEAK"}, "paginator.has_more_path finds no true or false in a page"),
             ({"type": "cursor", "has_more_path": "more"}, {"more": {"note": "LEAK"}}, "paginator.has_more_path finds no true or false in a page"),
