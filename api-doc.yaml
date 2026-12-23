@@ -9884,8 +9884,8 @@ components:
             `sql_embed_bare`; an open
             set) (`subject` the source; `warn`).
             `materialization-answer-unproven`: a query a stored table could
-            answer was answered live, because a filter the source inherits
-            could not be proven on the stored answer (`model` the file
+            answer was answered by another table or live, because a filter
+            the source inherits could not be proven on the stored answer (`model` the file
             queried; `subject` the exported name the query asked for, absent
             when its text names none; `reason` the skip's `declineCode`:
             `rollup_access_unproven`, `view_access_unproven`,
@@ -13252,10 +13252,11 @@ components:
         whatever the fallback says (DECIMAL arithmetic past what the
         destination holds, or a destination catalog missing on the worker);
         `ACCESS_UNPROVEN`, a filter the queried source inherits could not be
-        proven on its answer, so the query was checked again in full and
-        answered live, with a `materialization-answer-unproven` package
-        warning. A query sent with `queryClass: index` keeps the 403
-        (`INHERITED_FILTER_UNVERIFIED`) instead.
+        proven on its answer, so the next stored table, or live, was tried, checked
+        again in full, with a `materialization-answer-unproven` package
+        warning. A query sent with `queryClass: index`, on a source that
+        declares its own stored table, is not answered live: when no other
+        table answers, it keeps the 403 (`INHERITED_FILTER_UNVERIFIED`).
 
 
         A closed list to which codes may be added, so a client treats an

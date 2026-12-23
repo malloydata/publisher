@@ -362,7 +362,7 @@ export const ACCESS_UNPROVEN_DECLINE = {
    served: "served_copy_access_unproven",
 } as const satisfies Record<LegKind, LegDecline["code"]>;
 
-/** A stored answer governance could not prove, whose query live answered. */
+/** A stored answer governance could not prove, whose query another answered. */
 export interface UnprovenAnswer {
    readonly leg: LegKind;
    /** The exported name the caller queried, when the query names one. */
@@ -370,32 +370,30 @@ export interface UnprovenAnswer {
 }
 
 /**
- * The live answer in place of a routed one governance could not prove: the
- * leg is recorded skipped, naming the rollup or the tables it had read.
+ * What the router considered up to an answer governance could not prove, that
+ * leg recorded skipped, naming the rollup or the tables it had read.
  */
-export function unprovenAnswer(answer: RoutedAnswer): Answer {
+export function unprovenConsidered(
+   answer: RoutedAnswer,
+): readonly ConsideredVariant[] {
    const code = ACCESS_UNPROVEN_DECLINE[answer.leg];
    const { rollupMember, tablesRead } = answer.answer;
-   return Object.freeze({
-      leg: "live" as const,
-      considered: answer.considered.map((c) =>
-         c.kind === answer.leg && c.outcome === "used"
-            ? {
-                 kind: c.kind,
-                 outcome: "skipped" as const,
-                 reason: "does_not_answer" as const,
-                 code,
-                 ...(rollupMember
-                    ? { members: { [rollupMember]: { code } } }
-                    : {}),
-                 ...(tablesRead?.length
-                    ? { tableIds: tablesRead.map((b) => b.virtualHandle) }
-                    : {}),
-              }
-            : c,
-      ),
-      databaseRead: new Set<string>(),
-   });
+   return answer.considered.map((c) =>
+      c.kind === answer.leg && c.outcome === "used"
+         ? {
+              kind: c.kind,
+              outcome: "skipped" as const,
+              reason: "does_not_answer" as const,
+              code,
+              ...(rollupMember
+                 ? { members: { [rollupMember]: { code } } }
+                 : {}),
+              ...(tablesRead?.length
+                 ? { tableIds: tablesRead.map((b) => b.virtualHandle) }
+                 : {}),
+           }
+         : c,
+   );
 }
 
 /** The answer with the manifest entries its answering run read. */

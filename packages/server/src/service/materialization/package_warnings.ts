@@ -964,7 +964,7 @@ const LEG_TABLE: Record<Leg, string> = {
 
 /**
  * One warning per model, leg and source for a stored answer governance could
- * not prove, so its query was answered live.
+ * not prove, so its query was answered another way.
  */
 export function unprovenAnswerWarnings(models: Models): ApiPackageWarning[] {
    return [...models].flatMap(([modelPath, model]) =>
@@ -975,9 +975,9 @@ export function unprovenAnswerWarnings(models: Models): ApiPackageWarning[] {
          reason: ACCESS_UNPROVEN_DECLINE[leg],
          severity: "warn" as const,
          message:
-            `A query${queriedAs ? ` on \`${queriedAs}\`` : ""} was answered live instead of from ${LEG_TABLE[leg]}: ` +
+            `A query${queriedAs ? ` on \`${queriedAs}\`` : ""} could not be answered from ${LEG_TABLE[leg]}: ` +
             `a filter the source inherits could not be proven on the stored answer. ` +
-            `The rows are right, but the stored table is not used. ` +
+            `Another stored table or live answers instead: the rows are right, but this table is not used. ` +
             `Publisher usually finds the filter when it is declared on a named source in a file of its own that this file imports; a bare \`import\` will do. ` +
             `The server log names the filter.`,
       })),

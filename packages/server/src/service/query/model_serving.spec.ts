@@ -169,7 +169,8 @@ interface Stages {
       prepared: unknown,
       answer: Answer,
       pinned: Pinned,
-   ): Promise<{ answer: Answer; unproven?: unknown }>;
+      servedCopy: unknown,
+   ): Promise<{ answer: Answer; unproven: readonly unknown[] }>;
    noteUnproven(ctx: unknown, unproven: unknown): void;
    execute(
       ctx: unknown,
@@ -375,10 +376,10 @@ describe("the query pipeline over a fake leg list", () => {
             databaseRead: new Set(),
          };
          await expect(
-            s.governOrLive(ctx, admitted, prepared, routedAnswer, s.pin()),
+            s.governOrLive(ctx, admitted, prepared, routedAnswer, s.pin(), {}),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          await expect(
-            s.governOrLive(ctx, admitted, prepared, LIVE_ANSWER, s.pin()),
+            s.governOrLive(ctx, admitted, prepared, LIVE_ANSWER, s.pin(), {}),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          expect(
             await harness.collectAttributes("publisher_query_route_total"),
@@ -389,36 +390,62 @@ describe("the query pipeline over a fake leg list", () => {
       }
    });
 
-   describe("govern: a stored answer refused, whose query live admits", () => {
+   describe("govern: a stored answer refused, whose query another admits", () => {
       const unproven = AccessDeniedError.inheritedFilterUnverified(
          "orders",
          "unresolved_declaration",
       );
-      /** Governs `routed` with `refusal`, on a file exporting `orders`. */
+      interface Asked {
+         alreadyCounted?: boolean;
+         unfollowedIsRetried?: boolean;
+      }
+      /**
+       * Governs a rollup's answer with `refusal`, on a file exporting
+       * `orders`, over a served copy answering only when `next` is given:
+       * with its own refusal, or `proven`.
+       */
       const governing = async (
          refusal: Error,
-         request: Record<string, unknown> = {},
-         extra: Partial<Binding> = {},
+         {
+            request = {},
+            extra = {},
+            next,
+         }: {
+            request?: Record<string, unknown>;
+            extra?: Partial<Binding>;
+            next?: "proven" | Error;
+         } = {},
       ) => {
-         const fake = host([], {
-            modelDef: () => ({ exports: ["orders"] }) as unknown as ModelDef,
-         });
-         const requests: {
-            bypassAlreadyNoted?: boolean;
-            unfollowedGoesLive?: boolean;
-         }[] = [];
+         const seen: Pinned[] = [];
+         const fake = host(
+            [
+               // Before the rollup: never tried again.
+               fakeLeg("view", { answers: answer() }, seen),
+               fakeLeg("rollup", { answers: answer() }, seen),
+               fakeLeg(
+                  "served",
+                  next
+                     ? { answers: answer({ runnable: runnable("served") }) }
+                     : {},
+                  seen,
+               ),
+            ],
+            {
+               modelDef: () => ({ exports: ["orders"] }) as unknown as ModelDef,
+            },
+         );
+         const requests: Asked[] = [];
          const serving = new ModelServing({
             ...fake.host,
             governor: {
                ...(fake.host.governor as object),
                // The declared name a renamed export hides.
                resolveAuthorizeSourceFromRunnable: async () => "orders_raw",
-               govern: async (
-                  asked: { bypassAlreadyNoted?: boolean },
-                  target: { runnable: unknown },
-               ) => {
+               govern: async (asked: Asked, target: { runnable: unknown }) => {
                   requests.push(asked);
-                  if (target.runnable !== prepared.liveRunnable) throw refusal;
+                  const { tag } = target.runnable as { tag: string };
+                  if (tag === "routed") throw refusal;
+                  if (tag === "served" && next instanceof Error) throw next;
                   return {
                      runnable: target.runnable,
                      decision: { grafts: [], enforced: [] },
@@ -428,14 +455,22 @@ describe("the query pipeline over a fake leg list", () => {
          } as unknown as ModelServingHost);
          const s = serving as unknown as Stages;
          const ctx = ctxOf(request);
+         let considered: unknown;
          const outcome = await s
             .governOrLive(
                ctx,
                admitted,
                prepared,
                {
-                  leg: "served",
-                  considered: [{ kind: "served", outcome: "used" }],
+                  leg: "rollup",
+                  considered: [
+                     {
+                        kind: "view",
+                        outcome: "skipped",
+                        reason: "not_applicable",
+                     },
+                     { kind: "rollup", outcome: "used" },
+                  ],
                   answer: answer({
                      shapeBindings: [binding("orders_raw", extra)],
                   }),
@@ -444,29 +479,68 @@ describe("the query pipeline over a fake leg list", () => {
                   databaseRead: new Set(),
                },
                s.pin(),
+               {},
             )
             .then(
-               (r) => {
-                  if (r.unproven) s.noteUnproven(ctx, r.unproven);
-                  return r.answer.leg;
+               (decided) => {
+                  for (const u of decided.unproven) s.noteUnproven(ctx, u);
+                  considered = decided.answer.considered.map((c) => [
+                     c.kind,
+                     c.outcome,
+                     c.code ?? c.reason,
+                  ]);
+                  return decided.answer.leg;
                },
                (error: unknown) => error,
             );
-         return { outcome, requests, reported: serving.unprovenAnswers() };
+         return {
+            outcome,
+            requests,
+            considered,
+            reported: serving.unprovenAnswers(),
+         };
       };
+      const flags = (requests: readonly Asked[]) =>
+         requests.map((q) => [q.alreadyCounted, q.unfollowedIsRetried]);
 
-      it("is governed again as live when the check could not follow a filter, without a second bypass audit line", async () => {
-         const { outcome, requests } = await governing(unproven);
+      it("goes on to the next leg, which answers before live does", async () => {
+         const { outcome, requests, considered, reported } = await governing(
+            unproven,
+            { next: "proven" },
+         );
+         expect(outcome).toBe("served");
+         expect(considered).toEqual([
+            ["view", "skipped", "not_applicable"],
+            ["rollup", "skipped", "rollup_access_unproven"],
+            ["served", "used", undefined],
+         ]);
+         expect(flags(requests)).toEqual([
+            [false, true],
+            [true, true],
+         ]);
+         expect(reported).toEqual([{ leg: "rollup", queriedAs: "orders" }]);
+      });
+
+      it("goes live when no leg is left, counting admission once and the last refusal only", async () => {
+         const { outcome, requests, reported } = await governing(unproven, {
+            next: unproven,
+         });
          expect(outcome).toBe("live");
-         expect(requests.map((r) => r.bypassAlreadyNoted)).toEqual([
-            false,
-            true,
+         expect(flags(requests)).toEqual([
+            [false, true],
+            [true, true],
+            [true, false],
          ]);
-         // The stored attempt's denial is live's to count.
-         expect(requests.map((r) => r.unfollowedGoesLive)).toEqual([
-            true,
-            false,
-         ]);
+         expect(reported.map((u) => u.leg)).toEqual(["rollup", "served"]);
+      });
+
+      it("stops at a later leg's own refusal", async () => {
+         const refused = AccessDeniedError.forSource("orders", "lock");
+         const { outcome, requests } = await governing(unproven, {
+            next: refused,
+         });
+         expect(outcome).toBe(refused);
+         expect(requests).toHaveLength(2);
       });
 
       it.each([
@@ -494,20 +568,27 @@ describe("the query pipeline over a fake leg list", () => {
          expect(reported).toEqual([]);
       });
 
-      it("stays refused when a table it read refuses live", async () => {
-         const { outcome, requests } = await governing(
-            unproven,
-            {},
-            { freshnessFallback: "refuse" },
-         );
+      it("where a table it read refuses live, tries the next leg, and stays refused without one", async () => {
+         const extra = { freshnessFallback: "refuse" } as const;
+         expect(
+            (await governing(unproven, { extra, next: "proven" })).outcome,
+         ).toBe("served");
+         const { outcome, requests, reported } = await governing(unproven, {
+            extra,
+         });
          expect(outcome).toBe(unproven);
-         expect(requests.map((r) => r.unfollowedGoesLive)).toEqual([false]);
+         // Governed again with nothing to follow it, so the denial counts.
+         expect(flags(requests)).toEqual([
+            [false, true],
+            [true, false],
+         ]);
+         expect(reported).toEqual([]);
       });
 
       it("reports the exported name the caller queried, never another", async () => {
          const reportedFor = async (request: Record<string, unknown>) =>
-            (await governing(unproven, request)).reported;
-         const named = [{ leg: "served", queriedAs: "orders" }] as const;
+            (await governing(unproven, { request })).reported;
+         const named = [{ leg: "rollup", queriedAs: "orders" }] as const;
          expect(await reportedFor({})).toEqual(named);
          expect(
             await reportedFor({
@@ -520,7 +601,7 @@ describe("the query pipeline over a fake leg list", () => {
             await reportedFor({
                query: "source: mine is orders extend {}\nrun: mine -> by_day",
             }),
-         ).toEqual([{ leg: "served" }]);
+         ).toEqual([{ leg: "rollup" }]);
       });
    });
 
@@ -587,7 +668,7 @@ describe("the query pipeline over a fake leg list", () => {
          governed: {
             runnable: failing,
             // As govern() leaves it for a stored answer.
-            request: { ceiling: undefined, unfollowedGoesLive: true },
+            request: { ceiling: undefined, unfollowedIsRetried: true },
             decision: { grafts: [], enforced: [] },
             compiledSource: "orders",
          },
@@ -599,9 +680,9 @@ describe("the query pipeline over a fake leg list", () => {
       expect(fake.governed[0]).toMatchObject({
          graftScope: undefined,
          routedPastEntryPointGate: false,
-         bypassAlreadyNoted: true,
+         alreadyCounted: true,
          // Its refusal is final, so it is counted and logged as a denial.
-         unfollowedGoesLive: false,
+         unfollowedIsRetried: false,
       });
    });
 

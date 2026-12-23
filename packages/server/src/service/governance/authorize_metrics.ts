@@ -53,7 +53,7 @@ const bypassPreviousSecretCounter = lazyCounter(
 );
 const rowLevelDecisionCounter = lazyCounter(
    "publisher_authorize_row_level_total",
-   "How a row-level `#(access_filter)` gate resolved a request. Labels: decision ('denied_by_gate'|'empty_after_filter'), site ('entry_point'|'caller_join'). 'denied_by_gate' is the fail-closed refusal when the gate could not be applied, counted once for a query whose stored answer was refused and live refused it too, and not at all when live answered; 'empty_after_filter' is a successful response with zero rows after the filter matched none, which is NOT an error. site says whether the gate was the query's own run target or a source the caller's text joined.",
+   "How a row-level `#(access_filter)` gate resolved a request. Labels: decision ('denied_by_gate'|'empty_after_filter'), site ('entry_point'|'caller_join'). 'denied_by_gate' is the fail-closed refusal when the gate could not be applied, counted once for a query every answer of which was refused, and not at all when a later one answered; 'empty_after_filter' is a successful response with zero rows after the filter matched none, which is NOT an error. site says whether the gate was the query's own run target or a source the caller's text joined.",
 );
 const rowLevelRejectionCounter = lazyCounter(
    "publisher_authorize_row_level_rejected_total",
@@ -74,7 +74,7 @@ const inheritedFilterUnverifiedCounter = lazyCounter(
    "Queries denied (403, reason INHERITED_FILTER_UNVERIFIED) because a `where:` the queried source inherits could not be verified to read the fields it was written against. Not a gate's denial: the model's own text. Label: reason (" +
       // Derived from the union, not retyped beside it, so the two cannot drift.
       INHERITED_FILTER_REASONS.map((r) => `'${r}'`).join("|") +
-      "). 'redefined_field' is a field the filter reads defined again on the way to the queried source; 'check_failed' is the check itself failing unexpectedly (worth a bug report); the others are a filter the check could not follow. The paired info log line names the model, source, filter and declaring source. A stored answer whose filter the check could not follow is not counted when its query is checked again as live: only live's own refusal is (see publisher_query_answer_unproven_total).",
+      "). 'redefined_field' is a field the filter reads defined again on the way to the queried source; 'check_failed' is the check itself failing unexpectedly (worth a bug report); the others are a filter the check could not follow. The paired info log line names the model, source, filter and declaring source. A stored answer whose filter the check could not follow is not counted when its query goes on to another answer: only the last one's refusal is (see publisher_query_answer_unproven_total).",
 );
 const lockDecisionCounter = lazyCounter(
    "publisher_authorize_lock_total",

@@ -176,6 +176,8 @@ function denyUnlessAdmitted(
    givens: Record<string, GivenValue>,
    label: string,
    site: AuthorizeGateSite = "entry_point",
+   /** Off when an earlier bind of the same request counted the admission. */
+   countAdmitted = true,
 ): void {
    if (resolution.shape === "lock") {
       const outcome = decideLock(
@@ -184,7 +186,7 @@ function denyUnlessAdmitted(
          givens,
       );
       if (outcome === "admit") {
-         recordLockDecision("admitted", site);
+         if (countAdmitted) recordLockDecision("admitted", site);
          return;
       }
       // Both refusals are the same 403 to the caller; only the label differs,
@@ -325,9 +327,9 @@ export interface GovernRequest {
     */
    reprovesGivenTerms?: boolean;
    /** See `authorizeAndBindRunnable`'s options. */
-   bypassAlreadyNoted?: boolean;
+   alreadyCounted?: boolean;
    /** See `authorizeAndBindRunnable`'s options. */
-   unfollowedGoesLive?: boolean;
+   unfollowedIsRetried?: boolean;
    /**
     * The caller will never execute what comes back (`/compile`); see
     * `authorizeAndBindRunnable`'s options.
@@ -444,7 +446,7 @@ export interface GovernorHost {
 const INHERITED_FILTER_DENY_LINE = {
    where: "Inherited where: could not be verified; denying",
    stored_where:
-      "Inherited where: could not be verified on a stored answer; checking the query live",
+      "Inherited where: could not be verified on a stored answer; trying the query's next answer",
    access_filter: "Inherited access filter could not be verified; denying",
 } as const;
 
@@ -893,8 +895,8 @@ export class QueryGovernor {
                request.callerRegion && live
                   ? { runnable: live, region: request.callerRegion }
                   : undefined,
-            bypassAlreadyNoted: request.bypassAlreadyNoted,
-            unfollowedGoesLive: request.unfollowedGoesLive,
+            alreadyCounted: request.alreadyCounted,
+            unfollowedIsRetried: request.unfollowedIsRetried,
          },
       );
       // The runnable just decided, read by the proofs below; only `governed`
@@ -1445,6 +1447,8 @@ export class QueryGovernor {
        * it is read as caller text sees the model (surface_view.ts).
        */
       wholeModel = false,
+      /** See `authorizeAndBindRunnable`'s options. */
+      alreadyCounted = false,
    ): Promise<void> {
       if (bypassAuthorize) {
          this.noteAuthorizeBypass("source", sourceName);
@@ -1472,7 +1476,13 @@ export class QueryGovernor {
                ? await this.resolveGateShape(entry, this.modelDef, graftScope)
                : ({ shape: "rejected", cause: undefined } as const);
             if (resolution.shape === "row_level") continue;
-            denyUnlessAdmitted(resolution, givens, entry.label);
+            denyUnlessAdmitted(
+               resolution,
+               givens,
+               entry.label,
+               "entry_point",
+               !alreadyCounted,
+            );
          }
          return;
       }
@@ -1617,6 +1627,8 @@ export class QueryGovernor {
          skipOwnSourceGate?: boolean;
          /** The caller's text at `/compile` append scope; see the fold below. */
          callerText?: string;
+         /** See `authorizeAndBindRunnable`'s options. */
+         alreadyCounted?: boolean;
       } = {},
    ): Promise<{
       entryPointGates: GateEntry[];
@@ -1630,7 +1642,14 @@ export class QueryGovernor {
       // Skipped when this Model is unrelated to the target file (see
       // `assertAuthorizedFromCompiledRunnable`).
       if (!skipOwnSourceGate) {
-         await this.assertAuthorized(ownSourceName, givens, false, graftScope);
+         await this.assertAuthorized(
+            ownSourceName,
+            givens,
+            false,
+            graftScope,
+            false,
+            options.alreadyCounted,
+         );
       }
 
       const { struct, modelDef, compositeResolvedSourceDef } =
@@ -1847,6 +1866,8 @@ export class QueryGovernor {
          callerText?: string;
          /** Graft every row filter at the run target (a routed variant). */
          atRunTarget?: boolean;
+         /** See `authorizeAndBindRunnable`'s options. */
+         alreadyCounted?: boolean;
       } = {},
       /** Receives every gate that was evaluated and did not deny. */
       evaluated?: GateEntry[],
@@ -1885,7 +1906,13 @@ export class QueryGovernor {
             evaluated?.push(entry);
             continue;
          }
-         denyUnlessAdmitted(resolution, givens, entry.label);
+         denyUnlessAdmitted(
+            resolution,
+            givens,
+            entry.label,
+            "entry_point",
+            !options.alreadyCounted,
+         );
          evaluated?.push(entry);
       }
       return rowLevel;
@@ -2094,6 +2121,8 @@ export class QueryGovernor {
       graftScope: GraftScope | undefined,
       /** Receives every gate that was evaluated and admitted. */
       evaluated?: GateEntry[],
+      /** See `authorizeAndBindRunnable`'s options. */
+      alreadyCounted?: boolean,
    ): Promise<void> {
       // Nothing to launder unless this model actually declares a gate.
       if (!this.declaresAnyGate()) return;
@@ -2134,7 +2163,13 @@ export class QueryGovernor {
                   );
                }
                // Labelled with the ephemeral entry point, not the gated base.
-               denyUnlessAdmitted(resolution, givens, entryPoint);
+               denyUnlessAdmitted(
+                  resolution,
+                  givens,
+                  entryPoint,
+                  "entry_point",
+                  !alreadyCounted,
+               );
                evaluated?.push(entry);
             }
          }
@@ -2762,6 +2797,8 @@ export class QueryGovernor {
       region: CallerRegion,
       givens: Record<string, GivenValue>,
       graftScope: GraftScope | undefined,
+      /** See `authorizeAndBindRunnable`'s options. */
+      alreadyCounted?: boolean,
    ): Promise<RowLevelGraftEntry[]> {
       if (!this.declaresAnyGate()) return [];
       let resolved:
@@ -2831,7 +2868,13 @@ export class QueryGovernor {
                });
                continue;
             }
-            denyUnlessAdmitted(shape, givens, alias, "caller_join");
+            denyUnlessAdmitted(
+               shape,
+               givens,
+               alias,
+               "caller_join",
+               !alreadyCounted,
+            );
          }
       }
       return grafts;
@@ -3103,24 +3146,25 @@ export class QueryGovernor {
           */
          callerJoins?: { runnable: QueryMaterializer; region: CallerRegion };
          /**
-          * This request's bypass was already noted by an earlier bind (the
-          * degrade-to-live retry re-binds the live runnable): skip the second
-          * audit line and counter tick, nothing else.
+          * An earlier bind of this request admitted it already (the retry of a
+          * failed stored run, or the answer after one that could not be
+          * proven): skip the second bypass audit line and the second count of
+          * a bypass or an admitting lock, nothing else. A denial always counts.
           */
-         bypassAlreadyNoted?: boolean;
+         alreadyCounted?: boolean;
          /**
-          * The caller governs the query again as live when an inherited
-          * filter cannot be followed ({@link UNFOLLOWED_FILTER_REASONS}), so
-          * that throw is not counted as a denial: live's own decision is.
+          * The caller governs the query's next answer when an inherited filter
+          * cannot be followed ({@link UNFOLLOWED_FILTER_REASONS}), so that
+          * throw is not counted as a denial: the last answer's decision is.
           */
-         unfollowedGoesLive?: boolean;
+         unfollowedIsRetried?: boolean;
       },
    ): Promise<CallerRunnable> {
       // Bypass skips the gate walk but not the source-name resolution (the
       // audit trail) or the inherited-filter bind check: a misbound `where:` is
       // a wrong answer, not an authorization decision.
       if (options?.bypassAuthorize) {
-         if (!options.bypassAlreadyNoted) {
+         if (!options.alreadyCounted) {
             this.noteAuthorizeBypass(
                "runnable",
                await this.resolveAuthorizeSourceFromRunnable(runnable),
@@ -3131,7 +3175,7 @@ export class QueryGovernor {
             new Set(),
             "entry_point",
             options?.callerJoins?.region,
-            options.unfollowedGoesLive,
+            options.unfollowedIsRetried,
          );
          // Nothing was evaluated; the record names the gates the walk found
          // in force and skipped.
@@ -3156,6 +3200,7 @@ export class QueryGovernor {
             skipOwnSourceGate: options?.skipOwnSourceGate,
             callerText: options?.compileCallerText ?? options?.callerQueryText,
             atRunTarget: options?.routedVariant,
+            alreadyCounted: options?.alreadyCounted,
          },
          evaluated,
       );
@@ -3179,6 +3224,7 @@ export class QueryGovernor {
                givens,
                graftScope,
                evaluated,
+               options.alreadyCounted,
             );
          }
       }
@@ -3189,6 +3235,7 @@ export class QueryGovernor {
               options.callerJoins.region,
               givens,
               graftScope,
+              options.alreadyCounted,
            )
          : [];
       // A graft can only be proven on the runnable the walk read; a routed
@@ -3213,7 +3260,7 @@ export class QueryGovernor {
          new Set(),
          rowLevel.length > 0 ? siteOf(rowLevel[0]) : undefined,
          options?.callerJoins?.region,
-         options?.unfollowedGoesLive,
+         options?.unfollowedIsRetried,
       );
       if (rowLevel.length === 0) return bound(runnable);
 
@@ -3242,7 +3289,7 @@ export class QueryGovernor {
          givens,
          options.recompile,
          options.callerJoins?.region,
-         options.unfollowedGoesLive,
+         options.unfollowedIsRetried,
       );
       return bound(recompiled);
    }
@@ -3267,7 +3314,7 @@ export class QueryGovernor {
          }>,
       ) => QueryMaterializer,
       region: CallerRegion | undefined,
-      unfollowedGoesLive?: boolean,
+      unfollowedIsRetried?: boolean,
    ): Promise<QueryMaterializer> {
       const siteOf = (graft: RowLevelGraftEntry): AuthorizeGateSite =>
          graft.callerJoinPath ? "caller_join" : "entry_point";
@@ -3304,7 +3351,7 @@ export class QueryGovernor {
             new Set(rowLevel.map((r) => r.condition)),
             siteOf(rowLevel[0]),
             region,
-            unfollowedGoesLive,
+            unfollowedIsRetried,
          );
          this.rowLevelFilteredRunnables.set(recompiled, rowLevel);
          return recompiled;
@@ -3824,7 +3871,7 @@ export class QueryGovernor {
       alreadyProven: ReadonlySet<FilterCondition> = new Set(),
       site: AuthorizeGateSite = "entry_point",
       callerRegion?: CallerRegion,
-      unfollowedGoesLive = false,
+      unfollowedIsRetried = false,
    ): Promise<void> {
       const {
          struct,
@@ -3874,7 +3921,7 @@ export class QueryGovernor {
          const unverified =
             err instanceof InheritedFilterUnverifiedError ? err : undefined;
          const goesLive =
-            unfollowedGoesLive &&
+            unfollowedIsRetried &&
             UNFOLLOWED_FILTER_REASONS.has(
                unverified?.reason ?? inheritedFilterReasonOf(message),
             );
@@ -3924,7 +3971,7 @@ export class QueryGovernor {
     * it (an author `where:`, or an `#(access_filter)` the model's own text
     * rebinds): counted, and logged at info with what the author needs to
     * find it, while the caller is told only the reason class. `stored_where`
-    * is a stored answer's, whose query is checked again as live: logged, and
+    * is a stored answer's, whose query goes on to its next answer: logged, and
     * not counted.
     */
    private inheritedFilterDenial(

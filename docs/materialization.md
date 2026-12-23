@@ -2061,17 +2061,19 @@ inherits still reads the field it was written against, and it can fail to find w
 declared: a rollup's source that inherits a `where:` from a base whose file the queried `index.malloy`
 does not import, or from a base in the same file as the source itself, for example. (With the base in
 a file of its own, a bare `import` of that file is usually enough; it need not be exported. The base
-must be a named source, and a rollup on an unexported source can still be answered live.) The query is then checked again in full as a live query, and answered live or
-refused as live refuses it. The skip is `ACCESS_UNPROVEN` in the path report, with `declineCode`
-`rollup_access_unproven`, `view_access_unproven`, `query_access_unproven` or
-`served_copy_access_unproven`. The package carries a `materialization-answer-unproven` warning naming
-the source the query asked for, until the file is compiled again, and
-`publisher_query_answer_unproven_total{leg}` counts it. Every other refusal stands: a gate that does
-not admit the caller, a missing given, and a filter found to read another field are never answered
-live instead. Nor is this one when the table the answer read, or a rollup's base, sets
-`freshness.fallback="refuse"`: for a stored view or query that is its own setting, not the one on the
-source it reads. Nor for an index query (`queryClass: index`) routed to a stored table, whether or not
-the source declares its own `#(materialize)`.
+must be a named source, and a rollup on an unexported source can still be answered live.) Routing then
+goes on to the next stored table that can answer the query (after a rollup, the source's own), and to
+live when there is none. Each is checked in full, and live can still refuse the caller. The skip is
+`ACCESS_UNPROVEN` in the path report, with `declineCode` `rollup_access_unproven`,
+`view_access_unproven`, `query_access_unproven` or `served_copy_access_unproven`. The package carries a
+`materialization-answer-unproven` warning naming the source the query asked for, until the file is
+compiled again, and `publisher_query_answer_unproven_total{leg}` counts it.
+
+Every other refusal stands: a gate that does not admit the caller, a missing given, and a filter found
+to read another field are never answered another way. Live is not tried when the table the answer
+read, or a rollup's base, sets `freshness.fallback="refuse"` (for a stored view or query that is its
+own setting, not the one on the source it reads). Nor is it for an index query (`queryClass: index`) on
+a source that declares its own `#(materialize)`. When no other stored table answers, those keep the 403.
 
 | Fact                            | The rule                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

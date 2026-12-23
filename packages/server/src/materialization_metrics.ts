@@ -632,7 +632,8 @@ const queryRouteCounter = lazyCounter(
 const answerUnprovenCounter = lazyCounter(
    "publisher_query_answer_unproven_total",
    "Stored answers governance could not prove an inherited filter on, whose " +
-      "query was governed again and answered live, one for each query. " +
+      "query another stored table or live then answered, one for each query " +
+      "and leg. " +
       "Not expected: the package carries a materialization-answer-unproven " +
       "warning for each. Label: leg ('view'|'query'|'rollup'|'served').",
 );
@@ -1115,7 +1116,7 @@ export function recordContractCapture(
    contractCaptureCounter().add(1, { tier, outcome });
 }
 
-/** Record a stored answer governance could not prove, answered live instead. */
+/** Record a stored answer governance could not prove, whose query another answered. */
 export function recordAnswerUnproven(leg: Leg): void {
    answerUnprovenCounter().add(1, { leg });
 }

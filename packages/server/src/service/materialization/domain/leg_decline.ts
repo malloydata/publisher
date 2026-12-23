@@ -97,7 +97,7 @@ type SkipReason = components["schemas"]["SkipReason"];
  *
  * `<leg>_access_unproven` is not a leg's own decline: the leg answered, and
  * governance could not prove an inherited filter on that answer, so the
- * query was governed again and answered live (model_serving.ts).
+ * query went on to the next leg, or live (model_serving.ts).
  */
 const DECLINES = {
    rollup_missing_field: { reason: "MISSING_FIELD" },

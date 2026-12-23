@@ -194,8 +194,9 @@ describe("a rollup whose inherited where: cannot be proven on its answer", () =>
                declineCode: "rollup_access_unproven",
             }),
          ]);
-         // A second query is counted, and not logged again.
-         await run();
+         // A second query is counted, and not logged again. An index query is
+         // answered live too: the source declares no table of its own.
+         expect((await run(undefined, "index")).rows).toEqual(ROWS);
          expect(
             await metrics.collectCounter(
                "publisher_query_answer_unproven_total",
@@ -263,10 +264,9 @@ source: counts is base extend {
 });
 
 describe("a materialized source with a rollup, over a base only its own file imports", () => {
-   const { run, build, unproven } = scenario(
-      {
-         ...BASE,
-         "counts.malloy": `import "base.malloy"
+   const { run, build, unproven } = scenario({
+      ...BASE,
+      "counts.malloy": `import "base.malloy"
 #(materialize)
 source: counts is base extend {
   measure:
@@ -274,28 +274,32 @@ source: counts is base extend {
     birds is how_many.sum()
 }
 `,
-         "index.malloy": OPEN["index.malloy"],
-      },
-      "run: counts -> { group_by: region; order_by: region }",
-   );
-
-   it("refuses an index query, which must not scan live, and answers any other live", async () => {
+      "index.malloy": OPEN["index.malloy"],
+   });
+   it("is answered by the source's own table, not live, and says why the rollup was passed over", async () => {
       await build(2);
-      let refused: unknown;
-      expect(
-         await denialsOf(async () => {
-            refused = await run(undefined, "index").catch((e: unknown) => e);
-         }),
-      ).toEqual({ rowLevel: 1, inheritedFilter: 1 });
-      expect(refused).toBeInstanceOf(AccessDeniedError);
-      expect((refused as AccessDeniedError).inheritedFilter).toBe(
-         "unresolved_declaration",
-      );
-      expect(unproven()).toEqual([]);
-
-      const { rows, path } = await run();
-      expect(rows).toEqual([{ region: "NY" }, { region: "ON" }]);
-      expect(path?.servedBy.kind).toBe("live");
+      for (const queryClass of [undefined, "index"] as const) {
+         const { rows, path } = await run(undefined, queryClass);
+         expect(rows).toEqual([
+            { region: "NY", birds: 7 },
+            { region: "ON", birds: 11 },
+         ]);
+         expect(path?.servedBy).toMatchObject({
+            kind: "materialized",
+            via: "served_copy",
+         });
+         expect(path?.considered).toEqual([
+            expect.objectContaining({ kind: "materialized", outcome: "used" }),
+            expect.objectContaining({
+               kind: "rollup",
+               outcome: "skipped",
+               reason: "ACCESS_UNPROVEN",
+            }),
+         ]);
+      }
+      expect(unproven().map((w) => w.reason)).toEqual([
+         "rollup_access_unproven",
+      ]);
    }, 600_000);
 });
 
@@ -318,12 +322,33 @@ describe.each([
   view: by_region is { group_by: region; aggregate: birds; order_by: region }
 `,
    },
+   {
+      kind: "query",
+      declineCode: "query_access_unproven",
+      files: {
+         ...sameFile(""),
+         "main.malloy": `source: base is duckdb.table('obs.csv') extend {
+  where: valid = 1
+}
+source: counts is base extend {}
+#(materialize)
+query: by_region is counts -> {
+  group_by: region; aggregate: birds is how_many.sum(); order_by: region
+}
+`,
+         "index.malloy": `import "main.malloy"
+export { counts, by_region }
+`,
+      },
+      query: "run: by_region",
+      subject: "by_region",
+   },
 ])(
    "a stored $kind over a base in the same file",
-   ({ kind, declineCode, body }) => {
+   ({ kind, declineCode, body = "", files, query, subject = "counts" }) => {
       const { run, build, unproven } = scenario(
-         sameFile(body),
-         "run: counts -> by_region",
+         files ?? sameFile(body),
+         query ?? "run: counts -> by_region",
       );
 
       it("is answered live, with live's rows, and the skip is reported", async () => {
@@ -343,7 +368,7 @@ describe.each([
             }),
          ]);
          expect(unproven()).toEqual([
-            expect.objectContaining({ subject: "counts", reason: declineCode }),
+            expect.objectContaining({ subject, reason: declineCode }),
          ]);
       }, 600_000);
    },
@@ -380,5 +405,53 @@ describe("the same rollup behind an #(access_filter)", () => {
       expect(admitted.rows).toEqual([{ region: "ON", birds: 11 }]);
       expect(admitted.path?.servedBy.kind).toBe("live");
       expect(unproven().map((w) => w.subject)).toEqual(["counts"]);
+   }, 600_000);
+});
+
+describe("the same rollup behind a lock", () => {
+   const LOCKED = {
+      ...GATED,
+      "counts.malloy": GATED["counts.malloy"]
+         .replace("REGIONS :: string[]", "ROLE :: string")
+         .replace(
+            "#(access_filter) region in $REGIONS",
+            "#(authorize) $ROLE = 'analyst'",
+         ),
+   };
+   const unproven = scenario(LOCKED);
+   // The base's file imported: the rollup's answer is proven, and used.
+   const proven = scenario({
+      ...LOCKED,
+      "index.malloy": `import "base.malloy"\n${LOCKED["index.malloy"]}`,
+   });
+   const admissionsOf = async ({ run }: typeof proven) => {
+      const metrics = await startMetricsHarness();
+      resetAuthorizeGuardTelemetryForTesting();
+      try {
+         const { rows, path } = await run({ ROLE: "analyst" });
+         expect(rows).toHaveLength(2);
+         return {
+            servedBy: path?.servedBy.kind,
+            admitted: await metrics.collectCounter(
+               "publisher_authorize_lock_total",
+               { decision: "admitted" },
+            ),
+         };
+      } finally {
+         resetAuthorizeGuardTelemetryForTesting();
+         await metrics.shutdown();
+      }
+   };
+
+   it("counts no more admissions than when the rollup answers", async () => {
+      await proven.build();
+      await unproven.build();
+      const used = await admissionsOf(proven);
+      expect(used.servedBy).toBe("rollup");
+      expect(used.admitted).toBeGreaterThan(0);
+      expect(await admissionsOf(unproven)).toEqual({
+         servedBy: "live",
+         admitted: used.admitted,
+      });
    }, 600_000);
 });

@@ -80,7 +80,7 @@ const SKIP_MESSAGES: Record<SkipReason, string> = {
    READ_FAILED:
       "Reading it failed at run time, so the query was answered live.",
    ACCESS_UNPROVEN:
-      "The access checks could not prove its answer, so the query was checked again and answered live.",
+      "The access checks could not prove its answer, so the next stored table, or live, was tried.",
 };
 
 function shortened(text: string): string {

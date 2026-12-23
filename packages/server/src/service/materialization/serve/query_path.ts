@@ -796,7 +796,10 @@ function databaseRollupDecisions(
       (t) => t.kind === "rollup" && !t.unbuilt,
    );
    let rollupAnswered = false;
-   if (rollupDecision && !storageAnswered) {
+   // Beside a stored answer a rollup's skip is not listed, but for the one
+   // that would have answered had governance proven it.
+   const unproven = rollupDecision?.code === "rollup_access_unproven";
+   if (rollupDecision && (!storageAnswered || unproven)) {
       const used =
          rollupDecision.outcome === "used"
             ? databaseRollups.find(
@@ -805,7 +808,7 @@ function databaseRollupDecisions(
             : undefined;
       for (const t of databaseRollups) {
          if (t.stale) {
-            skip(t, "STALE");
+            if (!storageAnswered) skip(t, "STALE");
          } else if (rollupDecision.reason === "row_level_gate") {
             skip(t, "ROW_LEVEL_GATE");
          } else if (rollupDecision.reason === "not_applicable") {
@@ -836,7 +839,7 @@ function databaseRollupDecisions(
                   undefined,
                   declinedOf(own),
                );
-            } else if (rollupDecision.code === "rollup_access_unproven") {
+            } else if (unproven) {
                // Another rollup's answer was the unproven one.
                continue;
             } else {
