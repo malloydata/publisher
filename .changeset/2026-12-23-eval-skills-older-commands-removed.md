@@ -15,4 +15,4 @@ The eval skills now have one way to improve a model: `workflows/improve-quality.
 | `convert_set.py`, `R backfill`                                                          | nothing: older sets and records are not converted. Start a new one            |
 | `R candidate-status`, `R parquet`                                                       | nothing: `R pr` records the pull request, and `R push` loads the rows         |
 
-**What to do:** delete the `[optimization]` section from `eval.toml`. A command that reads the file now refuses the section by name. `eval.py export` writes seven tables, without `eval_improve_attempts`.
+**What to do:** in `eval.toml`, delete the `[optimization]` section and the `versioning` line under `[model]`. A command that reads the file now refuses either one by name. `eval.py export` writes seven tables, without `eval_improve_attempts`.

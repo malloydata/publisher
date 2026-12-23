@@ -44,9 +44,9 @@ open one pull request for the edits that are kept.
 5. If an edit was kept, or a definition proposed, open one pull request as
    step 5 of `improve-quality.md` says: from the branch `R definitions` names,
    else commit the model's files on a new branch. Then push that branch. The body is
-   the file the run wrote, `<out>/pull-request.md`. Use that file as it is: it
-   names a production question only by its case id, so no user's question
-   reaches the pull request. Then `R pr --url <url>`. If you cannot push or
+   the file the run wrote, `<out>/pull-request.md`. It names a production
+   question only by its case id. Read it before you use it, and take out any
+   user's question or data value that an evidence line quotes. Then `R pr --url <url>`. If you cannot push or
    open one, name the branch and say why.
 6. Stop the two servers you started (`eval.py serve model --stop --set <set>`,
    and the same for `truth`).

@@ -476,9 +476,6 @@ kept at search that a candidate's answer check also measured. With no Comparison
 undecided and says what is missing (`decide.without_comparison`). A candidate a person or the conductor
 dropped with no rule applied (`R reject`) is a Decision too (`decide.stated`), and it is never a kept one.
 
-The routine stores its decisions in its own record, `<workdir>/routines/<label>.record`, in these same
-rows. Nothing pushes that record to the history store yet.
-
-`scripts/entry_points_test.py` sends the same evidence through all four entry points and holds the
+`scripts/entry_points_test.py` sends the same evidence through all three entry points and holds the
 decision, the reason code and the stored row equal. An entry point that cannot express a case is named
 there with why.

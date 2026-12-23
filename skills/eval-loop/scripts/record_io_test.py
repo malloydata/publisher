@@ -3,6 +3,7 @@
   cd skills/eval-loop/scripts && python3 -m unittest record_io_test
 """
 import contextlib
+import copy
 import csv
 import io
 import os
@@ -63,7 +64,7 @@ class ReadRowsTest(unittest.TestCase):
     def test_a_caller_that_changes_its_rows_changes_no_one_else_s(self):
         self.write("c1", "one")
         for table in ("candidate_event", "workflow_event"):  # a kind, and the stored table that holds it
-            want = record_io.read_rows(self.d, table)
+            want = copy.deepcopy(record_io.read_rows(self.d, table))
             got = record_io.read_rows(self.d, table)
             got[0]["reason"] = "changed"
             got[0].pop("event")

@@ -92,8 +92,9 @@ class OnAServer(unittest.TestCase):
         def run(version):
             (pkg / "publisher.json").write_text(json.dumps({"name": "p", "version": version}))
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(publish.main(["--set", str(home), "--no-build", "--no-warm"]), 0)
+            with contextlib.redirect_stdout(out), mock.patch.object(publish, "build", wraps=publish.build) as build:
+                self.assertEqual(publish.main(["--set", str(home), "--no-warm"]), 0)
+            self.assertEqual(build.call_args.args[-1], version)  # it builds what it published, not `latest`
             return out.getvalue()
         first = run("2.0.0")
         self.assertIn("published e/p 2.0.0 from", first)

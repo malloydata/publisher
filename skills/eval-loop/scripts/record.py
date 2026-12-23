@@ -267,7 +267,7 @@ from boxes.loop_rules import MAX_CANDIDATES as MAX_TRIES  # noqa: E402
 # Reruns (concepts.md, "The keep rule"): each round reruns the asked
 # questions at most RERUNS times on each model it names, and a candidate gets
 # at most MAX_RERUN_ROUNDS rounds before it is decided on what is there.
-# Decide's numbers (boxes/decide_rules.py), as improve mode reads them.
+# Decide's numbers (boxes/decide_rules.py).
 from boxes.decide_rules import MAX_RERUN_ROUNDS, RERUNS  # noqa: E402
 # The 95% Wilson score interval around a pass rate (concepts.md, "How sure a
 # pass rate is").
