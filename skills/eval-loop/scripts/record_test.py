@@ -43,6 +43,7 @@ import refusals  # noqa: E402
 import record_io  # noqa: E402
 import record_text  # noqa: E402
 import golden_routes  # noqa: E402
+import model_text  # noqa: E402
 from boxes import golden_rules  # noqa: E402
 import history_model_test  # noqa: E402
 from history_model_test import write_answers, write_checks, write_timings  # noqa: E402
@@ -428,6 +429,12 @@ def owe(out, set_dir, st, c: dict, side: str, what: str = "") -> dict:
         record.owe_model(a, st, *record.model_of(st, c, side),
                          what or f"the model the run goes on from after {c['id']} was decided")
     return st["owed"]
+
+
+def names_question(text: str, qid: str) -> bool:
+    """Whether what a command printed names this question: its id as a whole word, never two letters of a temp folder's
+    name (no_temp_names)."""
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(qid)}(?![A-Za-z0-9_])", no_temp_names(text)))
 
 
 def no_temp_names(text: str) -> str:
@@ -871,7 +878,7 @@ class ImproveQualityTest(Base):
              "golden": {**golden, "status": "repaired" if q in ("q1", "q9") else "verified"}}) + "\n" for q in QIDS))
         self.assertEqual(self.baseline()[0], 0)
         self.assertIn("without the 2 golden(s) repaired and not reviewed (q1, 1 held out)", self.err)
-        self.assertNotIn("q9", self.err)
+        self.assertFalse(names_question(self.err, "q9"), self.err)
 
     def test_r_show_prints_what_the_run_has_spent_by_step(self):
         """Paid run 7, item 11: no command printed the run's spend, so the conductor kept the tally by hand.
@@ -2728,7 +2735,7 @@ class CandidateChecksTest(ModelRepoBase):
         self.edit("the answer is 77391")
         msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--why", "any")
         self.assertIn("an edit states a held-out answer in the line", msg)
-        self.assertNotIn("q9", no_temp_names(msg))
+        self.assertFalse(names_question(msg, "q9"), msg)
 
     def test_a_target_another_owner_holds_is_left_out(self):
         self.baseline()
@@ -3959,7 +3966,7 @@ class RoutesThatRestOnTheJudges(unittest.TestCase):
         self.assertEqual(line, "2 route(s) taken from a right answer, value not checked by a script (the judges called "
                                "the answer right, and no script could find the golden's value in its query's rows, so "
                                "a person may want to look): q0 (t: n; from q-1a); and 1 held-out question(s)")
-        self.assertNotIn("q1", line)
+        self.assertFalse(names_question(line, "q1"), line)
         self.assertEqual(record.attested_route_lines(store, "", set()), [])
         none = argparse.Namespace(routes=lambda rid: argparse.Namespace(items=items[2:]))
         self.assertEqual(record.attested_route_lines(none, "rt-1", set()), [])
@@ -4184,7 +4191,7 @@ class SearchFirstTest(SearchFirstBase):
         shown = said["box.py diagnose"]
         self.assertIn("q1 (never returned: no call returned it)", shown)
         for q in self.SEALED:
-            self.assertNotIn(q, no_temp_names(shown))
+            self.assertFalse(names_question(shown, q), shown)
         # Each finding says how many held-out questions it also covers, and no more.
         self.assertIn("and 1 held-out question(s), not shown", shown)
         # R show names the command, and counts the held-out questions on a finding.
@@ -4910,7 +4917,7 @@ class SearchFirstTest(SearchFirstBase):
         self.assertEqual((c1["last"], c1["search"]["result"], c1["selection"]), ("kept", "kept", "search"))
         self.assertIn("search outcome got better on questions it did not aim at: q0, q2 and 1 held out; its aimed "
                       "questions stayed the same; no question's search outcome got worse", self.err)
-        self.assertNotIn("q1", self.err.split("got better on questions it did not aim at")[1].split("\n")[0])
+        self.assertFalse(names_question(self.err.split("got better on questions it did not aim at")[1].split("\n")[0], "q1"), self.err)
         d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
         self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "5", "search_rule_held")])
 
@@ -9836,16 +9843,20 @@ class RecoverTest(Base):
         self.assertEqual({r["check_n"] for r in self.rows("opt_measurement__")}, {"2"})
         self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
 
+    def test_a_temp_folder_s_name_is_not_a_question_s(self):
+        self.assertFalse(names_question("wrote /T/tmp0q92t3p3/opt/x.csv, q90 and sq9", "q9"))
+        self.assertTrue(names_question("# /T/tmp0q92t3p3/opt: q9 (out of turns)", "q9"))
+
     def test_a_held_out_answer_answered_again_is_counted_and_never_named(self):
         """Both `R measure` (it answers a voided answer once more itself) and `R check --recover` listed each
         with why it was voided."""
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))
         wf, b = self.voided_baseline(qids=("q3", "q9"))
-        self.assertNotIn("q9", self.err)
+        self.assertFalse(names_question(self.err, "q9"), self.err)
         self.R("check", "--recover")
         self.assertIn("q3 (out of turns), 1 held out", self.err)
-        self.assertNotIn("q9", self.err)
+        self.assertFalse(names_question(self.err, "q9"), self.err)
         said = io.StringIO()
         with mock.patch.object(record, "call", lambda *a, **k: (0, "")), contextlib.redirect_stderr(said):
             a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
@@ -11599,7 +11610,7 @@ class ReopenTest(Base):
                                         self.state()["candidates"]["1"], ["q1", "q9"], 2)
         self.assertIn("q1 passed 0 of 2 before, 2 of 2 after", said.getvalue())
         self.assertIn("1 held out", said.getvalue())
-        self.assertNotIn("q9", said.getvalue())
+        self.assertFalse(names_question(said.getvalue(), "q9"), said.getvalue())
         self.assertNotIn("2 of 2 before", said.getvalue())
         # A repair before the decision is no reason.
         self.R("candidate", "--targets", "q2", "--title", "t2")
@@ -14360,10 +14371,10 @@ class JudgeCheckTest(Base):
         self.baseline()
         self.R("judge-check")
         self.assertIn("# mixed verdicts: q2, 1 held out.", self.err)
-        self.assertNotIn("q9", self.err)
+        self.assertFalse(names_question(self.err, "q9"), self.err)
         said = self.refused("candidate", "--targets", "q1", "--title", "t")
         self.assertIn("(q2, 1 held out)", said)
-        self.assertNotIn("q9", said)
+        self.assertFalse(names_question(said, "q9"), said)
 
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -15007,8 +15018,10 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
         self.git("add", "-A")
         self.git("commit", "-qm", "the turn")
 
-    def dropped(self, text="source: s is t // worse\n"):
+    def dropped(self, text="source: s is t // worse\n", added=None):
         self.R("candidate", "--targets", "q0", "--title", "worse")
+        for name, body in (added or {}).items():
+            (self.repo / "model" / name).write_text(body)
         self.edit(text, "bad")
         self.R("measure", "--search")
         self.assertEqual(list(self.state()["candidates"].values())[-1]["last"], "dropped")
@@ -15032,10 +15045,10 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
         self.assertIn("the model's files hold the model this run started from already", self.err)
 
     def test_it_needs_no_commit_and_no_tree_of_git(self):
-        (self.repo / "model" / "added.malloy").write_text("source: a is t\n")
-        self.dropped()
+        self.dropped(added={"added.malloy": "source: a is t\n"})
         self.rewrite_history()
         self.assertEqual(self.R("undo")[0], 0)
+        self.assertIn("# removed model/added.malloy\n# wrote model/m.malloy\n", self.err)
         self.assertEqual(self.file.read_text(), self.BASE)
         self.assertFalse((self.repo / "model" / "added.malloy").exists())
         self.assertEqual((self.repo / "notes.md").read_text(), "not the model\n")
@@ -15068,10 +15081,13 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
     def test_an_edit_made_before_its_candidate_is_opened_is_said_and_undone_all_the_same(self):
         self.file.write_text("source: s is t // early\n")
         self.R("candidate", "--targets", "q0", "--title", "early")
-        self.assertIn("they hold a change no candidate of this run recorded", self.err)
+        self.assertIn("model/m.malloy holds a change no candidate of this run recorded", self.err)
         self.R("reject", "--reason", "other")
         self.assertIn("R undo", self.err)
-        self.R("undo")
+        # R did not see it made, so it may be a person's: undone only when asked.
+        self.assertIn("model/m.malloy holds text no edit of this run gave it (would write it)", self.refused("undo"))
+        self.assertEqual(self.file.read_text(), "source: s is t // early\n")
+        self.R("undo", "--others", "replace")
         self.assertEqual(self.file.read_text(), self.BASE)
 
     def test_an_open_candidate_is_not_undone(self):
@@ -15088,9 +15104,176 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
         self.dropped("source: s is t // worse again\n")
         shutil.rmtree(self.out / "model_text")
         self.rewrite_history()
-        self.assertIn("is not back to", self.refused("undo"))
-        self.assertIn("nor git has model tree", self.err)
+        said = self.refused("undo")
+        self.assertIn("is not back to", said)
+        self.assertIn("nor git has model tree", said)
         self.assertEqual(self.file.read_text(), "source: s is t // worse again\n")
+
+    def test_a_damaged_text_is_taken_from_git_while_git_has_it(self):
+        self.dropped()
+        for f in (self.out / "model_text" / "files").iterdir():
+            f.write_text("damaged\n")
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertIn("taken from git, since the run's folder does not hold their text: model/m.malloy", self.err)
+        self.assertEqual(self.file.read_text(), self.BASE)
+
+    def test_a_person_s_files_beside_the_edit_are_left_and_named(self):
+        """One not committed, one over the size R keeps, and one a colleague's commit changed."""
+        d = self.repo / "model"
+        (d / "sales.malloy").write_text("source: sales is t\n")
+        self.git("add", "-A"), self.git("commit", "-qm", "sales")
+        self.dropped()
+        mine = {"other.malloy": "source: mine is t\n", "big.csv": "x" * 1_500_000, "sales.malloy": "source: sales is u\n"}
+        for name, body in mine.items():
+            (d / name).write_text(body)
+        self.git("add", "model/sales.malloy"), self.git("commit", "-qm", "a colleague's fix")
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual(self.file.read_text(), self.BASE)
+        self.assertEqual({n: (d / n).read_text() for n in mine}, mine)
+        self.assertIn("but for model/big.csv, model/other.malloy, model/sales.malloy, left as it is", self.err)
+        self.assertEqual([x for x in self.err.splitlines() if x.startswith(("# wrote", "# removed"))],
+                         ["# wrote model/m.malloy"])
+        # They are no edit of this run, so they do not stop the next candidate, and a dropped edit still does.
+        self.served = "base"
+        self.assertEqual(self.R("candidate", "--targets", "q1", "--title", "the next")[0], 0)
+        self.R("reject", "--reason", "other")
+        self.file.write_text("source: s is t // worse\n")
+        self.assertIn("still hold the edit of", self.refused("candidate", "--targets", "q1", "--title", "again"))
+
+    def test_a_file_an_edit_changed_that_may_be_a_person_s_is_refused_until_asked(self):
+        d = self.repo / "model"
+        for how in ("leave", "replace"):
+            with self.subTest(how):
+                self.dropped(f"source: s is t // worse {how}\n", {"README.md": "mine\n", "added.malloy": "source: a is t\n"})
+                (d / "added.malloy").write_text("source: a is t // and mine\n")
+                held = {f.name: f.read_text() for f in d.iterdir()}
+                said = self.refused("undo")
+                self.assertIn("model/README.md was added while", said)
+                self.assertIn("model/added.malloy holds text no edit of this run gave it (would remove it)", said)
+                self.assertIn("It would also write model/m.malloy", said)
+                self.assertEqual({f.name: f.read_text() for f in d.iterdir()}, held, "nothing is written")
+                self.assertEqual(self.R("undo", "--others", how)[0], 0)
+                self.assertEqual(self.file.read_text(), self.BASE)
+                self.assertEqual((d / "README.md").exists(), how == "leave")
+                self.assertEqual((d / "added.malloy").exists(), how == "leave")
+                for name in ("README.md", "added.malloy"):
+                    (d / name).unlink(missing_ok=True)
+                self.served = "base"
+
+    def test_a_change_made_over_an_undone_model_before_the_next_edit_is_a_person_s(self):
+        """The next candidate starts from it, so the text it recorded holds both."""
+        self.dropped()
+        self.R("undo")
+        self.file.write_text(self.BASE + "// mine\n")
+        self.served = "base"
+        self.dropped(self.BASE + "// mine\n// worse\n")
+        self.assertIn("holds text no edit of this run gave it", self.refused("undo"))
+        self.assertEqual(self.file.read_text(), self.BASE + "// mine\n// worse\n")
+
+    def test_a_file_whose_text_was_not_kept_is_never_written_over(self):
+        big = "x" * 1_500_000
+        self.dropped(added={"big.csv": big})
+        before = self.file.read_text()
+        self.assertIn("R holds no copy of what model/big.csv holds now", self.refused("undo", "--others", "replace"))
+        self.assertEqual((self.file.read_text(), (self.repo / "model" / "big.csv").read_text()), (before, big))
+        self.assertEqual(self.R("undo", "--others", "leave")[0], 0)
+        self.assertEqual((self.file.read_text(), (self.repo / "model" / "big.csv").read_text()), (self.BASE, big))
+
+    def test_nothing_is_written_when_one_file_cannot_be(self):
+        """git ignores a file that stands where a file the edit removed goes: R holds no text of it."""
+        gone = self.repo / "model" / "gone.malloy"
+        gone.write_text("source: g is t\n")
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+        want = record.snapshot_tree(a)
+        gone.unlink()
+        self.file.write_text("source: s is t // worse\n")
+        gone.mkdir()
+        (self.repo / ".gitignore").write_text("*.tmp\n")
+        (gone / "a.tmp").write_text("mine\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertFalse(record.write_tree(a, want))
+        self.assertIn("nothing is written: model/gone.malloy/a.tmp stands where a file", said.getvalue())
+        self.assertEqual((self.file.read_text(), (gone / "a.tmp").read_text()), ("source: s is t // worse\n", "mine\n"))
+
+    def test_a_file_that_runs_is_put_back_as_one(self):
+        run = self.repo / "model" / "run.malloy"
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+        run.write_text("#!/bin/sh\n")
+        plain = record.snapshot_tree(a)
+        run.chmod(0o755)
+        runs = record.snapshot_tree(a)
+        run.unlink()
+        for tree, bits in ((runs, 0o111), (plain, 0), (runs, 0o111)):
+            self.assertTrue(record.write_tree(a, tree))
+            self.assertEqual(run.stat().st_mode & 0o111, bits)
+
+    def test_files_that_do_not_hold_the_text_after_the_write_are_not_called_undone(self):
+        self.dropped()
+        with mock.patch.object(model_text, "text", lambda out, blob: b"other\n"):
+            said = self.refused("undo")
+        self.assertIn("the model is not back to", said)
+
+    def test_a_run_that_opened_no_candidate_yet_starts_from_the_files_it_measures(self):
+        """The files changed after R begin and before the first measurement are the model the run starts from."""
+        shutil.rmtree(self.out)
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.file.write_text("source: s is t // before the base run\n")
+        self.R("measure"), self.R("measure"), self.R("check"), self.R("measure", "--search")
+        self.dropped()
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual(self.file.read_text(), "source: s is t // before the base run\n")
+
+    def stacked(self, lost):
+        """Two edits kept at search, the second over the first, both dropped at one answer check; the second is put
+        back alone, reopened, and answer-checked, which loses `lost`."""
+        a, c = "// first\n", "// second\n"
+        for targets, title, text, served in (("q0,q1,q2", "good", a, "good"), ("q3", "city", a + c, "best")):
+            self.R("candidate", "--targets", targets, "--title", title)
+            self.edit(self.BASE + text, served)
+            self.R("measure", "--search")
+        self.fake.accept_rules = {"score rises": {"ok": True, "detail": "net +1"}, "no held-out question broke": {"ok": True}}
+
+        def checked(gone):
+            self.fake.accept_score = {"rise": 0.1, "gained": ["q1", "q2"], "lost": gone, "net": 1}
+            self.R("measure"), self.R("measure"), self.R("check"), self.R("decide")
+            return [x["last"] for x in self.state()["candidates"].values()]
+        self.assertEqual(checked(["q3"]), ["dropped", "dropped"])
+        self.R("undo")
+        self.assertEqual(self.file.read_text(), self.BASE)
+        self.edit(self.BASE + c, "best")
+        self.R("candidate", "--reopen", f"{self.state()['workflow']}_c2", "--why", "confirm the second without the first")
+        return lambda: checked(lost)
+
+    def test_an_edit_kept_without_the_one_under_it_is_undone_to_itself(self):
+        for resumed in (False, True):
+            with self.subTest(resumed=resumed):
+                if resumed:
+                    self.tearDown(), self.setUp()
+                again = self.stacked([])
+                self.assertIn("was reopened and its confirm check is not decided", self.refused("undo"))
+                if resumed:
+                    self.resume()
+                    self.assertIsNone(self.state()["candidates"]["2"].get("cand_tree"))
+                self.assertEqual(again(), ["dropped", "kept"])
+                self.R("undo")
+                self.assertEqual(self.file.read_text(), self.BASE + "// second\n")
+                self.file.write_text(self.BASE + "// first\n")
+                self.R("undo", "--others", "replace")
+                self.assertEqual(self.file.read_text(), self.BASE + "// second\n")
+
+    def test_an_edit_opened_on_a_reopened_one_is_undone_to_it(self):
+        self.stacked([])
+        self.R("candidate", "--targets", "q3", "--title", "over it", "--skip-search", "a guide", "--target-ok", "q3",
+               "--why", "a guide only, read by the answers and not by search")
+        self.edit(self.BASE + "// second\n// third\n", "best")
+        self.R("reject", "--reason", "other")
+        self.R("undo")
+        self.assertEqual(self.file.read_text(), self.BASE + "// second\n")
+
+    def test_a_reopened_edit_dropped_again_is_undone(self):
+        self.assertEqual(self.stacked(["q3"])(), ["dropped", "dropped"])
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual(self.file.read_text(), self.BASE)
 
     def test_a_kept_text_that_was_changed_is_not_written(self):
         self.dropped()
@@ -15152,7 +15335,7 @@ class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
         c, d = self.try_edit(self.DOC, "later")
         self.assertEqual((c["last"], d["reason"], d["rule_version"]), ("undecided", "answers_decide", "5"), self.err)
         self.assertIn("q8 (first_search -> listing) and 1 held out", self.err)
-        self.assertNotIn("q9", self.err)
+        self.assertFalse(names_question(self.err, "q9"), self.err)
         self.assertNotIn("candidate(s) tried of up to 10 (0 kept, 1 dropped", self.err)
 
     def test_one_that_no_longer_finds_a_question_s_fields_is_dropped(self):
@@ -15214,13 +15397,53 @@ class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
         self.resume()
         self.assertEqual(record.held_edits(a, record.State.load(self.out)), before)
 
+    def answered(self, text, last):
+        """An answer candidate whose edit is `text`, decided by its answer check."""
+        self.R("candidate", "--targets", "q0", "--title", "by hand", "--skip-search", "answers decide", "--why", "w")
+        self.file.write_text(text)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+        st = record.State.load(self.out)
+        c = st.open_candidate()[1]
+        record.record_tree(a, st, c)
+        c.update(last=last, check=9)
+        st.save()
+        return a
+
+    def waiting(self, a):
+        return [h["id"] for h in record.held_edits(a, record.State.load(self.out)) if h["waits"]]
+
+    def test_a_held_edit_waits_until_an_answer_check_measured_its_text(self):
+        for last in ("kept", "dropped"):
+            for text, left in ((self.DOC, 1), ("-- a comment\nsource: s is t // another edit\n", 2)):
+                with self.subTest(last=last, left=left):
+                    self.tearDown(), self.setUp()
+                    one, two = self.held()
+                    a = self.answered(text, last)
+                    self.assertEqual(self.waiting(a), [one, two][-left:])
+
+    def test_a_rejected_edit_no_answer_run_measured_leaves_the_held_ones_waiting(self):
+        one, two = self.held()
+        a = self.answered(self.DOC, "dropped")
+        st = record.State.load(self.out)
+        st.cands()["3"].pop("check")
+        st.save()
+        self.assertEqual(self.waiting(a), [one, two])
+
+    def test_the_end_says_which_held_edits_no_answer_run_measured(self):
+        one, two = self.held()
+        self.R("end")
+        self.assertIn(f"# held at the search check, and no answer run measured them: {one} (edit same, aimed at q0; its "
+                      f"edit: {self.out}/notes/{one}.diff); {two} (edit later, aimed at q1, right on every try without "
+                      f"it; its edit:", self.err)
+        self.assertIn("Nothing says whether they help: say so in your reply", self.err)
+
     def test_a_loss_names_the_held_edit_whose_searches_found_that_question_later(self):
         one, two = self.held()
         a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
         said = record.held_words(a, record.State.load(self.out), ["q8"])
         self.assertIn(f"leave out {two} first", said)
         self.assertNotIn(one, said)
-        self.assertNotIn("q9", said)
+        self.assertFalse(names_question(said, "q9"), said)
         self.assertEqual(record.held_words(a, record.State.load(self.out), ["q4"]), "")
 
 

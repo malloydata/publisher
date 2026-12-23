@@ -406,7 +406,9 @@ def candidates(run: Run, why_gate: list[str]) -> None:
     free, and an edit it marks as not testable by search is held for the
     answer phase. Then diagnose, once for each base, and the edits that need
     an answer run, the held ones offered first, stacked on the edits kept at
-    search: one answer check covers them all. With no answer edit, the edits
+    search: one answer check covers them all. A conductor that stops while a
+    held edit had no answer run, and aims at a question not right on every
+    try, is asked once more. With no answer edit, the edits
     kept at search get that answer check alone. `tried` counts the
     candidates that cost answer runs; the search loop bounds the rest
     (loop_rules.SEARCH), and so does `calls`."""
@@ -424,6 +426,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
     a = run.a
     tried = calls = 0
     held: list[dict] = []
+    pressed = False  # the conductor was asked once more about held edits no answer run measured
     ended = ""  # the conductor's reason to end the search phase with questions the first search did not find
     searching = False  # the last pass was in the search phase: said once when it ends
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
@@ -458,8 +461,9 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}{record.first_search_left(run.ns, st)}")
             break
         # An unstable question is a failure with a finding of its own (record.unstable_findings).
-        waits = [] if phase == "search" else record.held_edits(run.ns, st)
-        if phase != "search" and not any(h["waits"] for h in waits) and rep.get("clusters") and "nothing_left" in loop_rules.stops(
+        waits = [] if phase == "search" else [h for h in record.held_edits(run.ns, st) if h["waits"]]
+        due = record.held_due(run.ns, st, waits)   # those that aim at a question still not right on every try
+        if phase != "search" and not due and rep.get("clusters") and "nothing_left" in loop_rules.stops(
                 tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]
                 + [{"owner": u["owner"]} for u in rep.get("unstable") or []]):
             run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
@@ -475,7 +479,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             # did not find that share the next cause to aim at, the kinds of edit that act on it and what
             # moves it (record.next_search_aim), and every such question with its cause and state.
             work = {"aim": record.next_search_aim(run.ns, st, ph), "not_found_first": rep.get("not_found_first") or []} \
-                if phase == "search" else {}
+                if phase == "search" else {"untried": [h["id"] for h in due]} if pressed else {}
             got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
                                               "phase": phase or "answer", "held": [] if phase == "search" else held + [
                                                   held_request(run, st, h) for h in waits],
@@ -487,6 +491,11 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
                     run.say(f"the conductor ends the search phase: {ended}")
                     continue
                 run.say(f"the conductor stopped: {got.get('why') or 'no edit to try'}")
+                if due and not pressed:
+                    pressed = True
+                    run.say(f"asked once more: no answer run measured {', '.join(h['id'] for h in due)}, held at the "
+                            f"search check, and a question each aims at is not right on every try")
+                    continue
                 break
             # A define edit is an answer candidate by its kind (propose_rules.ANSWER_KINDS): in the search
             # phase it is held like an edit the conductor marked as one search cannot test.
@@ -952,7 +961,8 @@ PROMPTS = {
         'answer phase; "stop" there ends the search phase, and its "why" is stored as the reason the questions '
         'still not found are left. In the answer phase, the edits that need an answer '
         'run, the request\'s `held` edits among them (`git apply` its `patch` where it names one, or make it again by '
-        'hand): in a first round, one edit with the fix for every failing '
+        'hand; one named in `untried` had no answer run and aims at a question still wrong: make it now, or stop and say '
+        'in "why" for each why not): in a first round, one edit with the fix for every failing '
         'question you can name a cause for, a target per question. Describe a field you add in the words the '
         'failing answers searched with: before any answer is paid for, a script sends those searches to your '
         'edit, and an edit whose new field they do not return is undone, with the field named in its note.'),

@@ -1560,8 +1560,9 @@ class HeldDescriptionOptimizeTest(SearchOptimizeBase):
     """Unattended: an edit held at its search check is handed to the conductor in the answer phase, as one it
     marked itself is, and it is not one of the three candidates."""
 
-    def test_a_held_description_is_offered_again_in_the_answer_phase(self):
-        self.edits = [("region", ["q1"], {}), ("baseline2", ["q2"], {}), ("candidate", ["q2"], {})]
+    def run_held(self, *edits):
+        """A run whose search phase keeps one edit and holds the next, for q2, then the answer phase's `edits`."""
+        self.edits = [("region", ["q1"], {}), ("baseline2", ["q2"], {}), *edits]
         import run_baseline
         ranked = run_baseline.mcp_call
         run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: record_test.search_response(
@@ -1570,14 +1571,53 @@ class HeldDescriptionOptimizeTest(SearchOptimizeBase):
                                  ["baseline", "region", "baseline2", "candidate"])
         with mock.patch.object(record, "describes_only", lambda a, c: True):
             self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        return [r for r in self.agent_calls if r.get("task") == "candidate" and r["phase"] == "answer"]
+
+    def test_a_held_description_is_offered_again_in_the_answer_phase(self):
+        first, *_ = self.run_held(("candidate", ["q2"], {}))
         c1, c2, c3 = (self.state()["candidates"][n] for n in ("1", "2", "3"))
         self.assertEqual((c1["search"]["result"], c2["last"], c2["search"]["result"]), ("kept", "undecided", "undecided"))
-        (first, *_) = [r for r in self.agent_calls if r.get("task") == "candidate" and r["phase"] == "answer"]
         (held,) = first["held"]
         self.assertEqual((held["candidate"], held["targets"], held["title"], held["what"], held["kind"]),
                          (c2["id"], ["q2"], "baseline2", "w", "describe"))
         self.assertIn("held for the answer phase", self.err)
         self.assertNotIn("search", c3)
+
+    def test_a_conductor_that_stops_with_a_held_edit_untried_is_asked_once_more(self):
+        asked = self.run_held()
+        c2 = self.state()["candidates"]["2"]["id"]
+        self.assertEqual([r.get("untried") for r in asked], [None, [c2]])
+        self.assertIn(f"asked once more: no answer run measured {c2}", self.err)
+        self.assertIn(f"# held at the search check, and no answer run measured it: {c2} (baseline2, aimed at q2)", self.err)
+
+    def test_findings_no_edit_can_close_do_not_end_a_run_with_a_held_edit_untried(self):
+        real = record.show_report
+
+        def shown(a, st):
+            rep = real(a, st)
+            return {**rep, "clusters": [{**c, "owner": "answering_skill"} for c in rep.get("clusters") or []],
+                    "unstable": []} if record.loop_phase(a, st)["phase"] != "search" else rep
+        with mock.patch.object(record, "show_report", shown):
+            asked = self.run_held()
+        self.assertEqual([len(r["held"]) for r in asked], [1, 1])
+
+    def test_a_held_edit_an_answer_check_measured_is_not_offered_again(self):
+        real = record.held_edits
+        with mock.patch.object(record, "held_edits", lambda a, st: [{**h, "waits": False} for h in real(a, st)]):
+            asked = self.run_held()
+        self.assertEqual([r["held"] for r in asked], [[]])
+
+    def test_every_answer_right_ends_the_run_with_the_held_edit_said(self):
+        real = record.standing_report
+
+        def right(a, st, labels, n):
+            sd = real(a, st, labels, n)
+            if (st.cands().get("2") or {}).get("last") != "undecided":
+                return sd   # until the edit is held
+            return {**sd, "all_right": True, "questions": {q: {**x, "right": x["tries"]} for q, x in sd["questions"].items()}}
+        with mock.patch.object(record, "standing_report", right):
+            self.assertEqual(self.run_held(), [])
+        self.assertIn("aimed at q2, right on every try without it", self.err)
 
 
 class UnkeptEditTest(GitOptimizeBase):

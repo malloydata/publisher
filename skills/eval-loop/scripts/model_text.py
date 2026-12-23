@@ -13,6 +13,7 @@ their text is not kept: the callers take those from git, and say so.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
 import subprocess
@@ -61,7 +62,7 @@ def keep(out: pathlib.Path, repo: pathlib.Path, tree: str, paths: list[str]) -> 
         return
     model = {os.fsdecode(p) for p in mine.split(b"\0") if p}
     want = sorted({blob for mode, blob, path in _listed(raw) if path in model and mode != "160000"
-                   and ledger.SEALED not in path.split("/") and not (out / DIR / "files" / blob).is_file()})
+                   and ledger.SEALED not in path.split("/") and text(out, blob) is None})
     sizes = (_git(repo, "cat-file", "--batch-check=%(objectname) %(objectsize)", stdin="\n".join(want).encode())
              or b"").decode().split("\n") if want else []
     small = [n for n, size in (x.split() for x in sizes if x) if size.isdigit() and int(size) <= MAX_FILE]
@@ -78,16 +79,29 @@ def keep(out: pathlib.Path, repo: pathlib.Path, tree: str, paths: list[str]) -> 
 
 
 def text(out: pathlib.Path, blob: str) -> bytes | None:
-    """The text kept under this hash; None when none is."""
+    """The text kept under this hash; None when none is, or what is there no longer has that hash (a damaged file)."""
     try:
-        return (out / DIR / "files" / blob).read_bytes()
+        body = (out / DIR / "files" / blob).read_bytes()
     except OSError:
         return None
+    # git's own hash of a file: 40 characters, or 64 in a repository of the newer kind.
+    said = (hashlib.sha256 if len(blob) == 64 else hashlib.sha1)(b"blob %d\0" % len(body) + body).hexdigest()
+    return body if said == blob else None
+
+
+def hold(out: pathlib.Path, repo: pathlib.Path, blob: str) -> bool:
+    """Whether this text is kept here, kept now from git when it was not. A file over MAX_FILE is not."""
+    if text(out, blob) is None:
+        body = _git(repo, "cat-file", "blob", blob)
+        if body is None or len(body) > MAX_FILE:
+            return False
+        _write(out / DIR / "files" / blob, body)
+    return text(out, blob) is not None
 
 
 def revive(out: pathlib.Path, repo: pathlib.Path, tree: str) -> bool:
-    """Whether git has `tree` in `repo`, made again from what is kept here when it no longer did. A text that no
-    longer has its hash is not used."""
+    """Whether git has `tree` in `repo`, made again from what is kept here when it no longer did. A text that is not
+    kept, or is damaged, is listed by its hash alone, so reading it from git fails."""
     if _git(repo, "cat-file", "-e", f"{tree}^{{tree}}") is not None:
         return True
     try:
@@ -96,8 +110,8 @@ def revive(out: pathlib.Path, repo: pathlib.Path, tree: str) -> bool:
         return False
     for blob in {b for _, b, _ in _listed(raw)}:
         body = text(out, blob)
-        if body is not None and (_git(repo, "hash-object", "-w", "--stdin", stdin=body) or b"").decode().strip() != blob:
-            return False
+        if body is not None:
+            _git(repo, "hash-object", "-w", "--stdin", stdin=body)
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(pathlib.Path(tmp) / "index")}
         # --missing-ok: a file whose text is not kept is listed by its hash alone.

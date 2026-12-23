@@ -210,13 +210,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       --search`: kept when a question's search outcome got better and no
       question's got worse, whether or not the questions it aimed at
       changed. A try's search outcome is how it
-      got its fields, from best to worst: the first search, a later search,
+      got its fields, best to worst: the first search, a later search,
       a listing, never. An edit to descriptions alone (`R` reads the text)
       is dropped only when a question found before is now never found. With
       no gain, or one found later, it is held: `R undo`, then repeat it
-      in the answer phase. `R show` names it, and its answer run asks
-      every question it was found later for. A published
-      source built on another published source is just another way to
+      in the answer phase (`R show` names it, `R end` one never
+      measured); its answer run asks each question it was found later for.
+      A published source built on another is another way to
       answer when the same query gives the golden's value there: a field
       found on it is found. When it gives another value, the field is a
       hazard and has its own cause. When it finds no rows there, that source
@@ -365,10 +365,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (one per question and model version): commit them with the edit they
       were written for (`git add` the set; a held-out question's routes go to
       the sealed folder, whose text git is told never to print, so `git
-      diff` says only that the file differs). To undo an edit
-      that was not kept, `R undo`: it writes the starting model with every
-      edit kept since, from the text `R` stored. Not `git restore`: a
-      host that commits the draft has committed the edit. Never ask git
+      diff` says only that the file differs). To undo an edit that was
+      not kept, `R undo`: files the run's edits changed go back to the last
+      kept text; any it is unsure of it lists. Not `git restore`: a
+      host that commits the draft has committed it. Never ask git
       for the sealed folder's text (`--text`, or the file by name): the golden
       audit counts it as a read.
       Then, free and before any answer is paid for, `R measure` sends that
