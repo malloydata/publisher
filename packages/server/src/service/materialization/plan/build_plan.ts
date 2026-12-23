@@ -3461,12 +3461,12 @@ function omittedIn(
    for (const o of omissions) {
       if (reason !== undefined && o.reason !== reason) continue;
       if ("sourceID" in o) ids.add(o.sourceID);
-      else files.add(o.file);
+      else files.add(overlayKey(o.file));
    }
    return (sourceID) => {
       if (ids.has(sourceID)) return true;
       const url = parseSourceID(sourceID)?.url;
-      return url !== undefined && files.has(url);
+      return url !== undefined && files.has(overlayKey(url));
    };
 }
 

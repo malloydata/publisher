@@ -6360,15 +6360,11 @@ export class Package implements LoadGatedPackage {
       for (const [modelPath, next] of nextModels) {
          const error = next.getCompilationError();
          const prior = this.models.get(modelPath);
-         // A file an accepted version's load refused (MODEL_REFUSED) that
-         // still does not compile stays refused, with its finding: a
-         // manifest bind never turns it into a plain compile error. One
-         // that compiles now replaces it.
-         if (
-            error &&
-            prior &&
-            prior.getCompilationError() instanceof ModelRefusedError
-         ) {
+         // A file an accepted version's load refused (MODEL_REFUSED) stays
+         // refused on this copy, with its finding, whether or not it compiles
+         // now: a bind derives no plan, and the one in force was derived
+         // without the file. The version's next load derives one with it.
+         if (prior?.getCompilationError() instanceof ModelRefusedError) {
             nextModels.set(modelPath, prior);
             continue;
          }
@@ -6492,9 +6488,11 @@ export class Package implements LoadGatedPackage {
       // A plan a connection edit made stale may not hold the tables its
       // re-derivation will; recompile, as before, rather than keep them.
       if (this.mz.plan.isStale()) return false;
-      // A model a reload left as a placeholder may compile now.
+      // A model a reload left as a placeholder may compile now. A refused one
+      // stays refused on this copy (keepLastGoodModels), so it asks for none.
       for (const model of this.models.values()) {
-         if (model.getCompilationError()) return false;
+         const error = model.getCompilationError();
+         if (error && !(error instanceof ModelRefusedError)) return false;
       }
       return (
          last.compiledFor === compiledFor &&

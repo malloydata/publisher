@@ -495,6 +495,10 @@ Concretely:
   package does not publish.
   A gateway that lets a user query a package but not read its models should withhold the package's
   `warnings` from that user.
+- **A build plan names files and sources the package does not publish.** A host needs every name to
+  decide which stored tables to keep, so the plan, and its `omittedFiles`, list them by file URL, server
+  path included, whatever `index.malloy` publishes. A gateway should give the build plan to the
+  host that builds the tables, not to a user who only queries the package.
 - **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
   measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
   requests, URL and headers included, so a signed request's `Authorization` signature and session
