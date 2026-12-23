@@ -4,6 +4,7 @@
 import type { PackageFetched } from "../package_sources";
 import {
    commitLoad,
+   loadCancelledByClient,
    outsideLoadSignal,
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
@@ -3545,8 +3546,8 @@ export class VersionService<P = unknown> {
 
    /**
     * Put a registered version's missing folder back from where it was
-    * published, kept only when it hashes to the published hash. A fetch that
-    * failed is remembered for a while, so reads that keep touching the version
+    * published, kept only when it hashes to the published hash. A fetch or a
+    * placement that failed is remembered for a while, so reads that keep touching the version
     * do not fetch the location again each time. A location that answered with
     * other content is recorded on the version (`restore_status`), and never
     * fetched again until the version is placed again: fetching it would only
@@ -3661,7 +3662,17 @@ export class VersionService<P = unknown> {
                   await store.discard(fetched);
                   return { changed: now };
                }
-               await store.place(fetched);
+               try {
+                  await store.place(fetched);
+               } catch (error) {
+                  // As a fetch that failed: a disk that cannot take the
+                  // files must not make every read download them again. A
+                  // client that left says nothing of the disk.
+                  if (!loadCancelledByClient()) {
+                     this.restoreFailedAt.set(failureKey, Date.now());
+                  }
+                  throw error;
+               }
                if (fetched.files) await this.backfillFiles(now, fetched.files);
                return now;
             },
