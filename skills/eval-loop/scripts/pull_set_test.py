@@ -494,6 +494,20 @@ class PullTest(unittest.TestCase):
         self.assertIn("its latest version", str(e.exception))
         self.assertIn("version = ", str(e.exception))
 
+    def test_a_history_package_with_no_index_malloy_says_to_build_it_again(self):
+        import urllib.error
+        import publisher_rest
+        # What a server answers for a package built before it had an index.malloy.
+        body = b'{"code":404,"message":"No queryable model \\"index.malloy\\".","retry":"none","scope":"all"}'
+
+        def boom(*a, **k):
+            raise urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(body))
+        with mock.patch.object(publisher_rest, "query", boom), self.assertRaises(SystemExit) as e:
+            pull_set.rest_runner("https://d", "demo", "t-opt", "index.malloy")("run: stored_case -> {}")
+        self.assertIn("t-opt (its latest version) has no index.malloy", str(e.exception))
+        self.assertIn("build it again with history_model.py and publish it", str(e.exception))
+        self.assertNotIn("name the version", str(e.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

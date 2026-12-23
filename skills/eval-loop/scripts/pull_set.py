@@ -344,6 +344,11 @@ def rest_runner(url: str, environment: str, package: str, model: str,
             body = exc.read().decode(errors="replace")[:300]
             which = f"version {version}" if version else "its latest version"
             source = malloy.split("->", 1)[0].replace("run:", "").strip()
+            if exc.code == 404 and model in body:
+                raise SystemExit(
+                    f"Cannot read the set: {package} ({which}) has no {model}, so it is not a history package this "
+                    f"version of the eval skills built.\nFix: build it again with history_model.py and publish it "
+                    f"under a new version, then pull again.") from None
             raise SystemExit(
                 f"Cannot read {source} from {package}/{model} ({which}): HTTP {exc.code} {body}\n"
                 f"Fix: when that version's model has no {source} source, name the version that has "
