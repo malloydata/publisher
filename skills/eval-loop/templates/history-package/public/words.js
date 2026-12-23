@@ -827,11 +827,14 @@ function candidateCounts(cands) {
 const list = (x) => (Array.isArray(x) ? x : [])
 /** Whether a run recorded nothing: no check, replay, candidate, log sample or simulated option. */
 export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken && !w.samples && !w.options_scored && !list(w.candidates).some((c) => c.candidate_id)
+/** Whether a run's kind of work is blocked by an error a person must clear (runs.malloy is_blocked): it still waits,
+ * or it was ended with the reason `blocked`. Such a run is never folded away as one that stopped early. */
+export const isBlocked = (k) => k?.status === 'blocked' || (k?.status === 'stopped' && k?.reason === 'blocked')
 /** A run that ended without doing anything: it recorded nothing, is not running, and no workflow of it ended done. */
 /** A run has a step that still reads running: one its facts counted (steps_running), whose stored deadline
  * (running_until, loop_rules.step_deadlines) has not passed. Past it, that step reads lost with no other write. */
 export const stillRunning = (w, now = Date.now()) => Number(w?.steps_running) > 0 && !(w?.running_until && new Date(w.running_until).getTime() <= now)
-export const stoppedEarly = (w) => recordedNothing(w) && !stillRunning(w) && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
+export const stoppedEarly = (w) => recordedNothing(w) && !stillRunning(w) && !list(w.kinds).some(isBlocked) && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
  * A run's latest quality measurement in Score's one line, for a run with no check of two tries (a quick one): "one
  * measurement, not a check of two tries, so no number over time: 11 of 12 right; ...". `ms` are its measurement
@@ -851,9 +854,12 @@ export function measuredOnce(ms) {
 export function runOutcome(w, change = {}) {
   const kinds = list(w.kinds)
   const cands = list(w.candidates).filter((c) => c.candidate_id)
-  const stops = kinds.filter((k) => k.status === 'stopped' || k.status === 'lost')
+  const stops = kinds.filter((k) => k.status === 'blocked' || k.status === 'stopped' || k.status === 'lost')
+  const blocked = stops.find(isBlocked)
+  const blockedBy = blocked ? String(blocked.reason_why || blocked.reason_label || 'it recorded no reason').replace(/\.$/, '') : null
   if (recordedNothing(w)) {
     if (stillRunning(w)) return 'Still running: nothing is recorded yet.'
+    if (blocked) return `Blocked: ${blockedBy}.`
     if (stops.length) return stops[0].status === 'lost' ? 'Stopped early: it was cut off before it recorded anything.' : `Stopped early: ${stops[0].reason_label || 'it recorded no reason'}.`
     return w.workflows_done ? 'Finished. It recorded no measurement and tried nothing.' : 'Stopped early: it recorded nothing.'
   }
@@ -879,7 +885,7 @@ export function runOutcome(w, change = {}) {
   else if (w.samples && !out.length) out.push('read the logs and picked no new question')
   const changed = cands.some((c) => resultOf(c.status) === 'kept' || c.status === 'predicted')
   const tried = improved('improve_quality') || improved('improve_latency')
-  const tail = stillRunning(w) ? ' Still running.' : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
+  const tail = stillRunning(w) ? ' Still running.' : blocked ? ` Then it was blocked: ${blockedBy}.` : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
   return `${tried && !changed && !stillRunning(w) ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !stillRunning(w) ? x.toLowerCase() : x))}.${tail}`
 }
 
@@ -2046,10 +2052,13 @@ export function replaysCard(first, latest) {
 /**
  * Latency › Options simulated: the newest chosen set, and its forecast against what was measured, both of the number
  * it was chosen on (`k`: 'p95' for the slowest 5%, 'p50' for the typical query). `changeName` names the set by the change
- * that chose it ("Latency change 3").
+ * that chose it ("Latency change 3"). With no set chosen yet (`o` null), it counts the newest simulation's sets.
  */
 export function optionsCard(o, scored, measured, k = 'p50', changeName = null) {
-  if (!o) return { numbers: [], say: 'No set of tables has been simulated yet.' }
+  if (!o) {
+    return scored ? { numbers: [['Simulated', plural(scored, 'set of tables', 'sets of tables')], ['Chosen', 'none yet']], say: 'The simulator scored them, and no change has written one yet. Open it for each set and its forecast.' }
+      : { numbers: [], say: 'No set of tables has been simulated yet.' }
+  }
   const metric = k === 'p95' ? 'slowest 5%' : 'typical query'
   const f = secsChange(o[`${k}_before_ms`], o[`${k}_after_ms`])
   return { numbers: [['Chosen', changeName ? `${changeName}’s tables` : o.option], [`Forecast, ${metric}`, f || 'none'], ['Measured', measured || 'not yet']],

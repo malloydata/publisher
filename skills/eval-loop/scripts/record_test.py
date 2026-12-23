@@ -1362,6 +1362,63 @@ class ImproveQualityTest(Base):
         self.assertIn("nothing to measure", self.refused("measure"))
 
 
+class CrashTest(Base):
+    """An R command that ends with a Python error leaves the run blocked, with the error, until a later command
+    gets past it or R end ends the step."""
+
+    def crash(self, command="predict"):
+        def boom(a):
+            raise TypeError("extractall() got an unexpected keyword argument 'filter'")
+        with mock.patch.dict(record.VERBS, {command: boom}), self.assertRaises(TypeError):
+            self.R(command, *(("--metric", "p95_ms", "--before", "2", "--after", "1", "--basis", "predicted")
+                              if command == "predict" else ()))
+
+    def steps(self):
+        return record.read_rows(self.out, "step")
+
+    def reading(self):
+        return record.loop_rules.step_readings(self.steps(), "2199-01-01T00:00:00+00:00")
+
+    def setUp(self):
+        super().setUp()
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+
+    def test_it_is_stored_and_the_run_reads_blocked_and_not_lost(self):
+        self.crash()
+        ended = [r for r in self.steps() if r["reason"] == "crashed"]
+        self.assertEqual([(r["label"], r["status"]) for r in ended], [("R predict", "stopped")])
+        self.assertRegex(ended[0]["why"], r"^R predict failed: TypeError: extractall\(\) got an unexpected keyword "
+                                          r"argument 'filter' \(record_test\.py, line \d+\)$")
+        self.assertEqual(self.reading()[1], "blocked")
+        self.assertEqual([r["reading"] for r in self.steps() if r["seq"] == "1"], ["blocked"])
+        self.assertIn("R end --status stopped --reason blocked", self.err)
+
+    def test_the_same_command_working_later_unblocks_it(self):
+        self.crash()
+        with mock.patch.dict(record.VERBS, {"predict": lambda a: 0}):
+            self.R("predict", "--metric", "p95_ms", "--before", "2", "--after", "1", "--basis", "predicted")
+        self.assertEqual(sorted(self.reading().values()), ["done", "lost", "retried"])
+        self.assertNotIn("crashed", self.state())
+
+    def test_a_command_run_to_look_into_it_does_not(self):
+        self.crash()
+        self.R("exec", "--", "true")
+        self.assertEqual(self.reading()[1], "blocked")
+
+    def test_a_resumed_run_is_still_blocked(self):
+        self.crash()
+        self.resume()
+        self.assertEqual([c["label"] for c in self.state()["crashed"]], ["R predict"])
+
+    def test_ending_the_run_keeps_the_error_or_what_the_conductor_said(self):
+        self.crash()
+        self.R("end", "--status", "stopped", "--reason", "blocked")
+        self.assertIn("TypeError", [r for r in self.steps() if r["event"] == "ended"][-1]["why"])
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("end", "--status", "stopped", "--reason", "blocked", "--why", "the host is down")
+        self.assertIn("the host is down", [r["why"] for r in self.steps()])
+
+
 class ModelRepoBase(Base):
     """A model in a git repository, as eval.toml's [model] repo names it."""
 
@@ -1427,6 +1484,35 @@ class OptionMatchTest(ModelRepoBase):
             {"option": "o1", "kind": "materialized", "source": "s", "grain": ""},
             record.declared_at(self.where, self.base), __import__("simulate").declared_tables(self.where)), [])
 
+    def test_the_base_s_tables_are_read_on_a_python_whose_extractall_has_no_filter(self):
+        # `filter` came in 3.11.4; on 3.11.2 naming it is a TypeError, which stopped a run at R candidate.
+        import tarfile
+        self.edit("#(materialize)\nsource: s is t\n")
+        (self.repo / "model" / "sub").mkdir()
+        (self.repo / "model" / "sub" / "n.malloy").write_text("#(materialize)\nsource: n is t\n")
+        (self.repo / "model" / "out.malloy").symlink_to("/etc/hosts")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "tables")
+
+        def old(self, path=".", members=None, *, numeric_owner=False):
+            raise AssertionError("extractall follows the archive's own paths here")
+        with mock.patch.object(tarfile.TarFile, "extractall", old):
+            got = record.declared_at(self.where, self.git("rev-parse", "HEAD"))
+        self.assertEqual(sorted(got["materialized"]), ["n", "s"])
+        self.assertIsNone(record.declared_at(self.where, "0" * 40))
+
+    def test_a_path_out_of_the_archive_is_never_written(self):
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for name in ("../up.malloy", "/abs.malloy", "a/../../up2.malloy", "ok.malloy"):
+                body = f"#(materialize)\nsource: {re.sub('[^a-z]', '', name)} is t\n".encode()
+                m = tarfile.TarInfo(name)
+                m.size = len(body)
+                tar.addfile(m, io.BytesIO(body))
+        done = subprocess.CompletedProcess([], 0, stdout=buf.getvalue())
+        with mock.patch.object(record.subprocess, "run", lambda *a, **k: done):
+            self.assertEqual(sorted(record.declared_at(self.where, "HEAD")["materialized"]), ["okmalloy"])
 
     def test_a_kept_latency_edit_committed_after_its_confirm_gets_its_commit(self):
         # Run 2: record_commits read kept quality candidates only, so the kept
