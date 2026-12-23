@@ -7,7 +7,7 @@ import {
    DuplicateActiveMaterializationError,
    MaterializationRepository,
 } from "./MaterializationRepository";
-import type { CatalogDriver } from "../catalog_driver";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { Client } from "pg";
 import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 
@@ -176,11 +176,12 @@ describe("MaterializationRepository.getLatestScheduledFireAt (real DuckDB)", () 
 // in the warehouse). #901's best-effort drop-before-teardown lives ABOVE these
 // methods, so adding it completes the design and leaves this test green.
 describe("MaterializationRepository cascade deletes are records-only", () => {
-   it("deleteByEnvironmentId deletes the runs and their targets, and issues no DDL", async () => {
+   it("deleteByEnvironmentId deletes the runs, their targets and the generation marks, and issues no DDL", async () => {
       const { repo, runCalls } = fakeRepo();
       await repo.deleteByEnvironmentId("env-1");
       expect(runCalls.map((c) => c.sql)).toEqual([
          "DELETE FROM materialization_targets WHERE environment_id = ?",
+         "DELETE FROM stored_generation_marks WHERE environment_id = ?",
          "DELETE FROM materializations WHERE environment_id = ?",
       ]);
       for (const call of runCalls) {
@@ -214,6 +215,102 @@ describe("MaterializationRepository versions (real DuckDB)", () => {
       );
       return new MaterializationRepository(db);
    }
+
+   it("raises a generation mark with the record naming it, never lowers it, and keeps it past the record's delete", async () => {
+      const repo = await freshRepo();
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      const written = (generation: number) => ({
+         writes: [
+            {
+               sourceEntityId: "addr-1",
+               physicalTableName: "t1",
+               connectionName: "wh",
+               generation,
+            },
+         ],
+      });
+      await repo.update(run.id, { metadata: written(5) });
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([
+         { address: "addr-1", generation: 5 },
+      ]);
+      // A later record naming a lower generation leaves the mark.
+      await repo.update(run.id, { metadata: written(3) });
+      await repo.deleteById(run.id);
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([
+         { address: "addr-1", generation: 5 },
+      ]);
+      expect(await repo.generationMarks(ENV_ID, "other")).toEqual([]);
+      await repo.deleteByEnvironmentId(ENV_ID);
+      expect(await repo.generationMarks(ENV_ID, PKG)).toEqual([]);
+   });
+
+   it("raises every mark a record names in one statement, inside the record's transaction", async () => {
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const { db } = catalog;
+      const inTransaction: string[] = [];
+      const counting = new Proxy(db, {
+         get(target, key) {
+            if (key === "transaction") {
+               return <T>(fn: (tx: CatalogQueries) => Promise<T>) =>
+                  target.transaction((tx) =>
+                     fn({
+                        run: (sql, params) => {
+                           inTransaction.push(sql);
+                           return tx.run(sql, params);
+                        },
+                        all: (sql, params) => tx.all(sql, params),
+                        get: (sql, params) => tx.get(sql, params),
+                     }),
+                  );
+            }
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+         },
+      });
+      await db.run(
+         `INSERT INTO environments (id, name, path, created_at, updated_at)
+          VALUES (?, 'v-env', '/tmp/v-env', now(), now())`,
+         [ENV_ID],
+      );
+      const repo = new MaterializationRepository(counting);
+      const run = await repo.create(ENV_ID, PKG, "PENDING");
+      const record = (generationOf: (i: number) => number) => ({
+         metadata: {
+            writes: Array.from({ length: 200 }, (_, i) => ({
+               sourceEntityId: `addr-${i}`,
+               physicalTableName: `t${i}`,
+               connectionName: "wh",
+               generation: generationOf(i),
+            })),
+         },
+      });
+      await repo.update(
+         run.id,
+         record(() => 5),
+      );
+      // One mark lower, one higher, the rest as they were.
+      inTransaction.length = 0;
+      await repo.update(
+         run.id,
+         record((i) => (i === 0 ? 3 : i === 1 ? 9 : 5)),
+      );
+      expect(
+         inTransaction.filter((sql) => sql.includes("stored_generation_marks")),
+      ).toHaveLength(1);
+      const marks = new Map(
+         (await repo.generationMarks(ENV_ID, PKG)).map((m) => [
+            m.address,
+            m.generation,
+         ]),
+      );
+      expect(marks.size).toBe(200);
+      expect([
+         marks.get("addr-0"),
+         marks.get("addr-1"),
+         marks.get("addr-2"),
+      ]).toEqual([5, 9, 5]);
+   });
 
    it("records the version a run built, and null for a package with none", async () => {
       const repo = await freshRepo();

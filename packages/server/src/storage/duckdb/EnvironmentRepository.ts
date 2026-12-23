@@ -135,6 +135,7 @@ export class EnvironmentRepository {
          for (const table of [
             "version_contracts",
             "materialization_targets",
+            "stored_generation_marks",
             "materializations",
             "connections",
             "syncs",

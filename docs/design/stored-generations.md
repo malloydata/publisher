@@ -62,6 +62,26 @@ No new applied field is added for it; `appliedGeneration` is a different number 
   largest it knows for the address. In 0.28.0 "knows" is its run store's committed entries; C4
   (0.28.x) adds the run's write records, so a crashed build's number is never reused, and every
   run's manifest (0.28.3, #2830), so an address that left the newest manifest keeps its numbers.
+  0.30.0 (#2831) adds two sources, because every one above goes with its run record, and a run
+  DELETE, a version archive and a package delete remove records but never the tables they wrote,
+  which keep the deleted build's stamp:
+  - **The generation mark** (the store table `stored_generation_marks`): the highest generation
+    any run of the package recorded at each address, raised in the transaction that writes the
+    record naming it (the write records, then the manifest). No run, version or package delete
+    touches it; an environment delete removes it. The minter reads the mark beside the run
+    history, never instead of it, so a store whose marks are missing or behind (written by an
+    older release) still mints past everything its records name.
+  - **The table's stamp** (`build=<address>:<generation>`, where the dialect's marks are
+    readable): a run reads the stamp of each table it is about to build, and one naming the same
+    address at the minted generation or later is minted past. It covers what the marks cannot: a
+    record deleted on a release without them, and a store restored from an older backup. Where
+    no stamp can be read (a dialect without table ownership, a stamp that was never written, a
+    table the catalog hides), the marks alone cover it. Marks start empty at the upgrade, so a
+    record written before 0.30.0 and deleted after it is covered by the stamp alone.
+
+  So a standalone number is never minted twice at an address while its mark or its table
+  survives, and never below the stamp a fence (W4) compares with.
+
 - **W6.** Binding unification's row 4 no longer says `appliedGeneration` shares a meaning with the
   build generation (fixed with this page).
 
@@ -71,7 +91,7 @@ No new applied field is added for it; `appliedGeneration` is a different number 
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | 0.27.2 (on `main`, #2754) | Accepted, optional; written back on the entry as it came; decides nothing; no monotonicity check; standalone runs mint none | Valid                                                                             | Deprecated alias, warns                                      |
 | 0.28.0 (PR-5)             | **Required**: an instruction without one is a 400 (`BUILD_INSTRUCTIONS_INVALID`)                                            | Accepted: a pre-K-E entry, treated as a different build from any that carries one | Removed: 400 (PR-4's B5), if Credible has stopped sending it |
-| 0.29.0                    | Required; a non-newer one refused only for a host that opts in to the fence (W4, SD-D3)                                     | Still accepted (question 1)                                                               | —                                                            |
+| 0.29.0                    | Required; a non-newer one refused only for a host that opts in to the fence (W4, SD-D3)                                     | Still accepted (question 1)                                                       | —                                                            |
 | 0.30.0                    | Required; a non-newer one refused unconditionally (W4, D2 of the 0.29.0 plan)                                               | Refused                                                                           | —                                                            |
 
 The 0.27.2 acceptance exists so a host can send the 0.28.0 shape before 0.28.0 requires it: it
@@ -269,6 +289,9 @@ Decided by Kyle on 2026-12-18.
    crashed before committing leaves a number the next run mints again; no reader saw it, and
    standalone Publisher is a single replica. C4's write record closes it, expected through the
    run-durability workstream in 0.28.0 and at the latest in 0.28.x. It is not a release blocker.
+   The same reuse after a run record is deleted (#2831, decided 2026-12-20) is closed in 0.30.0 by
+   the generation mark and the stamp read (W5), and is a precondition of the unconditional fence
+   (#2891).
 3. **Ordering across addresses in C4.** A `name=` table's write record under another address counts
    as "rebuilt since" and forces a reseed. No clock comparison is kept anywhere. An address change
    means the definition changed, so an incremental table reseeds then anyway; the one cost, a stale

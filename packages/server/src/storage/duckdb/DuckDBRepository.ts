@@ -296,6 +296,8 @@ export function createDuckDBRepository(
       renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
+      listStoredGenerationMarks: (environmentId, packageName) =>
+         materializations.generationMarks(environmentId, packageName),
       // A target's row is not part of the run history the cache folds.
       writeMaterializationTarget: (write) => targets.write(write),
       writeMaterializationTargets: (writes) => targets.writeAll(writes),

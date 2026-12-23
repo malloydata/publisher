@@ -136,6 +136,8 @@ import {
    withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
+import { mintPastStamps } from "./stamped_generations";
+import { statementRunOptions } from "./build_query_tag";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -2317,6 +2319,13 @@ export class MaterializationService {
                   },
                }),
          });
+         // Last, so a table moved back to the build has its stamp read too.
+         await mintPastStamps(
+            instructions,
+            compiled,
+            resumedGenerations,
+            (at) => statementRunOptions(environment, at, runQueryContext(run)),
+         );
       }
       const stood = skipsThatStood(skipped, carried, run);
       return {

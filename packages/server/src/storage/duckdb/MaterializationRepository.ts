@@ -14,7 +14,8 @@ import {
    ACTIVE_RUN_STATUSES,
    isActiveRun,
 } from "../../service/materialization/domain/types";
-import type { CatalogDriver } from "../catalog_driver";
+import { generationsRecordedBy } from "../../service/materialization/domain/serving_line";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { logger } from "../../logger";
 import { newId, Row, rowRevision, rowTimestamps, updateRowSql } from "./rows";
 import {
@@ -220,29 +221,31 @@ export class MaterializationRepository {
       const metadataJson = metadata ? JSON.stringify(metadata) : null;
 
       try {
-         const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope, host_fence)
+         const rows = await this.writeRaisingMarks({ metadata }, (db) =>
+            db.all<Row>(
+               `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope, host_fence)
             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
-            [
-               id,
-               environmentId,
-               packageName,
-               status,
-               activeKey,
-               metadataJson,
-               iso,
-               iso,
-               options.version ?? null,
-               holdsLease ? ownerOf(this.lease) : null,
-               holdsLease ? this.leaseExpiry() : null,
-               // The run's control fields as columns, which are what is read;
-               // the metadata keeps them for the release before.
-               controlField(metadata, "trigger"),
-               controlField(metadata, "mode"),
-               controlField(metadata, "scope"),
-               hostFence(metadata),
-            ],
+               [
+                  id,
+                  environmentId,
+                  packageName,
+                  status,
+                  activeKey,
+                  metadataJson,
+                  iso,
+                  iso,
+                  options.version ?? null,
+                  holdsLease ? ownerOf(this.lease) : null,
+                  holdsLease ? this.leaseExpiry() : null,
+                  // The run's control fields as columns, which are what is read;
+                  // the metadata keeps them for the release before.
+                  controlField(metadata, "trigger"),
+                  controlField(metadata, "mode"),
+                  controlField(metadata, "scope"),
+                  hostFence(metadata),
+               ],
+            ),
          );
          return mapRow(rows[0]);
       } catch (err) {
@@ -267,11 +270,63 @@ export class MaterializationRepository {
          id,
          ...updateColumns(updates),
       );
-      const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
+      const rows = await this.writeRaisingMarks(updates, (db) =>
+         db.all<Row>(`${sql} RETURNING *`, params),
+      );
       if (rows.length === 0) {
          throw new Error(`Materialization ${id} not found after update`);
       }
       return mapRow(rows[0]);
+   }
+
+   /**
+    * Run `write`, a statement returning the run's row, and, when `updates`
+    * writes metadata or a manifest that records a generation (its write
+    * records, its entries), raise the package's generation marks to each,
+    * in the same transaction ({@link raiseGenerationMarks}).
+    */
+   private async writeRaisingMarks(
+      updates: MaterializationUpdate,
+      write: (db: CatalogQueries) => Promise<Row[]>,
+   ): Promise<Row[]> {
+      const recorded = generationsRecordedBy({
+         metadata: updates.metadata ?? null,
+         manifest: updates.manifest ?? null,
+      });
+      if (recorded.length === 0) return write(this.db);
+      return this.db.transaction(async (tx) => {
+         const rows = await write(tx);
+         if (rows.length > 0) {
+            await raiseGenerationMarks(
+               tx,
+               rows[0].environment_id as string,
+               rows[0].package_name as string,
+               recorded,
+            );
+         }
+         return rows;
+      });
+   }
+
+   /**
+    * The highest generation any run of `packageName` in `environmentId`
+    * recorded writing at each address, kept past every run delete
+    * ({@link raiseGenerationMarks}): what a standalone run mints past beside
+    * its run history.
+    */
+   async generationMarks(
+      environmentId: string,
+      packageName: string,
+   ): Promise<{ address: string; generation: number }[]> {
+      const rows = await this.db.all<Row>(
+         `SELECT address, generation FROM stored_generation_marks
+           WHERE environment_id = ? AND package_name = ?`,
+         [environmentId, packageName],
+      );
+      return rows.map((row) => ({
+         address: row.address as string,
+         generation: Number(row.generation),
+      }));
    }
 
    /**
@@ -312,7 +367,9 @@ export class MaterializationRepository {
                  params: [...fromStatuses, whileLatest],
               },
       );
-      const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
+      const rows = await this.writeRaisingMarks(updates, (db) =>
+         db.all<Row>(`${sql} RETURNING *`, params),
+      );
       return rows.length > 0 ? mapRow(rows[0]) : null;
    }
 
@@ -441,6 +498,10 @@ export class MaterializationRepository {
             "DELETE FROM materialization_targets WHERE environment_id = ?",
             [environmentId],
          );
+         await tx.run(
+            "DELETE FROM stored_generation_marks WHERE environment_id = ?",
+            [environmentId],
+         );
          await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
             environmentId,
          ]);
@@ -458,6 +519,47 @@ export class MaterializationRepository {
       );
       return row !== null;
    }
+}
+
+/**
+ * Raise the generation marks of a package (`stored_generation_marks`) to each
+ * of `recorded`, the generations a run record of it names
+ * (domain/serving_line.ts, generationsRecordedBy), on `tx`: a mark only ever
+ * rises. Called in the
+ * transaction that writes the record, so no record names a generation above
+ * its address's mark, and the mark outlives the record: no run delete
+ * touches it (docs/design/stored-generations.md, W5).
+ */
+async function raiseGenerationMarks(
+   tx: CatalogQueries,
+   environmentId: string,
+   packageName: string,
+   recorded: readonly { address: string; generation: number }[],
+): Promise<void> {
+   const highest = new Map<string, number>();
+   for (const { address, generation } of recorded) {
+      if (generation > (highest.get(address) ?? 0)) {
+         highest.set(address, generation);
+      }
+   }
+   const now = new Date().toISOString();
+   if (highest.size === 0) return;
+   // One statement for them all: it runs with the store's queue held.
+   await tx.run(
+      `INSERT INTO stored_generation_marks (environment_id, package_name, address, generation, updated_at)
+       VALUES ${[...highest].map(() => "(?, ?, ?, ?, ?)").join(", ")}
+       ON CONFLICT (environment_id, package_name, address) DO UPDATE SET
+          generation = excluded.generation,
+          updated_at = excluded.updated_at
+        WHERE stored_generation_marks.generation < excluded.generation`,
+      [...highest].flatMap(([address, generation]) => [
+         environmentId,
+         packageName,
+         address,
+         generation,
+         now,
+      ]),
+   );
 }
 
 /**

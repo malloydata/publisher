@@ -496,7 +496,10 @@ export type RunStore = Pick<
    | "findSwappedMaterializationTarget"
    | "writeMaterializationTargetHandles"
    | "listOwingMaterializationTargets"
->;
+> &
+   // Optional: a store without generation marks mints from its run history
+   // alone, as a release before 0.30.0 does.
+   Partial<Pick<ResourceRepository, "listStoredGenerationMarks">>;
 
 /**
  * The server the materialization module runs in: the run store, and the
