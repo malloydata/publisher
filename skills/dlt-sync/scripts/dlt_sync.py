@@ -1954,7 +1954,8 @@ def check_range(run: ChildRun, stream: ChildStream, spec: Spec, files: Sequence[
         for name, kind in staged.columns.items():
             columns.setdefault(name, kind)
     # The cursor's declared type, not its Arrow type, is checked by the host: a date cursor is staged as a date.
-    check_columns(columns, stream.stored, replace(spec, cursor=None))
+    if not run.preview:  # which shows the author a column that no type may declare
+        check_columns(columns, stream.stored, replace(spec, cursor=None))
     for staged in files:
         if not inside(staged.path, run.out_dir):
             raise Refusal("a staged file lies outside staging.dir/out")

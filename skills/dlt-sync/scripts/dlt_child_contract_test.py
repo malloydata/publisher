@@ -1823,6 +1823,11 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(self.previewed(events, stderr), ({}, [], []))
         self.assertEqual(list(self.out.iterdir()), [])
 
+    def test_a_preview_shows_columns_that_no_type_may_declare(self):
+        wide = {"id": 1, "rowid": 2, "x" * 70: 3, **{f"c{i}": i for i in range(300)}}
+        _, rows, _ = self.previewed(*self.rest_run(self.items_mock([wide]), {}, [("id", "number")], run={"preview": True}))
+        self.assertEqual((len(rows[0]), rows[0]["rowid"], rows[0]["c299"]), (303, 2.0, 299.0))
+
     def test_a_previews_failures_keep_a_pulls_codes(self):
         preview = {"preview": True}
         events, _ = self.rest_run(self.items_mock([{"id": "ten"}]), {}, [("id", "number")], run=preview)
