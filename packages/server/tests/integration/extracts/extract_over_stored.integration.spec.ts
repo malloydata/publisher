@@ -202,7 +202,9 @@ source: e_md is credible.table('e_md') extend { measure: n is count() }
 `,
    },
    // Its stored upstream is refused from the text: an incremental refresh
-   // cannot keep a window function's values.
+   // cannot keep a window function's values. The extract copies no numeric:
+   // Postgres gives one computed over that stage no scale, and the origin's
+   // own finding on it would be reported in place of the upstream's.
    refused: {
       text: `${H}#(materialize) refresh="incremental" watermark="updated_at"
 source: g is pg.table('public.orders') -> {
@@ -211,7 +213,7 @@ source: g is pg.table('public.orders') -> {
 } extend { measure: total is amount.sum() }
 
 #(extract) into="credible.e_gone" freshness.window="1h"
-query: e_gone_extract is g -> { group_by: id; aggregate: total }
+query: e_gone_extract is g -> { group_by: id }
 
 source: e_gone is credible.table('e_gone') extend { measure: n is count() }
 `,
@@ -870,11 +872,16 @@ describe.skipIf(!url)("an extract over a stored source", () => {
    it("plans an extract whose stored upstream's schema does not exist, never reads the origin for it, and builds it once the schema does", async () => {
       const p = await plan("no_schema");
       expect(p.refusedSources ?? {}).toEqual({});
+      // The extract is a named query's, so its entry's origin is `query`;
+      // its `extract` block is what says it is an extract.
       expect(
          Object.values(p.sources)
-            .map((s) => s.origin)
+            .map((s) => [s.origin, s.extract !== undefined])
             .sort(),
-      ).toEqual(["extract", "materialize"]);
+      ).toEqual([
+         ["materialize", false],
+         ["query", true],
+      ]);
       const reader = "run: e_later -> { aggregate: n }";
       const awaiting = async () => {
          const answer = await query("no_schema", reader);
