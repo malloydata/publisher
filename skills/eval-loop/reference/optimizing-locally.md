@@ -184,9 +184,16 @@ watches the history package so the app reads new rows after `R push`.
 **One rebuild an edit, and a whole index.** A server that watches recompiles a
 saved file by itself and builds its search index again. Do not reload it as
 well: the second build starts over the first, and a check can then meet an
-index with fields missing. `R` sends a reload only to a server that does not
-watch. When `R` itself writes a model's files, it waits until a watching
-server has taken them up. Before every measurement it waits for the build to finish, reads the
+index with fields missing. `R measure` may follow an edit at once: before it
+pays for an answer it waits, up to a minute, until the server serves the
+files on disk and holds that load. For files it has not seen served, it asks
+the server for one reload, because only the reply says which files were read,
+and then waits for the index. It refuses, with nothing paid, when the files do
+not compile, the server goes on loading, or a server that does not watch
+serves other files than the ones in `[model] repo`. Save nothing while a
+measurement runs: when the model changes, no further answer or verdict is paid
+for, the run is set aside, and you measure again. Before every measurement `R`
+also waits for the index build to finish, reads the
 build's report (`GET .../packages/<package>/embedding-index`), and refuses an
 index that is not whole: a step that failed or was capped, a field with no
 question written, rows with no vector, or no vectors in a run that ranks by

@@ -141,7 +141,8 @@ append = "{loader} {{database}} {{table}} {{parquet}} --key {{key}}"
             return json.load(r).get("sourceContentSha")
 
     def until(self, served: Callable[[str | None], bool]) -> None:
-        """Wait for the watching server to load a saved edit: a run begun before it has is refused at its end."""
+        """Wait for the watching server to load a saved edit: `simulate` reads what is served, and
+        does not wait for it as `R measure` does."""
         end = time.monotonic() + 60
         while not served(self.content()):
             if time.monotonic() > end:
@@ -287,16 +288,14 @@ class ImproveQuality(EndToEnd):
         a, b = [r for r in loop.runs() if r.name.startswith("q-")]
         loop.exec("diagnose", "--run", a, "--compare-run", b, "--both-arms", "--verdicts", "no_match",
                   "--only", f"{SUMMER},storefront-tour-customer-count-basis")
-        as_it_was = loop.content()
         cls.improved = loop.exec("improve", "--run", a, "--watch-mode", "--limit", "1")
         cls.events = [json.loads(x) for x in (a / "events.jsonl").read_text().splitlines()]
         (patch,) = a.glob("artifacts/clusters/*/edit.patch")
         loop.R("candidate", "--targets", SUMMER, "--title", "define the summer sales season",
                "--edit-kind", "define", "--attested-by", "summer",
                "--why", "what the first search missed is not what made the answer wrong")
-        loop.until(lambda sha: sha == as_it_was)   # improve took its edit back out
         loop.run("git", "-C", loop.model, "apply", patch)
-        loop.until(lambda sha: sha not in (None, as_it_was))
+        # Straight after the edit: R waits for the watching server to serve it before it pays for an answer.
         loop.R("measure")
         loop.R("measure")
         cls.checked = loop.R("check")

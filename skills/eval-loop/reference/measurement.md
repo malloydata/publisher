@@ -150,7 +150,8 @@ its own tag and apart from the model's failures.
 - `aborted`: the runner stopped before trying every answer: four answers in a
   row failed, ran out of turns or found the server dead
   (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the cost cap was reached
-  (`max_cost`), or a sign-in was refused.
+  (`max_cost`), the served model changed (`model_moved`), or a sign-in was
+  refused.
 - `incomplete`: every answer was tried and the result still cannot be used:
   the package version moved during the run, more than `VOID_SHARE_LIMIT` (half)
   of the answers are void (an answer the judge could not judge counts as void

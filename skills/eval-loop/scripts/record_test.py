@@ -9245,6 +9245,10 @@ class ServedGuardTest(Base):
         self.published = {TARGET: {"m.malloy": "source: s is d.table('x')"}}
         self._http = record.publisher_rest.get_json
         record.publisher_rest.get_json = self.http
+        # How long one load must hold before a measurement (files_served): no fake load here needs the second.
+        settle = mock.patch.object(record, "WATCH_SETTLE_S", 0.0)
+        settle.start()
+        self.addCleanup(settle.stop)
 
     def tearDown(self):
         record.publisher_rest.get_json = self._http
@@ -9363,6 +9367,109 @@ class ServedGuardTest(Base):
         self.assertIn(f"latest index read for a measurement attempt: {line}", shown)
         self.assertNotIn("measurement ran on", shown)
         self.assertNotIn("last measurement started", shown)
+
+    def edited(self):
+        """A model folder in git, with an edit the test server has not read."""
+        repo = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        (repo / "m.malloy").write_text("source: s is d.table('x')")
+        for words in (("init", "-q"), ("add", "-A"),
+                      ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")):
+            subprocess.run(["git", "-C", str(repo), *words], check=True)
+        with (self.set / "eval.toml").open("a") as f:
+            f.write(f'repo = "{repo}"\n')
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        (repo / "m.malloy").write_text("source: s is d.table('x') extend { measure: n is count() }")
+        for name, value in (("WATCH_SETTLE_S", 0.05), ("WATCH_ADOPT_PAUSE_S", 0.01), ("WATCH_QUIET_S", 0.1),
+                            ("WATCH_ADOPT_S", 1.0)):
+            p = mock.patch.object(record, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return repo
+
+    def answered(self):
+        return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+    def test_a_measure_right_after_an_edit_waits_for_the_server_to_serve_it(self):
+        """A watching server loads an edit a moment after the save. A run begun before that was answered, paid
+        for, and refused at its end because the server had loaded again under it."""
+        self.edited()
+        old, new = {"sourceContentSha": "old", "servedRevision": "r1"}, {"sourceContentSha": "new", "servedRevision": "r2"}
+        self.loads = [old, {**old, "status": {"loading": True}}, new]
+        asked, base = [], self.http
+
+        def http(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                asked.append(path)
+                self.loads = [{"sourceContentSha": "new", "servedRevision": "r3"}]
+                return {"sourceContentSha": "new"}
+            return base(server, path, timeout)
+        record.publisher_rest.get_json = http
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 1))
+        self.assertEqual(self.state()["index_load"]["servedRevision"], "r3")
+        # The server said these files are what it serves, so the second run asks for no reload.
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 2))
+
+    def test_a_measure_is_refused_unpaid_when_the_server_does_not_serve_the_files(self):
+        import urllib.error
+        self.edited()
+        base = self.http
+        load = {"sourceContentSha": "old", "servedRevision": "r1"}
+
+        def fails(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                raise urllib.error.HTTPError("u", 424, "Failed Dependency", {}, None)
+            return base(server, path, timeout)
+
+        def turns(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                return {"sourceContentSha": "new"}
+            if path.endswith(f"/packages/{TARGET}/status"):
+                turns.n += 1
+                return {"sourceContentSha": "new", "servedRevision": f"r{turns.n}"}
+            return base(server, path, timeout)
+        turns.n = 0
+        for http, loads, why in (
+                (fails, [load], "could not load the files on disk (HTTP Error 424"),
+                (base, [{**load, "status": {"loading": True}}], "still loading"),
+                (turns, [load], "did not hold one load")):
+            with self.subTest(why):
+                self.loads = list(loads)
+                record.publisher_rest.get_json = http
+                msg = self.refused("measure")
+                self.assertIn(why, msg)
+                self.assertIn("Nothing was measured and nothing was paid for", msg)
+                self.assertEqual(self.answered(), [])
+
+    def test_a_published_version_that_is_not_the_files_on_disk_is_refused_unpaid(self):
+        """A published version never changes, so waiting or reloading would answer for the wrong files."""
+        repo = self.edited()
+        self.watch = {"enabled": False, "environmentName": ""}
+        self.loads = [{"sourceContentSha": "old", "servedRevision": "r1"}]
+        msg = self.refused("measure")
+        self.assertIn("m.malloy", msg)
+        self.assertIn("--watch-env box", msg)
+        self.assertEqual(self.answered(), [])
+        (repo / "m.malloy").write_text("source: s is d.table('x')")
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+
+    def test_a_load_between_r_s_check_and_the_runner_s_start_is_said_to_have_cost_nothing(self):
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        run = record.call
+
+        def stopped(words, env_file, capture=False):
+            if words[:2] != ["EVAL", "run"]:
+                return run(words, env_file, capture)
+            self.assertEqual(words[words.index("--served-load") + 1], "r1")
+            self.loads = [{"sourceContentSha": "c2", "servedRevision": "r2"}]
+            return 1, ""       # the runner saw r2 and answered nothing
+        with mock.patch.object(record, "call", stopped):
+            msg = self.refused("measure")
+        self.assertIn("No answer was started, so nothing was paid for", msg)
+        self.assertNotIn("Its answers were paid for", msg)
 
     def test_a_measurement_the_server_reloaded_under_is_set_aside_not_recorded(self):
         """R read the index, then the measurement ran. A watching server that took up a save while it ran
@@ -9922,6 +10029,7 @@ class ServedGuardTest(Base):
         self.loads = [new, {}, new]
         clock = [0.0]
         with mock.patch("time.sleep", side_effect=lambda s_: clock.__setitem__(0, clock[0] + 0.6)) as slept, \
+                mock.patch.object(record, "WATCH_SETTLE_S", 1.0), \
                 mock.patch("time.monotonic", side_effect=lambda: clock[0]):
             self.assertIsNone(record.reload_target(a, st, "t2", old))
         # Looks at 0 (new), 0.6 (unreadable), then 1.2, 1.8, 2.4 (new): taken at 2.4, a second after 1.2.

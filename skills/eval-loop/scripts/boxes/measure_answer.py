@@ -39,7 +39,7 @@ import ledger  # noqa: E402
 from agent_harness import build_workspace  # noqa: E402
 from check_contamination import check as path_check  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
-from publisher_rest import as_givens  # noqa: E402
+from publisher_rest import as_givens, package_identity  # noqa: E402
 from mcp_payload import (doc_tokens, entity_hits, entity_ids, search_targets, search_terms,  # noqa: E402
                          target_shapes)
 
@@ -666,6 +666,27 @@ def server_alive(a: argparse.Namespace) -> bool:
     if other:
         raise SystemExit(f"stopped: {other}")
     return True
+
+
+class ModelMoved(Exception):
+    """The model changed under the run: the call this was raised before was not made."""
+
+
+def served_moved(a: argparse.Namespace) -> str | None:
+    """Why the server no longer serves what it did when this run began (`a.served_at_start`), or None. Asked
+    before each paid call, so a run that can have no one model to report stops paying. A run R conducts is
+    refused at its end for any new load (record.moved_during), so any new load stops it; another run is stopped
+    by other content only. None when the server does not say, and for a host, which serves a pinned version."""
+    was = getattr(a, "served_at_start", None) or {}
+    if not was or a.target == "platform":
+        return None
+    now = package_identity(a.publisher, a.environment, a.package)
+    keys = ("sourceContentSha", *(("servedRevision",) if getattr(a, "conducted", False) else ()))
+    moved = [k for k in keys if was.get(k) and now.get(k) and now[k] != was[k]]
+    if not moved:
+        return None
+    return (f"the server loaded {a.package} again while the run was answering ("
+            + ("another model" if "sourceContentSha" in moved else "the same model, a new load") + ")")
 
 
 def wait_alive(a: argparse.Namespace, tries: int = 3, pause: float = 10.0) -> bool:
@@ -1472,7 +1493,11 @@ def told(case: dict[str, Any]) -> str:
 
 def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                  art: pathlib.Path) -> dict[str, Any]:
-    """Answer one case and derive its attempt. The composition of the two above."""
+    """Answer one case and derive its attempt. The composition of the two above. Raises ModelMoved, with
+    nothing spawned and no folder made, when the served model is no longer the one the run began on."""
+    moved = None if a.rebuild else served_moved(a)
+    if moved:
+        raise ModelMoved(moved)
     qid = case["qid"]
     d = art / qid
     d.mkdir(parents=True, exist_ok=True)
@@ -1606,7 +1631,7 @@ def _answer_of(f: futures.Future, c: dict[str, Any]) -> dict[str, Any]:
     """One answerer's attempt, or an errored attempt when it raised."""
     try:
         return f.result()
-    except futures.CancelledError:
+    except (futures.CancelledError, ModelMoved):
         raise
     except Exception as e:
         return {"qid": c["qid"], "submitted": False, "final_query": None,
@@ -1630,7 +1655,7 @@ def failures_said(attempts: list[dict[str, Any]]) -> str:
 def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                art: pathlib.Path) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
     """Answer every item, `a.parallel` at a time, stopping early on four
-    strikes or the cost cap. Returns the attempts, whether the run aborted, and
+    strikes, the cost cap or a served model that moved (served_moved). Returns the attempts, whether the run aborted, and
     why. The items carry no golden (refuse_goldens)."""
     refuse_goldens(cases)
     attempts: dict[str, dict[str, Any]] = {}
@@ -1650,6 +1675,12 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                 att = _answer_of(f, c)
             except futures.CancelledError:
                 continue
+            except ModelMoved as moved:
+                aborted, abort_reason = True, "model_moved"
+                ex.shutdown(wait=False, cancel_futures=True)
+                print(f"  !! {moved} -- aborting the run; no more answers are started, and the "
+                      f"ones already paid for are kept", flush=True)
+                break
             attempts[c["qid"]] = att
             strikes = (strikes + 1 if measure_rules.void_kind(att) in ("truncated", "failed")
                        else 0)
@@ -1678,7 +1709,10 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
     # their cost never reached `answererCostUsd`, which a budget reads.
     for f, c in fut.items():
         if c["qid"] not in attempts and f.done() and not f.cancelled():
-            attempts[c["qid"]] = _answer_of(f, c)
+            try:
+                attempts[c["qid"]] = _answer_of(f, c)
+            except ModelMoved:
+                pass
     return attempts, aborted, abort_reason
 
 

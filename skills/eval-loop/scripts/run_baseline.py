@@ -170,8 +170,9 @@ from agent_harness import (default_manifest,  # noqa: E402
                            package_skill_dirs, package_skills_sha,
                            skills_roots)
 from boxes import golden_rules, loop_rules, measure_rules, pin, pin_rules, score_rules  # noqa: E402
-from boxes.measure_answer import (RESOURCE, _strip_v, answer_all, parse_scope,  # noqa: E402
-                                  recover_voided, recovery_marker, resource_json, result_text, server_alive)
+from boxes.measure_answer import (RESOURCE, ModelMoved, _strip_v, answer_all, parse_scope,  # noqa: E402
+                                  recover_voided, recovery_marker, resource_json, result_text, served_moved,
+                                  server_alive)
 from boxes import score_answer  # noqa: E402
 from boxes.score_answer import JUDGE_PROMPT, VOTE_ONLY_KEYS, golden_refusal, settle_verdict  # noqa: E402
 
@@ -1709,6 +1710,44 @@ def version_pin(a: argparse.Namespace) -> dict[str, Any] | None:
     return block
 
 
+def judge_all(cases: list[dict[str, Any]], judge: Any, a: argparse.Namespace
+              ) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """Judge every case with `judge(case)`, `a.parallel` at a time. Returns the verdicts, and why judging
+    stopped early when the served model moved (measure_answer.served_moved): the judge reads rows run again
+    on that model, and no verdict is asked for after it. A rebuild reads verdicts already saved and is never
+    stopped."""
+    verdicts: dict[str, dict[str, Any]] = {}
+    moved: str | None = None
+
+    def one(c: dict[str, Any]) -> dict[str, Any]:
+        why = None if a.rebuild else served_moved(a)
+        if why:
+            raise ModelMoved(why)
+        return judge(c)
+    with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
+        fut = {ex.submit(one, c): c for c in cases}
+        for i, f in enumerate(futures.as_completed(fut), 1):
+            c = fut[f]
+            try:
+                verdicts[c["qid"]] = f.result()
+            except futures.CancelledError:
+                continue
+            except ModelMoved as exc:
+                if not moved:
+                    moved = str(exc)
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    print(f"  !! {moved} -- no more answers are judged", flush=True)
+                continue
+            except Exception as e:
+                verdicts[c["qid"]] = {"verdict": None,
+                                      "reason": f"judge_error: {e}"[:200],
+                                      "confidence": None}
+            print(f"  [{i}/{len(cases)}] " + (
+                "a held-out question: judged" if ledger.is_held_out(c) else
+                f"{c['qid']} {verdicts[c['qid']].get('verdict')}"), flush=True)
+    return verdicts, moved
+
+
 def version_moved(a: argparse.Namespace, pin: dict[str, Any] | None) -> str | None:
     """The version now serving `latest`, when it is not the one the run started on.
 
@@ -2420,6 +2459,9 @@ def main(argv: list[str] | None = None) -> int:
                          "commands and the run folder's path, which that workflow's "
                          "conductor does not use, and points a doubted golden at what R "
                          "says of it")
+    ap.add_argument("--served-load", default=None, metavar="REVISION",
+                    help="the load (servedRevision) R checked before it started this run: with another one "
+                         "served, the run stops before its first answer")
     ap.add_argument("--recover", action="store_true",
                     help="answer each truncated, contaminated or failed case once more (an "
                          "unfinished one always is, except on a rebuild) "
@@ -2712,6 +2754,11 @@ def main(argv: list[str] | None = None) -> int:
               "stand")
 
     served_identity = package_identity(a.publisher, a.environment, a.package)
+    # What each paid call is checked against (measure_answer.served_moved).
+    a.served_at_start = served_identity
+    if not a.rebuild and a.served_load and served_identity.get("servedRevision") not in (None, a.served_load):
+        raise SystemExit(f"stopped: the server loaded {a.package} again between R's check of it and this run's "
+                         f"start, so no question was answered and nothing was paid for. Fix: run it again")
     if a.target != "platform" and a.target_version:
         a.target_version, notes = _strip_v(a.target_version, "--target-version")
         for n in notes:
@@ -2977,6 +3024,9 @@ def main(argv: list[str] | None = None) -> int:
     attempts, aborted, abort_reason = answer_all(list(items.values()), a, art)
     if not a.rebuild:
         server_alive(a)  # once more: the last answers too came from the server the run began with
+    if aborted and not attempts:
+        raise SystemExit("stopped: no question was answered, so nothing was paid for. Fix: run it again once "
+                         "what the line above names is settled")
     if aborted:
         cases = [c for c in cases if c["qid"] in attempts]
 
@@ -3021,22 +3071,11 @@ def main(argv: list[str] | None = None) -> int:
         model_files, model_partial = (judge_model_files(a, model_src, reexec, a.out) if model_src else ({}, None))
         if model_partial:
             print(f"  ! the judge does not see the whole model: {model_partial}")
-        with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
-            fut = {ex.submit(score_answer.run_judge, c, attempts[c["qid"]],
-                             judge_with(c["qid"]), art, rubric,
-                             case_model_src(a, c, attempts[c["qid"]], model_files, model_partial), reexec): c
-                   for c in cases}
-            for i, f in enumerate(futures.as_completed(fut), 1):
-                c = fut[f]
-                try:
-                    verdicts[c["qid"]] = f.result()
-                except Exception as e:
-                    verdicts[c["qid"]] = {"verdict": None,
-                                          "reason": f"judge_error: {e}"[:200],
-                                          "confidence": None}
-                print(f"  [{i}/{len(cases)}] " + (
-                    "a held-out question: judged" if ledger.is_held_out(c) else
-                    f"{c['qid']} {verdicts[c['qid']].get('verdict')}"), flush=True)
+        verdicts, moved_judging = judge_all(cases, lambda c: score_answer.run_judge(
+            c, attempts[c["qid"]], judge_with(c["qid"]), art, rubric,
+            case_model_src(a, c, attempts[c["qid"]], model_files, model_partial), reexec), a)
+        if moved_judging and not aborted:
+            aborted, abort_reason = True, "model_moved"
 
     # A run that stopped after judging and before it wrote its ledger has no old ledger: what each
     # verdict cost is kept beside the judge's saved replies (score_answer.saved_judge_cost).

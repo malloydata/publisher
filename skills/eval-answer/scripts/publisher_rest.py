@@ -920,6 +920,17 @@ def package_versions(base: str, environment: str, package: str) -> list[dict[str
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
+def package_loading(base: str, environment: str, package: str) -> bool:
+    """Whether the server says it is loading the package again now, which a watching one does a moment after a
+    save. False as well when it does not say (an older server)."""
+    try:
+        d = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}"
+                           f"/packages/{urllib.parse.quote(package)}/status")
+        return bool((d.get("status") or {}).get("loading"))
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
 def package_identity(base: str, environment: str, package: str) -> dict[str, str]:
     """What the server says it is serving: `sourceContentSha`, `servedRevision`,
     read from the package's serving state (`GET …/packages/{pkg}/status`).

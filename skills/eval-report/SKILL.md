@@ -196,7 +196,7 @@ and qids, and say they are not evidence about the model:
 | No verdict saved | `reason: judge_error: <what>` or `no_saved_verdict`, and `run.json` `judgeErrors` | judge it again: `eval.py run --set <set> --label <run> --rejudge` |
 | Judge doubted the golden | `judge_doubt` `suspect` / `verified_wrong`, `run.json` `doubtedGoldens` | the repair agent (the eval-loop skill's `reference/repair-agent.md`; for a set kept as files, `reference/golden-side-door.md`), NOT improve |
 | Rubric quoted a stale figure | `verify_goldens.py` check 2 review items | repair the rubric against its own golden rows |
-| Run stopped early | `run.json` `status: aborted`, with `abortReason` | `four_strikes` (answers in a row failed, were cut off or found the server dead) or `max_cost` (the cost cap); fix and re-run |
+| Run stopped early | `run.json` `status: aborted`, with `abortReason` | `four_strikes` (answers in a row failed, were cut off or found the server dead) `max_cost` (the cost cap) or `model_moved` (the served model changed while it ran); fix and re-run |
 
 **If any of the first three occurred and those cases were not answered a second
 time, there is no pass rate to quote.** The run prints `INCOMPLETE` and withholds

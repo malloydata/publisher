@@ -5640,6 +5640,75 @@ def serve_kept_edits(a, st: State, kept: dict) -> bool:
     return False
 
 
+def files_served(a, st: State, base: str, env: str, target: str) -> None:
+    """Wait, up to WATCH_ADOPT_S, until the model server serves the model's files as they are on disk now and
+    holds one load of them for WATCH_SETTLE_S; refuse when it does not. A run begun while a watching server is
+    about to load a saved edit is refused when it ends (moved_during), after its answers were paid for.
+
+    No route says which files a load read, but a reload's reply carries the hash of what it read. So for files
+    R has not seen served (served_shas) a watching server is asked to reload once, and what it serves is held
+    to that hash; for files R has seen served, only when it has not come back with their hash in WATCH_QUIET_S.
+    A server that does not watch answers a reload with the version it has, so its models are compared with the
+    files instead (not when R has a command that serves them). With no [model] repo there is nothing on disk
+    to compare, and only the hold is checked."""
+    unpaid = "Nothing was measured and nothing was paid for."
+    if not identity_or_none(base, env, target):
+        print(f"# {base} does not say which load of {target} it serves: not checked against the files on disk",
+              file=sys.stderr)
+        return
+    repo = model_repo(a)
+    watched = repo is not None and watched_environment(base) == env
+    tree = snapshot_tree(a) if watched else None
+    start = quiet_from = time.monotonic()
+    asked = None  # the tree the server was asked to reload for
+    held, since = None, start
+    while True:
+        now = None if publisher_rest.package_loading(base, env, target) else identity_or_none(base, env, target)
+        if now != held:
+            held, since = now, time.monotonic()
+        if now and time.monotonic() - since >= WATCH_SETTLE_S:
+            on_disk = snapshot_tree(a) if watched else None
+            if on_disk != tree:  # saved again while R waited
+                tree, quiet_from, held = on_disk, time.monotonic(), None
+                continue
+            known = served_shas(st).get(tree) if tree else None
+            if not tree or known == now.get("sourceContentSha"):
+                break
+            if asked != tree and (not known or time.monotonic() - quiet_from >= WATCH_QUIET_S):
+                asked, held = tree, None
+                try:
+                    why = reload_read(st, base, env, tree)
+                except Exception as exc:  # noqa: BLE001
+                    raise Refused(f"the model server could not load the files on disk ({exc}), so it serves an "
+                                  f"earlier model. {unpaid}",
+                                  f"compile the model and fix what it names (GET {base.rstrip('/')}/api/v0/status "
+                                  f"names it under loadErrors), then measure") from None
+                if why:
+                    raise Refused(f"{why}. {unpaid}", "check that the server watches [model] repo's folder, then "
+                                                      "measure")
+                continue
+        if time.monotonic() - start >= WATCH_ADOPT_S:
+            waited = f"after {WATCH_ADOPT_S:.0f} s"
+            raise Refused((f"the model server is still loading {target} {waited}" if not now else
+                           f"the model server does not serve the files on disk {waited}" if held and
+                           time.monotonic() - since >= WATCH_SETTLE_S else
+                           f"the model server did not hold one load of {target} for {WATCH_SETTLE_S:g} s, {waited}")
+                          + f". {unpaid}", "stop whatever is saving the model's files or reloading the server, then "
+                                           "measure")
+        time.sleep(WATCH_ADOPT_PAUSE_S)
+    if repo is None or watched or serve_command(a):
+        return
+    import config
+    disk = {f.relative_to(repo).as_posix(): f.read_text() for f in config.malloy_files(repo)}
+    differ = sorted(p for p, text in publisher_rest.package_models(base, env, target).items()
+                    if text and disk.get(p) != text)
+    if differ:
+        raise Refused(f"the model server does not serve the files in {repo}: {', '.join(differ)} differ(s), and it "
+                      f"does not watch {env}, so it never will. {unpaid}",
+                      f"serve them (publish them as a new version, or start the server with --watch-env {env}), or "
+                      f"point [model] repo in eval.toml at the files it serves, then measure")
+
+
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
@@ -5652,6 +5721,9 @@ def served_guards(a, st: State, role: str) -> None:
        [published] section, the served models equal the published version's.
        A host may hand a run an open draft of the package, so an unmerged
        edit can be on the draft before this run made one.
+
+    Before those, the server must serve the model's files as they are on disk,
+    and hold one load of them (files_served).
 
     Skipped, with a note, when the set has no eval.toml (no server named).
     First of all, nothing is measured while R owes a model (owed_guard): the
@@ -5674,6 +5746,7 @@ def served_guards(a, st: State, role: str) -> None:
             raise Refused(f"{base} does not serve {target} in {env} (it serves {', '.join(map(str, pkgs)) or 'nothing'}).",
                           "serve the target (reload it), then measure")
         others = [p for p in pkgs if p != target and publisher_rest.model_paths(base, env, p)]
+        files_served(a, st, base, env, target)
         models = publisher_rest.package_models(base, env, target)
     except (OSError, ValueError) as exc:
         raise Refused(f"cannot read what {base} serves in {env} ({exc}).",
@@ -6720,6 +6793,9 @@ def answer_run(a, st: State, words: list[str], run: pathlib.Path, seq: int, task
     no run.json."""
     share, hold = "--share" in words, "--no-share" in words
     words = [w for w in words if w not in ("--share", "--no-share")] + ["--no-share"]
+    load = (st.get("index_load") or {}).get("servedRevision")
+    if load:  # what this run is checked against: with another load served, the runner starts no answer
+        words += ["--served-load", load]
     # Kept before the runner starts, with the load and index read before it: a run.json R finds later
     # without this check passed is checked then (moved_run_guard), not taken as it is. A run the runner
     # stopped for the turn (its folder, no run.json) keeps the mark of its first turn, so the check covers
@@ -6840,6 +6916,9 @@ def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label:
 
 def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: str) -> None:
     """Move a run the server moved under to <workdir>/set-aside/, then refuse. Refuses either way."""
+    if not run.is_dir():
+        raise Refused(f"{label} is not recorded: {why}. No answer was started, so nothing was paid for.",
+                      f"stop whatever saved the model's files or reloaded the server, then {again}")
     aside = workdir(a) / "set-aside"
     try:
         aside.mkdir(parents=True, exist_ok=True)
@@ -6854,8 +6933,11 @@ def archive_moved(a, st: State, run: pathlib.Path, label: str, why: str, again: 
                       f"so it stays in {run}, and R will not record it.",
                       f"make {aside} a folder R can write (or move {run} out of the runs folder yourself), then "
                       f"{again}: R moves the run aside first, then runs it again") from None
-    raise Refused(f"{label} is not recorded: {why}. Its answers were paid for but came from more than one model "
-                  f"or index, so they are not counted; the run is kept in {aside / f'{run.name}-{k}'}.",
+    kept = aside / f"{run.name}-{k}"
+    raise Refused(f"{label} is not recorded: {why}. "
+                  + ("Its answers were paid for but came from more than one model or index, so they are not counted"
+                     if (kept / "events.jsonl").is_file() or paid_for(kept)[0] else
+                     "No answer was started, so nothing was paid for") + f"; the run is kept in {kept}.",
                   f"stop whatever saved the model's files or reloaded the server during the run, then {again}: "
                   f"it runs again on the model served then")
 
