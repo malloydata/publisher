@@ -335,13 +335,24 @@ jobs:
       # stdlib-only, so it rides here rather than earning a job. It has grown to
       # about 12 minutes, so it runs only when the test gate's `skills_python`
       # says the change reaches it (on every push).
-      # The runner's own python3 is enough; there is nothing to install.
+      # They run on Python 3.11.2 exactly, not on the runner's own python3: it is
+      # what Debian 12 ships, so it is what a hosted machine that runs the
+      # loop has. A call that needs 3.11.4 once passed every test here and
+      # stopped a real run there. python_version_test.py reads the source for
+      # names newer than 3.11.0; this runs the code. There is nothing else to install.
       # The same command runs locally (`bun run test:skills-python`), and it
       # discovers `*_test.py` rather than listing them, so a new one is picked
       # up without editing this file.
+      - name: Setup Python 3.11.2 for the skills
+        if: needs.test_gate.outputs.skills_python != 'false'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.2"
       - name: Run skills Python tests
         if: needs.test_gate.outputs.skills_python != 'false'
-        run: bun run test:skills-python
+        run: |
+          python3 -c 'import sys; v = sys.version.split()[0]; sys.exit(None if v == "3.11.2" else f"python3 is {v}, not 3.11.2")'
+          bun run test:skills-python
   # The dlt child (skills/dlt-sync/scripts/dlt_sync.py sync) against its contract
   # (docs/dlt-child-protocol.yaml), `run` against a fake Publisher, and `check` end to end.
   # All need dlt and pyarrow at their pins, which `uv run` installs; the same
