@@ -32,6 +32,9 @@ can run:
    a golden repaired since is reopened and decided again;
 4. the answer check of kept edits no answer check covered (the edits kept
    at search, when no answer edit was made), `R end` and `R push`;
+   `R definitions` comes before them, once nothing is left to decide: one
+   agent call proposes a definition for each term nobody has defined, as
+   commits on a branch beside the model's files, for a person to approve;
 5. `R publish-recording`, when a history package is named.
 
 It calls the conductor agent only for judgement: which targets and what
@@ -476,11 +479,12 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             try:
                 check(run)
             except record.Refused as exc:
-                if exc.reason != propose_rules.SEARCH_REACH_GATE:
+                if exc.reason not in (propose_rules.SEARCH_REACH_GATE, propose_rules.UNATTESTED_GATE):
                     raise
                 # R measure stopped before the answer run, with none paid for: the searches already sent do not reach a
-                # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and
-                # the refusal is its note: the conductor's next edit reads which field and which searches.
+                # field the edit added, or the edit says what a term means and no convention does. Nobody here can
+                # give a reason to go past it, so the edit is undone and the refusal is its note, which the
+                # conductor reads before its next edit.
                 tried -= 1
                 run.say(f"{cid}: stopped before its answer run, with none paid for: {str(exc).splitlines()[0][:300]}")
                 run.R("reject", "--reason", "other", "--note", str(exc)[:500])
@@ -695,6 +699,26 @@ def confirm(run: Run, why: str = "", origin_tree: str | None = None) -> bool:
     return bool((run.st().get("confirm") or {}).get("decided"))
 
 
+def definitions(run: Run) -> None:
+    """Propose definitions for the terms nobody defined, for a person to approve (R definitions). Everything
+    is decided by now, so a refusal, the budget included, or an error is said and leaves the run as it ended.
+    Two things still stop it: a safety stop, and a kept model that could not be served again."""
+    try:
+        refused = run.try_R("definitions")
+    except Stop as stop:
+        if stop.code != EXIT_BUDGET:
+            raise
+        refused = str(stop)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- no proposal is worth a finished run's exit
+        refused = f"{type(exc).__name__}: {exc}"
+        traceback.print_exc()
+    if run.st().get("owed"):
+        raise Stop(EXIT_REFUSED, "blocked", "the model with the kept edits could not be served again after the "
+                                              "definitions were checked; serve it before another run")
+    if refused:
+        run.say(f"no definition proposed: {refused.splitlines()[0][:300]}")
+
+
 def finish(run: Run, status: str, reason: str) -> tuple[Stop | None, list[str]]:
     """End the step, push the rows, build the recording. Each is tried; a
     refusal or a failed exit is said, never hidden. Returns the safety stop
@@ -735,8 +759,7 @@ def headline_of(run: Run) -> dict | None:
 
 
 def optimize(a) -> int:
-    if not os.environ.get("R_AGENT") and not record.agent_command(argparse.Namespace(set_dir=a.set_dir)):
-        os.environ["R_AGENT"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'optimize.py'))} agent"
+    record.use_default_agent(a)
     run = Run(a)
     target = a.target or record.model_setting(a.set_dir, "package")
     if not target:
@@ -761,6 +784,7 @@ def optimize(a) -> int:
         why_gate = judge_check(run)
         search_base(run)
         candidates(run, why_gate)
+        definitions(run)
     except Stop as stop:
         code, reason, status = stop.code, stop.reason, "stopped"
         run.say(f"stopped: {stop}")
@@ -787,7 +811,10 @@ def optimize(a) -> int:
                "standing": record.standing_now(run.ns, run.st()),
                # The two numbers the run is read by, at its start and at its end: right answers, and the
                # questions the first search found.
-               "headline": headline_of(run)}
+               "headline": headline_of(run),
+               # Proposed, never part of the numbers above, and in no file of the model (R definitions).
+               "definitions": {k: [p["term"] for p in (st.get("definitions") or {}).get(k) or []]
+                               for k in ("proposed", "open", "failed")}}
     (a.out / "optimize.json").write_text(json.dumps({**summary, "log": run.log}, indent=1))
     print(json.dumps(summary))
     return code
@@ -851,18 +878,18 @@ PROMPTS = {
         "working question's verdicts, the failure clusters, and every candidate so far with its notes. "
         "{rules} Reply with this JSON object, last, and not eval-improve's report: "
         '{{"action": "edit", "targets": [...], "title": "...", "what": "...", "kind": "<describe|structure|'
-        'define|curate|index>", "attested_by": "<a define edit only: a convention id of the set, or the person '
-        'or document that says the business means it>"}}, or '
+        'define|curate|index>", "attested_by": "<a define edit only: a convention id of the set>"}}, or '
         '{{"action": "stop", "why": "..."}} when nothing is worth trying. Every edit states its kind '
-        '({skill}/reference/framework.md, "The kinds of edit"); with no attested source make no define edit: '
-        'say so in "why" and stop, or make an edit of another kind. The request names the run\'s phase. '
+        '({skill}/reference/framework.md, "The kinds of edit"); a define edit rests on a convention of the '
+        'set, and a script refuses any other source. A term no convention defines is left as it is: the run '
+        'proposes a definition for it at the end, for a person to approve. Make an edit of another kind, or stop. The request names the run\'s phase. '
         'In the search phase the goal is that the first search finds every working question. The request\'s '
         '`aim` names the questions to aim at now: they share one cause, and it names that cause, the kinds of '
         'edit that act on it and what moves it; `not_found_first` lists every question the first search did not '
         'find, with its cause, the row of the server\'s trace that shows it, and its state. Make the generic '
         'fix for that cause ({skill}/../eval-improve/SKILL.md, "The fix for each cause of a search miss"), with '
         'those questions as targets. The loop does not invent a business meaning: a fix that needs one nobody '
-        'wrote down is a define edit, which needs who says so; with nobody, leave the question and say why. A '
+        'wrote down is a define edit, which needs a convention of the set; with none, leave the question and say why. A '
         'question whose edit was dropped stays open, so try it another way; mark an edit the search check '
         'cannot see with "search": false and "why_no_search": "...", and it is held for the '
         'answer phase; "stop" there ends the search phase, and its "why" is stored as the reason the questions '
@@ -877,6 +904,16 @@ PROMPTS = {
         "message: {message}. {rules} "
         'Reply with one JSON object, last: {{"explain": "<what changed in behaviour, and why the gains '
         'outweigh the losses>"}}, or {{"reject": true, "why": "..."}}.'),
+    ("conductor", "define"): (
+        "Every decision of an eval-loop run is made. Its questions use terms nobody has defined, and a person "
+        "will read what you propose for each in a pull request. Follow {skill}/../eval-improve/SKILL.md, "
+        "\"Propose a definition for a person\", for every term in the request below. The working folder holds "
+        "the package's files, to read; you edit nothing. {rules} Reply with one JSON object, last: "
+        '{{"terms": [{{"term": "...", "rule": "...", "readings": ["..."], "evidence": [{{"kind": "docs|query|'
+        'field|data", "where": "<the file; the query\'s id; source.field; the query you ran>", "says": "<for docs, '
+        'the words of the file, copied exactly>"}}], "edit": [{{"file": "...", "old": "<text the file has once>", '
+        '"new": "<that text with the definition added>"}}]}}, or {{"term": "...", "readings": ["..."], '
+        '"question": "<what to ask a person>"}}]}}.'),
     ("repair", ""): (
         "You are the repair agent of an eval-loop run: follow {skill}/reference/repair-agent.md for question "
         "{qid} of the set {set}; the judge doubted its golden ({why}). R started you. Do not run R repair "
@@ -894,6 +931,9 @@ def prompt(role: str, req: dict) -> str:
     key = (role, req.get("task") or "") if role == "conductor" else (role, "")
     fields = {"skill": SKILL, "rules": RULES.format(skill=SKILL), "repo": req.get("repo") or "the model repo",
               "truth_query": TRUTH_QUERY, **req}
+    if key == ("conductor", "define"):
+        # The folders of the set and its runs are not this agent's to know.
+        req = {k: v for k, v in req.items() if k not in ("set", "out", "workdir", "files")}
     body = PROMPTS[key].format(**{k: v for k, v in fields.items() if isinstance(v, (str, int, float, pathlib.Path))},
                                **{k: "" for k in ("candidate", "message", "qid", "set", "why") if k not in fields})
     return body + "\n\nThe request:\n" + json.dumps(req, indent=1, default=str)[:60000]
@@ -906,9 +946,11 @@ def prompt(role: str, req: dict) -> str:
 # (reference/repair-agent.md step 4.1), so it alone may hold a sub-agent.
 MODEL_TOOLS = tuple(f"mcp__publisher__{t}" for t in
                     ("get_context", "execute_query", "compile_model", "reload_package", "get_status"))
+DEFINE_TOOLS = tuple(f"mcp__publisher__{t}" for t in ("get_context", "execute_query", "compile_model"))
 AGENT_ROLES = {
     ("conductor", "candidate"): "conductor-edit",
     ("conductor", "explain"): "conductor-explain",
+    ("conductor", "define"): "conductor-define",
     ("repair", ""): "repair",
 }
 
@@ -940,6 +982,16 @@ def agent_spec(role: str, req: dict) -> dict:
                 "blocked": agent_harness.NO_SHELL, "cwd": repo if repo and repo.is_dir() else None}
     if role == "conductor-explain":
         return {"mcp_url": None, "tools": (), "blocked": (*agent_harness.NO_EDITS, *agent_harness.NO_SHELL)}
+    if role == "conductor-define":
+        import config
+        import read_model
+        url = config.load(set_dir).model_mcp_url() if set_dir else None
+        # It reads the copy it is started in and asks the model server, and holds no tool that changes a
+        # thing. Read is left out of `tools`, so a read outside that copy is refused.
+        return {"mcp_url": url, "tools": DEFINE_TOOLS, "builtins": read_model.BUILTINS,
+                "cwd": pathlib.Path(req["files"]),
+                "blocked": (*agent_harness.NO_EDITS, *agent_harness.NO_SHELL,
+                            *read_model.mcp_denied(url, DEFINE_TOOLS))}
     dirs = [pathlib.Path(d) for d in (req.get("set"), req.get("workdir")) if d]
     return {"mcp_url": None, "tools": ("Read", "Grep", "Glob", f"Bash(python3 {TRUTH_QUERY}:*)"),
             "blocked": agent_harness.NO_EDITS, "add_dirs": [d for d in dirs if d.is_dir()],

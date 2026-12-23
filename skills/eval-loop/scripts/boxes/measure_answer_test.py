@@ -448,6 +448,12 @@ class AnswerPromptNamesThePackage(unittest.TestCase):
         self.assertIn('Query only package "storefront" in environment "examples"', p)
         self.assertIn("Do not query any other package, even\nif get_context suggests one.", p)
 
+    def test_the_answerer_is_told_the_questions_givens_and_only_those(self):
+        said = ma.givens_line({"givens": {"STORES": ["north"]}})
+        self.assertIn('{"STORES": ["north"]}', said)
+        self.assertIn("as `givens`, unchanged, on every call", said)
+        self.assertEqual(ma.givens_line({"qid": "q"}), "")
+
 
 class OffloadedToolResult(unittest.TestCase):
     """A response spilled to a file is not an empty response.

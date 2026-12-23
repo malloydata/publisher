@@ -72,7 +72,8 @@ ROUTE_NEEDS = {"found": [CAT, SALES], "missed": [SPEND], "broken": [SALES]}
 
 def routes(w: values.Workload, needs: dict[str, list[str]] | None = None) -> values.Routes:
     """A Routes value: each qid's one route reads its needs on their source."""
-    items = [{"qid": q, "golden_sha": "", "state": "reproduces", "missing": [],
+    shas = {x["qid"]: x["golden_sha"] for x in w.shas}
+    items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": "reproduces", "missing": [],
               "routes": [{"query": "run: x", "reading": 0, "source": n[0].split(":")[1], "view": "", "joins": [],
                           "fields": [x.split(":")[2] for x in n], "needs": n, "state": "reproduces", "note": ""}]}
              for q, n in sorted((needs or ROUTE_NEEDS).items())]

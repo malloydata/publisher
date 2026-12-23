@@ -48,9 +48,12 @@ from __future__ import annotations
 import math
 import pathlib
 import re
+import sys
 from typing import Any
 
-import rules
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
+import config  # noqa: E402
+import rules  # noqa: E402
 
 DEFAULT_FRESHNESS_HOURS = 24.0
 DEFAULT_TAIL_MS = 1000.0
@@ -63,7 +66,7 @@ LAKE_SLOTS = 4
 WAREHOUSE_SLOTS = 8
 DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 LOAD_BASIS = "estimate"
-ARTIFACT = re.compile(r"^\s*##\s*artifact\b", re.M)
+ARTIFACT = re.compile(r"^\s*##\|?\s*artifact\b", re.M)
 
 
 def settings(get: Any) -> dict[str, Any]:
@@ -110,9 +113,7 @@ def report_paths(repo: pathlib.Path | None) -> set[str]:
         return set()
     root = pathlib.Path(repo)
     out = set()
-    for f in root.rglob("*.malloy"):
-        if any(p.startswith(".") or p == "node_modules" for p in f.relative_to(root).parts):
-            continue
+    for f in config.malloy_files(root):
         try:
             if ARTIFACT.search(f.read_text()):
                 out.add(str(f.relative_to(root)))

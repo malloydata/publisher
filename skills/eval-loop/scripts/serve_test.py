@@ -525,6 +525,25 @@ class Roles(unittest.TestCase):
         finally:
             s.close()
 
+    def test_listening_sees_a_server_on_the_other_loopback_address_only(self):
+        import socket
+        s = socket.socket(socket.AF_INET6)
+        self.addCleanup(s.close)
+        try:
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            s.bind(("::1", 0))
+        except OSError:
+            self.skipTest("no IPv6 loopback here")
+        s.listen()
+        self.assertTrue(serve.listening(s.getsockname()[1]))
+
+    def test_the_address_the_server_would_bind_is_tried_too(self):
+        with mock.patch.dict(os.environ, {"PUBLISHER_HOST": "0.0.0.0", "PUBLISHER_MCP_HOST": "192.0.2.7"}), \
+                mock.patch.object(serve.socket, "create_connection", side_effect=OSError) as tried:
+            self.assertFalse(serve.listening(4999))
+        self.assertEqual([c.args[0] for c in tried.call_args_list],
+                         [("127.0.0.1", 4999), ("::1", 4999), ("192.0.2.7", 4999)])
+
     def test_a_relative_publisher_dir_is_resolved_before_use(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
         with mock.patch.object(serve, "alive", return_value=False):

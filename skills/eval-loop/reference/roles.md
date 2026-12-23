@@ -12,6 +12,7 @@ not need it.
 | Conductor | a person, through skill:eval-loop | the session's | nothing | eval-loop `SKILL.md`, `workflows/concepts.md`, `reference/recording.md`, and the workflow it runs |
 | Conductor, unattended edit | `optimize.py agent` (role `conductor`, `candidate`) | `--model` in `$OPTIMIZE_CLAUDE_FLAGS`, else opus | do steps 2.1 and 2.3; reply with its JSON (`"search": false` for an edit search cannot test); which files it may never open is in `workflows/concepts.md` | `workflows/improve-quality.md` step 2, skill:eval-improve |
 | Conductor, unattended reason | `optimize.py agent` (role `conductor`, `explain`), asked by `R decide` | same | give the reason the keep rule asks for, or reject | `reference/keep-rule.md` "When it asks for your judgement" |
+| Conductor, definitions | `optimize.py agent` (role `conductor`, `define`), asked by `R definitions` | same; Read, Grep, Glob in a copy of the package, `get_context`, `execute_query` and `compile_model`, and no other tool | propose a definition, or a question for a person, for each term nobody defined; reply with its JSON | eval-improve `SKILL.md` "Propose a definition for a person" |
 | Blind answerer | `run_baseline.py` | sonnet (`--model`) | answer with `get_context` and `execute_query`; end with the number and the final query | the analysis skills and the package's skills; no eval file |
 | Judge | `run_baseline.py run_judge`; `check_judge.py` | sonnet (`--judge-model`) | the case, the reply format, and follow skill:eval-judge | eval-judge `SKILL.md` and its `reference/` |
 | Flip classifier | `flip_triage.py`, inside `R check` | opus (`--model`), 4 turns | four classes and two tie-breaks, complete in the prompt | nothing (no skill is installed) |
@@ -40,6 +41,7 @@ this file must agree; the prompt should only point here.
 - Conductor, attended: `workflows/concepts.md`, with the steps in the workflow it runs.
 - Conductor, unattended edit: `workflows/improve-quality.md` step 2 (prompt: `optimize.py` `PROMPTS`).
 - Conductor, unattended reason: `reference/keep-rule.md` "When it asks for your judgement".
+- Conductor, definitions: eval-improve `SKILL.md` "Propose a definition for a person".
 - Blind answerer: its prompt only (`run_baseline.py` `ANSWER_PROMPT`, `PLATFORM_PROMPT`, `SCOPE_LINE`).
 - Judge: eval-judge `SKILL.md` (prompt: `boxes/score_answer.py` `JUDGE_PROMPT`).
 - Flip classifier: its prompt only (`flip_triage.py` `PROMPT`); the classes are `diagnose_rules.FLIP_CLASSES`.
@@ -62,7 +64,8 @@ of edit. Each role reads only the sections named here. The page names three role
 - **Golden agent**: derives a golden, states its authority and definitions, and writes its routes (the
   queries that answer it on this model). It is the golden deriver above; `golden_routes.py` asks it for
   routes and checks its reply. Before run a of a baseline check, `R measure` has it write the first routes
-  of scored goldens with a value that have none on the served model (`record.first_routes`). After an edit that changed the model's fields, `R measure` has it write
+  of scored goldens with a value that have none on the served model, and look again at a term nobody
+  defined when a new model is merged (`record.first_routes`), in the same call. After an edit that changed the model's fields, `R measure` has it write
   again the routes of the questions the edit aims at, before the edit is scored, and keeps a route only
   when it gives the golden's value (`workflows/improve-quality.md`, step 2.4). For a question the model
   cannot answer as its authority asks it writes no route: it names the definition the model lacks, and
@@ -153,7 +156,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Measure | Voids, contamination, re-running the final query, retries, timing | Script (`measure_rules`, `check_contamination.py`, `measure_replay.py`) | Facts about the attempt. |
 | Score | A golden of a few plain numbers | Script (`run_baseline.code_score`): it can only pass; a miss goes to the judge | Number comparison. |
 | Score | Every other answer | Agent (the judge, with votes) | Judgement. |
-| Score | Ask two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
+| Score | Ask up to two more judges when a fail's reason reads as agreement | Script, by six fixed phrases (`score_answer.contradicts`, `score_rules.rejudge_reason`); the majority decides | The phrases only choose who is asked again. |
 | Score | Pass, fail or neither; pass rate; what search delivered; the mustNotUse veto; replay rows; simulation | Script (`score_rules`, `check_must_not_use.py`, `score_replay`, `score_simulation`) | Rules over stored verdicts and rows. |
 | Score | Check the judge | Script runs the fixtures and re-judging (`check_judge.py`); the judge is an agent | |
 | Diagnose | Why one answer failed | Agent per failure (`diagnose.py`); script checks its codes and owner (`diagnose_rules`) | Judgement. |

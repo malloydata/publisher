@@ -32,7 +32,8 @@ run-level kinds do not. `kind` is one of:
 | `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_write_tokens` | int or null | Answerer token usage, the four counts that reprice a run from its own ledger. Null when the host does not report it. `cost_usd` (the CLI's `total_cost_usd`) already includes cache reads and writes. `cache_write_tokens` is `cache_creation_input_tokens` upstream. **`input_tokens` counts only the tokens after the last cache breakpoint**, so a token total without the cache columns is not a size. |
 | `cost_usd` | float or null | Answerer cost for this attempt. |
 | `num_turns` / `wall_seconds` | int, float or null | |
-| `recovered_from` | object, absent unless recovered | Present on an attempt that is a case's second, made by `run --recover`. `reason` is `truncated` or `contaminated`, `cost_usd` and `num_turns` are the first attempt's, `breaches` is what breached, and `max_turns` is the cap this attempt ran under (double the run's for a truncated case). The run's `answererCostUsd` counts both attempts. |
+| `unfinished` | bool, absent unless true | The turn ended on a promise to answer ("I'll write the answer now") and no answer (`measure_rules.unfinished`). Every run asks such a question once more. Unfinished a second time, it scores `no_match` with `wrong_tag: unfinished`, with no judge: not right, and not a failure of the model, so diagnosis leaves it out. |
+| `recovered_from` | object, absent unless recovered | Present on an attempt that is a case's second. `reason` is `unfinished` (asked again on every run), or `truncated` or `contaminated` (asked again by `run --recover`), `cost_usd` and `num_turns` are the first attempt's, `breaches` is what breached, and `max_turns` is the cap this attempt ran under (double the run's for a truncated case). The run's `answererCostUsd` counts both attempts. |
 | `answer_text` | string or null | The answer the judge scored. Kept so a verdict can be re-read without the transcript. |
 | `skills_invoked` | list of string | The skills the answerer invoked through the `Skill` tool, deduplicated and sorted, counted from its own transcript. An empty list is a finding: the run granted skills and the agent loaded none. Absent on old runs, so readers take `or []`. Only explicit `Skill` calls to granted skills are counted; one outside `--answerer-skills` is a contamination breach and lands in `contamination_reasons`. |
 | `transcriptPath` | string | The answerer's transcript under `artifacts/`. |
@@ -156,6 +157,8 @@ Run-level metrics fall out by counting:
 | `severity` / `confidence` | string | |
 | `sufficiency` | string | `sufficient` / `insufficient` / `unknown`. |
 | `standing` | string or absent | `primary` / `contributing` / `unfalsified` (eval-diagnose Step 5). Only a `primary` issue, or one with none, is acted on (`propose_rules.open_findings`). |
+| `passing` | true or absent | Every question it names was answered right on every try. eval-improve starts no agent on such an `UNDEFINED-TERM` issue unless `--only` names it; any other is worked on (`diagnose_rules.to_improve`). |
+| `sameAs` | string or absent | The issue that covers this one: the same owner, a field or source both name, and all its questions. One agent works on that one. |
 | `traceIds` | list | |
 | `diagnosis` | string | Written before any edit exists. |
 
@@ -181,6 +184,8 @@ rejected direction keeps its record.
 | `files` | Paths the edit touched. |
 | `diffSummary` | One line per file. |
 | `probes` | Query and result for each factual claim. May be empty for a `class: skill` candidate that asserts nothing about the data: a guide making no factual claim has nothing to probe. Empty is not a missing receipt there; a guide that DOES quote a number still needs one. |
+| `editKind` / `attestedBy` | The kind of edit the improver stated, and the source it named for a definition. |
+| `kindStops` / `kindOk` | What the check of that kind found, and the reason to go on past it. |
 | `meaningChanged` | Entities whose *meaning* the edit changed; `[]` for a docs-only edit. |
 | `goldenSuspect` | Each `{qid, entity, stored, rederived}`: a golden this edit may have invalidated. Reported by the improver, never repaired by it. **Non-empty halts the acceptance check** until settled (eval-loop `reference/auditing-a-golden.md`). |
 | `goldenAudit` | The set's `verify_goldens.py` run against the edited model: `{ran, clean, model, tail}`. Catches drift and rubric-vs-model contradictions only, not a golden whose value moved (that is `goldenSuspect`). |

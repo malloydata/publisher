@@ -14,6 +14,11 @@ class AllRight(unittest.TestCase):
         self.assertFalse(lr.all_right({"a": "steady_right", "b": "some_tries"}))
         self.assertFalse(lr.all_right({"a": "steady_right", "b": None}))
         self.assertFalse(lr.all_right({}))
+
+    def test_a_set_nearly_every_question_of_which_passes_is_said_to_be_too_easy(self):
+        self.assertIn("19 of 20 pass, so this set is too easy to drive improvement", lr.too_easy_words(19, 20))
+        self.assertIn("harder questions", lr.too_easy_words(18, 20))
+        self.assertEqual([lr.too_easy_words(*x) for x in ((17, 20), (9, 9), (0, 0))], ["", "", ""])
         self.assertEqual(lr.STOP_WORDS["all_right"], "every working question was right on every try of the newest check")
 
 
@@ -101,6 +106,26 @@ class RightAnswersNext(unittest.TestCase):
 
 
 class LostSteps(unittest.TestCase):
+    def test_a_run_is_lost_by_its_last_row_not_by_when_it_started(self):
+        rows = [{"seq": 1, "event": "started", "at": "2026-01-01T10:00:00+00:00", "task": "improve-latency"},
+                {"seq": 2, "event": "started", "at": "2026-01-01T14:00:00+00:00", "task": "improve-latency", "command": True},
+                {"seq": 2, "event": "ended", "at": "2026-01-01T14:30:00+00:00", "status": "done", "command": True}]
+        self.assertEqual(lr.step_readings(rows, "2026-01-01T15:00:00+00:00")[1], "running")
+        self.assertEqual(lr.step_readings(rows, "2026-01-01T16:31:00+00:00")[1], "lost")
+        self.assertEqual(lr.running_until(rows, "2026-01-01T15:00:00+00:00"), "2026-01-01T16:30:00+00:00")
+
+    def test_a_command_that_failed_as_commands_do_blocks_nothing(self):
+        rows = [{"seq": 1, "event": "started", "at": "2026-01-01T10:00:00+00:00", "task": "improve-latency"},
+                {"seq": 2, "event": "ended", "at": "2026-01-01T10:01:00+00:00", "status": "stopped", "command": True,
+                 "reason": "exit 1"}]
+        self.assertEqual(lr.step_readings(rows)[1], "running")
+        rows[1]["reason"] = lr.CRASHED
+        self.assertEqual(lr.step_readings(rows)[1], "blocked")
+        got = lr.run_numbers([], [], rows, "2026-01-01T10:02:00+00:00")
+        self.assertEqual((got["steps_stopped"], got["steps_running"]), (1, 0))
+        rows.append({"seq": 2, "event": "voided", "at": "2026-01-01T10:03:00+00:00"})
+        self.assertEqual(lr.step_readings(rows)[1], "running")
+
     def test_a_lost_step_counts_as_stopped_in_the_runs_numbers(self):
         steps = [{"seq": 1, "event": "started", "at": "2026-01-01T10:00:00+00:00", "task": "improve-quality"}]
         self.assertEqual(lr.step_readings(steps, "2026-01-01T15:00:00+00:00"), {1: "lost"})

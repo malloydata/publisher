@@ -50,8 +50,9 @@ import pathlib
 import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
@@ -136,6 +137,8 @@ ROLE_FILES: dict[str, tuple[str, ...]] = {
                        "malloy-modeling/reference/same-answer-every-time.md",
                        "malloy-gotchas-modeling", "malloy-queries"),
     "conductor-explain": ("eval-loop/reference/keep-rule.md", "eval-loop/workflows/concepts.md"),
+    "conductor-define": ("eval-improve/SKILL.md", "eval-loop/workflows/concepts.md",
+                         "malloy-document", "malloy-gotchas-modeling", "malloy-queries"),
     "repair": ("eval-loop/reference/repair-agent.md", "eval-loop/workflows/concepts.md",
                "eval-loop/reference/set-states.md", "eval-loop/reference/auditing-a-golden.md",
                "eval-import/reference/deriving-a-golden.md", "malloy-queries"),
@@ -321,6 +324,83 @@ def no_text(events: list[dict[str, Any]], text: str) -> bool:
     return not text.strip()
 
 
+# Every fence and setting the loop's commands use. A CLI without `--restricted`
+# or `--tools` starts an answerer holding file tools it must not have.
+# `--max-turns` is left out: the CLI takes it and its help does not list it.
+NEEDED_FLAGS = ("--model", "--output-format", "--restricted", "--setting-sources", "--strict-mcp-config",
+                "--mcp-config", "--tools", "--allowedTools", "--disallowedTools", "--add-dir",
+                "--effort", "--resume")
+_CLI_CHECKED: dict[str, str | None] = {}   # path -> why it is refused, or None
+_CLI_LOCK = threading.Lock()
+
+
+def cli_problem(path: str) -> str | None:
+    """Why the `claude` at `path` cannot run the loop, or None. `--help` and
+    `--version` call no model, so this is free."""
+    def ask(flag: str) -> str:
+        p = subprocess.run([path, flag], capture_output=True, text=True, timeout=60)
+        return p.stdout + p.stderr
+    try:
+        shown, version = ask("--help"), ask("--version").strip().split("\n")[0]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"{path} did not answer --help and --version ({exc}). Fix: reinstall Claude Code, or run `claude update`"
+    missing = [f for f in NEEDED_FLAGS if not re.search(re.escape(f) + r"(?![\w-])", shown)]
+    if not missing:
+        return None
+    return (f"the claude CLI at {path} (version {version or 'unknown'}) has no {', '.join(missing)}, so an agent "
+            f"would run without the limits this loop sets. No model was called. Fix: run `claude update`, or put a "
+            f"newer claude first on PATH (`which -a claude` lists every one)")
+
+
+def check_cli(name: str) -> None:
+    """Refuse a `claude` that lacks a flag the loop needs, once per process.
+    One not on PATH is left to run_cli, which reports it on the call."""
+    path = shutil.which(name)
+    if path is None:
+        return
+    with _CLI_LOCK:
+        if path not in _CLI_CHECKED:
+            _CLI_CHECKED[path] = cli_problem(path)
+    if _CLI_CHECKED[path]:
+        raise SystemExit(_CLI_CHECKED[path])
+
+
+def model_reported(events: Iterable[dict[str, Any]]) -> str | None:
+    """The model the CLI says the session ran on, from its init event."""
+    for e in events:
+        if isinstance(e, dict) and e.get("type") == "system" and e.get("subtype") == "init" and e.get("model"):
+            return str(e["model"])
+    return None
+
+
+MODEL_FAMILY = re.compile(r"opus|sonnet|haiku|fable")
+
+
+def model_differs(asked: str | None, used: str | None) -> bool:
+    """Whether the model used is another family or version than the one asked
+    for. An alias (`opus`) names a family and no version, so only the family
+    is compared; a name with no known family is not compared at all."""
+    def read(name: str | None) -> tuple[str | None, list[str]]:
+        n = re.sub(r"\[.*?\]|\d{8}|@.*|-v\d+(:\d+)?$", "", (name or "").lower())
+        fam = MODEL_FAMILY.search(n)
+        return (fam.group() if fam else None), re.findall(r"(?<![a-z0-9])\d+", n)
+    (a_fam, a_ver), (u_fam, u_ver) = read(asked), read(used)
+    if not a_fam or not u_fam:
+        return False
+    return a_fam != u_fam or bool(a_ver and u_ver and a_ver != u_ver)
+
+
+_MODEL_WARNED: set[tuple[str, str]] = set()
+
+
+def warn_model(asked: str | None, used: str | None) -> None:
+    """Say once per pair that a call ran on another model than it asked for."""
+    if asked and used and model_differs(asked, used) and (asked, used) not in _MODEL_WARNED:
+        _MODEL_WARNED.add((asked, used))
+        print(f"! asked claude for the model {asked} and it ran on {used}, so results are {used}'s. Fix: check "
+              f"`claude --version` and the model setting, or ask for {used}", file=sys.stderr, flush=True)
+
+
 # What one agent call is counted at when it reported no cost, for a caller that names no estimate of its own.
 CUT_OFF_USD = 0.25
 # A line beside a call's events (cost_of): what it spent that no `result` event of its reply says.
@@ -362,12 +442,18 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
     failure is the caller's job, because the two callers put it in different
     places in their own records.
 
+    Every agent the scripts start goes through here, so this is where the CLI
+    itself is checked (`check_cli`, before the first call) and where a model
+    other than the one asked for is said.
+
     What was paid is never lost with the reply. `bill` gets an OTHER_COST line for each attempt that was
     retried, and for one that reported no cost although it ran: a call cut off by the timeout, or killed
     partway, may have been billed, so `estimate_usd` is counted for it, marked `estimated`, and said on
     stderr. An attempt that printed nothing and was not cut off is taken as never billed. A call whose
     `result` event had arrived when the time ran out is read as the finished call it is.
     """
+    if cmd[0] == "claude":
+        check_cli(cmd[0])
     events: list[dict[str, Any]] = []
     text, stderr, attempt, wall = "", "", 1, 0.0
     for attempt in range(1, retries + 2):
@@ -419,6 +505,8 @@ def run_cli(cmd: list[str], *, cwd: str, timeout: int,
         if attempt <= retries:
             time.sleep(backoff * attempt)
 
+    if "--model" in cmd:
+        warn_model(cmd[cmd.index("--model") + 1], model_reported(events))
     return events, text, stderr, attempt, wall
 
 

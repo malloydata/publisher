@@ -53,4 +53,5 @@ those, `found_right` were answered right", then `missed_wrong`,
 headline (its row of `recently_asked -> by_check`; `concepts.md`, "Recently
 asked"), or the test group when the window has no asks. Then passed of
 scored per group with 95% ranges, VALID or the failed test, the questions
-with no verdict and why, and the flips by class.
+with no verdict and why, and the flips by class. Name each question the run
+says is not scored, and when it says the set is too easy, say that too.

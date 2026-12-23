@@ -274,6 +274,17 @@ class PullTest(unittest.TestCase):
         # Storage has no column for what the data holds, so the folder's note stays.
         self.assertEqual(golden_routes.routes_for(out, "m1")["t-scalar"]["dataHolds"], "seasons from 2020")
 
+    def test_a_stored_line_that_names_a_missing_definition_was_looked_at(self):
+        """Or the golden agent would be paid to look at the same model version again."""
+        import golden_routes
+        rows = self.route_rows("r1", self.cases("src")["t-scalar"], "run: s -> a")
+        head = {"routes_id": "r1", "target": "t", "at": "x"}
+        for model, missing in (("m1", []), ("m2", [{"term": "best", "why": "no such field"}])):
+            pull_set.write_routes("t", {"routes": [{**head, "content_hash": model}], "route": [{**r, "missing_json": json.dumps(missing)}
+                                                                    for r in rows]}, self.tmp / "src")
+            line = golden_routes.routes_for(self.tmp / "src", model)["t-scalar"]
+            self.assertEqual("stillUndefined" in line, bool(missing))
+
     def route_rows(self, routes_id, case, *queries):
         import golden_routes
         from boxes import store
@@ -466,7 +477,7 @@ class PullTest(unittest.TestCase):
         with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
             rc, counts = self.main("--target", "t", "--out", str(out), "--publisher", "https://d",
                                    "--environment", "demo", "--local", str(self.tmp / "none"))
-        self.assertEqual((rc, made, counts["version"]), (0, [("optimization", "history.malloy", "0.1.2")], "0.1.2"))
+        self.assertEqual((rc, made, counts["version"]), (0, [("optimization", "index.malloy", "0.1.2")], "0.1.2"))
         with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
             self.main("--target", "t", "--out", str(out), "--publisher", "https://d", "--environment", "demo",
                       "--answers", "w", "--rows-out", str(self.tmp / "rows"))
@@ -482,6 +493,20 @@ class PullTest(unittest.TestCase):
             pull_set.rest_runner("https://d", "demo", "t-opt", "history.malloy")("run: stored_case -> {}")
         self.assertIn("its latest version", str(e.exception))
         self.assertIn("version = ", str(e.exception))
+
+    def test_a_history_package_with_no_index_malloy_says_to_build_it_again(self):
+        import urllib.error
+        import publisher_rest
+        # What a server answers for a package built before it had an index.malloy.
+        body = b'{"code":404,"message":"No queryable model \\"index.malloy\\".","retry":"none","scope":"all"}'
+
+        def boom(*a, **k):
+            raise urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(body))
+        with mock.patch.object(publisher_rest, "query", boom), self.assertRaises(SystemExit) as e:
+            pull_set.rest_runner("https://d", "demo", "t-opt", "index.malloy")("run: stored_case -> {}")
+        self.assertIn("t-opt (its latest version) has no index.malloy", str(e.exception))
+        self.assertIn("build it again with history_model.py and publish it", str(e.exception))
+        self.assertNotIn("name the version", str(e.exception))
 
 
 if __name__ == "__main__":
