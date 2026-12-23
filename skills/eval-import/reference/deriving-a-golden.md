@@ -158,7 +158,7 @@ For a golden with a value it does this:
 | authority `attested_value` | a person, not the agent: `--promote --attest "<who vouched, when and how>"` |
 | authority `nobody`, with a value | a person: no query settles a term nobody defines |
 | `kind: criteria` | its `golden.rubric`, which says what a passing answer says |
-| `kind: unanswerable` | the rubric, and `evidence`: two different queries, run on the truth server (or, for one written on the model, on a merged model). Each gives a usable answer, one that finds nothing reads a source that holds rows, and none contradicts the gap |
+| `kind: unanswerable` | the rubric, and `evidence`: two different queries, run on the truth server (or, for one written on the model, on a merged model). Each gives a usable answer, one that finds nothing reads a source that holds rows, and one that finds rows begins its `result` with them (`One row: <values, and why they do not answer>`): any other text there contradicts the gap |
 
 A golden that states no authority is never promoted. Nothing an import does verifies a value.
 

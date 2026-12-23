@@ -139,7 +139,8 @@ Answer with ONE JSON object and nothing after it, in one of three shapes:
 - Not answerable from this model: {{"not_answerable": "<why, one sentence>",
   "missing": "<what the data lacks that the question needs, e.g. the 2019
   season>", "covered": "<what the data does hold instead, e.g. seasons 1950 to
-  2017>", "evidence": [{{"query": "<Malloy>", "result": "<what it returned>"}},
+  2017>", "evidence": [{{"query": "<Malloy>", "result": "<what it returned:
+  'No rows', or 'One row: <its values, and why they do not answer the question>'>"}},
   {{"query": "<a second Malloy query, by another route>", "result": "..."}}]}}.
   Confirm the absence twice, by two different queries you ran (for a period:
   the range the data covers, and a filter to the period asked that returns no
@@ -438,6 +439,21 @@ def put_golden(set_dir: pathlib.Path, qid: str, new: dict[str, Any], is_for: Any
     return what
 
 
+def kept_reply(f: pathlib.Path) -> dict[str, Any]:
+    """One reply of the work folder. A damaged one is refused: it holds what a paid call said, and what it cost. A
+    held-out question's file is not named, since its name is the question's id."""
+    try:
+        got = json.loads(f.read_text())
+    except ValueError:
+        got = None
+    if isinstance(got, dict) and isinstance(got.get("spentUsd"), (int, float)):
+        return got
+    held = f.parent.name == ledger.SEALED
+    raise SystemExit(f"Refused before any call: {f'a held-out reply in {f.parent}' if held else f} is damaged: it is not "
+                     f"a whole reply.\nFix: restore it from a backup. With no copy of it, delete it: its question is "
+                     f"asked again, a new paid call, and what the lost reply cost is no longer counted in --max-usd")
+
+
 def rewrite(a: argparse.Namespace) -> int:
     """--rewrite: each golden of the set written again (the module's text says how). A question's reply is one file in
     the work folder: `spentUsd` for every call it took, `for` what the reply was given, and `written` once its golden
@@ -468,7 +484,7 @@ def rewrite(a: argparse.Namespace) -> int:
         return work / (ledger.SEALED if qid in held else "replies") / f"{qid}.json"
     for name in ("replies", ledger.SEALED):
         (work / name).mkdir(exist_ok=True)
-    kept = {f: json.loads(f.read_text())
+    kept = {f: kept_reply(f)
             for name in ("replies", ledger.SEALED) for f in (work / name).glob("[!.]*.json")}
     # What was paid, and what the calls now running may cost. A call that said no cost counts at its limit.
     counted, counting = sum(r["spentUsd"] for r in kept.values()), threading.Lock()

@@ -707,6 +707,23 @@ class Rewrite(unittest.TestCase):
         self.assertIsNone(same("run: q", [{"n": 7}], [{"a": 7, "b": 7}]))   # one column is not two
         self.assertIsNone(same("run: q", [{"n": 7}], [{"n": 7}], ["m"]))   # the query gives no such column
 
+    def test_a_damaged_reply_is_refused_before_any_call_and_names_the_file_and_the_fix(self):
+        self.rewrite()
+        n = len(self.calls)
+        for f, named in ((self.work / "replies" / "top.json", True), (self.work / "held-out" / "secret.json", False)):
+            whole = f.read_text()
+            for damaged in (whole[:20], "[]", "{}"):
+                with self.subTest(f=f.name, damaged=damaged):
+                    f.write_text(damaged)
+                    with self.assertRaises(SystemExit) as e:
+                        self.rewrite()
+                    said = str(e.exception)
+                    self.assertIn(str(f) if named else f"a held-out reply in {f.parent}", said)
+                    self.assertNotIn("secret", said)
+                    self.assertIn("Fix: ", said)
+            f.write_text(whole)
+        self.assertEqual(len(self.calls), n)
+
     def test_a_golden_whose_rows_cannot_be_read_fails_alone_and_names_no_held_out_question(self):
         def read(golden, set_dir, qid):
             if qid == "secret":

@@ -683,13 +683,13 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
 
     def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
         promoted, _, said = self.refuse(
-            {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019 -> n": ([{"n": 162}], None)},
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019 -> n": ([{"n": 162}], None)},
             evidence=[self.RANGE, self.GAP])
         self.assertEqual(promoted, [])
-        self.assertIn("evidence query 2 should find nothing and returned 1 row(s)", said)
+        self.assertIn("evidence query 2 returned 1 row(s) with a value", said)
         promoted, _, said = self.refuse({"run: it": ([{"n": 5}], None)}, canonicalQuery="run: it")
         self.assertEqual(promoted, [])
-        self.assertIn("canonicalQuery should find nothing", said)
+        self.assertIn("canonicalQuery returned 1 row(s) with a value", said)
 
     def test_a_refusal_whose_query_fails_is_held_back(self):
         promoted, _, said = self.refuse({"run: range": ([], "HTTP 400: no such field")}, evidence=[self.RANGE])
@@ -746,7 +746,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         """A golden written again on the model carries queries the truth package cannot run (2026-12-23)."""
         undefined = {"run: y2019 -> n": ([], "HTTP 400: Reference to undefined object 'y2019'")}
         for model, promoted, why in (((lambda q: ([{"n": 0 if "rows__" not in q else 5}], None)), ["q0"], "none contradicts it"),
-                                     ((lambda q: ([{"n": 162}], None)), [], "should find nothing"),
+                                     ((lambda q: ([{"n": 162}], None)), [], "returned 1 row(s) with a value"),
                                      ((lambda q: ([], "HTTP 400: model")), [], "undefined object 'y2019'"),
                                      (None, [], "undefined object 'y2019'")):
             with self.subTest(why=why), \
@@ -764,20 +764,31 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
                 self.assertEqual(got, [])
                 self.assertIn(why, said)
 
-    def test_a_refusal_s_query_that_found_nothing_and_now_finds_rows_is_refused(self):
-        why, _ = verify_goldens.refusal_check({"evidence": [{"query": "run: a -> n", "result": "0 rows; the source has 3 "
-                                               "records"}]}, lambda q: ([{"n": 12}], None))
-        self.assertIn("should find nothing and returned 1 row(s)", why)
-
-    def test_what_a_recorded_result_says_was_found(self):
-        for said, nothing in (("no rows", True), ("0 rows", True), ("[]", True), ('[{"n": 0}]', True),
-                              ("null", True), ("0", True), ("No matching rows.", True), ("", False),
-                              ("1950 to 2017", False), ('[{"last": 2017}]', False), ("10 rows", False),
-                              ("One row: A has 12; no rows for B", False), ("Returned no rows", True),
-                              ("0 rows; the source has 3 records", True), ("No matching rows in 5 records", True),
-                              ("No rows for the family column (1 record checked)", True),
-                              ("six rows; no rows for B", False), ("12 matches, no records missing", False)):
-            self.assertEqual(verify_goldens.expects_nothing(said), nothing, said)
+    def test_a_query_that_finds_rows_contradicts_the_refusal_unless_its_result_states_them(self):
+        one, many = [{"n": 12}], [{"n": 12}] * 12
+        for said, rows, held in (
+                ("1 record checked: no rows", many, True), ("0 rows; the source has 3 records", one, True),
+                ("No matching rows in 5 records", one, True), ("5 birds, no rows for the family column", one, True),
+                ("nothing came back", one, True), ("", one, True), (None, one, True), ("no rows", one, True),
+                ("[]", one, True), ('[{"n": 0}]', one, True), ("One row: n 0", one, True), ("One row", one, True),
+                ("12 rows checked, none match", many, True), ("One row: 12 lists", many, True),
+                ("1950 to 2017", [{"first": 1950, "last": 2017}], True), ("One row: 112 lists", one, True),
+                ('[{"n": 12}]', one, False), ('[{"n": 12}]: none of the 12 has a family', one, False),
+                ("One row: 12 lists, and none names a family", one, False), ("1 row: n 12", one, False),
+                ("2 rows only: 2020 with 2,940,981, and 2021", [{"y": 2020, "n": 2940981}, {"y": 2021, "n": 5}], False),
+                ("One row, with every field: name 'Wren'. There is no family field.", [{"name": "Wren"}], False),
+                ("first 1950, last 2017 is what there is", [{"first": 1950, "last": 2017}], False),
+                ("first 1950 is what there is", [{"first": 1950, "last": 2017}], True),
+                ("1 record checked: no rows", [{"n": 1}], True), ("n 0", one, True), ("n 120", one, True),
+                ("1 record checked: no rows", [], False), ("One row: n 12", [{"n": 0}], False)):
+            with self.subTest(said=said, rows=len(rows)):
+                why, _ = verify_goldens.refusal_check(
+                    {"evidence": [{"query": "run: a -> n", "result": said}]},
+                    lambda q: ([{"rows__": 5}] if "rows__" in q else rows, None))
+                self.assertEqual(bool(why), held, why)
+                if held:
+                    self.assertIn(f"returned {len(rows)} row(s) with a value", why)
+                    self.assertIn("Fix: ", why)
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing

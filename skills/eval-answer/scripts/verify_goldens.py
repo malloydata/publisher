@@ -257,10 +257,9 @@ def ask_truth(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[d
     return rows, access_refusal(err, sent, *where, version) or err
 
 
-SAID_EMPTY = re.compile(r"\b(?:no|0|zero) (?:\w+ )?(?:rows?|results?|records?|matches)\b|"
-                        r"^\W*(?:no|0|zero|null|none|empty|nothing)?\W*$", re.I)
-SAID_FOUND = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|many|[1-9][\d,]*) "
-                        r"(?:\w+ )?(?:rows?|results?|records?|match(?:es)?)\b", re.I)
+# How a recorded result says it found rows: "One row: ...", "4 rows only: ...".
+SAID_ROWS = re.compile(r"(\w+) rows?(?: only)?\s*[:,]\s*\w", re.I)
+COUNTS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 # What a compiler says of a source or a field the model it reads does not have.
 NO_SUCH_NAME = re.compile(r"undefined object|is not defined", re.I)
 
@@ -274,18 +273,29 @@ def found_nothing(value: Any) -> bool:
     return value is None or value == "" or (golden_rules.as_number(value) == 0)
 
 
-def expects_nothing(result: Any) -> bool:
-    """Whether an evidence query's recorded result says it found nothing."""
+def states_rows(result: Any, rows: list[dict[str, Any]]) -> bool:
+    """Whether an evidence query's recorded result states plainly that it found `rows`, which it returned now. It
+    begins with their JSON or their count, and a number they hold is in it; or it gives each of their values beside
+    its column's name ("lists 12"). Any other text is unclear, and is not read for what it may mean: "1 record
+    checked: no rows" once counted as a find."""
     text = str(result if result is not None else "").strip()
-    if not text:
-        return False            # nobody wrote what it returned
+    values = [(k, str(v)) for r in rows for k, v in r.items() if not found_nothing(v)]
+    if values and all(re.search(rf"\b{re.escape(k)}\W{{1,4}}{re.escape(v)}(?![\w.]*\d)", text.replace(",", ""))
+                      for k, v in values):
+        return True
     try:
-        return found_nothing(json.loads(text))
+        said = json.JSONDecoder().raw_decode(text)[0] if text[:1] in ("[", "{") else None
     except ValueError:
-        # Its first words are what it returned: "0 rows; the source has 3 records" found nothing, and "one row: A has
-        # 12; no rows for B" found something.
-        empty, found = SAID_EMPTY.search(text), SAID_FOUND.search(text)
-        return bool(empty) and not (found and found.start() < empty.start())
+        said = None
+    if said is not None:
+        count = len(said) if isinstance(said, list) else 1
+    else:
+        m = SAID_ROWS.match(text)
+        word = m[1].lower() if m else ""
+        count = COUNTS.index(word) if word in COUNTS else int(word) if word.isdecimal() else 0
+    held = {n for r in rows for v in r.values() if not isinstance(v, str) and (n := golden_rules.as_number(v))}
+    stated = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+    return count == len(rows) and (not held or any(float(n) in stated for n in held))
 
 
 Ask = Callable[[str], tuple[list[dict[str, Any]], str | None]]
@@ -343,13 +353,12 @@ def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> tupl
     """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
     `ask` runs one query; None when no server can, with why in `unasked`.
 
-    Each query must give a usable answer, and two rules hold for one that finds nothing. The source it reads
-    holds rows (no_data_behind). And a query meant to find nothing did: a `canonicalQuery` looks for what the
-    golden says is missing, so it is; an evidence query is when its recorded `result` says so. Any other
-    evidence query (the range the data covers) only has to run.
+    Each query must give a usable answer. One that finds nothing shows the gap when the source it reads holds rows
+    (no_data_behind). One that finds rows contradicts it, but for an evidence query (the range the data covers) whose
+    recorded `result` states those rows (states_rows). Why they do not answer the question is the rubric's to say.
     """
-    queries = [("canonicalQuery", str(g["canonicalQuery"]), True)] if str(g.get("canonicalQuery") or "").strip() else []
-    queries += [(f"evidence query {i}", str(e["query"]), expects_nothing(e.get("result")))
+    queries = [("canonicalQuery", str(g["canonicalQuery"]), None)] if str(g.get("canonicalQuery") or "").strip() else []
+    queries += [(f"evidence query {i}", str(e["query"]), e.get("result"))
                 for i, e in enumerate(g.get("evidence") or [], 1)
                 if isinstance(e, dict) and str(e.get("query") or "").strip()]
     if not queries:
@@ -357,14 +366,15 @@ def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> tupl
                 "queries with what each returned (eval-import's deriving-a-golden.md)"), ""
     if ask is None:
         return f"its {len(queries)} query(s) could not be run, so the gap is not confirmed: {unasked}", ""
-    for name, q, empty in queries:
+    for name, q, said in queries:
         rows, err = ask(q)
         if err:
             return f"its {name} failed, so the gap is not confirmed: {err[:160]}", ""
-        if empty and not found_nothing(rows):
-            return (f"its {name} should find nothing and returned {len(rows)} row(s) with a value, which "
-                    f"contradicts that the data cannot answer it. Fix: derive a golden with a value, or correct "
-                    f"the query"), ""
+        if not found_nothing(rows) and not states_rows(said, rows):
+            return (f"its {name} returned {len(rows)} row(s) with a value, which contradicts that the data cannot "
+                    f"answer it. Fix: derive a golden with a value, or correct the query. If these rows do not answer "
+                    f"the question, begin the evidence's `result` with them: \"One row: <its values, and why they do "
+                    f"not answer it>\""), ""
         why = no_data_behind(q, ask) if found_nothing(rows) else None
         if why:
             return f"its {name} {why}", ""
