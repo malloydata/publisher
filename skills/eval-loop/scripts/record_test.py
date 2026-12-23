@@ -37,6 +37,7 @@ import accept as accept_py  # noqa: E402
 import history_model  # noqa: E402
 import history_server  # noqa: E402
 import record  # noqa: E402
+import record_text  # noqa: E402
 import golden_routes  # noqa: E402
 from boxes import golden_rules  # noqa: E402
 import history_model_test  # noqa: E402
@@ -90,7 +91,7 @@ PKG = HERE.parent.parent.parent  # the folder that holds skills/
 TARGET = "ev-registrations-2026"  # the longest target name in this environment
 QIDS = [f"q{i}" for i in range(10)]
 # Columns a run's tables never have: a golden, a transcript, a diagnosis or a
-# rejection note. The text a run does store is record.STORED_TEXT, column by
+# rejection note. The text a run does store is record_text.STORED_TEXT, column by
 # column with its length limit. The set's own tables (record.SET_TABLES) hold
 # goldens and their queries by design; only <target>-opt's model reads them.
 FORBIDDEN = {"submitted", "golden", "answer_key", "diagnosis", "transcript", "what_changed", "fix", "note"}
@@ -13631,12 +13632,12 @@ class SchemaTest(unittest.TestCase):
                                 ("workflow", "skip_reason"), ("candidate_event", "reason"),
                                 ("step", "why"), ("measurement_void", "why"), ("query_run", "query"),
                                 ("query_run", "error")},
-                         set(record.STORED_TEXT))
+                         set(record_text.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
-        self.assertEqual(record.clip("tool_call", "error", "x" * 999), "x" * 999)
-        self.assertEqual(record.clip("tool_call", "error", "x" * 9999)[-len(record.CUT):], record.CUT)
-        self.assertEqual(len(record.clip("tool_call", "error", "x" * 9999)), 4000)
-        self.assertIsNone(record.clip("tool_call", "error", ""))
+        self.assertEqual(record_text.clip("tool_call", "error", "x" * 999), "x" * 999)
+        self.assertEqual(record_text.clip("tool_call", "error", "x" * 9999)[-len(record_text.CUT):], record_text.CUT)
+        self.assertEqual(len(record_text.clip("tool_call", "error", "x" * 9999)), 4000)
+        self.assertIsNone(record_text.clip("tool_call", "error", ""))
 
     def test_no_column_is_value_indexed(self):
         """No question or golden text goes to a value index."""

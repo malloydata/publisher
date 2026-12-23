@@ -26,6 +26,7 @@ from boxes import (instruments, keep_answer, measure_replay, measure_rules, meas
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
+import record_text  # noqa: E402
 import search_rows  # noqa: E402
 
 # A verdict's flags: each a field that is True on it (the answer run's doubted golden).
@@ -176,12 +177,12 @@ def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[st
     tables = search_rows.rows(events, {})
     for r in tables["search_target"]:
         r["required_returned"] = None
-        r["search_text"] = record.clip("search_target", "search_text", r["search_text"])
+        r["search_text"] = record_text.clip("search_target", "search_text", r["search_text"])
     for r in tables["search_hit"]:
         r["is_required"] = None
     for r in tables["tool_call"]:
-        r["arguments"] = record.clip("tool_call", "arguments", r["arguments"])
-        r["error"] = record.clip("tool_call", "error", r["error"])
+        r["arguments"] = record_text.clip("tool_call", "arguments", r["arguments"])
+        r["error"] = record_text.clip("tool_call", "error", r["error"])
     return {t: [{"run_id": run_id, "target": target, **r} for r in tables[t]]
             for t in ("tool_call", "search_target", "search_hit")}
 
@@ -205,7 +206,7 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
                 source, _, field = rest.partition(":")
                 out.append({"run_id": run_id, "target": target, "qid": e.get("qid"), "attempt": e.get("sample") or 0,
                             "seq": seq[key], "target_index": t.get("index"), "target_type": t.get("type"),
-                            "target_text": record.clip("search_candidate", "target_text", t.get("text")),
+                            "target_text": record_text.clip("search_candidate", "target_text", t.get("text")),
                             "picking": trace.get("picking"), "fused_rank": c.get("rank"), "entity_id": c.get("id"),
                             "kind": kind, "source": source, "field": field, "cosine": c.get("cosine"),
                             "facet": c.get("facet"), "cosine_rank": c.get("cosine_rank"), "bm25": c.get("bm25"),
@@ -440,10 +441,10 @@ class Store:
         # Each query an answer ran (ME1), one row each.
         self.put("query_run", rid, [{
             "run_id": rid, "target": self.target, "qid": it["qid"], "seq": q.get("seq") or n,
-            "query": record.clip("query_run", "query", q.get("query")), "model_path": q.get("model_path"),
+            "query": record_text.clip("query_run", "query", q.get("query")), "model_path": q.get("model_path"),
             "source": q.get("source"), "view": q.get("view"), "joins": ",".join(q.get("joins") or []),
             "fields_json": j(q.get("fields") or []), "failed": bool(q.get("failed")),
-            "error": record.clip("query_run", "error", q.get("error")), "final": bool(q.get("final")),
+            "error": record_text.clip("query_run", "error", q.get("error")), "final": bool(q.get("final")),
             "known": bool(q.get("known"))}
             for it in m.items for n, q in enumerate((it.get("event") or {}).get("query_records") or [], 1)])
         if not searches:
@@ -613,8 +614,8 @@ class Store:
             "gained": gained, "lost": len(d.lost), "net": gained - len(d.lost),
             "regressions": ",".join(d.lost), **extra,
             "explain_triggers": ",".join(k for k in record.EXPLAIN_TRIGGERS if k in (triggers or [])),
-            "explanation": record.clip("decision", "explanation", written_reason(d)),
-            "detail": record.clip("decision", "detail", d.reason), "decision_id": d.id,
+            "explanation": record_text.clip("decision", "explanation", written_reason(d)),
+            "detail": record_text.clip("decision", "detail", d.reason), "decision_id": d.id,
             "comparison_id": d.comparison_id, "instrument": instrument,
             "rule_json": j(d.rule), "conditions_json": j(d.conditions), "aims_json": j(d.aims),
             "lost_json": j(d.lost),
