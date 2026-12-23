@@ -610,17 +610,17 @@ async function replace(
       samples.push(await s.sample());
       const rss = samples.map((p) => p.kernelRssBytes);
       const lastHalf = samples.slice(Math.floor(samples.length / 2));
-      const perMinute =
-         (slope(
-            lastHalf.map((p) => p.s),
-            lastHalf.map((p) => p.kernelRssBytes),
-         ) ?? NaN) * 60;
+      const perSecond = slope(
+         lastHalf.map((p) => p.s),
+         lastHalf.map((p) => p.kernelRssBytes),
+      );
+      const perMinute = perSecond === undefined ? undefined : perSecond * 60;
       const settled = median(rss.slice(Math.floor((rss.length * 3) / 4)));
       const drained = (await s.watch(DRAIN_MS, DRAIN_MS))[0]!;
       const collected = await s.sample(true);
       line("after the last, drained and collected", collected);
       console.log(
-         `  ${budgetMib} MiB held ${filled} ${preset}, ${k - filled} replaced (${pace}, ${((k - filled) / filled).toFixed(1)} turnovers): RSS ${mib(settled)} MiB over the last quarter, peak ${mib(Math.max(...rss))}, ${mib(settled - start.kernelRssBytes)} over the start; ${mib(perMinute)} MiB a minute over the last half`,
+         `  ${budgetMib} MiB held ${filled} ${preset}, ${k - filled} replaced (${pace}, ${((k - filled) / filled).toFixed(1)} turnovers): RSS ${mib(settled)} MiB over the last quarter, peak ${mib(Math.max(...rss))}, ${mib(settled - start.kernelRssBytes)} over the start; ${perMinute === undefined ? "too few samples for a rate" : `${mib(perMinute)} MiB a minute over the last half`}`,
       );
       save("replace", {
          preset,
