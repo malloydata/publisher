@@ -6919,6 +6919,31 @@ class RoutesForKeysTest(ConfirmBase):
         self.assertEqual(self.confirm_in("w1")[1:], (0, 1.0))      # charged once, and asked once by this run
         self.assertEqual(self.confirm_in("w2")[1:], (1, 0.25))
 
+    def test_a_kept_verdict_whose_status_was_never_written_is_applied_free_by_any_run(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_routes, "rewrite_cases", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.confirm_in("w1")
+        self.assertEqual(self.confirm_in("w2"), ([], 1, 0.0))
+        self.assertEqual(golden_routes.cases_by_qid(self.set)["q-dev"]["golden"]["status"], "verified")
+        self.assertEqual(self.confirm_in("w1"), ([], 1, 0.25))
+
+    def test_a_kept_verdict_on_an_older_model_is_asked_for_again_by_the_next_run(self):
+        self.confirmable("q-dev")
+        with mock.patch.object(golden_routes, "rewrite_cases", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.confirm_in("w1")
+        self.served = "another version"
+        self.assertEqual(self.confirm_in("w2"), ([], 2, 0.25))
+
+    def test_a_damaged_record_stops_it_with_the_file_and_asks_nobody(self):
+        self.confirmable("q-dev")
+        (self.set / "gold").mkdir()
+        (self.set / "gold" / "q-dev.json").write_text('{"confirmation": {"costUsd": 1')
+        with self.assertRaisesRegex(SystemExit, "Refused: .*q-dev.json"):
+            self.confirm_in("w1")
+        self.assertEqual(self.confirmed, [])
+
     def test_each_golden_reserves_the_most_it_may_cost(self):
         self.confirmable("q-0", "q-1", "q-2")
         qids = ["q-0", "q-1", "q-2"]

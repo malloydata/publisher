@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -227,18 +228,19 @@ def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, given
         shutil.rmtree(work, ignore_errors=True)
 
 
-def recheck(reply: dict[str, Any] | None, ran: dict[int, dict[str, Any]], golden_query: str,
+def recheck(reply: dict[str, Any] | None, ran: dict[int, dict[str, Any]], golden_query: str, golden_rows_n: int,
             send: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
     """The reply's checks, each run again: [{"query", "shows", "rows", "again"}], `again` being a CHECK_ word. One
     that cites no query the agent ran, says nothing, gave no usable rows, reads no data (reads_data), or asks what the
-    golden's own query does (asks) is no check."""
+    golden's own query does (asks) is no check. The same query with a larger limit is one when it gave more than the
+    golden's `golden_rows_n` rows: it shows what the limit cut off, such as a tie."""
     out, own = [], asks(golden_query)
     listed = reply.get("checks") if isinstance(reply, dict) else None
     for c in listed if isinstance(listed, list) else []:
         n = str(c.get("n")) if isinstance(c, dict) else ""
         was = ran.get(int(n)) if n.isdecimal() else None
         if not was or not str(c.get("shows") or "").strip() or was["outcome"] not in USABLE \
-                or asks(was["query"]) == own or not reads_data(was["query"]):
+                or (asks(was["query"]) == own and len(was["rows"]) <= golden_rows_n) or not reads_data(was["query"]):
             continue
         got = send(was["query"])
         again = (golden_rules.CHECK_UNKNOWN if publisher_rest.outcome(got) not in USABLE else
@@ -394,6 +396,10 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
         query = verify_goldens.rewrite_table_refs(query) if sides.raw.rewrite else query
     if rests == "raw":
         out["model"] = None   # it is shown the raw data's files, so nothing it says is of the model
+    kept = confirmation(set_dir, case["qid"])
+    if kept.get("outcome") in golden_rules.CONFIRM_SETTLES and all(
+            kept.get(k) == out.get(k) for k in ("goldenSha", "model")):
+        return kept   # paid for already: a stop came before the golden's status was written (store)
     asking(out)
     got = ask_agent(told(case, set_dir, query, conventions), asked, files, givens=givens, set_dir=set_dir, **call)
     reply = got["reply"] or {}
@@ -401,7 +407,7 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
            **{k: reply[k] for k in ("verdict", "why", "missing", "modelFinding") if reply.get(k)}}
     out.setdefault("costUsd", 0.0)
     try:
-        checks = recheck(reply, got["ran"], query, send)
+        checks = recheck(reply, got["ran"], query, len((raw_gave if rests == "raw" else gave)["rows"]), send)
         what = golden_rules.confirm_outcome(reply, [c["again"] for c in checks])
         if what == "verified" and not (still := gives_value(case, set_dir, send(query))):
             what = "unknown" if still is None else "check_again"
@@ -414,27 +420,35 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
 
 def confirmation(set_dir: pathlib.Path, qid: str) -> dict[str, Any]:
     """What the last pass over a golden kept in its derivation record; {} before the first."""
-    f = ledger.gold_record(set_dir, qid)
-    return (json.loads(f.read_text()).get("confirmation") or {}) if f.is_file() else {}
+    return (ledger.read_gold_record(set_dir, qid) or {}).get("confirmation") or {}
 
 
 def keep(set_dir: pathlib.Path, qid: str, c: dict[str, Any]) -> None:
     """Keep a confirmation in the question's derivation record. `n` counts what was kept, so that a reader can tell a
-    new one from the one it saw before."""
+    new one from the one it saw before. A kill while it writes leaves the record as it was."""
     f = ledger.gold_record(set_dir, qid)
     f.parent.mkdir(parents=True, exist_ok=True)
-    had = json.loads(f.read_text()) if f.is_file() else {}
+    had = ledger.read_gold_record(set_dir, qid) or {}
     n = int((had.get("confirmation") or {}).get("n") or 0) + 1
-    f.write_text(json.dumps({**had, "confirmation": {**c, "n": n}}, indent=1, ensure_ascii=False, default=str) + "\n")
+    tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps({**had, "confirmation": {**c, "n": n}}, indent=1, ensure_ascii=False,
+                                  default=str) + "\n")
+        os.replace(tmp, f)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def store(set_dir: pathlib.Path, cases: dict[str, dict[str, Any]], done: dict[str, dict[str, Any]]) -> None:
     """Keep each confirmation (keep), and set the status of the goldens it settles. The golden says what it said, so
-    its revision stays."""
+    its revision stays. One read back from its record has its `n`, and is not kept again. A pass that asked nobody
+    and learned nothing (`unknown`) does not replace an agent's verdict."""
     changed = {}
     for qid, c in done.items():
         apart = c.get("apart")
-        keep(set_dir, qid, {k: v for k, v in c.items() if k != "apart"})
+        if "n" not in c and not (c["outcome"] == "unknown" and "costUsd" not in c and
+                                 confirmation(set_dir, qid).get("outcome") in golden_rules.CONFIRM_SETTLES):
+            keep(set_dir, qid, {k: v for k, v in c.items() if k != "apart"})
         g = {k: v for k, v in cases[qid]["golden"].items() if k != "needsReviewBecause"}
         if c["outcome"] == "verified":
             changed[qid] = {**g, "status": "verified", "verifiedBy": golden_rules.VERIFIED_BY_CONFIRMED[c["restsOn"]]}
@@ -499,6 +513,8 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
     chosen = awaiting(cases, qids)
     if not chosen:
         return {}
+    for q in chosen:   # a damaged record is refused before a call is paid for
+        confirmation(set_dir, q)
     sides = sides_of(set_dir, server, raw or raw_args(set_dir))
     conventions = json.loads((set_dir / "set.json").read_text()).get("conventions") or []
     approved = approval(set_dir, sides.model) if sides.model else None
@@ -564,7 +580,7 @@ def outcome_lines(done: dict[str, dict[str, Any]], held: set[str]) -> list[str]:
     if any(c.get("approval") == "unknown" for c in done.values()):
         out.append("approval unknown: nothing shows a person let this model in, because eval.toml has no [published] "
                    "and the model's repository no git remote")
-    paid = [c for c in done.values() if "costUsd" in c]
+    paid = [c for c in done.values() if "costUsd" in c and "n" not in c]   # one with `n` was paid for before (store)
     return [*out, f"{len(paid)} agent call(s), ${sum(c['costUsd'] or 0 for c in paid):.2f}"]
 
 

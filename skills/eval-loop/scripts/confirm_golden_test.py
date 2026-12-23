@@ -169,6 +169,98 @@ class Confirm(Base):
                   "run: order_items -> { where: id is null; aggregate: total_sales }"):
             self.assertTrue(cg.reads_data(q) and cg.asks(q) != cg.asks(Q), q)
 
+    def test_the_same_query_with_a_larger_limit_checks_a_golden_of_the_top_rows(self):
+        self.answers[f"{MONTHS[:-2]}; limit: 2 }}"] = self.answers[MONTHS]
+        case = {**CASES[1], "golden": {**CASES[1]["golden"], "canonicalQuery": f"{MONTHS[:-2]}; limit: 2 }}"}}
+        three = [*CASES[1]["golden"]["value"], {"m": 3, "revenue": 4.0}]
+        for rows, outcome in ((three, "verified"), (three[:2], "no_check"), (three[:1], "no_check")):
+            with self.subTest(rows=len(rows)):
+                (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+                (self.set / "gold" / "months.json").unlink(missing_ok=True)   # no verdict kept from the one before
+                self.runs = [f"{MONTHS[:-2]}; limit: 9 }}"]
+                self.answers[self.runs[0]] = ok(rows)
+                self.assertEqual(self.confirm("months")["months"]["outcome"], outcome)
+
+    def killed_before_the_status(self):
+        """A stop between keeping the verdict and writing the golden's status."""
+        with mock.patch.object(gr, "rewrite_cases", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.confirm()
+        self.assertEqual(self.golden()["status"], "provisional")
+
+    def test_a_kept_verdict_whose_status_was_never_written_is_applied_free(self):
+        for said, status in (({}, "verified"), ({"verdict": "wrong"}, "needs_review"),
+                             ({"verdict": "cannot_tell", "missing": "m"}, "needs_review")):
+            with self.subTest(said=said):
+                Confirm.setUp(self)
+                self.said = {**self.said, **said}
+                self.killed_before_the_status()
+                kept = cg.confirmation(self.set, "rev")
+                done = self.confirm()
+                self.assertEqual((self.golden()["status"], len(self.prompts)), (status, 1))
+                self.assertEqual(cg.confirmation(self.set, "rev"), kept)   # `n` too: a run is charged by it
+                self.assertIn("0 agent call(s), $0.00", cg.outcome_lines(done, set()))
+
+    def test_a_kept_verdict_is_not_applied_once_a_person_must_settle_something(self):
+        self.killed_before_the_status()
+        meta = json.loads((self.set / "set.json").read_text())
+        (self.set / "set.json").write_text(json.dumps({**meta, "conventions": [{"id": "rev", "means": "price paid"}]}))
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("not_settled", "provisional"))
+
+    def test_a_kept_verdict_survives_a_pass_that_could_not_ask_the_server(self):
+        self.killed_before_the_status()
+        good, self.answers[Q] = self.answers[Q], {"rows": None, "error": "timed out"}
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("unknown", "provisional"))
+        self.answers[Q] = ok([{"revenue": 11.0}])
+        self.assertNotEqual(self.confirm()["rev"]["outcome"], "verified")   # its value is checked first, free
+        Confirm.setUp(self)
+        self.killed_before_the_status()
+        self.answers[Q] = {"rows": None, "error": "timed out"}
+        self.confirm()
+        self.answers[Q] = good
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"], len(self.prompts)),
+                         ("verified", "verified", 1))
+
+    def test_a_kept_verdict_on_another_golden_or_model_is_not_applied(self):
+        def model():
+            self.server.content_hash = lambda: "hash-2"
+
+        def golden():
+            text = (self.set / "cases.jsonl").read_text()
+            (self.set / "cases.jsonl").write_text(text.replace('"revenue": 10.0', '"revenue": 10.00001', 1))
+        for change in (model, golden):
+            with self.subTest(change=change.__name__):
+                Confirm.setUp(self)
+                self.killed_before_the_status()
+                change()
+                self.confirm()
+                self.assertEqual(len(self.prompts), 2)
+
+    def test_a_damaged_record_is_refused_by_name_and_never_read_as_none(self):
+        self.confirm()
+        f = self.set / "gold" / "rev.json"
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in CASES))
+        for text in (f.read_text()[:40], "[]", ""):
+            f.write_text(text)
+            with self.subTest(text=text), self.assertRaises(SystemExit) as stop:
+                self.confirm()
+            self.assertIn("Refused: " + str(f), str(stop.exception))
+            self.assertIn("Fix: ", str(stop.exception))
+            self.assertEqual((f.read_text(), len(self.prompts)), (text, 1))
+        sealed = self.set / "held-out" / "gold" / "held.json"
+        sealed.parent.mkdir(parents=True, exist_ok=True)
+        sealed.write_text("{")
+        with self.assertRaises(SystemExit) as stop:
+            cg.confirmation(self.set, "held")
+        self.assertNotIn("held.json", str(stop.exception))
+
+    def test_a_kill_while_a_record_is_written_leaves_the_one_before(self):
+        cg.keep(self.set, "rev", {"outcome": "unknown", "costUsd": 1.0})
+        before = cg.confirmation(self.set, "rev")
+        with mock.patch.object(ledger.os, "replace", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            cg.keep(self.set, "rev", {"outcome": "verified"})
+        self.assertEqual(cg.confirmation(self.set, "rev"), before)
+        self.assertEqual([p.name for p in (self.set / "gold").iterdir()], ["rev.json"])
+
     def test_a_golden_that_states_only_a_unit_is_never_verified(self):
         for kind, value in (("scalar", {}), ("scalar", {"currency": "USD"}), ("scalar", {"round": 2, "unit": "days"}),
                             ("rows", [{}]), ("rows", [{"revenue": 1}, {"currency": "USD"}])):

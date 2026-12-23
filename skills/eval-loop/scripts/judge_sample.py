@@ -316,9 +316,8 @@ def share_keys(set_dir: pathlib.Path) -> tuple[int, int]:
         for k in ("expectedEntities", "expectedSearches"):
             if k in src:
                 c[k] = src[k]
-        gold = ledger.gold_record(set_dir, src["qid"])
-        if gold.is_file():
-            rec = json.loads(gold.read_text())
+        rec = ledger.read_gold_record(set_dir, src["qid"])
+        if rec is not None:
             rec["qid"] = c["qid"]
             (set_dir / "gold" / f"{c['qid']}.json").write_text(json.dumps(rec, indent=1) + "\n")
         given += 1

@@ -181,8 +181,7 @@ def restamp(set_dir: pathlib.Path, cases: list[dict[str, Any]]) -> None:
     import set_store  # noqa: E402
     for c in cases:
         if c.get("goldenSha") and isinstance(c.get("golden"), dict):
-            rec = ledger.gold_record(set_dir, c["qid"])
-            row = set_store.golden_row(c, json.loads(rec.read_text()) if rec.is_file() else None, "t", "", "")
+            row = set_store.golden_row(c, ledger.read_gold_record(set_dir, c["qid"]), "t", "", "")
             if row:
                 c["goldenSha"] = record.content_sha(row)
 

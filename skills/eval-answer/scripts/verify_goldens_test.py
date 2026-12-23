@@ -1096,7 +1096,8 @@ class Attestation(PromoteBase):
         r = self.attest()
         self.assertEqual((r["promoted"], r["attested"], len(self.calls)), (["q1"], [], 1))
         self.verdict = "wrong"
-        self.assertEqual(self.attest()["promoted"], [])
+        (self.tmp / "gold" / "q1.json").unlink()   # or the verdict kept on this same golden is applied
+        self.assertEqual((self.attest()["promoted"], len(self.calls)), ([], 2))
 
     def test_without_attest_the_note_says_what_it_waits_for(self):
         for raw in (None, [{"x": 42}]):

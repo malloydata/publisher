@@ -14472,6 +14472,8 @@ def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: 
 
     def answered(q: str) -> bool:
         c = found(q)
+        if c.get("outcome") in golden_rules.CONFIRM_SETTLES:
+            return False   # a stop came before its status was written: done now, and paid for only on another model
         return stamp(q) in (st.get("goldens_asked") or []) or (
             "costUsd" in c and c["outcome"] not in golden_rules.CONFIRM_ASK_AGAIN and f"{q}@{c.get('goldenSha')}" == stamp(q))
     ask, later = [q for q in waits if not answered(q)], []
@@ -14498,8 +14500,10 @@ def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: 
               *(w for q in [*ask, *free] for w in ("--qid", q))], a.env_file)
     finally:
         charge()
-    # With none of them looked at it was not the time: it refused, and said why.
-    unasked = [q for q in ask if found(q).get("n", 0) == before[q]]
+    # With none of them looked at it was not the time: it refused, and said why. One whose verdict was kept before
+    # this pass is not kept again.
+    unasked = [q for q in ask if (c := found(q)).get("n", 0) == before[q]
+               and c.get("outcome") not in golden_rules.CONFIRM_SETTLES]
     return unasked + later if len(unasked) < len(ask) else []
 
 
@@ -15855,8 +15859,7 @@ def cmd_repair(a) -> int:
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
-            gp = set_store.ledger.gold_record(a.set_dir, a.qid)
-            rec = json.loads(gp.read_text()) if gp.is_file() else None
+            rec = set_store.ledger.read_gold_record(a.set_dir, a.qid)
         row = set_store.golden_row(case, rec, target, wf, at)
         case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
         rows_golden.append(row)
