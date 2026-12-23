@@ -27,12 +27,13 @@ MAX_NESTED_ROW_BYTES = 16 << 20
 
 
 class Refusal(Exception):
-    """A rule the run breaks, with the fix; printed, and the run exits 1. `code` is what `sync` reports it as."""
+    """A rule the run breaks, with the fix; printed, and the run exits 1. `code` is what `sync` reports it as, and `detail` the `host:port` of a refused request."""
 
-    def __init__(self, message: str, fix: str | None = None, code: str = "source-error") -> None:
+    def __init__(self, message: str, fix: str | None = None, code: str = "source-error", detail: str | None = None) -> None:
         super().__init__(message)
         self.fix = fix
         self.code = code
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ class PullRequest:
     window: tuple[Any, Any] | None  # [from, to) of a cursor stream, `from` None for no lower bound; the child drops the rows outside it
     send_end: bool = True  # False where `to` must not be sent as a request parameter
     preview: bool = False
-    session: Any = None  # the session that carries the run's credential, None without one
+    session: Any = None  # the run's `CredentialSession`, which makes the sessions requests go through; None only where a source is called without the runner
 
 
 def http_code(status: int, headers: Mapping[str, str]) -> str:

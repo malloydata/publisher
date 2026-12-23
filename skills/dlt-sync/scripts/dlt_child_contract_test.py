@@ -312,7 +312,7 @@ def setUpModule():
     """A copy of the skill with the test built-ins beside its own, since `sync` runs nothing outside its `sources/`."""
     global SKILL
     SKILL = Path(tempfile.mkdtemp(prefix="dlt-skill-")).resolve()
-    for name in ("dlt_sync.py", "dlt_sync.py.lock", "dlt_sync_support.py"):
+    for name in ("dlt_sync.py", "dlt_sync.py.lock", "dlt_sync_support.py", "dlt_sync_credentials.py"):
         shutil.copy(SCRIPTS / name, SKILL / name)
     shutil.copytree(SCRIPTS / "sources", SKILL / "sources", ignore=shutil.ignore_patterns("__pycache__"))
     for name, text in BUILTINS.items():
@@ -1134,10 +1134,11 @@ class ChildContractTests(unittest.TestCase):
     def test_the_public_network_refuses_a_url_that_resolves_to_a_private_address_before_any_request(self):
         body, columns, _ = self.url_files()["csv"]
         mock = self.tls_mock(body)
-        events, _ = self.run_to_end(self.url_input(mock, "csv", columns, network="public"))
+        events, stderr = self.run_to_end(self.url_input(mock, "csv", columns, network="public"))
         failure = [e for e in events if e["type"] == "stream_failed"]
-        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "source-error")], events)
+        self.assertEqual([(f["stream"], f["code"], f["detail"]) for f in failure], [("file", "source-address-refused", f"127.0.0.1:{mock.port}")], events)
         self.assertEqual(mock.hits, [])
+        self.assertEqual(stderr.count("network guard: refused"), 1, "the refusal was tried again: " + stderr)
 
     def test_a_source_that_is_not_a_built_in_fails_the_run_before_any_stream_is_planned(self):
         for source in ("builtin:nope", "builtin:../x", "builtin:../sources/url", "builtin:url.py", "builtin:", "url", "url.py:url"):

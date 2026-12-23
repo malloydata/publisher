@@ -1931,6 +1931,16 @@ class OpenSourceTests(unittest.TestCase):
                 self.assertEqual(refused.exception.code, "source-error")
                 self.assertNotIn("SEKRET-VALUE", str(refused.exception))
 
+    def test_a_credential_of_a_type_the_source_does_not_take_is_refused_before_the_source_is_asked(self):
+        asked = []
+        module = types.SimpleNamespace(MANIFEST={"auth": ["url"], "settings": {}, "streams": [{"name": "rows"}]}, plan=asked.append)
+        request = {**run_input("/work", secrets={"token": "DLT_SECRET_0"}), "credential": {"hosts": ["a.example.com"]}}
+        with unittest.mock.patch.object(dlt_sync, "CREDENTIALS_SUPPORTED", True), unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module):
+            with self.assertRaises(Refusal) as refused:
+                dlt_sync.open_source(dlt_sync.parse_run_input(request, SECRET_ENV), snake)
+        self.assertEqual((refused.exception.code, asked), ("source-error", []))
+        self.assertIn("takes no bearer credential", str(refused.exception))
+
     def source(self, plan):
         pulls = []
         module = types.SimpleNamespace(
@@ -1938,7 +1948,8 @@ class OpenSourceTests(unittest.TestCase):
             plan=lambda settings: plan,
             pull=lambda request: pulls.append(request) or iter(()),
         )
-        with unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module):
+        with unittest.mock.patch.object(dlt_sync, "load_builtin", return_value=module), unittest.mock.patch.object(dlt_sync, "load_credentials") as credentials:  # this file runs without the script's pins
+            self.session = credentials.return_value.CredentialSession.return_value
             opened = dlt_sync.open_source(self.run_of(streams=[stream_input("rows"), stream_input("other")]), snake)
         return opened, pulls
 
@@ -1952,7 +1963,7 @@ class OpenSourceTests(unittest.TestCase):
         found = opened["rows"]
         self.assertEqual((found.spec, found.facts, found.ends), (Spec("rows", "merge", ("id",), "updated_at"), None, False))
         list(found.resource(("low", "high")))
-        self.assertEqual([(r.settings, dict(r.columns), r.window, r.preview, r.session) for r in pulls], [({}, {"id": "number", "updated_at": "timestamptz"}, ("low", "high"), False, None)])
+        self.assertEqual([(r.settings, dict(r.columns), r.window, r.preview, r.session) for r in pulls], [({}, {"id": "number", "updated_at": "timestamptz"}, ("low", "high"), False, self.session)])
         self.assertNotIn("other", opened)
 
 
@@ -1975,7 +1986,7 @@ class WireTests(unittest.TestCase):
         for line in lines:
             self.assertNotIn("message", line)  # an event is a code, a subject and fields; no free text
             self.assertIn(line["code"], dlt_sync.FIXED_MESSAGES)
-        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": "credential-rejected"})
+        self.assertEqual(lines[1], {"type": "stream_failed", "stream": "orders", "range": 3, "code": next(iter(dlt_sync.FIXED_MESSAGES))})
 
     def test_a_line_over_the_protocols_frame_limit_is_refused_before_it_is_written(self):
         out = io.StringIO()
@@ -1987,6 +1998,27 @@ class WireTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         wire.emit("range_complete", stream="orders", range=0, objects=objects[:100], **{"from": 0, "to": 1})
         self.assertEqual(len(out.getvalue().splitlines()), 1)
+
+    def test_a_refused_hosts_detail_is_sent_and_no_other_exceptions_text_is(self):
+        class Theirs(Exception):
+            detail = "free text with a SECRET"
+
+        refused = Refusal("x", None, "credential-host-refused", "evil.com:443")
+        wrapped = RuntimeError("wrapped")
+        wrapped.__cause__ = refused
+        self.assertEqual(dlt_sync.child_detail(wrapped), "evil.com:443")
+        self.assertIsNone(dlt_sync.child_detail(Theirs()))
+        self.assertEqual(len(dlt_sync.child_detail(Refusal("x", None, "credential-host-refused", "a" * 2000))), 1024)
+        out = io.StringIO()
+        dlt_sync.Wire(out).stream_failed("orders", None, "credential-host-refused", "evil.com:443")
+        dlt_sync.Wire(out).failed("source-address-refused", None)
+        self.assertEqual(
+            [json.loads(line) for line in out.getvalue().splitlines()],
+            [
+                {"type": "stream_failed", "stream": "orders", "range": None, "code": "credential-host-refused", "detail": "evil.com:443"},
+                {"type": "finished", "outcome": "failed", "code": "source-address-refused"},
+            ],
+        )
 
     def test_an_unknown_code_has_no_message_and_so_cannot_be_sent(self):
         with self.assertRaises(KeyError):

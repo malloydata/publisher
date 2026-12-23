@@ -52,18 +52,27 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, Mapping, Sequenc
 UTC = timezone.utc
 
 
-def _load_support() -> Any:
-    """`dlt_sync_support.py`, loaded by path before any source loads; its directory never joins `sys.path`, which `python -I` keeps closed."""
-    loaded = sys.modules.get("dlt_sync_support")
+def _load_sibling(name: str) -> Any:
+    """`<name>.py` beside this script, loaded by path under its own name, which sources import; the directory never joins `sys.path`, which `python -I` keeps closed."""
+    loaded = sys.modules.get(name)
     if loaded is None:
-        spec = importlib.util.spec_from_file_location("dlt_sync_support", Path(__file__).resolve().with_name("dlt_sync_support.py"))
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f"{name}.py"))
         loaded = importlib.util.module_from_spec(spec)
-        sys.modules["dlt_sync_support"] = loaded
-        spec.loader.exec_module(loaded)
+        sys.modules[name] = loaded
+        try:
+            spec.loader.exec_module(loaded)
+        except BaseException:
+            del sys.modules[name]  # a half-made module is not one
+            raise
     return loaded
 
 
-support = _load_support()
+def load_credentials() -> Any:
+    """The credential module, which imports `requests`, so it loads only where a source does."""
+    return _load_sibling("dlt_sync_credentials")
+
+
+support = _load_sibling("dlt_sync_support")
 Refusal = support.Refusal
 mismatch = support.mismatch
 
@@ -277,7 +286,10 @@ CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
 # The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.
 FIXED_MESSAGES = {
+    "credential-host-refused": "A request to a host the sync may not reach was refused.",
     "credential-rejected": "The source rejected the sync's credentials.",
+    "secret-in-rows": "The source sent a row that holds the sync's secret.",
+    "source-address-refused": "The source's address is not public.",
     "source-error": "The source could not be read.",
     "source-inaccessible": "The source refused the request, or what it names is not there.",
     "staging-full": "The run's staging directory is full.",
@@ -359,9 +371,12 @@ def is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 class NonPublicAddress(PermissionError):
     """A connect the guard refuses: `host` is what was asked for, and `floor` says the metadata floor (every network) refused it, not `public` alone."""
 
+    child_code = "source-address-refused"
+
     def __init__(self, host: str, floor: bool, port: Any = None) -> None:
         super().__init__(errno.EACCES, (FLOOR_REFUSAL if floor else PUBLIC_REFUSAL).format(host=host))
         self.host, self.floor, self.port = host, floor, port
+        self.detail = host if port is None else f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def public_address(family: int, address: Any, network: str = "public") -> Any:
@@ -739,6 +754,18 @@ def child_code(error: BaseException) -> str:
     return "credential-rejected" if named_rejected else "source-error"
 
 
+def child_detail(error: BaseException) -> str | None:
+    """The `host:port` a refused request was for, from the failure's cause chain: only the child's own refusals carry one, so no other text is sent."""
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, (Refusal, NonPublicAddress)) and cause.detail:
+            return cause.detail[:1024]
+        cause = cause.__cause__ or cause.__context__
+    return None
+
+
 def on_disk(path: str | os.PathLike[str]) -> int:
     """Bytes on disk, as the host's stagedBytes counts them (blocks of 512), links not followed."""
     return os.lstat(path).st_blocks * 512
@@ -998,11 +1025,11 @@ class Wire:
             self.out.flush()
             self.ended = self.ended or kind == "finished"
 
-    def stream_failed(self, stream: str, index: int | None, code: str) -> None:
-        self.emit("stream_failed", stream=stream, range=index, code=known_code(code))
+    def stream_failed(self, stream: str, index: int | None, code: str, detail: str | None = None) -> None:
+        self.emit("stream_failed", stream=stream, range=index, code=known_code(code), **({"detail": detail} if detail else {}))
 
-    def failed(self, code: str) -> None:
-        self.emit("finished", outcome="failed", code=known_code(code))
+    def failed(self, code: str, detail: str | None = None) -> None:
+        self.emit("finished", outcome="failed", code=known_code(code), **({"detail": detail} if detail else {}))
 
 
 def die_with_parent() -> None:
@@ -1119,6 +1146,7 @@ def load_builtin(path: Path) -> Any:
     """A built-in's module, under a name of its own so it shadows no package it imports."""
     name = f"dlt_sync_builtin_{path.stem}"
     try:
+        load_credentials()  # a source may `import dlt_sync_credentials`
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
@@ -1495,7 +1523,7 @@ def extract_stream(
         refusal = explain_failure(chain)
         if isinstance(fix, str) and refusal.fix == RERUN_FIX:  # a source that knows the cause says what fixes it
             refusal.fix = fix
-        refusal.code = child_code(error)  # the refusal drops the causes, which say whether the source rejected the credentials
+        refusal.code, refusal.detail = child_code(error), child_detail(error)  # the refusal drops the causes, which say what failed
         raise refusal from None
     if sink.refusal or (info is not None and info.has_failed_jobs):  # a run that did not raise can still have lost a file
         discard()
@@ -1661,12 +1689,21 @@ def plan_stream(name: str, matches: Sequence[Any], normalize: Callable[[str], st
         return error
 
 
+# The child takes a credential only once its rows are checked for the secret; a test sets this to reach the code behind the refusal.
+CREDENTIALS_SUPPORTED = False
+
+
 def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
     """The run's built-in, its settings checked against its manifest, and its plan of the stream the run declares; the source is asked for nothing yet."""
-    if run.credential is not None or run.preview:
-        # No secret may leave before the code that holds it to the credential's hosts exists.
+    if run.preview or (run.credential is not None and not CREDENTIALS_SUPPORTED):
+        # No secret may leave before the code that keeps it out of rows exists.
         raise Refusal("this child cannot run a credential or a preview")
     module = load_builtin(resolve_builtin(run.source))
+    if run.credential is not None:
+        kind = run.credential.get("auth", {}).get("type", "bearer")
+        if kind not in module.MANIFEST.get("auth", ()):
+            raise Refusal(f"{run.source} takes no {kind} credential", "name a credential whose auth.type the source takes")
+    session = load_credentials().CredentialSession(run.credential, run.secrets)
     settings = check_manifest(module.MANIFEST, run.settings, run.secrets)
     plan = module.plan(settings)
     (declared,) = module.MANIFEST["streams"]
@@ -1677,14 +1714,14 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
         if plan.cursor and not plan.key:  # only the keyed merge absorbs the lag's overlap
             opened[stream.name] = Refusal(f"the stream {stream.name} has a cursor and no key", None, "type-mismatch")
             continue
-        pull = functools.partial(built_in_rows, module, settings, stream.columns)
+        pull = functools.partial(built_in_rows, module, settings, stream.columns, session)
         held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor else None
         opened[stream.name] = Pullable(pull, Spec(stream.name, plan.mode, plan.key, plan.cursor), None, plan.ends, held)
     return opened
 
 
-def built_in_rows(module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], window: tuple[Any, Any] | None, send_end: bool = True) -> Iterable[Any]:
-    return module.pull(support.PullRequest(settings, columns, window, send_end))
+def built_in_rows(module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], session: Any, window: tuple[Any, Any] | None, send_end: bool = True) -> Iterable[Any]:
+    return module.pull(support.PullRequest(settings, columns, window, send_end, session=session))
 
 
 def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
@@ -1810,7 +1847,7 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             discard_staged([f.path for f in staged], budget, "the stream failed")
         fix = getattr(error, "fix", None) or disk_fix(error)
         say(f"stream {stream.name}: {type(error).__name__}: {error}" + (f" (fix: {fix})" if fix else ""), run)
-        wire.stream_failed(stream.name, index, child_code(error))
+        wire.stream_failed(stream.name, index, child_code(error), child_detail(error))
 
 
 def run_sync(run: ChildRun, wire: Wire, opened: Opened, pull: Pull, budget: Budget) -> None:
@@ -2843,7 +2880,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         return 0
     except Exception as error:  # noqa: BLE001 - the run cannot go on; the code says why, the text stays on stderr
         say(f"{type(error).__name__}: {error}", run)
-        wire.failed(child_code(error))
+        wire.failed(child_code(error), child_detail(error))
         return 1
     finally:
         STAGING_BUDGET = None

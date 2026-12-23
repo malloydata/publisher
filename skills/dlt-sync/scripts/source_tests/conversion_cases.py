@@ -23,7 +23,7 @@ from source_tests.url_cases import DURATIONS_THAT_ARE_REFUSED, DURATIONS_THAT_CO
 MISMATCH = "type-mismatch"
 # `check` takes a file's source and `sync` only a built-in, so the built-in's pull is wrapped to have its types inferred.
 WRAPPER = f"""import os, sys
-sys.path.insert(0, {str(SCRIPTS / "sources")!r})
+sys.path[:0] = [{str(SCRIPTS / "sources")!r}, {str(SCRIPTS)!r}]  # url imports the modules beside the runner
 import dlt
 import dlt_sync_support
 import url

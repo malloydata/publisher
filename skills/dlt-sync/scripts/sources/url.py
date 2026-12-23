@@ -4,7 +4,7 @@
               format    optional: csv, parquet, xlsx or json (a JSON array, or one object per line); else the path's extension, else the content type
               options   optional: header (bool), delimiter (one ASCII character but NUL, CR, LF or the quote), sheet (str, not blank), skip (int, rows to skip first)
               params    optional: names to strings, added to the query string of the first request, never of a redirect's
-    secrets:  url       optional: the address when it needs a token in its query; the address is in this or in `settings.url`, and a run that sends both is refused
+    secrets:  url       optional: the address when it needs a token in its query, as a `url` credential's secret; the address is in this or in `settings.url`, and a run that sends both is refused
 
 `MANIFEST` states the settings and their defaults, `plan` the stream's and `pull` reads it. The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
 
@@ -38,6 +38,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+import dlt_sync_credentials
 import dlt_sync_support
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -47,10 +48,6 @@ import requests
 from defusedxml import ElementTree as defused_xml
 from defusedxml.common import DefusedXmlException
 from dlt.common.normalizers.naming.snake_case import NamingConvention
-from requests.adapters import HTTPAdapter
-from urllib3.exceptions import LocationParseError
-from urllib3.util import parse_url
-from urllib3.util.retry import Retry
 
 # What `dlt_sync.py manifest` prints and a run's settings are checked against; every default the read applies is stated here.
 # The address is in `settings.url` or, when it needs a token in its query, `secrets.url`.
@@ -154,24 +151,6 @@ class Limits:
     urlMaxBytes: int = URL_MAX_BYTES
 
 
-def _parse(url: str) -> Any:
-    """The url as urllib3, and so requests, reads it; a `\\` or `@` in the authority, which parsers read differently, is refused."""
-    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
-        raise ValueError("a url holds no whitespace or control character")
-    authority = url.partition("://")[2]
-    for end in "/?#":
-        authority = authority.split(end, 1)[0]
-    if "\\" in authority or "@" in authority:
-        raise ValueError("a url holds no userinfo or backslash in its authority")
-    try:
-        parsed = parse_url(url)
-    except LocationParseError:
-        raise ValueError("a url must parse") from None
-    if parsed.scheme != "https" or not parsed.host:
-        raise ValueError("a url source needs an https url")
-    return parsed
-
-
 def _options(settings: Mapping[str, Any]) -> dict[str, Any]:
     """The read options over the manifest's defaults; a null one is unset."""
     return {**_DEFAULTS, **{k: v for k, v in (settings.get("options") or {}).items() if v is not None}}
@@ -188,18 +167,16 @@ def file_format(url: str, content_type: str) -> str:
 def check_url(url: str) -> str:
     """The url to fetch, https only; which address it reaches is for the child's socket guard to judge on every connect."""
     try:
-        parsed = _parse(url)
+        parsed = dlt_sync_credentials.parse_address(url)
     except ValueError:
         raise StreamFailure("SOURCE_UNREADABLE") from None
     return str(parsed.url)
 
 
-def _session() -> requests.Session:
-    session = requests.Session()
+def _session(credential: Any = None) -> requests.Session:
     # No status is retried: urllib3 drains a failed body whole before it retries, and a 429 or 5xx is the next run's to retry. Only connects and reads are.
-    retry = Retry(total=3, backoff_factor=1, allowed_methods=("GET",), respect_retry_after_header=False)
-    session.mount("https://", HTTPAdapter(max_retries=retry))
-    return session
+    retries = {"total": 3, "backoff_factor": 1, "allowed_methods": ("GET",), "respect_retry_after_header": False}
+    return (credential or dlt_sync_credentials.CredentialSession()).open(retries=retries)
 
 
 _REFUSALS = {"credential-rejected": "CREDENTIAL_REJECTED", "source-inaccessible": "SOURCE_INACCESSIBLE"}
@@ -294,14 +271,16 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
 def pull(request: dlt_sync_support.PullRequest, limits: Limits = Limits()) -> Iterator[pa.RecordBatch]:
     """The file's batches: downloaded to a 0600 file straight in the temp directory (the group can remove it, as it cannot a 0700 directory), read, and removed."""
     settings = request.settings
+    credential = request.session or dlt_sync_credentials.CredentialSession()
+    address = credential.address(settings.get("url"))
     fd, name = tempfile.mkstemp(prefix="url-")
     os.close(fd)
     path = Path(name)
     try:
         with memory_bound():
             try:
-                content_type = download(settings["url"], path, limits.urlMaxBytes, params=settings.get("params"))
-                kind = settings.get("format") or file_format(settings["url"], content_type)
+                content_type = download(address, path, limits.urlMaxBytes, _session(credential), settings.get("params"))
+                kind = settings.get("format") or file_format(address, content_type)
                 yield from batches(path, {**settings, "format": kind}, limits)
             except MemoryError:
                 raise StreamFailure("stream-too-large") from None

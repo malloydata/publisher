@@ -275,7 +275,7 @@ class CheckTests(unittest.TestCase):
             "A self-hosted Publisher runs the child with `network: any`: rerun with `--network any`.",
             err,
         )
-        self.assertIn("error: stream rows: source-error:", err)
+        self.assertIn("error: stream rows: source-address-refused:", err)
 
     def test_network_any_reads_the_same_loopback_source(self):
         code, out, err = self.check(self.local_source([{"id": 1}, {"id": 2}]), "--network", "any", bootstrap=DIRECT)

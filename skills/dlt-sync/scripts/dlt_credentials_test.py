@@ -1,0 +1,436 @@
+"""`dlt_sync_credentials`: where a run's secret may go, and the bytes each auth type puts there."""
+from __future__ import annotations
+
+import base64
+import io
+import os
+import socket
+import subprocess
+import unittest
+from urllib.parse import parse_qsl
+
+from dlt_builtin_testing import AT_PINS, Support, builtin, parametrize
+
+if AT_PINS:
+    import requests
+    from dlt.sources.helpers import requests as dlt_requests
+    from dlt.sources.rest_api.config_setup import create_auth
+
+    import dlt_sync
+    import dlt_sync_credentials as credentials
+    import dlt_sync_support
+
+TOKEN, KEY, USER, PASSWORD = "tok-0123456789abcdef", "key-0123456789abcdef", "user-0123456789", "pass 0123456789/+&"
+CLIENT_ID, CLIENT_SECRET, ISSUED = "client-0123456789", "secret-0123456789", "issued-0123456789abcdef"
+HOSTS = ["api.acme.com", "Files.Acme.com:8443".lower()]
+TOKEN_ENDPOINT = "https://login.acme.com/oauth/token"
+
+
+def auth_of(kind: str, location: str = "header", token_url: str = TOKEN_ENDPOINT, data: dict | None = None) -> tuple[dict, dict]:
+    """A credential's `auth` and `secrets` for `kind`."""
+    return {
+        "bearer": ({"type": "bearer"}, {"token": TOKEN}),
+        "api_key": ({"type": "api_key", "name": "X-Api-Key" if location == "header" else "api_key", "location": location}, {"apiKey": KEY}),
+        "http_basic": ({"type": "http_basic"}, {"username": USER, "password": PASSWORD}),
+        "oauth2_client_credentials": (
+            {"type": "oauth2_client_credentials", "accessTokenUrl": token_url, **({} if data is None else {"accessTokenRequestData": data})},
+            {"clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET},
+        ),
+        "url": ({"type": "url"}, {"url": f"https://api.acme.com/file?sig={KEY}"}),
+    }[kind]
+
+
+def carrier(kind: str = "bearer", hosts: list[str] | None = None, **options) -> "credentials.CredentialSession":
+    auth, secrets = auth_of(kind, **options)
+    return credentials.CredentialSession({"hosts": hosts or HOSTS, "auth": auth}, secrets)
+
+
+def reply(status: int = 200, headers: dict | None = None, body: bytes = b"{}") -> tuple[int, dict, bytes]:
+    return status, headers or {}, body
+
+
+class Transport(Support if AT_PINS else unittest.TestCase):
+    def transport(self, *replies) -> list:
+        """What reaches the network, as (method, url, headers, body), with `replies` in turn in place of it (the last one repeats)."""
+        sent: list = []
+        answers = list(replies) or [reply()]
+
+        def send(adapter, request, **_):
+            sent.append((request.method, request.url, dict(request.headers), request.body))
+            status, headers, body = answers.pop(0) if len(answers) > 1 else answers[0]
+            response = requests.Response()
+            response.status_code, response.url, response.request, response.raw = status, request.url, request, io.BytesIO(body)
+            response.headers.update(headers)
+            return response
+
+        self.monkeypatch().setattr(requests.adapters.HTTPAdapter, "send", send)
+        return sent
+
+    def refused(self, call) -> "dlt_sync_support.Refusal":
+        with self.assertRaises(dlt_sync_support.Refusal) as raised:
+            call()
+        return raised.exception
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class HostTests(Transport):
+    @parametrize(
+        ("url", "detail"),
+        [
+            ("https://evil.com/", "evil.com:443"),
+            ("https://api.acme.com:8443/", "api.acme.com:8443"),
+            ("https://files.acme.com/", "files.acme.com:443"),
+            ("https://api.acme.com.evil.com/", "api.acme.com.evil.com:443"),
+            ("https://api.acme.com./", None),
+            ("http://api.acme.com/", "api.acme.com:80"),
+            ("http://api.acme.com:443/", "api.acme.com:443"),
+            ("https://evil.com\\@api.acme.com/", None),
+            ("https://api.acme.com\\@evil.com/", None),
+            ("https://api.acme.com@evil.com/", None),
+            ("https://user:pass@api.acme.com/", None),
+            ("https://api.acme.com\t.evil.com/", None),
+            ("https://api.acme.com\n.evil.com/", None),
+            ("https://api.acme.com%2eevil.com/", None),
+            ("https://api.аcme.com/", None),  # a Cyrillic a
+            ("https://api.acme.com:99999/", None),
+            ("ftp://api.acme.com/", None),
+            ("https:///api.acme.com/", None),
+        ],
+    )
+    def test_a_prepared_url_off_the_credentials_hosts_is_refused_before_anything_is_sent(self, url, detail):
+        sent = self.transport()
+        adapter = carrier().open().get_adapter("https://api.acme.com/")
+        request = requests.Request("GET", "https://api.acme.com/").prepare()
+        request.url = url  # as a redirect sets it, past `prepare_url`
+        refusal = self.refused(lambda: adapter.send(request, verify=True))
+        self.assertEqual((refusal.code, sent), ("credential-host-refused", []))
+        if detail:
+            self.assertEqual(refusal.detail, detail)
+        self.assertNotIn(TOKEN, f"{refusal} {refusal.detail}")
+
+    @parametrize("host", ["api.acme.com.", "api.\u0430cme.com"])  # the second has a Cyrillic a, which urllib3 reads as another name
+    def test_a_host_that_ends_in_a_dot_or_reads_two_ways_is_refused_though_the_credential_lists_it(self, host):
+        sent = self.transport()
+        adapter = carrier(hosts=[host]).open().get_adapter("https://api.acme.com/")
+        request = requests.Request("GET", "https://api.acme.com/").prepare()
+        request.url = f"https://{host}/x"
+        self.assertEqual((self.refused(lambda: adapter.send(request, verify=True)).code, sent), ("credential-host-refused", []))
+
+    @parametrize(
+        "url",
+        [
+            "https://api.acme.com/x",
+            "https://API.Acme.COM:443/x",
+            "https://api%2eacme.com/x",  # prepared as api.acme.com, which is what requests connects to
+            "https://files.acme.com:8443/x",
+        ],
+    )
+    def test_a_listed_host_and_port_is_sent_the_secret(self, url):
+        sent = self.transport()
+        carrier().open().get(url)
+        self.assertEqual(sent[0][2]["Authorization"], f"Bearer {TOKEN}")
+
+    @parametrize(
+        ("asked", "refused"),
+        [
+            ("https://evil.com\\@api.acme.com/", False),  # requests prepares it as evil.com, with the rest as a path
+            ("https://evil.com/x", True),
+            ("http://api.acme.com/x", True),
+        ],
+    )
+    def test_what_requests_prepares_is_what_is_judged(self, asked, refused):
+        sent = self.transport()
+        self.assertEqual(self.refused(lambda: carrier().open().get(asked)).code, "credential-host-refused")
+        self.assertEqual(sent, [])
+
+    def test_unverified_tls_is_refused_with_a_credential(self):
+        sent = self.transport()
+        self.assertEqual(self.refused(lambda: carrier().open().get("https://api.acme.com/", verify=False)).code, "credential-host-refused")
+        self.assertEqual(sent, [])
+
+    def test_without_a_credential_any_host_is_reached_and_no_auth_is_sent(self):
+        sent = self.transport()
+        session = credentials.CredentialSession().open()
+        session.get("https://anywhere.example/x")
+        session.get("http://anywhere.example/x")
+        self.assertEqual([("Authorization" in headers) for _, _, headers, _ in sent], [False, False])
+
+    @parametrize(
+        ("credentialed", "url"),
+        [(c, u) for c in (True, False) for u in ("https://files.acme.com:8443/x", "https://api.acme.com:444/x", "http://api.acme.com/x")],
+    )
+    def test_an_origin_holds_every_request_to_its_scheme_host_and_port_with_or_without_a_credential(self, credentialed, url):
+        sent = self.transport()
+        made = carrier() if credentialed else credentials.CredentialSession()
+        session = made.open(origin="https://api.acme.com/v1/")
+        session.get("https://api.acme.com:443/v2")
+        refusal = self.refused(lambda: session.get(url))
+        self.assertEqual((refusal.code, len(sent)), ("credential-host-refused", 1))
+
+    def test_a_refusal_is_one_call_of_the_adapter_on_dlts_retrying_session(self):
+        sent = self.transport()
+        session = carrier().open(dlt_requests.Client(raise_for_status=False, request_backoff_factor=0).session)
+        adapter, calls = session.get_adapter("https://api.acme.com/"), []
+        send = adapter.send
+        adapter.send = lambda request, **kwargs: calls.append(request.url) or send(request, **kwargs)
+        self.refused(lambda: session.get("https://evil.com/"))
+        self.assertEqual((calls, sent), (["https://evil.com/"], []))
+
+    def test_an_address_is_the_secret_url_for_a_url_credential_and_the_setting_for_any_other(self):
+        self.assertEqual(carrier("url").address("https://setting.example/"), f"https://api.acme.com/file?sig={KEY}")
+        for made in (carrier("bearer"), credentials.CredentialSession()):
+            self.assertEqual(made.address("https://setting.example/"), "https://setting.example/")
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class RedirectTests(Transport):
+    KINDS = [("bearer", "header"), ("api_key", "header"), ("api_key", "query"), ("http_basic", "header"), ("oauth2_client_credentials", "header")]
+
+    def session(self, kind, location):
+        made = carrier(kind, location=location)
+        return made.open()
+
+    def redirected(self, kind, location, target, status=302):
+        token = reply(body=b'{"access_token":"%s"}' % ISSUED.encode())
+        answers = [reply(status, {"Location": target}), reply()]
+        sent = self.transport(*([token] if kind == "oauth2_client_credentials" else []), *answers)
+        return self.session(kind, location), sent
+
+    @parametrize(("kind", "location"), KINDS)
+    def test_a_redirect_to_another_host_is_refused_and_never_followed(self, kind, location):
+        for target in ("https://evil.com/x", "https://files.acme.com:8443/x", "https://api.acme.com:444/x", "http://api.acme.com/x", "//evil.com/x", "https://evil.com\\@api.acme.com/", "https://user@api.acme.com/x"):
+            for status in (301, 302, 303, 307, 308):
+                session, sent = self.redirected(kind, location, target, status)
+                refusal = self.refused(lambda: session.get("https://api.acme.com/a"))
+                self.assertEqual(refusal.code, "credential-host-refused", (target, status))
+                self.assertEqual([url.split("?")[0] for _, url, _, _ in sent if "login." not in url], ["https://api.acme.com/a"], (target, status))
+                self.doCleanups()
+
+    def test_the_refused_redirects_detail_is_where_it_pointed(self):
+        session, _ = self.redirected("bearer", "header", "https://evil.com:8443/x?k=1")
+        self.assertEqual(self.refused(lambda: session.get("https://api.acme.com/a")).detail, "evil.com:8443")
+
+    @parametrize("target", ["/b", "b", "https://api.acme.com/b", "https://API.ACME.COM:443/b"])
+    def test_a_redirect_on_the_same_host_is_followed_with_the_secret(self, target):
+        session, sent = self.redirected("bearer", "header", target)
+        session.get("https://api.acme.com/a")
+        self.assertEqual([headers.get("Authorization") for _, _, headers, _ in sent], [f"Bearer {TOKEN}"] * 2)
+
+    def test_without_a_credential_a_redirect_is_followed_anywhere_but_off_an_origin(self):
+        sent = self.transport(reply(302, {"Location": "https://cdn.example/x"}), reply())
+        credentials.CredentialSession().open().get("https://api.acme.com/a")
+        self.assertEqual(len(sent), 2)
+        sent = self.transport(reply(302, {"Location": "https://cdn.example/x"}), reply())
+        session = credentials.CredentialSession().open(origin="https://api.acme.com/")
+        self.assertEqual(self.refused(lambda: session.get("https://api.acme.com/a")).code, "credential-host-refused")
+        self.assertEqual(len(sent), 1)
+
+
+class Loopback(Transport):
+    """Real TLS servers on loopback, whose certificate the sessions trust through REQUESTS_CA_BUNDLE."""
+
+    def environment(self) -> None:
+        """A certificate, a netrc entry for the servers and a `CREDENTIALS__*` value for every field an auth has; each case of a parametrized test makes its own, since each one's cleanups run."""
+        root = self.tmp_path()
+        key, cert = root / "key.pem", root / "cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+        self.tls = {"certfile": str(cert), "keyfile": str(key)}
+        self.monkeypatch().setenv("REQUESTS_CA_BUNDLE", str(cert))
+        netrc = root / "netrc"
+        netrc.write_text("machine 127.0.0.1\n  login netrc-login\n  password netrc-password\n")
+        netrc.chmod(0o600)
+        patches = self.monkeypatch()
+        patches.setenv("NETRC", str(netrc))
+        for name, value in (("TOKEN", "env-token"), ("API_KEY", "env-api-key"), ("NAME", "env-name"), ("LOCATION", "query"), ("USERNAME", "env-user"), ("PASSWORD", "env-password"), ("ACCESS_TOKEN", "env-access"), ("ACCESS_TOKEN_URL", "https://env.example/token"), ("CLIENT_ID", "env-client"), ("CLIENT_SECRET", "env-secret")):
+            patches.setenv(f"CREDENTIALS__{name}", value)
+
+    def server(self, *replies):
+        """An https server whose `hits` are (method, path, query, headers, body)."""
+        answers = list(replies) or [reply()]
+        hits: list = []
+
+        def respond(path, query, headers):
+            hits.append((path, query, headers))
+            status, sent, body = answers.pop(0) if len(answers) > 1 else answers[0]
+            return status, sent, body
+
+        served = self.serve(respond, **self.tls)
+        served.hits = hits
+        return served
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class WireTests(Loopback):
+    def test_bearer_sends_exactly_its_header(self):
+        self.environment()
+        api = self.server()
+        carrier("bearer", [f"127.0.0.1:{api.port}"]).open().get(f"{api.base}/x")
+        (_, query, headers), = api.hits
+        self.assertEqual((headers["Authorization"], query), (f"Bearer {TOKEN}", {}))
+
+    def test_an_api_key_goes_raw_in_its_header_or_its_query_parameter(self):
+        self.environment()
+        api = self.server()
+        carrier("api_key", [f"127.0.0.1:{api.port}"]).open().get(f"{api.base}/x")
+        carrier("api_key", [f"127.0.0.1:{api.port}"], location="query").open().get(f"{api.base}/x?page=2")
+        (_, first_query, first), (_, second_query, second) = api.hits
+        self.assertEqual((first["X-Api-Key"], first_query, "Authorization" in first), (KEY, {}, False))
+        self.assertEqual((second_query, "X-Api-Key" in second, "Authorization" in second), ({"page": "2", "api_key": KEY}, False, False))
+
+    def test_http_basic_sends_the_pair_and_a_password_may_be_left_out(self):
+        self.environment()
+        api = self.server()
+        carrier("http_basic", [f"127.0.0.1:{api.port}"]).open().get(f"{api.base}/x")
+        credentials.CredentialSession({"hosts": [f"127.0.0.1:{api.port}"], "auth": {"type": "http_basic"}}, {"username": USER}).open().get(f"{api.base}/x")
+        self.assertEqual(
+            [headers["Authorization"] for _, _, headers in api.hits],
+            ["Basic " + base64.b64encode(f"{USER}:{password}".encode()).decode() for password in (PASSWORD, "")],
+        )
+
+    def test_oauth_posts_the_grant_to_its_token_url_once_and_sends_the_token_to_the_hosts(self):
+        self.environment()
+        login = self.server(reply(body=b'{"access_token":"%s","expires_in":3600}' % ISSUED.encode()))
+        api = self.server()
+        made = carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}"], token_url=f"{login.base}/oauth/token", data={"scope": "read write"})
+        made.open().get(f"{api.base}/x")
+        made.open().get(f"{api.base}/y")
+        self.assertEqual([headers["Authorization"] for _, _, headers in api.hits], [f"Bearer {ISSUED}"] * 2)
+        ((path, query, headers),) = login.hits
+        self.assertEqual((path, query, "Authorization" in headers, headers["Content-Type"]), ("/oauth/token", {}, False, "application/x-www-form-urlencoded"))
+        self.assertEqual(parse_qsl(login.bodies[0].decode()), [("client_id", CLIENT_ID), ("client_secret", CLIENT_SECRET), ("grant_type", "client_credentials"), ("scope", "read write")])
+
+    def test_the_token_url_takes_no_data_request_and_the_hosts_take_no_token_request(self):
+        self.environment()
+        login, api = self.server(), self.server()
+        made = carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}"], token_url=f"{login.base}/oauth/token")
+        session = made.open()
+        session.auth = None
+        self.assertEqual(self.refused(lambda: session.get(f"{login.base}/oauth/token")).code, "credential-host-refused")
+        token_session = made.open().auth.session
+        self.assertEqual(self.refused(lambda: token_session.post(f"{api.base}/oauth/token")).code, "credential-host-refused")
+        self.assertEqual(self.refused(lambda: token_session.post(f"{login.base}/other")).code, "credential-host-refused")
+        self.assertEqual((login.hits, api.hits), ([], []))
+
+    def test_a_token_request_is_not_redirected(self):
+        self.environment()
+        elsewhere = self.server()
+        login = self.server(reply(307, {"Location": f"{elsewhere.base}/oauth/token"}))
+        api = self.server()
+        made = carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}", f"127.0.0.1:{elsewhere.port}"], token_url=f"{login.base}/oauth/token")
+        refusal = self.refused(lambda: made.open().get(f"{api.base}/x"))
+        self.assertEqual((refusal.code, refusal.detail, elsewhere.hits, api.hits), ("credential-host-refused", f"127.0.0.1:{elsewhere.port}", [], []))
+
+    def test_a_token_request_redirected_back_to_its_own_url_is_refused_too(self):
+        self.environment()
+        login, api = self.server(reply(302, {"Location": "/oauth/token"})), self.server()
+        made = carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}"], token_url=f"{login.base}/oauth/token")
+        self.assertEqual(self.refused(lambda: made.open().get(f"{api.base}/x")).code, "credential-host-refused")
+        self.assertEqual((len(login.hits), api.hits), (1, []))
+
+    @parametrize(
+        ("status", "body", "code"),
+        [
+            (400, b'{"error":"invalid_client"}', "credential-rejected"),
+            (401, b"{}", "credential-rejected"),
+            (403, b"{}", "credential-rejected"),
+            (404, b"{}", "credential-rejected"),
+            (429, b"{}", "source-error"),
+            (503, b"{}", "source-error"),
+            (300, b'{"access_token":"0123456789"}', "source-error"),
+            (200, b"{}", "credential-rejected"),
+            (200, b'{"access_token":null}', "credential-rejected"),
+            (200, b'{"access_token":12345678}', "credential-rejected"),
+            (200, b'{"access_token":""}', "credential-rejected"),
+            (200, b'["access_token"]', "credential-rejected"),
+            (200, b"<html>", "credential-rejected"),
+        ],
+    )
+    def test_a_token_answer_that_holds_no_token_fails_and_no_request_is_made_with_none(self, status, body, code):
+        self.environment()
+        login, api = self.server(reply(status, {}, body)), self.server()
+        made = carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}"], token_url=f"{login.base}/oauth/token")
+        refusal = self.refused(lambda: made.open().get(f"{api.base}/x"))
+        self.assertEqual((refusal.code, api.hits), (code, []))
+        self.assertNotIn(CLIENT_SECRET, str(refusal))
+
+    @parametrize("key", ["grant_type", "client_id", "client_secret"])
+    def test_the_request_data_cannot_replace_the_grant(self, key):
+        self.environment()
+        refusal = self.refused(lambda: carrier("oauth2_client_credentials", data={key: "other", "scope": "read"}))
+        self.assertEqual(refusal.code, "source-error")
+        self.assertIn(key, str(refusal))
+
+    @parametrize("kind", ["bearer", "api_key", "http_basic", "oauth2_client_credentials"])
+    def test_dlt_cannot_refill_an_auth_from_the_environment(self, kind):
+        self.environment()
+        auth = carrier(kind).open().auth
+        before = dict(auth)
+        self.assertTrue(auth.__is_resolved__)
+        self.assertIs(create_auth(auth), auth)
+        self.assertEqual(dict(auth), before)
+
+    def test_a_netrc_entry_is_never_sent(self):
+        self.environment()
+        api, login = self.server(), self.server(reply(body=b'{"access_token":"%s"}' % ISSUED.encode()))
+        credentials.CredentialSession().open().get(f"{api.base}/x")
+        carrier("url", [f"127.0.0.1:{api.port}"]).open().get(f"{api.base}/x")
+        self.assertEqual(["Authorization" in headers for _, _, headers in api.hits], [False, False])
+        os.environ["NETRC"] = str(self.tmp_path() / "netrc")  # set again, as a source might
+        carrier("oauth2_client_credentials", [f"127.0.0.1:{api.port}"], token_url=f"{login.base}/t").open().get(f"{api.base}/x")
+        self.assertNotIn("Authorization", login.hits[0][2])
+
+    def test_a_url_source_fetches_its_secret_url_and_only_from_a_listed_host(self):
+        self.environment()
+        url = builtin("url")
+        api = self.server(reply(body=b"id\n1\n"))
+        secret = f"{api.base}/export.csv?sig={KEY}"
+        made = credentials.CredentialSession({"hosts": [f"127.0.0.1:{api.port}"], "auth": {"type": "url"}}, {"url": secret})
+        batches = list(url.pull(dlt_sync_support.PullRequest({"params": {"page": "1"}}, {}, None, session=made)))
+        self.assertEqual([batch.num_rows for batch in batches], [1])
+        ((path, query, headers),) = api.hits
+        self.assertEqual((path, query, "Authorization" in headers), ("/export.csv", {"sig": KEY, "page": "1"}, False))
+        elsewhere = self.server()
+        made = credentials.CredentialSession({"hosts": [f"127.0.0.1:{api.port}"], "auth": {"type": "url"}}, {"url": f"{elsewhere.base}/x.csv?sig={KEY}"})
+        refusal = self.refused(lambda: list(url.pull(dlt_sync_support.PullRequest({}, {}, None, session=made))))
+        self.assertEqual((refusal.code, refusal.detail, elsewhere.hits), ("credential-host-refused", f"127.0.0.1:{elsewhere.port}", []))
+
+
+class Guarded(Support if AT_PINS else unittest.TestCase):
+    """The child's socket guard, installed for one test."""
+
+    def guard(self) -> list:
+        cls = socket.socket
+        saved = {name: getattr(cls, name) for name in ("connect", "connect_ex", "sendto", "sendmsg") if hasattr(cls, name)}
+        self.addCleanup(lambda: [setattr(cls, name, value) for name, value in saved.items()])
+        refused: list = []
+        dlt_sync.install_socket_guard("public", refused.append)
+        return refused
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class AddressTests(Guarded):
+    @parametrize(
+        "session",
+        [
+            lambda: carrier("url", ["127.0.0.1:9"]).open(dlt_requests.Client(raise_for_status=False, request_backoff_factor=0).session),
+            lambda: credentials.CredentialSession().open(dlt_requests.Client(raise_for_status=False, request_backoff_factor=0).session),
+            lambda: builtin("url")._session(),
+        ],
+    )
+    def test_a_refused_address_is_tried_once_and_is_not_the_networks_failure(self, session):
+        refused = self.guard()
+        made = session()
+        with self.assertRaises(dlt_sync_support.Refusal) as raised:
+            made.get("https://127.0.0.1:9/x", timeout=5)
+        self.assertEqual((raised.exception.code, raised.exception.detail, len(refused)), ("source-address-refused", "127.0.0.1:9", 1))
+        self.assertEqual(dlt_sync.child_code(raised.exception), "source-address-refused")
+
+    def test_the_guards_own_refusal_says_the_same(self):
+        self.guard()
+        with self.assertRaises(PermissionError) as raised, socket.socket() as sock:
+            sock.connect(("10.0.0.1", 80))
+        self.assertEqual((dlt_sync.child_code(raised.exception), dlt_sync.child_detail(raised.exception)), ("source-address-refused", "10.0.0.1:80"))
+
+
+if __name__ == "__main__":
+    unittest.main()

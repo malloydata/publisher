@@ -16,6 +16,8 @@ Respond = Callable[[str, dict[str, str], dict[str, str]], tuple[int, dict[str, s
 
 class Served:
     def __init__(self, respond: Respond, certfile: str | None = None, keyfile: str | None = None) -> None:
+        bodies = self.bodies = []  # each POST's body, in turn
+
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
@@ -28,6 +30,10 @@ class Served:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_POST(self) -> None:  # noqa: N802
+                bodies.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                self.do_GET()
 
             def log_message(self, *_args: object) -> None:
                 pass
