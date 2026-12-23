@@ -62,6 +62,7 @@ import {
    getDuckDBTempDirectory,
    getExtensionFetchPolicy,
 } from "../../config";
+import { externalEnv } from "../../settings";
 import { markSessionSetupFailure } from "../../errors";
 import { logger } from "../../logger";
 import {
@@ -611,13 +612,85 @@ export function allowForLockdown(connection: object, prefix: string): void {
  * Record that `connection`'s setup reads the one local file `file`, so
  * {@link lockDownDuckDBSession} allows that file, and nothing beside it, as
  * an `allowed_paths` entry. For a file an extension opens itself after the
- * lock (the bigquery extension's CA bundle), never for a directory.
+ * lock (a CA bundle), never for a directory.
  */
 export function allowFileForLockdown(connection: object, file: string): void {
    if (hasUrlScheme(file) || !path.isAbsolute(file)) {
       throw new Error(`Not an absolute local file path: ${file}`);
    }
    allowedOf(connection).files.add(file);
+}
+
+/** The system CA bundles the bigquery extension looks for, in its order. */
+const SYSTEM_CA_BUNDLES = [
+   "/etc/ssl/certs/ca-certificates.crt",
+   "/etc/pki/tls/certs/ca-bundle.crt",
+   "/etc/ssl/ca-bundle.pem",
+   "/etc/ssl/cert.pem",
+   "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+   "/etc/openssl/certs/ca-certificates.crt",
+   "/var/lib/ca-certificates/ca-bundle.pem",
+   "/usr/local/share/certs/ca-root-nss.crt",
+   "/usr/local/etc/openssl/cert.pem",
+];
+
+/** Whether `file` is a regular file this process can read. */
+function isReadableFile(file: string): boolean {
+   try {
+      if (!fs.statSync(file).isFile()) return false;
+      fs.accessSync(file, fs.constants.R_OK);
+      return true;
+   } catch {
+      return false;
+   }
+}
+
+/**
+ * The host's CA bundle: an absolute `SSL_CERT_FILE`, then the first of
+ * {@link SYSTEM_CA_BUNDLES}; undefined when none is a readable file.
+ */
+export function hostCaBundlePath(
+   sslCertFile: string | undefined = externalEnv("SSL_CERT_FILE"),
+   readable: (file: string) => boolean = isReadableFile,
+): string | undefined {
+   return [sslCertFile, ...SYSTEM_CA_BUNDLES].find(
+      (file): file is string =>
+         !!file && path.isAbsolute(file) && readable(file),
+   );
+}
+
+let warnedNoCaBundle = false;
+
+/**
+ * Point httpfs at one CA bundle, the file the connection's setup named or
+ * else the host's, and allow that one file through the lock. httpfs opens
+ * its bundle on the first HTTPS request, under the instance's file policy,
+ * and by itself tries five fixed paths and never `SSL_CERT_FILE`.
+ */
+async function pinHttpfsCaBundle(connection: DuckDBConnection): Promise<void> {
+   // Not current_setting(), which fails where httpfs is not loaded.
+   const [row] = rowsOf(
+      await runInternalSQL(
+         connection,
+         "SELECT value FROM duckdb_settings() WHERE name = 'ca_cert_file'",
+      ),
+   );
+   if (!row) return;
+   const bundle = row.value
+      ? path.resolve(String(row.value))
+      : hostCaBundlePath();
+   if (bundle === undefined) {
+      if (!warnedNoCaBundle) {
+         warnedNoCaBundle = true;
+         logger.warn(
+            "No CA bundle found for DuckDB's httpfs extension: reads of cloud storage over HTTPS under the lockdown will fail with \"Cannot read a CA certificate bundle\". Set SSL_CERT_FILE to the host's CA bundle.",
+         );
+      }
+      return;
+   }
+   // GLOBAL: every connection on the instance reads through the one lock.
+   await connection.runSQL(`SET GLOBAL ca_cert_file=${duckdbLiteral(bundle)}`);
+   allowFileForLockdown(connection, bundle);
 }
 
 /** `url` without its query and fragment, which may carry a credential. */
@@ -859,6 +932,7 @@ function asAllowEntry(prefix: string): string {
  *
  * In order: the env-seeded S3 settings blanked; `excel` preloaded; extension
  * auto-install and auto-load off (persistent secrets are off from open);
+ * httpfs pointed at one CA bundle, that file allowed ({@link pinHttpfsCaBundle});
  * `allowed_directories` set to the recorded prefixes ({@link allowForLockdown}),
  * `allow`, and the instance's own temp directory; external access off; then
  * `lock_configuration` (unless `lockConfiguration: false`, for a server-owned
@@ -1057,6 +1131,10 @@ async function lockDownOnce(
    await step("secret manager start", () =>
       runSQLBounded(connection, "SELECT count(*) FROM duckdb_secrets()"),
    );
+   // With no URL allowed, httpfs has nothing to request.
+   if ([...entries].some(hasUrlScheme)) {
+      await step("CA bundle", () => pinHttpfsCaBundle(connection));
+   }
    const files = [
       ...new Set([...paths, ...allowedFilesForLockdown(connection)]),
    ];

@@ -13,13 +13,22 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import * as fs from "fs";
 import * as http from "http";
 import * as os from "os";
 import * as path from "path";
 import { installSettings } from "../../test_helpers/settings_env";
 import { isSessionSetupFailure } from "../../errors";
+import { logger } from "../../logger";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { instanceKeyOf } from "./duckdb_instance_sharing";
 import {
@@ -27,6 +36,8 @@ import {
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
+   duckDBInstanceOf,
+   hostCaBundlePath,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
    removeRetiredSharedSecretDirectory,
@@ -1276,6 +1287,160 @@ describe("a single file its setup records", () => {
       expect(() => allowFileForLockdown({}, "s3://bucket/ca.pem")).toThrow(
          "Not an absolute local file path",
       );
+   });
+});
+
+describe("the CA bundle httpfs reads under the lock", () => {
+   const savedBundle = process.env.SSL_CERT_FILE;
+   let dir: string;
+   let bundle: string;
+
+   beforeAll(() => {
+      dir = fs.realpathSync(fs.mkdtempSync(path.join(root, "ca-")));
+      bundle = path.join(dir, "bundle.pem");
+      for (const file of ["bundle.pem", "own.pem", "beside.pem"]) {
+         fs.writeFileSync(path.join(dir, file), file);
+      }
+   });
+
+   afterEach(() => {
+      if (savedBundle === undefined) delete process.env.SSL_CERT_FILE;
+      else process.env.SSL_CERT_FILE = savedBundle;
+   });
+
+   /**
+    * Lock a connection that reads `prefix`, after `setup`, and hand `use` it
+    * and the instance's settings.
+    */
+   async function locked(
+      { setup = "SELECT 1", prefix = "s3://bucket/" },
+      use: (
+         connection: DuckDBConnection,
+         settings: Record<string, unknown>,
+      ) => Promise<void>,
+   ): Promise<void> {
+      const connection = new DuckDBConnection({
+         name: "ca_bundle_conn",
+         databasePath: ":memory:",
+         ...networkedDuckDBOptions("attached", `spec-ca-${prefix}-${setup}`),
+      });
+      try {
+         await connection.runSQL("LOAD httpfs");
+         await connection.runSQL(setup);
+         allowForLockdown(connection, prefix);
+         await lockDownDuckDBSession(connection);
+         // Read from another connection on the instance, as a pooled read is.
+         const other = await (
+            duckDBInstanceOf(connection) as DuckDBInstance
+         ).connect();
+         const reader = await other.runAndReadAll(
+            "SELECT name, value FROM duckdb_settings() WHERE name IN ('allowed_paths', 'ca_cert_file')",
+         );
+         other.closeSync();
+         await use(connection, Object.fromEntries(reader.getRows()));
+      } finally {
+         await connection.close();
+      }
+   }
+
+   it("is an absolute SSL_CERT_FILE, then the first system bundle", () => {
+      const readable = (files: string[]) => (file: string) =>
+         files.includes(file);
+      expect(
+         hostCaBundlePath(
+            "/opt/ca.pem",
+            readable(["/opt/ca.pem", "/etc/ssl/certs/ca-certificates.crt"]),
+         ),
+      ).toBe("/opt/ca.pem");
+      expect(
+         hostCaBundlePath(
+            // Not undefined, which reads the host's own SSL_CERT_FILE.
+            "",
+            readable(["/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"]),
+         ),
+      ).toBe("/etc/pki/tls/certs/ca-bundle.crt");
+      // An SSL_CERT_FILE that is missing, or relative, is passed over.
+      expect(
+         hostCaBundlePath(
+            "/missing.pem",
+            readable(["/etc/ssl/certs/ca-certificates.crt"]),
+         ),
+      ).toBe("/etc/ssl/certs/ca-certificates.crt");
+      expect(
+         hostCaBundlePath(
+            "relative/ca.pem",
+            readable(["relative/ca.pem", "/etc/ssl/cert.pem"]),
+         ),
+      ).toBe("/etc/ssl/cert.pem");
+      expect(hostCaBundlePath(undefined, () => false)).toBeUndefined();
+   });
+
+   it("is the one file allowed, for every connection on the instance", async () => {
+      process.env.SSL_CERT_FILE = bundle;
+      await locked({}, async (connection, settings) => {
+         expect(settings).toEqual({
+            allowed_paths: `[${bundle}]`,
+            ca_cert_file: bundle,
+         });
+         for (const file of ["beside.pem", "own.pem", "*", "../ca-*/*"]) {
+            await refused(
+               connection,
+               `SELECT * FROM read_text('${dir}/${file}')`,
+            );
+         }
+         await refused(connection, "SELECT * FROM read_text('/etc/hosts')");
+         await refused(connection, `COPY (SELECT 1) TO '${dir}/beside.pem'`);
+         await refused(connection, "SET ca_cert_file=''");
+      });
+   });
+
+   it("is the file a setup named itself, in place of the host's", async () => {
+      process.env.SSL_CERT_FILE = bundle;
+      const own = path.join(dir, "own.pem");
+      await locked(
+         { setup: `SET ca_cert_file='${own}'` },
+         async (connection, settings) => {
+            expect(settings).toEqual({
+               allowed_paths: `[${own}]`,
+               ca_cert_file: own,
+            });
+            await refused(connection, `SELECT * FROM read_text('${bundle}')`);
+         },
+      );
+   });
+
+   it("is not allowed on a connection that reads no URL", async () => {
+      process.env.SSL_CERT_FILE = bundle;
+      const prefix = path.join(root, "pkg");
+      await locked({ prefix }, async (connection, settings) => {
+         expect(settings).toEqual({ allowed_paths: "[]", ca_cert_file: "" });
+         await refused(connection, `SELECT * FROM read_text('${bundle}')`);
+      });
+   });
+
+   it("allows nothing on a host that has none, and warns once", async () => {
+      delete process.env.SSL_CERT_FILE;
+      const access = spyOn(fs, "accessSync").mockImplementation(() => {
+         throw new Error("simulated: unreadable");
+      });
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         for (const setup of ["SELECT 1", "SELECT 2"]) {
+            await locked({ setup }, async (_, settings) => {
+               expect(settings).toEqual({
+                  allowed_paths: "[]",
+                  ca_cert_file: "",
+               });
+            });
+         }
+         const warned = warn.mock.calls.map(([message]) => String(message));
+         expect(warned.filter((m) => m.includes("No CA bundle"))).toHaveLength(
+            1,
+         );
+      } finally {
+         warn.mockRestore();
+         access.mockRestore();
+      }
    });
 });
 
