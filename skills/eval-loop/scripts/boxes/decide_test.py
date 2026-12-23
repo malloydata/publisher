@@ -64,6 +64,16 @@ class TheSearchRule(unittest.TestCase):
         self.assertEqual((down.result, down.lost), ("dropped", ["h2"]))
         self.assertEqual(down.reason, "dropped: 1 question(s) got a worse search outcome: 1 held out; items lost (1): 1 held out")
 
+    def test_every_condition_that_lists_items_counts_a_held_out_one(self):
+        c = comparison([("w", "found", 1.0), ("h1", "found", 1.0)], [("w", "lost", 0.0), ("h1", "lost", 0.0)])
+        one_side = dataclasses.replace(c, items=[{**i, "moved": "undecided"} for i in c.items])
+        for cond, got in (({"check": "no_move", "from": ["found"], "to": ["lost"]}, c),
+                          ({"check": "no_status", "statuses": ["lost"]}, c), ({"check": "all_judged"}, one_side)):
+            with self.subTest(cond["check"]):
+                said = decide.evaluate(cond, got, [], None, {"h1"})[1]
+                self.assertIn("w and 1 held out", said)
+                self.assertNotIn("h1", said)
+
     def test_each_better_search_outcome_is_an_improvement(self):
         worst_first = ["never", "listing", "later_search", "first_search"]
         for was, now in zip(worst_first, worst_first[1:]):

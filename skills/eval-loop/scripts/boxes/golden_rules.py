@@ -546,29 +546,30 @@ def convention_questions(cases: list[dict[str, Any]]) -> dict[str, list[str]]:
     return out
 
 
+def convention_entry_findings(c: Any) -> list[str]:
+    """What is wrong with one entry of set.json's `conventions` read by itself, each written to follow the
+    entry's name. Whether its `questions` agree with the goldens needs every golden: convention_findings."""
+    if not isinstance(c, dict):
+        return [f" is {type(c).__name__}, expected an object with "
+                f"{', '.join(CONVENTION_FIELDS)}. Fix: run convert_set.py on the set"]
+    if not c.get("id") or not str(c.get("means") or "").strip():
+        return [" has no id or no meaning. Fix: give it an `id` and say what the term `means`"]
+    src = c.get("source") if isinstance(c.get("source"), dict) else {}
+    if not (src.get("by") or src.get("document")) or not src.get("when"):
+        return [f" ({c['id']}) does not say who or which document attested it, and when. "
+                f"Fix: \"source\": {{\"by\": \"<a person>\" or \"document\": \"<file>\", "
+                f"\"when\": \"<date>\"}}; a definition nobody attested is not a convention"]
+    return []
+
+
 def convention_findings(conventions: Any, cases: list[dict[str, Any]]) -> list[str]:
     """What is wrong with set.json's `conventions` against the goldens: an
     entry that is not an object with an id, a meaning and a source (who or
     which document, and when), a definition naming an entry that does not
     exist, and a `questions` list the goldens no longer agree with."""
-    out: list[str] = []
     conv = conventions if isinstance(conventions, list) else []
-    ids: list[str] = []
-    for i, c in enumerate(conv):
-        where = f"set.json conventions[{i}]"
-        if not isinstance(c, dict):
-            out.append(f"{where} is {type(c).__name__}, expected an object with "
-                       f"{', '.join(CONVENTION_FIELDS)}. Fix: run convert_set.py on the set")
-            continue
-        if not c.get("id") or not str(c.get("means") or "").strip():
-            out.append(f"{where} has no id or no meaning. Fix: give it an `id` and say what the term `means`")
-            continue
-        ids.append(str(c["id"]))
-        src = c.get("source") if isinstance(c.get("source"), dict) else {}
-        if not (src.get("by") or src.get("document")) or not src.get("when"):
-            out.append(f"{where} ({c['id']}) does not say who or which document attested it, and when. "
-                       f"Fix: \"source\": {{\"by\": \"<a person>\" or \"document\": \"<file>\", "
-                       f"\"when\": \"<date>\"}}; a definition nobody attested is not a convention")
+    out = [f"set.json conventions[{i}]{why}" for i, c in enumerate(conv) for why in convention_entry_findings(c)]
+    ids = [str(c["id"]) for c in conv if isinstance(c, dict) and c.get("id") and str(c.get("means") or "").strip()]
     used = convention_questions(cases)
     for cid in used:
         if cid not in ids:

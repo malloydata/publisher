@@ -1,0 +1,15 @@
+---
+"@malloy-publisher/server": patch
+---
+
+Eval skills: a measurement started right after an edit is no longer paid for and then refused
+
+**[fix] `R measure` checks the served model before it pays for an answer.** Started right after a model edit, it answered every question and was refused at the end, because the watching server had loaded the edit part way through. It now waits, up to a minute, until the server serves the files on disk and holds that load, and refuses with nothing paid when it does not. If the model changes while a run is going, no further answer or verdict is paid for. A server that does not watch, and serves other files than the ones in eval.toml's `[model] repo`, is refused too: publish those files, or start the server with `--watch-env`.
+
+**[fix] A held-out question is counted, never named, in what `R check`, `R measure`, `R judge-check`, flip triage and diagnose print.** Several lines told the agent conducting the run which held-out question had failed, passed or changed.
+
+**[fix] `verify_goldens.py --promote` verifies a golden that rests on a convention with a `questions` list.** It refused every one.
+
+**[fix] A run's queries are run again when the set names a model file that `index.malloy` hides,** on a server set to show hidden files. On any other server the run says why they are not, and how to fix it.
+
+**[fix] `R measure` after a check has both its runs is refused.** It used to run the second one again, and `R check` then failed with a message about slices.

@@ -934,6 +934,26 @@ class FromTheModel(unittest.TestCase):
                 self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
                 self.assertNotIn("Texas", " ".join(r["promotionNotes"]))
 
+    def test_a_convention_that_lists_its_questions_does_not_keep_its_golden_from_being_verified(self):
+        """Promotion read the convention with no goldens beside it, so any list of questions looked like one the
+        goldens disagree with. Whether the list agrees is the set's check (golden_rules.convention_findings)."""
+        summer = {"id": "n", "means": "n is counted", "source": {"by": "ops", "when": "2026-12-01"}, "questions": ["q1"]}
+        business = {"authority": "business_definition", "canonicalQuery": None, "definitions": [
+            {"term": "n", "source": "attested", "convention": "n"}]}
+        for convention, promoted, why in ((summer, ["q1"], ""),
+                                          ({**summer, "source": {}}, [], "does not say who or which document")):
+            with self.subTest(source=convention["source"]):
+                (self.tmp / "set.json").write_text(json.dumps({"name": "s", "conventions": [
+                    {"id": "other", "means": "x", "source": {}}, convention]}))
+                r = self.checked({"n": 7}, None, {"n": 7}, **business)
+                self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+                self.assertIn(why, " ".join(r["promotionNotes"]))
+        cases = [json.loads(x) for x in (self.tmp / "cases.jsonl").read_text().splitlines()]
+        golden_rules = verify_goldens.golden_rules
+        self.assertEqual(golden_rules.convention_findings([summer], cases), [])
+        self.assertIn("the goldens resting on it are ['q1']",
+                      golden_rules.convention_findings([{**summer, "questions": ["q2"]}], cases)[0])
+
     def test_a_route_taken_from_an_answer_is_no_evidence_of_the_golden(self):
         """Its rows are searched for the golden's figures, and its labels are not compared."""
         self.assertEqual(self.promote({"routes": [{"state": "reproduces", "origin": "answer"}]})["promoted"], [])

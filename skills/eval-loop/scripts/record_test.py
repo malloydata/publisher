@@ -830,6 +830,15 @@ class ImproveQualityTest(Base):
             self.assertIn(f"# run {side} without the 1 golden(s) repaired and not reviewed (q1): passed 8 of 9",
                           self.err)
 
+    def test_check_counts_a_held_out_repaired_golden_and_never_names_it(self):
+        golden = {"kind": "rubric", "rubric": "anything"}
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": "holdout" if q == "q9" else "dev",
+             "golden": {**golden, "status": "repaired" if q in ("q1", "q9") else "verified"}}) + "\n" for q in QIDS))
+        self.assertEqual(self.baseline()[0], 0)
+        self.assertIn("without the 2 golden(s) repaired and not reviewed (q1, 1 held out)", self.err)
+        self.assertNotIn("q9", self.err)
+
     def test_r_show_prints_what_the_run_has_spent_by_step(self):
         """Paid run 7, item 11: no command printed the run's spend, so the conductor kept the tally by hand.
         Diagnose was in no total at all, so the budget did not see it."""
@@ -1322,6 +1331,25 @@ class ImproveQualityTest(Base):
         total = {r["side"]: r for r in self.rows("opt_check_split__") if r["split"] == "all"}
         self.assertEqual({s: (r["passed"], r["scored"]) for s, r in total.items()},
                          {"a": ("10", "10"), "b": ("10", "10")})
+
+    def test_a_third_measurement_of_a_whole_check_is_refused_and_the_check_still_stands(self):
+        """A third R measure before R check put run b in the check twice, and R check then refused the two sides as
+        cut into different slices. A check is two runs, so with both measured there is nothing left to measure."""
+        for slices in ((None,), ("half-a", "half-b")):
+            with self.subTest(slices=slices):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.R("begin", "--task", "measure-quality", "--target", TARGET)
+                wf = self.state()["workflow"]
+                words = [("--slice", s) if s else () for s in slices]
+                for w in (*words, *words):
+                    self.R("measure", *w)
+                before, calls = self.state()["pending"], len(self.fake.calls)
+                msg = self.refused("measure", *words[0])
+                self.assertIn(f"check 1 has both its runs (q-{wf}-1a", msg)
+                self.assertIn("Fix: R check", msg)
+                self.assertEqual((self.state()["pending"], len(self.fake.calls)), (before, calls))
+                self.assertEqual(self.R("check")[0], 0)
+                self.assertEqual([r["verdict"] for r in self.rows("opt_check__")], ["VALID"])
 
     def test_check_stores_a_range_per_run_and_split(self):
         golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
@@ -3777,7 +3805,8 @@ class SearchFirstTest(Base):
 
     def test_r_check_still_names_the_working_questions_on_a_failed_sealed_question_s_patterns(self):
         said = self.sealed_run()
-        self.assertIn("held-out q3 failed (by-region): working questions on the same patterns: ", said["R check"])
+        self.assertRegex(said["R check"], r"# \d+ held out failed\. Working questions on their patterns: ")
+        self.assertNotIn("held-out q3", said["R check"])
 
     def test_r_measure_says_what_search_returned_as_the_record_reads_it(self):
         """Paid run 7, item 10: the run printed one search share and the app another, with no word on why. R
@@ -6180,7 +6209,7 @@ class RepairWordsTest(unittest.TestCase):
 class HeldOutFailuresTest(unittest.TestCase):
     """After a check, a failing holdout question is matched to working ones by tags only."""
 
-    def test_a_failing_holdout_names_working_questions_and_reads_no_key(self):
+    def test_a_failing_holdout_is_counted_names_working_questions_and_reads_no_key(self):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         rows = [{"qid": "d-a", "split": "dev", "family": "fa", "patterns": ["rank", "season"],
@@ -6194,8 +6223,10 @@ class HeldOutFailuresTest(unittest.TestCase):
             lines = record.held_out_failures(d, [{"h-x": "no_match", "h-y": "match", "d-a": "no_match"},
                                                  {"h-x": "match", "h-y": "match"}])
         self.assertEqual(lines, [
-            "# held-out h-x failed (rank, threshold): working questions on the same patterns: d-a (rank)",
+            "# 1 held out failed. Working questions on their patterns: d-a (rank)",
+            "#   no working question has threshold. Fix: add a working question on threshold",
             "#   no working question has rank + threshold. Fix: add a working question on rank + threshold"])
+        self.assertNotIn("h-x", err.getvalue())
         self.assertNotIn("SECRET", err.getvalue())
 
 
@@ -6207,10 +6238,15 @@ class RouteUnstableTest(unittest.TestCase):
                  {"qid": "j", "split": "dev", "class": "answerer_slip", "dimension": "other"},
                  {"qid": "m", "split": "dev", "class": "answerer_slip", "dimension": "population"},
                  {"qid": "s", "split": "dev", "class": "answerer_slip", "dimension": "rounding"},
-                 {"qid": "h", "split": "holdout", "class": "golden_wrong", "dimension": "grain"},
+                 {"qid": "held-1", "split": "holdout", "class": "golden_wrong", "dimension": "grain"},
+                 {"qid": "held-2", "split": "test", "class": "answerer_slip", "dimension": "grain"},
                  {"qid": "r", "split": "dev", "class": "run_failed", "dimension": ""},
                  {"qid": "o", "split": "dev", "class": "question_or_rubric", "dimension": "period"}]
-        got = {line.split()[2].rstrip(":"): line for line in record.route_unstable(flips, {"j"})}
+        lines = record.route_unstable(flips, {"j"})
+        got = {line.split()[2].rstrip(":"): line for line in lines}
+        self.assertEqual(lines[-1], "# unstable: 2 held out, never diagnosed and never named; R check named the "
+                                    "working questions on their patterns")
+        self.assertNotIn("held-", "".join(lines))
         self.assertIn("Start the repair agent", got["k"])
         self.assertIn("graded inconsistently", got["j"])
         # A slip is the model's first: the answer changed between tries (eval-diagnose, "A question unstable
@@ -6224,8 +6260,6 @@ class RouteUnstableTest(unittest.TestCase):
         # An open question is the set's, never re-routed to the model.
         self.assertIn("owner dataset", got["o"])
         self.assertNotIn("model leaves", got["o"])
-        self.assertEqual(got["h"], "# unstable h: held out, never diagnosed; R check named the working "
-                                   "questions on its patterns")
 
 
 class SelectionHistoryTest(SelectionBase):
@@ -9095,6 +9129,23 @@ class RecoverTest(Base):
         self.assertEqual({r["check_n"] for r in self.rows("opt_measurement__")}, {"2"})
         self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
 
+    def test_a_held_out_answer_answered_again_is_counted_and_never_named(self):
+        """Both `R measure` (it answers a voided answer once more itself) and `R check --recover` listed each
+        with why it was voided."""
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))
+        wf, b = self.voided_baseline(qids=("q3", "q9"))
+        self.assertNotIn("q9", self.err)
+        self.R("check", "--recover")
+        self.assertIn("q3 (out of turns), 1 held out", self.err)
+        self.assertNotIn("q9", self.err)
+        said = io.StringIO()
+        with mock.patch.object(record, "call", lambda *a, **k: (0, "")), contextlib.redirect_stderr(said):
+            a = record.parser().parse_args(["show", "--out", str(self.out), "--set", str(self.set),
+                                            "--workdir", str(self.work)])
+            record.auto_recover(a, record.State.load(self.out), [b])
+        self.assertIn("once more before the check: q3 (out of turns), 1 held out", said.getvalue())
+
     def test_still_voided_after_its_second_attempt_stays_invalid(self):
         wf, b = self.voided_baseline()
         self.fake.recovered[b] = ["q3"]  # answered again, out of turns again
@@ -9194,6 +9245,10 @@ class ServedGuardTest(Base):
         self.published = {TARGET: {"m.malloy": "source: s is d.table('x')"}}
         self._http = record.publisher_rest.get_json
         record.publisher_rest.get_json = self.http
+        # How long one load must hold before a measurement (files_served): no fake load here needs the second.
+        settle = mock.patch.object(record, "WATCH_SETTLE_S", 0.0)
+        settle.start()
+        self.addCleanup(settle.stop)
 
     def tearDown(self):
         record.publisher_rest.get_json = self._http
@@ -9312,6 +9367,109 @@ class ServedGuardTest(Base):
         self.assertIn(f"latest index read for a measurement attempt: {line}", shown)
         self.assertNotIn("measurement ran on", shown)
         self.assertNotIn("last measurement started", shown)
+
+    def edited(self):
+        """A model folder in git, with an edit the test server has not read."""
+        repo = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        (repo / "m.malloy").write_text("source: s is d.table('x')")
+        for words in (("init", "-q"), ("add", "-A"),
+                      ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")):
+            subprocess.run(["git", "-C", str(repo), *words], check=True)
+        with (self.set / "eval.toml").open("a") as f:
+            f.write(f'repo = "{repo}"\n')
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        (repo / "m.malloy").write_text("source: s is d.table('x') extend { measure: n is count() }")
+        for name, value in (("WATCH_SETTLE_S", 0.05), ("WATCH_ADOPT_PAUSE_S", 0.01), ("WATCH_QUIET_S", 0.1),
+                            ("WATCH_ADOPT_S", 1.0)):
+            p = mock.patch.object(record, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return repo
+
+    def answered(self):
+        return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+    def test_a_measure_right_after_an_edit_waits_for_the_server_to_serve_it(self):
+        """A watching server loads an edit a moment after the save. A run begun before that was answered, paid
+        for, and refused at its end because the server had loaded again under it."""
+        self.edited()
+        old, new = {"sourceContentSha": "old", "servedRevision": "r1"}, {"sourceContentSha": "new", "servedRevision": "r2"}
+        self.loads = [old, {**old, "status": {"loading": True}}, new]
+        asked, base = [], self.http
+
+        def http(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                asked.append(path)
+                self.loads = [{"sourceContentSha": "new", "servedRevision": "r3"}]
+                return {"sourceContentSha": "new"}
+            return base(server, path, timeout)
+        record.publisher_rest.get_json = http
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 1))
+        self.assertEqual(self.state()["index_load"]["servedRevision"], "r3")
+        # The server said these files are what it serves, so the second run asks for no reload.
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+        self.assertEqual((len(asked), len(self.answered())), (1, 2))
+
+    def test_a_measure_is_refused_unpaid_when_the_server_does_not_serve_the_files(self):
+        import urllib.error
+        self.edited()
+        base = self.http
+        load = {"sourceContentSha": "old", "servedRevision": "r1"}
+
+        def fails(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                raise urllib.error.HTTPError("u", 424, "Failed Dependency", {}, None)
+            return base(server, path, timeout)
+
+        def turns(server, path, timeout=30):
+            if path.endswith("?reload=true"):
+                return {"sourceContentSha": "new"}
+            if path.endswith(f"/packages/{TARGET}/status"):
+                turns.n += 1
+                return {"sourceContentSha": "new", "servedRevision": f"r{turns.n}"}
+            return base(server, path, timeout)
+        turns.n = 0
+        for http, loads, why in (
+                (fails, [load], "could not load the files on disk (HTTP Error 424"),
+                (base, [{**load, "status": {"loading": True}}], "still loading"),
+                (turns, [load], "did not hold one load")):
+            with self.subTest(why):
+                self.loads = list(loads)
+                record.publisher_rest.get_json = http
+                msg = self.refused("measure")
+                self.assertIn(why, msg)
+                self.assertIn("Nothing was measured and nothing was paid for", msg)
+                self.assertEqual(self.answered(), [])
+
+    def test_a_published_version_that_is_not_the_files_on_disk_is_refused_unpaid(self):
+        """A published version never changes, so waiting or reloading would answer for the wrong files."""
+        repo = self.edited()
+        self.watch = {"enabled": False, "environmentName": ""}
+        self.loads = [{"sourceContentSha": "old", "servedRevision": "r1"}]
+        msg = self.refused("measure")
+        self.assertIn("m.malloy", msg)
+        self.assertIn("--watch-env box", msg)
+        self.assertEqual(self.answered(), [])
+        (repo / "m.malloy").write_text("source: s is d.table('x')")
+        self.assertEqual(self.R("measure")[0], 0, self.err)
+
+    def test_a_load_between_r_s_check_and_the_runner_s_start_is_said_to_have_cost_nothing(self):
+        self.loads = [{"sourceContentSha": "c1", "servedRevision": "r1"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        run = record.call
+
+        def stopped(words, env_file, capture=False):
+            if words[:2] != ["EVAL", "run"]:
+                return run(words, env_file, capture)
+            self.assertEqual(words[words.index("--served-load") + 1], "r1")
+            self.loads = [{"sourceContentSha": "c2", "servedRevision": "r2"}]
+            return 1, ""       # the runner saw r2 and answered nothing
+        with mock.patch.object(record, "call", stopped):
+            msg = self.refused("measure")
+        self.assertIn("No answer was started, so nothing was paid for", msg)
+        self.assertNotIn("Its answers were paid for", msg)
 
     def test_a_measurement_the_server_reloaded_under_is_set_aside_not_recorded(self):
         """R read the index, then the measurement ran. A watching server that took up a save while it ran
@@ -9871,6 +10029,7 @@ class ServedGuardTest(Base):
         self.loads = [new, {}, new]
         clock = [0.0]
         with mock.patch("time.sleep", side_effect=lambda s_: clock.__setitem__(0, clock[0] + 0.6)) as slept, \
+                mock.patch.object(record, "WATCH_SETTLE_S", 1.0), \
                 mock.patch("time.monotonic", side_effect=lambda: clock[0]):
             self.assertIsNone(record.reload_target(a, st, "t2", old))
         # Looks at 0 (new), 0.6 (unreadable), then 1.2, 1.8, 2.4 (new): taken at 2.4, a second after 1.2.
@@ -13288,6 +13447,33 @@ class JudgeCheckTest(Base):
         self.assertIn("Fix: R judge-check --again --max-cost-usd <a larger cap>", msg)
         self.assertAlmostEqual(record.spent_usd(a, record.State.load(self.out)) - before, 0.6)
         self.assertEqual(self.rows("opt_judge_check__"), [])
+        # A held-out answer it left is counted.
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "split": "holdout" if q == "q3" else "dev"}) + "\n" for q in QIDS))
+        self.assertIn("not judged again (1 held out), so", self.refused("judge-check", "--max-cost-usd", "0.5"))
+
+    def test_a_held_out_mixed_verdict_is_counted_and_never_named(self):
+        """The judge disagreeing with itself on a held-out answer says how that question was answered."""
+        (self.set / "cases.jsonl").write_text("".join(
+            json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))
+        self.checked = []
+
+        def mixed(words, env_file, capture=False):
+            rc, out = self.fake_check(words, env_file, capture)
+            if words[:2] == ["SCRIPT", "check_judge.py"]:
+                p = pathlib.Path(words[words.index("--out") + 1])
+                p.write_text(json.dumps({**json.loads(p.read_text()), "unstable": 2, "rows": [
+                    {"qid": q, "mixed": True} for q in ("q2", "q9")]}))
+            return rc, out
+        record.call = mixed
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        self.R("judge-check")
+        self.assertIn("# mixed verdicts: q2, 1 held out.", self.err)
+        self.assertNotIn("q9", self.err)
+        said = self.refused("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("(q2, 1 held out)", said)
+        self.assertNotIn("q9", said)
 
     def test_refused_before_any_quality_run(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)

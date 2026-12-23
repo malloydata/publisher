@@ -2495,6 +2495,61 @@ class TheRunSaysWhyItStopped(unittest.TestCase):
                          "error_max_turns")
 
 
+class TheServedModelMoves(unittest.TestCase):
+    """A run whose model changes under it has no one model to report. It answered and judged every question
+    all the same, and was refused at its end with all of it paid for."""
+
+    def args(self, **kw):
+        return argparse.Namespace(**{"parallel": 1, "max_cost_usd": None, "rebuild": False, "target": "local",
+                                     "publisher": "http://p", "environment": "e", "package": "p", "conducted": True,
+                                     "served_at_start": {"sourceContentSha": "c1", "servedRevision": "r1"}, **kw})
+
+    def served(self, *loads):
+        loads = [dict(zip(("sourceContentSha", "servedRevision"), x)) if x else {} for x in loads]
+        return mock.patch.object(ma, "package_identity",
+                                 side_effect=lambda *a: loads.pop(0) if len(loads) > 1 else loads[0])
+
+    def test_no_answer_starts_after_it_and_the_ones_paid_for_are_kept(self):
+        spawned, out = [], io.StringIO()
+        art = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, art, True)
+
+        def capture(case, a, d):
+            spawned.append(case["qid"])
+            return [], 1.0
+        with self.served(("c1", "r1"), ("c1", "r1"), ("c2", "r2")), mock.patch.object(ma, "capture_answerer", capture), \
+                mock.patch.object(ma, "derive_attempt", lambda e, c, *a: {"qid": c["qid"], "submitted": True, "cost_usd": 0.2}), \
+                contextlib.redirect_stdout(out):
+            attempts, aborted, why = ma.answer_all([{"qid": f"q{i}"} for i in range(5)], self.args(), art)
+        self.assertEqual((spawned, sorted(attempts)), (["q0", "q1"], ["q0", "q1"]))
+        self.assertEqual((aborted, why), (True, "model_moved"))
+        self.assertIn("the server loaded p again", out.getvalue())
+        self.assertEqual(sorted(d.name for d in art.iterdir()), ["q0", "q1"], "no folder for one never started")
+
+    def test_no_verdict_is_asked_for_after_it(self):
+        asked, out = [], io.StringIO()
+
+        def judge(c):
+            asked.append(c["qid"])
+            return {"verdict": "match"}
+        cases = [{"qid": f"q{i}", "split": "dev"} for i in range(4)]
+        with self.served(("c1", "r1"), ("c1", "r2")), contextlib.redirect_stdout(out):
+            verdicts, moved = rb.judge_all(cases, judge, self.args())
+        self.assertEqual((asked, sorted(verdicts)), (["q0"], ["q0"]))
+        self.assertIn("the server loaded p again", moved)
+        with self.served(("c2", "r2")), contextlib.redirect_stdout(out):
+            verdicts, moved = rb.judge_all(cases, judge, self.args(rebuild=True))
+        self.assertEqual((len(verdicts), moved), (4, None), "a rebuild reads saved verdicts")
+
+    def test_what_counts_as_moved(self):
+        for now, kw, moved in ((("c1", "r1"), {}, False), (("c1", "r2"), {}, True),
+                               (("c1", "r2"), {"conducted": False}, False), (("c2", "r2"), {"conducted": False}, True),
+                               (None, {}, False), (("c2", "r2"), {"target": "platform"}, False),
+                               (("c2", "r2"), {"served_at_start": {}}, False)):
+            with self.subTest(now=now, **kw), self.served(now):
+                self.assertEqual(bool(ma.served_moved(self.args(**kw))), moved)
+
+
 class Recovery(unittest.TestCase):
     """`--recover`: a voided case is answered once more, and what that makes the run."""
 

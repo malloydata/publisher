@@ -51,7 +51,7 @@ on that axis.
 | `judgeErrors` | The qids the judge could not judge. No verdict; they count with the void ones toward `status`. |
 | `recovered` | The qids answered a second time by `run --recover`. The first attempt is kept under `voided/<qid>/` with a `recovered.json`. A qid also in `truncated`, `contaminated` or `failed` was voided twice. |
 | `answererCostUsd` / `judgeCostUsd` | What the run cost, split by role. Per-case judge cost is on each `score` event. |
-| `abortReason` | Why an `aborted` run stopped: `four_strikes`, or `max_cost` when answerers reached `--max-cost-usd`. Null on a run that was not aborted. |
+| `abortReason` | Why an `aborted` run stopped: `four_strikes`, `max_cost` when answerers reached `--max-cost-usd`, or `model_moved` when the served model changed while it ran. Null on a run that was not aborted. |
 | `answererCostCopiedFrom` | The run whose attempts `answererCostUsd` was copied from, when this run started no answerer (`--rejudge`, `--rebuild`, `--from`): that figure is not this run's spend. Null when this run paid. |
 | `goldenCheck` | What `verify_goldens.py` said before the run started (`N ok, M drifted, K other finding(s)`), or why it did not run (no truth server on a platform target, `--skip-golden-check`, rebuild). The set-name audit (check 5) does not run in-arm; the trailing `N question(s) with no route on this model version` is the in-arm lint's count, and `routes not checked` means the served model version was not known. |
 | `questionsWithoutRoutes` | The questions with no route that reproduces their golden on the served model version, from the in-arm lint: their route check and search status cannot be scored until the golden agent writes one. `null` when the version was not known, which differs from `[]`. |

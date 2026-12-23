@@ -53,7 +53,7 @@ import agent_harness  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
-from boxes import diagnose_rules  # noqa: E402
+from boxes import decide, diagnose_rules  # noqa: E402
 
 OWNERS = {**diagnose_rules.FLIP_OWNER, "": ""}
 classify = diagnose_rules.flip_class
@@ -233,14 +233,16 @@ def main(argv: list[str]) -> int:
         for r in rows:
             f.write(json.dumps({"kind": "flip", **r}) + "\n")
     print(cost_words(cost), file=sys.stderr)
+    # A held-out question is counted and never named: the conductor reads this output, and that a question
+    # flipped says how it was answered. R check reads the file.
+    held = {r["qid"] for r in rows if ledger.is_held_out(r)}
     for r in rows:
-        # A held-out question is named as a flip and no more: the conductor reads this output, and may
-        # not learn how a held-out question was answered or why it flipped. R check reads the file.
-        if ledger.is_held_out(r):
-            print(f"{r['qid']:<48} {r['split'] or '':<8} held out: its verdicts and class are not shown")
+        if r["qid"] in held:
             continue
         print(f"{r['qid']:<48} {r['split'] or '':<8} {r['verdict_a'] or '-':>10} -> {r['verdict_b'] or '-':<10} "
               f"{r['class'] or 'unclassified':<19} {r['owner']}")
+    if held:
+        print(f"{decide.names_of(sorted(held), held)} moved too: never named, and neither verdict nor class is shown")
     print(f"Wrote {a.b / 'flips.jsonl'}.", file=sys.stderr)
     return 0
 

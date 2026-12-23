@@ -808,6 +808,26 @@ def package_skill_names(base: str, environment: str, package: str) -> list[str]:
                   and isinstance(r.get("name"), str))
 
 
+def hidden_model(base: str, environment: str, package: str, model_path: str) -> tuple[str, str]:
+    """(the text of a file the server answered 404 for, "") when the server shows the files a package's
+    `index.malloy` hides, or ("", why it cannot be read): hidden, or not there at all."""
+    try:
+        text = package_models(base, environment, package, [model_path], hidden=True)[model_path]
+        if text:
+            return text, ""
+    except (OSError, ValueError):       # not a file of the package, or a server that does not show hidden ones
+        pass
+    try:
+        listed = model_paths(base, environment, package)
+    except (OSError, ValueError):
+        listed = []
+    if "index.malloy" not in listed:
+        return "", "the server has no such model file in the package (HTTP 404)"
+    return "", ("the package does not publish the file: its index.malloy hides it, or it is not there (HTTP 404). "
+                "Fix: name the file agents query, \"targetModelPath\": \"index.malloy\" in the set's set.json, or "
+                "start the server with PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true")
+
+
 def served_model(base: str, environment: str, package: str,
                  model_path: str) -> tuple[bytes | None, str]:
     """(the model file the running Publisher answers from, "") or (None, why
@@ -826,8 +846,12 @@ def served_model(base: str, environment: str, package: str,
             return text.encode(), ""
         why = "the server withholds the file's text"
     except urllib.error.HTTPError as exc:
-        why = ("the server has no such model file in the package (HTTP 404)" if exc.code == 404 else
-               f"the server refused the file (HTTP {exc.code})")
+        if exc.code == 404:
+            text, why = hidden_model(base, environment, package, model_path)
+            if text:
+                return text.encode(), ""
+        else:
+            why = f"the server refused the file (HTTP {exc.code})"
     except (OSError, ValueError) as exc:
         cause = getattr(exc, "reason", None) or exc
         why = ("the server did not answer in time" if isinstance(cause, TimeoutError) else
@@ -894,6 +918,17 @@ def package_versions(base: str, environment: str, package: str) -> list[dict[str
     except Exception:                                   # noqa: BLE001
         return []
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def package_loading(base: str, environment: str, package: str) -> bool:
+    """Whether the server says it is loading the package again now, which a watching one does a moment after a
+    save. False as well when it does not say (an older server)."""
+    try:
+        d = get_json(base, f"api/v0/environments/{urllib.parse.quote(environment)}"
+                           f"/packages/{urllib.parse.quote(package)}/status")
+        return bool((d.get("status") or {}).get("loading"))
+    except Exception:                                   # noqa: BLE001
+        return False
 
 
 def package_identity(base: str, environment: str, package: str) -> dict[str, str]:

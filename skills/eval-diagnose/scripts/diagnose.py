@@ -75,7 +75,7 @@ import ledger  # noqa: E402
 import slices  # noqa: E402
 import cluster_failures  # noqa: E402
 import golden_rows  # noqa: E402
-from boxes import diagnose_rules, golden_rules, measure_rules  # noqa: E402
+from boxes import decide, diagnose_rules, golden_rules, measure_rules  # noqa: E402
 import score_retrieval  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 
@@ -1353,13 +1353,16 @@ def main(argv: list[str] | None = None) -> int:
     # counting those against a non-passing denominator printed "2 of 1 (200%)".
     # They are reported on their own line above instead.
     good_failures = [i for i in good if i.get("qid") in set(failed)]
+    # The conductor reads this account, and which line a held-out question is on says how it was answered: it is
+    # counted and never named, unless --include-holdout had it diagnosed.
+    hidden = {q for q, c in cases.items() if ledger.is_held_out(c)} - set(to_diagnose)
     if not_passing:
         print(f"\ncoverage: {len(good_failures)} of {not_passing} "
               f"non-passing case(s) diagnosed "
               f"({100 * len(good_failures) / not_passing:.0f}%)")
         for why, qids in sorted(excluded.items(),
                                 key=lambda kv: (-len(kv[1]), kv[0])):
-            print(f"  {len(qids):>3} {why}: {', '.join(sorted(qids))}")
+            print(f"  {len(qids):>3} {why}: {decide.names_of(sorted(qids), hidden)}")
         undiagnosed = len(failed) - len(good_failures)
         if undiagnosed:
             print(f"  {undiagnosed:>3} selected but not diagnosed (the "
@@ -1370,7 +1373,7 @@ def main(argv: list[str] | None = None) -> int:
     # and you told me not to look at them" is a thing a reader should see.
     for why, qids in sorted(excluded_passes.items()):
         print(f"\n{len(qids)} passing case(s) kept out of diagnosis -- {why}: "
-              f"{', '.join(sorted(qids))}")
+              f"{decide.names_of(sorted(qids), hidden)}")
     if invalid:
         print(f"{len(invalid)} broke the skill's vocabulary and were not grouped "
               f"(see `_invalid` in diagnoses.jsonl)")
