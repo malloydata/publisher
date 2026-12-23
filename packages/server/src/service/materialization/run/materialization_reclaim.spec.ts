@@ -1936,6 +1936,15 @@ describe("reclaiming an archived version's tables", () => {
          ).toBe(true);
       });
 
+      it("leave a table a later release's ingest filled when the run was killed at MANIFEST_ROWS_READY, and drop the run's other table", async () => {
+         await publish("1.0.0", 1, "package", { detail: true });
+         const swept = await sweptRun("1.0.0", {}, { rowsReady: true });
+         await recordAsIngested(swept.id, "summary");
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual(["summary"]);
+         expect(await targetsOf(swept.id)).toEqual(["summary"]);
+      });
+
       it("keep the author-named table the previous good build serves, which the killed run swapped onto, and drop the one only the killed run built", async () => {
          await publish("1.0.0", 1, "package");
          const served = await build({ versionId: VersionRef.parse("1.0.0") });

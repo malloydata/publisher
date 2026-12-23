@@ -7,6 +7,7 @@ import {
    droppedGenerationSnapshots,
    generationKept,
    isExtractGeneration,
+   isIngestedTable,
    isTransientGuard,
    keptReasonOf,
    type RenameFacts,
@@ -128,6 +129,14 @@ describe("dropVerdict", () => {
       expect(
          dropVerdict({ referencedThere: false, referencedByLeaf: false }),
       ).toBe("drop");
+   });
+});
+
+describe("isIngestedTable", () => {
+   it("is one by a dlt object, not by a null one", () => {
+      const entry = (dlt: unknown) => ({ dlt }) as unknown as ManifestEntry;
+      expect(isIngestedTable(entry({ digest: "sha256:0" }))).toBe(true);
+      expect(isIngestedTable(entry(null))).toBe(false);
    });
 });
 
