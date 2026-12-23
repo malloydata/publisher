@@ -139,8 +139,13 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
  *
  * 22: `SerializedError.isBadRequest`.
+ *
+ * 23: a version's compile answers from its contract in every mode:
+ * `LoadInputsRequest.mode` is gone, a served copy's job carries the
+ * contract ({@link CompileServedCopyRequest.contract}), and
+ * `ConnectionMetadata.extractAddresses` names each address's target.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 22;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 23;
 
 /**
  * What a load does about a published version's input contracts
@@ -155,19 +160,14 @@ interface LoadInputsRequest {
    capture?: boolean;
    /**
     * The version's stored contract, in the machine form (docs/inputs.md,
-    * §8). Under `enforce` the compile answers every input it holds from it;
-    * under `observe` the compile reads live, exactly as before contracts,
-    * and the binding check compares what it read with the contract.
+    * §8). The compile answers every input it holds from it, and the binding
+    * check compares what each holds now with it.
     */
    contract?: VersionContract;
+   /** Compile and plan from the contract alone, with no binding check. */
+   unchecked?: true;
    /** The check file of the contract's declared inputs, written on the main thread. */
    checkFile?: CheckFile;
-   /**
-    * The check mode (the `refuseOnDrift` setting): under `observe`, every input compiles live, as
-    * before contracts; under `enforce`, every input the contract holds
-    * compiles against it.
-    */
-   mode?: "observe" | "enforce";
    /** The `contractLargeColumns` setting, read on the main thread. */
    contractLargeColumns?: number;
 }
@@ -218,15 +218,16 @@ export interface ConnectionMetadata {
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
    /**
-    * The qualified addresses (`<destination>.<schema>.<address>`, lower
-    * case) the connection answers its package's extract targets at: present
-    * only on a connection bound to the package's extracts. A table answered
+    * The qualified address (`<destination>.<schema>.<address>`) the
+    * connection answers each of its package's extract targets at, as
+    * `[target, address]`, both lower case: present only on a connection
+    * bound to the package's extracts. A table answered
     * at one of these is the extract binder's, which the binding check does
     * not read; any other table answered at another path than the one asked
     * (a DuckLake table read under its catalog, a table a managed connection
     * moves) is an input like any other.
     */
-   extractAddresses?: string[];
+   extractAddresses?: [string, string][];
    /**
     * How the connection moves an ordinary table to its storage destination
     * (`destinationTablePath`): present only on a connection bound to its
@@ -757,6 +758,11 @@ export interface CompileServedCopyRequest {
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.
     */
    virtualMap?: [string, [string, string][]][];
+   /**
+    * The version's stored input contract (docs/inputs.md, §8): the copy
+    * compiles every read it holds from it, as the version's load does.
+    */
+   contract?: VersionContract;
 }
 
 /**

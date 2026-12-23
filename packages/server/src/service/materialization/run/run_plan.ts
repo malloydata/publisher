@@ -17,6 +17,7 @@
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
+import type { CompiledBuildPlan } from "../domain/compiled_build_plan";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import type { PackagePlan } from "../domain/package_plan";
 import type { TablePlan } from "../domain/table_plans";
@@ -60,7 +61,8 @@ export type RunPlan = Pick<PackagePlan, "builds" | "connectionDigests"> &
          | "addresses"
          | "asOfBuild"
          | "accessReads"
-      >
+      > &
+         Pick<CompiledBuildPlan, "addressReads">
    > & {
       /** sourceID -> the table planned for it, with its compiled source. */
       tables: Record<string, TablePlan>;
@@ -117,6 +119,9 @@ export async function compileRunPlan(
          addresses: packagePlan.addresses,
          asOfBuild: packagePlan.asOfBuild,
          accessReads: packagePlan.accessReads,
+         ...(compiled.addressReads
+            ? { addressReads: compiled.addressReads }
+            : {}),
          tables: compiled.tables,
          connections: compiled.connections,
          ...(compiled.keyCheckCompilers

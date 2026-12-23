@@ -48,6 +48,7 @@ import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
    boundaryAfterSeed,
+   liveTypesFor,
    ledgerExtensionKeys,
    ledgerFields,
    mergeKeyNotUniqueFields,
@@ -230,6 +231,17 @@ export class DatabaseTier {
       });
 
       if (signal?.aborted) throw new BuildCancelledError();
+
+      // The upstream types its ledger entry records, read before the CTAS
+      // reads the rows: a column retyped between the two is seen by the next
+      // refresh, never missed.
+      if (incrementalRefresh) {
+         await liveTypesFor(
+            incrementalRefresh.context,
+            incrementalRefresh.lineage,
+            persistSource.sourceID,
+         );
+      }
 
       // An incremental source's old boundary stays on the manifest entry
       // in force through the rebuild; only the manifest this run commits

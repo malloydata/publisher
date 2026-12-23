@@ -127,6 +127,7 @@ import {
    type IncrementalRunContext,
 } from "./incremental_build";
 import { boundParentReads, incrementalEntriesOf } from "./incremental_upstream";
+import { typesOfEntry } from "./live_upstream_types";
 import {
    INLINE_UNIQUENESS_KEY,
    uncontestedAutoRun,
@@ -1782,6 +1783,7 @@ export class MaterializationService {
             },
          );
          if (incremental) {
+            incremental.upstreamTypes = upstreamTypesOf(compiled, pkg);
             withBoundTables(incremental, pkg, {
                echoed: opts.ledger !== undefined,
                orchestrated,
@@ -3797,6 +3799,33 @@ function withBoundTables(
          incremental.boundEntries.values(),
       );
    }
+}
+
+/**
+ * The upstream types the run's incremental refreshes compare and record
+ * ({@link IncrementalRunContext.upstreamTypes}); undefined for a package
+ * that reads none.
+ */
+function upstreamTypesOf(
+   compiled: Pick<RunPlan, "addressReads">,
+   pkg: Pick<MaterializationPackage, "readLiveUpstreamTypes">,
+): IncrementalRunContext["upstreamTypes"] {
+   if (!pkg.readLiveUpstreamTypes) return undefined;
+   const plannedOf = (sourceID: string) => {
+      const planned = compiled.addressReads?.[sourceID];
+      // A planned table with an address has them: the address folds them.
+      if (!planned) {
+         throw new Error(
+            `What the build of ${sourceID} reads was not recorded`,
+         );
+      }
+      return planned;
+   };
+   return {
+      live: async (sourceID) => pkg.readLiveUpstreamTypes!(plannedOf(sourceID)),
+      ofEntry: (sourceID, schemas) =>
+         typesOfEntry(plannedOf(sourceID), schemas),
+   };
 }
 
 /**

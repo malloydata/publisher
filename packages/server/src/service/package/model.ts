@@ -87,6 +87,7 @@ import {
    currentPackageLoadPool,
    deserializeError,
 } from "./load/package_load_pool";
+import { contractConfig } from "../inputs/contract_config";
 import { compileServedCopyOnWorker } from "./load/served_copy_compile";
 import type { SerializedModel } from "./load/protocol";
 import { decodeSerializedModel } from "./load/protocol_decode";
@@ -3354,8 +3355,17 @@ export class Model {
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          pinned,
          // Off this thread when a load worker is free; inline otherwise.
-         compileElsewhere: (args) =>
-            compileServedCopyOnWorker(currentPackageLoadPool(), args),
+         compileElsewhere: (args) => {
+            const contract = this.policy.inputContract?.();
+            return compileServedCopyOnWorker(currentPackageLoadPool(), {
+               ...args,
+               ...(contract ? { contract } : {}),
+            });
+         },
+         contractConfig: (config) => {
+            const contract = this.policy.inputContract?.();
+            return contract && contractConfig(config, contract);
+         },
       });
    }
 

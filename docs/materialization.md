@@ -37,6 +37,8 @@ A misspelled route fails the publish and the load with code `materialization-nea
 
 A database table's container is checked when the package is planned, once per connection and container: a BigQuery dataset in the project the `name=` names (`name="proj.analytics.t"`), else the connection's billing project, where the build's unqualified `CREATE TABLE` lands (not its default project, when the two differ), and in the connection's location when it declares one; a Postgres, Snowflake or DuckDB schema. A table whose container does not exist, or whose BigQuery dataset is in another location than the connection's, is refused, with reason `container_not_found` in `refusedSources` and a `*-not-built` warning naming the container (and both locations, for a mismatch), and answers live: create the container, or change `name=`. It is planned once a reload, or a connection change's plan refresh, finds the container. A read that fails (a permission, the network, its 15-second timeout) refuses nothing; the build checks again before it writes anything, and stops there with a `container_not_found` error, not retryable, rather than failing on the warehouse's own "not found". Other dialects are not checked.
 
+A published version is checked when it is published, not when it loads. Its publish warns under the same `*-not-built` code, with the same `reason`, and refuses nothing: the source stays in the version's build plan, so the plan does not depend on what the database holds when the version loads. With no table built it answers live. The build checks the container before it writes anything and fails that source alone, and a run after the container exists builds it with no reload. The same holds for a BigQuery build that reads two locations, below: publish warns, and the build fails.
+
 On BigQuery the plan also reads the location of each dataset a build reads, once per connection and dataset, beside the `name=` containers. No one BigQuery query reads across locations, so a build whose reads span two locations (a table in a `US` dataset joined to one in `EU`) would fail at the warehouse. It is refused instead, with reason `cross_connection_location` in `refusedSources` and a `*-not-built` warning naming each location and its datasets, and answers live. Publisher never moves a source on its own: declare an `#(extract)` of each side into one database ([extracts](extracts.md)) and query the extracts, which read their copies there. No stored table is built over an extract (`extract_reader_stored`, [Stored tables over an extract](extracts.md#stored-tables-over-an-extract)), so the refused build itself stays answered live. A dataset whose location cannot be read, or that its read does not find, refuses nothing, and a build whose reads are not known (an `.sql()` source) is not checked. Other dialects are not checked.
 
 The name is a plain identifier path: dot-separated segments of letters, digits, `_` and `-`. Publisher quotes each segment for the target warehouse itself, so case is preserved (`name="OrdersDaily"` creates `OrdersDaily`) and a reserved word works (`name="order"`). Don't quote inside the value: a name holding quotes, spaces, backticks or semicolons, such as `name="\"Orders Daily\""`, fails the publish and the load (`materialize-invalid`), because the name is written into the build's DDL.
@@ -768,7 +770,10 @@ or dropped upstream moves the address even though the build's SQL is unchanged (
 dropped or retyped beside it does not): the table built from the old column is no longer the
 source's, the source answers live, and the next run builds a new table rather than carrying or
 reusing the old one. The types are read when a package is first loaded in a process and again on
-every explicit reload or publish, as Malloy's own schemas are. A read whose catalog query or
+every explicit reload or publish, as Malloy's own schemas are. **A published version is the
+exception, from 0.30.0:** its types come from its [input contract](inputs.md#2-contracts), so
+its addresses never move while it is served, and each incremental refresh looks for a retyped column
+itself ([below](#a-retyped-column-under-an-incremental-table)). A read whose catalog query or
 connection fails is retried with backoff within the read's 15-second timeout; a read that still
 fails keeps the table's last reading, so a passing failure never moves an address. A table this
 process has never read is not addressed by an unknown schema: each source whose build reads it is
@@ -781,10 +786,31 @@ unqualified name the catalog holds in more than one schema `ambiguous`: each a s
 the address, so such a source is planned and built. A manifest entry's `upstreamSchemas` records each
 table's reading, `unread` one of the `UnreadReason` values (the same set a
 `database-table-unreadable` warning's `reason` takes): `not_found`, `ambiguous`, `unparseable`, or
-the failed read, `connection_failed`, `timed_out`, `catalog_query_failed` or `not_read`. A source whose tables cannot be known (an
-`.sql()` source or a raw SQL expression in its lineage, so no `reads`) folds nothing: a column
-retyped under it is not seen, and is handled at the bind as below. Each build records what it
-read on its manifest entry (`upstreamSchemas`).
+the failed read, `connection_failed`, `timed_out`, `catalog_query_failed` or `not_read`. An `.sql()`
+source folds the name and type of every column of its output, as its compile read them, and a raw SQL
+expression folds every column of each table it is written over; neither has `reads` or
+`upstreamSchemas` on its plan entry, since the tables its SQL names are not known. Each build
+records the tables it read on its manifest entry (`upstreamSchemas`).
+
+<a id="a-retyped-column-under-an-incremental-table"></a>**A retyped column under an incremental
+table.** From 0.30.0 a full build of a `refresh="incremental"` table records, on its ledger entry
+(`LedgerEntry.upstreamTypes`), the types of the upstream columns it read, taken from the database just
+before its SQL ran. Each type is the database's own, precision included (`DECIMAL(10,2)`), but for the
+output of an `.sql()` source outside DuckDB and MotherDuck. Postgres names its type without the
+precision (`numeric`). On BigQuery and Snowflake it is Malloy's type, which tells a whole number from
+any other number (`INT64` to `NUMERIC` is seen). It does not tell BigQuery's `NUMERIC`, `BIGNUMERIC`
+and `FLOAT64` apart, one scale from another, Snowflake's `FLOAT` from a `NUMBER` with a scale or its
+`TIMESTAMP_NTZ` from its `TIMESTAMP_LTZ`, or what an array, a struct, or a Snowflake object or map
+holds. A change those types do not show does not rebuild the table, which can then hold rows from
+before and after it: rebuild it with `--reseed`.
+Before each later refresh the run reads those types again, one catalog read per
+upstream table and one describe per `.sql()` read, and compares. When they differ, that refresh is one
+full rebuild, which records the new types, and the next is incremental again; a column the source does
+not read changes nothing. When the types cannot be read, the refresh fails and the table keeps its rows
+and its record. A query never reads them. A table built before 0.30.0 is compared with its bound
+manifest entry's `upstreamSchemas` when that entry is the build its boundary names; one that reads
+through `.sql()` or uses a raw SQL expression has none, and is rebuilt in full once. This holds with
+`refuseOnDrift` on or off.
 
 A reload or a save that fails to compile keeps the previous model serving, reported `stale`, with
 every table it reads: what Publisher compiles over that model to answer a query (a rollup's query,

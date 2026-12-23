@@ -21,6 +21,7 @@
  * crosses the package-load worker.
  */
 
+import { redactSecrets } from "../../redaction";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { escapeControl, identifier, stringLiteral } from "../core/malloy_text";
 import {
@@ -37,6 +38,16 @@ import {
 } from "../model/ir/column_reads";
 import type { InputVerdict } from "./verdict";
 import { columnNamed } from "../materialization/domain/column_diff";
+import {
+   isFailedRead,
+   type UnreadReason,
+} from "../materialization/domain/types";
+import {
+   upstreamTableKey,
+   type UpstreamSchemaReading,
+   type UpstreamSchemaReadings,
+   type UpstreamTable,
+} from "../materialization/domain/upstream_schemas";
 import { canonicalJson } from "../address/digest";
 
 /**
@@ -103,6 +114,16 @@ export interface VersionContract {
    /** The release that captured it; absent before 0.26.0. */
    capturedBy?: ContractRelease;
    inputs: InputContract[];
+   /**
+    * The native column types of the upstream tables the version's build plan
+    * reads, as its publish read them, by `upstreamTableKey`: what the tables'
+    * addresses fold, so a plan compiled later, or by a run, names the same
+    * addresses with no catalog read. Only what a catalog said, never a read
+    * that failed. Absent before 0.30.0, and for a version that stores
+    * nothing: a table it does not hold is read live, once
+    * ({@link withUpstreamReadings}).
+    */
+   upstreamSchemas?: UpstreamSchemaReadings;
 }
 
 /** One field of a Malloy schema, as far as this module reads it. */
@@ -737,6 +758,11 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       if (release) r.capturedBy = release;
       else delete r.capturedBy;
    }
+   if (r.upstreamSchemas !== undefined) {
+      const readings = upstreamReadingsOf(r.upstreamSchemas);
+      if (readings) r.upstreamSchemas = readings;
+      else delete r.upstreamSchemas;
+   }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];
    const kept: {
@@ -824,6 +850,233 @@ export function decodeContract(raw: unknown): VersionContract {
    return contract;
 }
 
+/**
+ * `value` as a reading a catalog gave, or undefined when it is not one. Its
+ * native types are any text, not held to `rawTypeRefusal` as a column's is:
+ * they are hashed, compared and reported, never pasted into SQL, and a type a
+ * catalog really gives can fail that check (a struct past its length limit,
+ * or with a member named `update`). Leaving such a table out would have every
+ * load read it live.
+ */
+function readingOf(value: unknown): UpstreamSchemaReading | undefined {
+   if (!isRecord(value)) return undefined;
+   if (value.unread !== undefined) {
+      // Only what a catalog holds is kept, never a failed read.
+      return typeof value.unread === "string" &&
+         !isFailedRead(value.unread as UnreadReason)
+         ? { unread: value.unread as UnreadReason }
+         : undefined;
+   }
+   if (
+      // An earlier reading, in place of a read that failed.
+      value.standIn !== undefined ||
+      !Array.isArray(value.columns) ||
+      !value.columns.every(
+         (c) =>
+            isRecord(c) &&
+            typeof c.name === "string" &&
+            typeof c.nativeType === "string",
+      ) ||
+      (value.dialect !== undefined && typeof value.dialect !== "string")
+   ) {
+      return undefined;
+   }
+   return {
+      columns: (value.columns as { name: string; nativeType: string }[]).map(
+         ({ name, nativeType }) => ({ name, nativeType }),
+      ),
+      ...(value.dialect !== undefined
+         ? { dialect: value.dialect as string }
+         : {}),
+   };
+}
+
+/**
+ * A contract's `upstreamSchemas` as decoded: one that does not read as a
+ * catalog's reading is left out, so that table is read live, never a reason
+ * to refuse the contract.
+ */
+function upstreamReadingsOf(
+   raw: unknown,
+): Record<string, UpstreamSchemaReading> | undefined {
+   if (!isRecord(raw)) return undefined;
+   const readings = Object.entries(raw).flatMap(([key, value]) => {
+      const reading = readingOf(value);
+      return reading ? [[key, reading] as const] : [];
+   });
+   return readings.length > 0 ? Object.fromEntries(readings) : undefined;
+}
+
+/**
+ * `contract` with those of `readings` it does not hold: a capture's plan
+ * readings, or what an older version's contract lacks, read once. A reading
+ * it holds is never changed, and neither a failed read nor the earlier reading
+ * that stands in for one is kept. `contract` itself when nothing is added.
+ */
+export function withUpstreamReadings(
+   contract: VersionContract,
+   readings: UpstreamSchemaReadings,
+): VersionContract {
+   const held = contract.upstreamSchemas ?? {};
+   const added = Object.entries(readings).flatMap(([key, value]) => {
+      const reading = Object.hasOwn(held, key) ? undefined : readingOf(value);
+      return reading ? [[key, reading] as const] : [];
+   });
+   return added.length === 0
+      ? contract
+      : {
+           ...contract,
+           upstreamSchemas: { ...held, ...Object.fromEntries(added) },
+        };
+}
+
+/** Those of `readings` that say a catalog holds no columns of their table. */
+export function unreadOnly(
+   readings: UpstreamSchemaReadings,
+): UpstreamSchemaReadings {
+   return Object.fromEntries(
+      Object.entries(readings).filter(([, r]) => r && "unread" in r),
+   );
+}
+
+/**
+ * `planned`, a plan's readings, with `now`'s of `tables`. A table whose
+ * read now failed, or that no longer reads as the plan read it, has none: the
+ * plan's would be taken for what the table holds, and `now`'s would move the
+ * addresses the plan in force gave.
+ */
+export function withReadingsNow(
+   planned: UpstreamSchemaReadings,
+   tables: readonly UpstreamTable[],
+   now: UpstreamSchemaReadings,
+): UpstreamSchemaReadings {
+   const out: Record<string, UpstreamSchemaReading> = { ...planned };
+   for (const key of tables.map(upstreamTableKey)) {
+      const before = out[key];
+      const agrees =
+         !before ||
+         "unread" in before ||
+         JSON.stringify(columnsOf(before)) ===
+            JSON.stringify(columnsOf(now[key]));
+      if (agrees && now[key]) out[key] = now[key];
+      else delete out[key];
+   }
+   return out;
+}
+
+/** A reading's columns, or undefined when it has none. */
+function columnsOf(
+   reading: UpstreamSchemaReading | undefined,
+): [string, string][] | undefined {
+   return reading && "columns" in reading
+      ? reading.columns.map((c) => [c.name, c.nativeType])
+      : undefined;
+}
+
+/**
+ * The tables `contract` holds a column of with no native type, that no
+ * reading it holds says it cannot have: the capture's catalog read failed, or
+ * ran out of time.
+ */
+export function tablesLackingNativeTypes(
+   contract: VersionContract,
+): UpstreamTable[] {
+   const held = contract.upstreamSchemas ?? {};
+   return contract.inputs
+      .filter(
+         (i) =>
+            i.kind === "table" &&
+            i.columns.some((c) => c.nativeType === undefined),
+      )
+      .map((i) => ({ connectionName: i.connectionName, table: i.handle }))
+      .filter((t) => !Object.hasOwn(held, upstreamTableKey(t)));
+}
+
+/** `PackageWarning.code` of the tables whose column types a contract lacks. */
+export const UPSTREAM_TYPES_UNREAD = "upstream-types-unread";
+
+/** The most tables an `upstream-types-unread` warning names. */
+const UNREAD_TABLES_NAMED = 10;
+
+/**
+ * What `upstream-types-unread` says of `tables`, one or more, each name
+ * redacted as a caller's text is: a DuckDB table can be a storage URL, whose
+ * bucket and signature are not for a package's readers.
+ */
+export function upstreamTypesUnreadMessage(
+   tables: readonly UpstreamTable[],
+): string {
+   const named = tables
+      .slice(0, UNREAD_TABLES_NAMED)
+      .map(
+         (t) =>
+            `"${redactSecrets(t.table)}" (connection "${redactSecrets(t.connectionName)}")`,
+      )
+      .join(", ");
+   const more = tables.length - UNREAD_TABLES_NAMED;
+   return (
+      `The version's input contract does not hold the database's column types of ${named}${more > 0 ? ` and ${more} more` : ""}: ` +
+      `they could not be read, or changed while this version loaded. A later load reads them again, and a stored table built from one of these before then may be rebuilt once.`
+   );
+}
+
+/**
+ * `contract` with each table column's missing native type taken from the
+ * reading it holds of that table, but for a table `leave` names. One it holds
+ * is never changed. `contract` itself when nothing is added.
+ */
+export function withNativeTypes(
+   contract: VersionContract,
+   leave: (table: UpstreamTable) => boolean = () => false,
+): VersionContract {
+   let added = false;
+   const inputs = contract.inputs.map((input) => {
+      if (input.kind !== "table") return input;
+      const table = {
+         connectionName: input.connectionName,
+         table: input.handle,
+      };
+      const reading = contract.upstreamSchemas?.[upstreamTableKey(table)];
+      if (!reading || !("columns" in reading) || leave(table)) return input;
+      const types = new Map(
+         reading.columns.map((c) => [c.name, c.nativeType] as const),
+      );
+      const columns = input.columns.map((column) => {
+         if (column.nativeType !== undefined) return column;
+         const nativeType = nativeTypeOf(types, column.name);
+         if (nativeType === undefined || rawTypeRefusal(nativeType)) {
+            return column;
+         }
+         added = true;
+         return { ...column, nativeType };
+      });
+      return { ...input, columns };
+   });
+   return added ? { ...contract, inputs } : contract;
+}
+
+/**
+ * The reading of each of `tables`: the contract's where it holds one, and
+ * `read`'s of the rest, which is not called when there is none.
+ */
+export async function readingsThroughContract(
+   contract: Pick<VersionContract, "upstreamSchemas"> | undefined,
+   tables: UpstreamTable[],
+   read: (tables: UpstreamTable[]) => Promise<UpstreamSchemaReadings>,
+): Promise<UpstreamSchemaReadings> {
+   const held = contract?.upstreamSchemas ?? {};
+   const missing = tables.filter(
+      (t) => !Object.hasOwn(held, upstreamTableKey(t)),
+   );
+   const live = missing.length > 0 ? await read(missing) : {};
+   return Object.fromEntries(
+      tables.map((t) => {
+         const key = upstreamTableKey(t);
+         return [key, Object.hasOwn(held, key) ? held[key] : live[key]];
+      }),
+   );
+}
+
 /** `skipped` as one line, for a finding's `detail.reason` and a log. */
 export function skippedInputsText(
    skipped: readonly SkippedContractInput[],
@@ -874,6 +1127,11 @@ export function inputRowsOf(contract: VersionContract): InputRowWire[] {
 export interface PackageLoadInputs {
    /** The stored contract to load with; the load captures none. */
    contract?: VersionContract;
+   /**
+    * With `contract`: this server keeps it, so the load reads the native
+    * types its capture could not, once. A host's is completed by its host.
+    */
+   completes?: true;
    /** False: capture none (a host's version with no contract). */
    capture?: boolean;
    /**

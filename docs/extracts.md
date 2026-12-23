@@ -364,6 +364,12 @@ through its leg, as a query would be answered. The extract is built from that an
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
   the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `SOURCE_REFUSED` (its own `extract-*` finding)
   naming that upstream, and the package still loads.
+- In a published version, a `name=` schema that does not exist, or a BigQuery build across two
+  locations, is no such refusal ([docs/materialization.md](materialization.md)). Both the stored
+  table and the extract stay in the plan. The publish's `*-not-built` warning on the stored table
+  names the extracts that read it, and a run fails both. Until a run builds the extract its readers
+  answer 409 `SOURCE_REFUSED` (`load-table-unbuilt`), never the origin's rows. Once the schema
+  exists, the next run builds both, with no reload.
 - Which persisted views it reads is read from its compiled query: a view is read wherever the
   query reaches it, by a call, a nest, a join to it, a query-shaped source over it
   (`source: s is v -> by_id`), an extension it is called through, or another view built on it,

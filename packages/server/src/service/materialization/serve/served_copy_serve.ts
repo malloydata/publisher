@@ -61,7 +61,10 @@ import {
    sqlEmbedReads,
 } from "./sql_embed_reads";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
-import { type ModelConnectionInput } from "../../model/model_runtime";
+import {
+   makeHydrationRuntime,
+   type ModelConnectionInput,
+} from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
 import { detachedNode, SourceMap } from "../text/source_map";
@@ -336,6 +339,12 @@ interface ServedCopyHost {
       /** The pass's `virtualMap`, which a `.sql()` source's `%{}` reads. */
       virtualMap: VirtualMap;
    }): Promise<Awaited<ReturnType<CopyLoad>> | undefined>;
+   /**
+    * `config` with each schema read a published version's input contract
+    * holds answered from it, for a pass compiled inline; undefined when the
+    * model has no contract. The compiled model runs over `config` itself.
+    */
+   contractConfig?(config: MalloyConfig): MalloyConfig | undefined;
 }
 
 /** How many declined queries one compiled copy remembers before starting over. */
@@ -2139,7 +2148,12 @@ export class ServedCopyServe {
       // source: its handle must resolve at compile time too.
       const virtualMap = buildVirtualMap(rerooted);
       const modelPath = this.host.modelPath();
-      const compiler = packageFiles(packagePath, modelPath, config);
+      const answering = this.host.contractConfig?.(config);
+      const compiler = packageFiles(
+         packagePath,
+         modelPath,
+         answering ?? config,
+      );
       return async (files) => {
          const offThread = compileStarted("served");
          let elsewhere: Awaited<ReturnType<CopyLoad>> | undefined;
@@ -2166,9 +2180,20 @@ export class ServedCopyServe {
             });
             const model = await materializer.getModel();
             inline("inline", "compiled");
+            const def = modelDefOf(model as Parameters<typeof modelDefOf>[0]);
+            // Queries run on the copy's own connections, as after a compile
+            // on the load worker.
+            if (answering) {
+               const own = makeHydrationRuntime(packagePath, config);
+               return {
+                  materializer: own._loadModelFromModelDef(def as ModelDef),
+                  def,
+                  runtime: own,
+               };
+            }
             return {
                materializer,
-               def: modelDefOf(model as Parameters<typeof modelDefOf>[0]),
+               def,
                runtime: runtime as unknown as GraftRuntime,
             };
          } catch (err) {

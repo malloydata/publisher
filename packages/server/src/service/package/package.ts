@@ -23,6 +23,7 @@ import {
    inputCheckMode,
    type LoadFinding,
 } from "../inputs/binding_check";
+import { contractConfig } from "../inputs/contract_config";
 import type { LoadInputsResult } from "./load/protocol";
 import { checkFileOf } from "../inputs/check_file";
 import {
@@ -34,7 +35,15 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   readingsThroughContract,
    skippedInputsText,
+   tablesLackingNativeTypes,
+   unreadOnly,
+   UPSTREAM_TYPES_UNREAD,
+   upstreamTypesUnreadMessage,
+   withNativeTypes,
+   withReadingsNow,
+   withUpstreamReadings,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -53,6 +62,7 @@ import {
    withPackageLoadDeadline,
 } from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
+import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import {
    ALL_PEERS,
    type DigestPeers,
@@ -89,12 +99,14 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "../materialization/plan/increment
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
    catalogConnection,
+   connectionAsConfigured,
    inheritConnectionConfigs,
    isExtractBound,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
    extractScopeOf,
+   recordConnectionsAsConfigured,
    recordConnectionType,
 } from "../connections/connection_type";
 import { UnknownConnectionKeys } from "../address/stored_identity";
@@ -102,6 +114,7 @@ import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { droppedEntryWarnings } from "../versions/version_file_hashes";
 import {
+   readLiveUpstreamTypes,
    readTargetContainers,
    readUpstreamSchemas,
    reportRefusedLoadPlan,
@@ -113,10 +126,12 @@ import {
    withoutWithheldKeys,
    unfinalizedPostgresSQL,
 } from "../materialization";
+import type { PlannedReads } from "../materialization/domain/compiled_build_plan";
 import {
    type UpstreamSchemaReadings,
    type UpstreamTable,
    upstreamTableKey,
+   type UpstreamTypes,
 } from "../materialization/domain/upstream_schemas";
 import {
    type TargetContainer,
@@ -749,7 +764,6 @@ function contractLoadRequest(
    const checkFile = checkFileOf(contract);
    return {
       contract,
-      mode: inputCheckMode(),
       contractLargeColumns: settings.get("contractLargeColumns"),
       ...(checkFile ? { checkFile } : {}),
    };
@@ -872,6 +886,8 @@ export class Package implements LoadGatedPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
+   /** Whether this load read readings the contract it was handed lacked ({@link completeInputContract}). */
+   private completedContract = false;
    /**
     * Whether a binding check has run on this copy: on its load when it was
     * handed its contract, or on a later manifest bind when it captured it.
@@ -888,6 +904,8 @@ export class Package implements LoadGatedPackage {
     * (docs/inputs.md, §2).
     */
    private skippedInputsFinding: LoadFinding | undefined;
+   /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
+   private upstreamTypesUnread: readonly UpstreamTable[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -912,6 +930,7 @@ export class Package implements LoadGatedPackage {
       packageName: () => this.packageName,
       environmentName: () => this.environmentName,
       versionId: () => this.getVersionId(),
+      inputContract: () => this.getInputContract(),
       metadata: () => this.packageMetadata,
       models: () => this.models,
       modelPolicy: () => this.modelPolicy,
@@ -2685,6 +2704,7 @@ export class Package implements LoadGatedPackage {
 
          enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
+         await pkg.completeInputContract(inputs?.completes === true);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.binding.pushServedCopyContextToModels();
          // The generation each extract's readers read, and its dataAsOf,
@@ -3314,6 +3334,63 @@ export class Package implements LoadGatedPackage {
    /** Whether this load captured its contract (a strict load), rather than being handed one. */
    public capturedInputContract(): boolean {
       return this.capturedContract;
+   }
+
+   /**
+    * Whether this load read what the whole contract it was handed lacked (one
+    * captured before 0.30.0), which its store then keeps. Never one this
+    * release left inputs out of: writing it back would lose them.
+    */
+   public completedInputContract(): boolean {
+      return this.completedContract && !this.leftContractInputsOut();
+   }
+
+   /**
+    * Add the upstream types the plan in force read to a contract this load
+    * captured, or that this server keeps (`completes`), so every later plan of
+    * it, a run's included, names the same addresses: never to a host's. What
+    * the contract holds already is never changed. A table with native types
+    * the capture's catalog read did not get is read again, past any earlier
+    * reading of it, unless this load found it changed. Its types are added
+    * when that read succeeds and the plan in force read the same; otherwise
+    * the contract goes without them, for a later load to add, and the package
+    * warns `upstream-types-unread`.
+    */
+   private async completeInputContract(completes: boolean): Promise<void> {
+      const contract = this.inputs?.contract;
+      if (!contract || !(completes || this.capturedContract)) return;
+      const planned = this.mz.plan.upstreamSchemas;
+      const changed = (t: UpstreamTable) =>
+         this.inputFindings.some(
+            (f) =>
+               f.severity !== "info" &&
+               f.detail?.virtualName === t.table &&
+               f.detail?.connection === t.connectionName,
+         );
+      // An extract's target has none to read: its binder answers it.
+      const readable = (t: UpstreamTable) =>
+         !namesExtractAddress(t.table) && !changed(t);
+      const lacking = tablesLackingNativeTypes(
+         withUpstreamReadings(contract, unreadOnly(planned)),
+      ).filter(readable);
+      const completed = withNativeTypes(
+         withUpstreamReadings(
+            contract,
+            lacking.length === 0
+               ? planned
+               : withReadingsNow(
+                    planned,
+                    lacking,
+                    await this.readUpstreamSchemasNow(lacking),
+                 ),
+         ),
+         changed,
+      );
+      this.upstreamTypesUnread =
+         tablesLackingNativeTypes(completed).filter(readable);
+      if (completed === contract) return;
+      this.inputs = { ...this.inputs, contract: completed };
+      this.completedContract = !this.capturedContract;
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -4169,7 +4246,7 @@ export class Package implements LoadGatedPackage {
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
     * `refreshSchemas` refetches every schema the load reads, as a reload
-    * does. `install` installs the plan derived, under the caller's lock and
+    * does, but for those a published version's contract holds. `install` installs the plan derived, under the caller's lock and
     * only if it is still current (see {@link PlanLifecycle.refresh}).
     * Resolves true when it was derived and installed.
     */
@@ -4184,6 +4261,7 @@ export class Package implements LoadGatedPackage {
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
       return this.mz.plan.refresh(async () => {
+         const contract = this.getInputContract();
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
                upstreamSchemas: readUpstreamSchemas,
@@ -4203,6 +4281,9 @@ export class Package implements LoadGatedPackage {
                // the one already running.
                background: true,
                ...(refreshSchemas ? { refreshSchemas: true } : {}),
+               // A published version plans what its contract holds, whatever
+               // its connections hold by now.
+               ...(contract ? { inputs: { contract, unchecked: true } } : {}),
             }),
          );
          return outcome.buildPlan;
@@ -4895,12 +4976,28 @@ export class Package implements LoadGatedPackage {
    /**
     * The input contract's package-level warnings (`load-contract-large`,
     * docs/inputs.md Appendix A): on the publish and dry-run answers, which
-    * capture the contract, and on every load that checks it.
+    * capture the contract, and on every load that checks it; and the tables
+    * whose types it does not hold, on the publish that could not read them
+    * and on each later load that tries again and cannot.
     */
    private inputContractWarnings(): ApiPackageWarning[] {
-      return this.inputFindings
+      const warnings = this.inputFindings
          .filter((f) => f.scope === "package")
-         .map((f) => ({ code: f.code, severity: "warn", message: f.message }));
+         .map(
+            (f): ApiPackageWarning => ({
+               code: f.code,
+               severity: "warn",
+               message: f.message,
+            }),
+         );
+      if (this.upstreamTypesUnread.length > 0) {
+         warnings.push({
+            code: UPSTREAM_TYPES_UNREAD,
+            severity: "warn",
+            message: upstreamTypesUnreadMessage(this.upstreamTypesUnread),
+         });
+      }
+      return warnings;
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
@@ -5160,10 +5257,14 @@ export class Package implements LoadGatedPackage {
       return this.mz.binding.manifestRebindUnchanged(key);
    }
 
-   /** See {@link BuildPlanPackage.readTargetContainers}. */
-   public readTargetContainers(
+   /**
+    * See {@link BuildPlanPackage.readTargetContainers}. None is read for a
+    * version loaded with its contract: they were read when it was published.
+    */
+   public async readTargetContainers(
       containers: TargetContainer[],
    ): Promise<TargetContainerReadings> {
+      if (this.getInputContract() && !this.capturedContract) return {};
       return readTargetContainers({
          containers,
          connection: (name) =>
@@ -5183,17 +5284,26 @@ export class Package implements LoadGatedPackage {
       const extractBound = async (name: string) =>
          isExtractBound(await this.getMalloyConnection(name));
       if (use === "load") {
-         return readUpstreamSchemas({
+         // What the version's contract holds is never read again.
+         return readingsThroughContract(
+            this.inputs?.contract,
             tables,
-            connection,
-            refresh: this.refreshesUpstreamSchemas,
-            extractBound,
-            packageName: this.packageName,
-         });
+            (missing) =>
+               readUpstreamSchemas({
+                  tables: missing,
+                  connection,
+                  refresh: this.refreshesUpstreamSchemas,
+                  extractBound,
+                  packageName: this.packageName,
+               }),
+         );
       }
       // A run addresses each source as the plan in force does: its load's
       // readings, and a reading only of a table that plan did not read.
-      const known = this.mz.plan.upstreamSchemas;
+      const known = {
+         ...this.mz.plan.upstreamSchemas,
+         ...this.inputs?.contract?.upstreamSchemas,
+      };
       const unknown = tables.filter((t) => !(upstreamTableKey(t) in known));
       const read = unknown.length
          ? await readUpstreamSchemas({
@@ -5210,6 +5320,35 @@ export class Package implements LoadGatedPackage {
             return [key, known[key] ?? read[key]];
          }),
       );
+   }
+
+   /** What `tables` hold now: no earlier reading answers, and none is replaced. */
+   private readUpstreamSchemasNow(
+      tables: UpstreamTable[],
+   ): Promise<UpstreamSchemaReadings> {
+      return readUpstreamSchemas({
+         tables,
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
+         refresh: true,
+         keepLastOnFailure: false,
+         recordReading: false,
+         extractBound: async (name) =>
+            isExtractBound(await this.getMalloyConnection(name)),
+         packageName: this.packageName,
+      });
+   }
+
+   /** See {@link MaterializationPackage.readLiveUpstreamTypes}. */
+   public readLiveUpstreamTypes(planned: PlannedReads): Promise<UpstreamTypes> {
+      return readLiveUpstreamTypes({
+         planned,
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
+         extractBound: async (name) =>
+            isExtractBound(await this.getMalloyConnection(name)),
+         packageName: this.packageName,
+      });
    }
 
    /**
@@ -5399,6 +5538,14 @@ export class Package implements LoadGatedPackage {
 
    public getMalloyConfig(): MalloyConfig {
       return this.malloyConfig;
+   }
+
+   /** See {@link BuildPlanPackage.getCompileConfig}. */
+   public getCompileConfig(): MalloyConfig {
+      const contract = this.getInputContract();
+      return contract
+         ? contractConfig(this.malloyConfig, contract)
+         : this.malloyConfig;
    }
 
    /** See {@link BuildPlanPackage.boundTableContract}. */
@@ -7299,6 +7446,12 @@ export class Package implements LoadGatedPackage {
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
       inheritConnectionConfigs(malloyConfig, getEnvironmentMalloyConfig);
+      // Its own sandbox is looked up.
+      recordConnectionsAsConfigured(malloyConfig, async (name) =>
+         name === PACKAGE_SANDBOX_CONNECTION
+            ? undefined
+            : connectionAsConfigured(getEnvironmentMalloyConfig(), name),
+      );
       // And the environment's session-cap findings (sessions-cap-too-small).
       inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {

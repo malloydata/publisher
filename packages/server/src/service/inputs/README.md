@@ -31,7 +31,8 @@ What it does not do:
 
 ## Interface
 
-**Public files:** `binding_check.ts` and `contract.ts`.
+**Public files:** `binding_check.ts`, `contract.ts`, `contract_config.ts` and
+`uncached_schema_read.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -61,8 +62,12 @@ The other outside imports below are ratchet entries in
   used by `package/load/package_load_worker.ts`.
 - [`check_file.ts`](./check_file.ts): `checkFileOf`, used by
   `package/package.ts`.
+- [`contract_config.ts`](./contract_config.ts): `contractConfig`, a package's
+  Malloy config whose compiles read their schemas from the version's contract. Used by `package/` for the main thread's compiles
+  (a served copy's, a run's plan).
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
-  `package/load/package_load_pool.ts` and `extracts/extract_binding.ts`.
+  `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
+  `materialization/run/live_upstream_types.ts`.
 - [`inputs_metrics.ts`](./inputs_metrics.ts): used by `environment/`,
   `package/`, `query/` and `server_root/environment_store.ts`.
 

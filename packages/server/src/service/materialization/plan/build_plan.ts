@@ -2850,6 +2850,12 @@ export function finishBuildPlan(
        * checked.
        */
       targetContainers?: TargetContainerReadings;
+      /**
+       * The plan is a published version's: what `targetContainers` finds is
+       * a warning ({@link targetWarnings}) and refuses nothing, so the
+       * version's plan never depends on what its database holds.
+       */
+      warnOfTargets?: boolean;
       connections: Map<string, MalloyConnection>;
       /** The package names its tables per version (`scope: "version"`). */
       versionScoped: boolean;
@@ -2926,13 +2932,14 @@ export function finishBuildPlan(
       addresses: planAddresses({ ...plan, tableFolds, textAddresses }),
    };
    type Full = typeof full;
-   return applyRefusals<Full>(full, [
+   const refusingTargets = ctx.warnOfTargets ? undefined : ctx.targetContainers;
+   const finished = applyRefusals<Full>(full, [
       rewrittenNames,
       collidingMaterialize,
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
       upstreamUnread,
-      (p) => missingContainers(p, ctx.targetContainers),
-      (p) => spanningLocations(p, ctx.targetContainers),
+      (p) => missingContainers(p, refusingTargets),
+      (p) => spanningLocations(p, refusingTargets),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
       // After every refusal that names what to change: a table with no
@@ -2942,6 +2949,36 @@ export function finishBuildPlan(
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
    ]);
+   if (!ctx.warnOfTargets) return finished;
+   return {
+      ...finished,
+      annotationFindings: [
+         ...finished.annotationFindings,
+         ...targetWarnings(finished, ctx.targetContainers),
+      ],
+   };
+}
+
+/**
+ * What {@link missingContainers} and {@link spanningLocations} would refuse,
+ * as warnings on sources the plan keeps: each under its mechanism's
+ * `*-not-built` code and the same `reason`, with no refusal record. The
+ * build checks the container again before it writes anything.
+ */
+function targetWarnings(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+   readings: TargetContainerReadings | undefined,
+): PackageAnnotationFinding[] {
+   const why = "since a run that builds it fails";
+   return [
+      ...missingContainers(compiled, readings, why).findings,
+      ...spanningLocations(compiled, readings, why).findings,
+   ].map(({ refused, ...finding }) => ({
+      ...finding,
+      ...(refused
+         ? { reason: refused.reason, plannedSourceID: refused.sourceID }
+         : {}),
+   }));
 }
 
 /** One refusal pass of {@link finishBuildPlan}, over the plan the passes before it left. */
@@ -4004,6 +4041,8 @@ function untextable(
 function missingContainers(
    compiled: Omit<FinishedBuildPlan, "connections">,
    readings: TargetContainerReadings | undefined,
+   /** See {@link notBuiltFinding}. */
+   answered?: string,
 ): Refusals & { missingContainers: Record<string, TargetContainer> } {
    const missing: Record<string, TargetContainer> = {};
    if (!readings) return { ...NO_REFUSALS, missingContainers: missing };
@@ -4027,6 +4066,7 @@ function missingContainers(
             sourceID,
             "container_not_found",
             missingContainerReason(target, source.dialectName, reading),
+            answered,
          ),
       );
    }
@@ -4047,6 +4087,8 @@ function missingContainers(
 function spanningLocations(
    compiled: Omit<FinishedBuildPlan, "connections">,
    readings: TargetContainerReadings | undefined,
+   /** See {@link notBuiltFinding}. */
+   answered?: string,
 ): Refusals {
    if (!readings) return NO_REFUSALS;
    const shared = sharedTables(compiled);
@@ -4066,6 +4108,7 @@ function spanningLocations(
             sourceID,
             "cross_connection_location",
             spanningLocationsReason(locations),
+            answered,
          ),
       );
    }

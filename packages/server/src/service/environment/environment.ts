@@ -6980,7 +6980,9 @@ export class Environment {
             return {
                load: {
                   contract,
-                  ...(skipped.length > 0 ? { skippedInputs: skipped } : {}),
+                  ...(skipped.length > 0
+                     ? { skippedInputs: skipped }
+                     : { completes: true }),
                },
             };
          } catch (error) {
@@ -7100,7 +7102,12 @@ export class Environment {
             return;
          }
          const contract = loaded.getInputContract();
-         if (!contract || !loaded.capturedInputContract()) return;
+         if (
+            !contract ||
+            !(loaded.capturedInputContract() || loaded.completedInputContract())
+         ) {
+            return;
+         }
          await store.putCapturedVersionContract(
             environmentId,
             packageName,

@@ -83,21 +83,57 @@ const ROLLUP_JOIN_ONE_KEY_REPEATED_CODE = "rollup-join-one-key-repeated";
 /**
  * The findings on authored annotations: an unservable one (a valid
  * annotation not built here) is `warn`. A malformed one fails the load, so a
- * serving package carries none; it would be `error`.
+ * serving package carries none; it would be `error`. One on a table the plan
+ * keeps though no run can build it (`plannedSourceID`) names each of
+ * `extracts` that cannot be built for want of it.
  */
 export function annotationFindingWarnings(
    findings: readonly PackageAnnotationFinding[],
+   extracts: readonly PlannedExtract[] = [],
 ): ApiPackageWarning[] {
+   const unbuildable = new Set(
+      findings.flatMap((f) => f.plannedSourceID ?? []),
+   );
    return findings.map((finding) => ({
       ...(finding.model ? { model: finding.model } : {}),
       ...(finding.subject ? { subject: finding.subject } : {}),
-      message: finding.rewrite
-         ? `${finding.message}; ${finding.rewrite}`
-         : finding.message,
+      message:
+         (finding.rewrite
+            ? `${finding.message}; ${finding.rewrite}`
+            : finding.message) +
+         extractsWithout(finding.plannedSourceID, unbuildable, extracts),
       code: finding.code,
       ...(finding.reason ? { reason: finding.reason } : {}),
       severity: findingSeverity(finding),
    }));
+}
+
+/**
+ * What the warning on the table `sourceID` adds of the extracts it leaves
+ * unbuilt, or nothing. An extract needs each stored table it reads, but only
+ * one of a base's rollups, so one rollup counts only when no other can be built.
+ */
+function extractsWithout(
+   sourceID: string | undefined,
+   unbuildable: ReadonlySet<string>,
+   extracts: readonly PlannedExtract[],
+): string {
+   if (sourceID === undefined) return "";
+   const names = extracts
+      .filter(({ refusal, storedUpstreams = [] }) => {
+         const read = storedUpstreams.find((u) => u.sourceID === sourceID);
+         if (refusal || !read) return false;
+         return (
+            read.origin !== "rollup" ||
+            storedUpstreams.every(
+               (u) => u.origin !== "rollup" || unbuildable.has(u.sourceID),
+            )
+         );
+      })
+      .map((e) => `${e.label ?? e.queryName} (into="${e.target}")`)
+      .sort();
+   if (names.length === 0) return "";
+   return ` Nor can a run build an extract that reads its table: ${names.join(", ")}.`;
 }
 
 /**

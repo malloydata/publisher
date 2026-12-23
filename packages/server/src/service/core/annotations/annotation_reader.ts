@@ -2334,6 +2334,8 @@ export function editDistance(a: string, b: string): number {
 export type PackageAnnotationFinding = AnnotationFinding & {
    model?: string;
    refused?: RefusalKey;
+   /** The source it is about, when the plan keeps it: a published version's target warning. */
+   plannedSourceID?: string;
 };
 
 /** Where a refused declaration sits in the build plan's `refusedSources`. */

@@ -7896,6 +7896,15 @@ components:
             type: string
           description: The source's `merge_key=` dimensions, in declared order. A delta merges on them when present, and replaces
             the watermark range when absent (a keyless source).
+        upstreamTypes:
+          type: array
+          items:
+            type: array
+            items: {}
+          description: The upstream column types the table's last full build read, one list per table or `.sql()` query the
+            source reads. The next refresh reads the types again and rebuilds the table in full once when they differ.
+            Opaque; send it back unchanged. Without it the table can be rebuilt in full once. v0's
+            `LedgerEntry.upstreamTypes`.
         advancedAt:
           type: string
           format: date-time

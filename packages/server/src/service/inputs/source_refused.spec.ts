@@ -396,15 +396,23 @@ source: orders is duckdb.table('data/orders.parquet')
 });
 
 describe("observe mode", () => {
-   it("refuses nothing, and compiles live as before refusal shipped", async () => {
+   it("reports the drift and refuses nothing: the version compiles from its contract", async () => {
       setInputCheckModeForTests("observe");
       await writeOrders(false);
-      // Live, the file no longer compiles (revenue reads the dropped
-      // column): today's compile error fails the load, never a refusal.
-      const outcome = await load({ contract }).catch((e: unknown) => e);
+      const pkg = await load({ contract });
+      expect(pkg.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-missing",
+      );
+      expect(pkg.refusedInputCount()).toBe(0);
+      expect(pkg.refusedSources()).toEqual([]);
+      // Reading the dropped column fails as the database fails it, never as
+      // a refusal.
+      const outcome = await run(
+         pkg,
+         "run: orders -> { aggregate: x is sum(amount) }",
+      ).catch((e: unknown) => e);
       expect(outcome).toBeInstanceOf(Error);
       expect(outcome).not.toBeInstanceOf(SourceRefusedError);
-      expect(String((outcome as Error).message)).toContain("amount");
    });
 });
 

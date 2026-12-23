@@ -59,6 +59,8 @@ here:
 - [`upstream_schema_read.ts`](./upstream_schema_read.ts): a load's read of the
   native column types of the tables its sources read, used by `Package` and
   the package-load pool.
+- [`live_upstream_types.ts`](./live_upstream_types.ts): the upstream types an
+  incremental refresh compares, read live, used by `Package`.
 - [`target_container_read.ts`](./target_container_read.ts): whether a table's
   container (dataset, schema) exists.
 - [`cron_evaluator.ts`](./cron_evaluator.ts), `parseOwnedTableComment`
@@ -179,6 +181,7 @@ with the same build, drop and key check.
 | `incremental_apply.ts`          | Generating and applying a delta: bounds, probes, range replace and merge               |
 | `incremental_delta_strategy.ts` | A database incremental table's bounded delta, or `undefined` for a full rebuild        |
 | `incremental_upstream.ts`       | An incremental extension table's refresh over its parent's table                       |
+| `live_upstream_types.ts`        | The upstream column types a refresh compares with those its last full build recorded   |
 
 #### Extracts
 
