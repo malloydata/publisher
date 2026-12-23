@@ -8,4 +8,6 @@ These words now warn when they are written as an annotation, `#(word)` or `##(wo
 
 These warnings, and the near misses of `#(authorize)`, `#(access_filter)`, `#(secure)`, `#(classification)` and `#(carries)`, carry a second code, `annotation-access-near-miss`. It is in the new `codes` list on a package warning, after `annotation-near-miss`, which `code` still holds. A near miss of one of those five routes on a field that a view, a named query or a source written as a query outputs warns too, and the warning says where the annotation goes. So do those near misses and the listed words before a `run:` statement or inside the query it writes, in a model or a notebook cell, and on a field that a query's own `extend` declares.
 
+One of those five routes spelled right but written inside a query, where it is not read, warns as well: `#(secure)` on a `run:` statement or in a view's stage, or `#(authorize)` on a field a query's own `extend` declares. It carries the same two codes, and the warning says where to write the annotation.
+
 Nothing that loads today is refused. Each warning says what 0.31.0 will do: it fails the load on an `annotation-access-near-miss`, versions already published included, and for any other near miss, and for `#(agent-hidden)`, it refuses a new publish while a version already published keeps loading.

@@ -9919,8 +9919,10 @@ components:
             `#(access_filter)`, `#(secure)`, `#(classification)`,
             `#(carries)`), or the annotation is a word that sounds like
             one and Publisher reads nothing on it (`#(private)`,
-            `#(mask)`, `#(row_filter)`): 0.31.0 fails the load on it,
-            versions already published included. Any other
+            `#(mask)`, `#(row_filter)`), or that route is spelled right and
+            written inside a query, where it is not read (`#(secure)` in a
+            view's stage): 0.31.0 fails the load on it, versions already
+            published included. Any other
             `annotation-near-miss` is refused on a new publish by 0.31.0,
             and a version already published keeps loading.
             `annotation-gate-near-miss`: a

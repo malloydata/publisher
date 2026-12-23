@@ -416,9 +416,10 @@ with the line and the spelling it meant:
   `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
   [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
   load on them, versions already published included. An annotation another tool reads keeps its word
-  with the tool's name in it, as `#(acme/private)`, which never warns. Both warn wherever Malloy keeps
-  the annotation: on what a model declares, on a query's output, and on a `run:` statement, a notebook
-  cell's included.
+  with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
+  model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
+  those five routes spelled right has these codes too when it is written inside a query, where it is
+  not read (`#(secure)` in a view's stage): the warning says where to write it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and

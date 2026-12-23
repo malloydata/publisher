@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { notePositionKey } from "../core/annotations/annotations";
 import { compileFacts } from "../model/compile_facts";
 import { compiledSQL } from "../query/query_execution";
 import type { CheckedRunnable } from "../governance/governed_runnable";
@@ -76,8 +77,8 @@ import {
    annotationNearMisses,
    indexRuleFindings,
    authoredNotes,
-   gateBeforeRunFindings,
    givenNotes,
+   withRunFindings,
 } from "../model/annotation_near_miss";
 import {
    findingSeverity,
@@ -2267,11 +2268,18 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    // an invalid `#(column)`, a misplaced or unparseable note on an owned
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.
-   const warnings = [
-      ...annotationNearMisses(notes, { givens: givenNotes(modelDef) }),
-      ...gateBeforeRunFindings(modelDef),
-   ]
-      .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
+   const refused = new Set(
+      gates.flatMap(({ at }) => (at ? [notePositionKey(at)] : [])),
+   );
+   const warnings = withRunFindings(
+      annotationNearMisses(notes, { givens: givenNotes(modelDef) }),
+      modelDef,
+   )
+      .filter(
+         (finding) =>
+            finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE &&
+            !(finding.at && refused.has(notePositionKey(finding.at))),
+      )
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,
          severity: findingSeverity(finding),

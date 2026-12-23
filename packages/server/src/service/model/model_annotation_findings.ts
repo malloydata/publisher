@@ -21,9 +21,9 @@ import type { ModelDef } from "@malloydata/malloy";
 import {
    annotationNearMisses,
    authoredNotes,
-   gateBeforeRunFindings,
    givenNotes,
    runAccessFindings,
+   withRunFindings,
 } from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { notePositionKey } from "../core/annotations/annotations";
@@ -56,15 +56,16 @@ export function modelAnnotationFindings(
    const memo = notebook ? byNotebookModelDef : byModelDef;
    let findings = memo.get(modelDef);
    if (findings === undefined) {
-      const run = gateBeforeRunFindings(modelDef);
-      findings = findingsOfNotes(
-         authoredNotes(modelDef),
-         givenNotes(modelDef),
-         notebook,
+      // A note on a `run:` is not a declaration's, so it is judged off the
+      // query list, outside the notes' digest.
+      findings = withRunFindings(
+         findingsOfNotes(
+            authoredNotes(modelDef),
+            givenNotes(modelDef),
+            notebook,
+         ),
+         modelDef,
       );
-      // A note on a `run:` is not a declaration's, so it is
-      // judged off the query list, outside the notes' digest.
-      if (run.length > 0) findings = [...findings, ...run];
       memo.set(modelDef, findings);
    }
    return findings;
@@ -84,7 +85,9 @@ export function notebookAnnotationFindings(
       findings.flatMap((f) => (f.at ? [notePositionKey(f.at)] : [])),
    );
    for (const cell of cellModelDefs) {
-      for (const finding of cell ? runAccessFindings(cell) : []) {
+      for (const finding of cell
+         ? runAccessFindings(cell, { unrefused: true })
+         : []) {
          const key = finding.at && notePositionKey(finding.at);
          if (key !== undefined) {
             if (placed.has(key)) continue;

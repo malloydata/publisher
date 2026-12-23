@@ -441,7 +441,7 @@ function whereOf(note: PlacedNote) {
  * Whether `route`'s own reader refuses `note` where it was written, so this
  * check leaves it alone.
  */
-function ownCheckCovers(route: string, note: PlacedNote): boolean {
+export function ownCheckCovers(route: string, note: PlacedNote): boolean {
    const own = OWN_PLACEMENT_CHECKS[route];
    return (
       own !== undefined &&

@@ -11,9 +11,11 @@
  */
 
 import {
+   everyLoadRefused,
    EVERY_PLACEMENT,
    type KeySpec,
    type KeyValue,
+   NEAR_MISS_ENFORCED_IN,
    ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    ROLLUP_MULTI_DECLARATION_CODE,
@@ -98,7 +100,12 @@ function attachesLine(route: string, spec: RouteSpec): string {
            ]
          : []),
       ...(generic
-         ? [`Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}`]
+         ? [
+              `Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}` +
+                 (spec.governs === "none"
+                    ? ""
+                    : `; inside a query or on its output, where the route is not read and the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`),
+           ]
          : []),
    ];
    return elsewhere.length > 0 ? `${where} ${elsewhere.join(". ")}.` : where;

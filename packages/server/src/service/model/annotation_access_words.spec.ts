@@ -27,6 +27,7 @@ import {
    isGovernanceRoute,
    PUBLISHER_ROUTES,
 } from "../core/annotations/annotation_reader";
+import { ceilingRefusal } from "../governance/classification";
 import { parsePackageName } from "../core/identity";
 import { Environment } from "../environment/environment";
 import {
@@ -246,7 +247,7 @@ describe("on a query's output", () => {
       await duckdb.close();
    });
 
-   async function findings(model: string) {
+   async function modelDef(model: string) {
       const url = testFileURL("m.malloy");
       const runtime = new Runtime({
          urlReader: new InMemoryURLReader(new Map([[url, model]])),
@@ -256,8 +257,11 @@ describe("on a query's output", () => {
          ),
       });
       const model_ = await runtime.loadModel(new URL(url)).getModel();
-      return [...modelAnnotationFindings(model_._modelDef)];
+      return model_._modelDef;
    }
+   const findings = async (model: string) => [
+      ...modelAnnotationFindings(await modelDef(model)),
+   ];
 
    const RAW = 'duckdb.sql("SELECT 1 AS a")';
    const shapes: [string, (note: string) => string][] = [
@@ -514,6 +518,183 @@ describe("on a query's output", () => {
       });
    }
 
+   const HOMES = {
+      secure: "a given",
+      authorize: "a source",
+      access_filter: "a source",
+      carries: "a source or a join",
+      classification: "the field it classifies, in the source",
+   } as const;
+
+   for (const [where, model] of runs) {
+      it(`${where}, #(secure) or #(carries) spelled right warns, saying where it goes`, async () => {
+         for (const [note, route] of [
+            ["#(secure)", "secure"],
+            ['#(carries) ["none"]', "carries"],
+         ] as const) {
+            const found = await findings(S + model(note));
+            expect(
+               found.map((f) => [f.code, f.codes, f.outcome, f.rewrite]),
+            ).toEqual([
+               [
+                  ACCESS_CODES[0],
+                  ACCESS_CODES,
+                  "unservable",
+                  `write it on ${HOMES[route]}, or remove it`,
+               ],
+            ]);
+            expect(found[0].message).toContain(
+               "where it is not read, so it does nothing",
+            );
+            expect(found[0].message).toContain(EVERY_LOAD);
+         }
+      });
+   }
+
+   it("on a view's or a named query's output, #(secure) and #(carries) warn", async () => {
+      for (const shape of [2, 3]) {
+         for (const note of ["#(secure)", '#(carries) ["none"]']) {
+            const found = await findings(shapes[shape][1](note));
+            expect(found.map((f) => [f.codes, f.outcome])).toEqual([
+               [ACCESS_CODES, "unservable"],
+            ]);
+         }
+      }
+   });
+
+   for (const [where, model] of inside.filter(
+      // A gate in the view a run: runs is refused, as the runs above.
+      ([where]) => where !== "a view in the source a run: extends",
+   )) {
+      it(`on ${where}, a gate or #(secure) spelled right warns, and a near miss says where it goes`, async () => {
+         for (const [note, route] of [
+            ["#(authorize) a = 1", "authorize"],
+            ["#(access_filter) a = 1", "access_filter"],
+            ["#(secure)", "secure"],
+         ] as const) {
+            const found = await findings(model(note));
+            expect(found.map((f) => [f.codes, f.outcome, f.rewrite])).toEqual([
+               [
+                  ACCESS_CODES,
+                  "unservable",
+                  `write it on ${HOMES[route]}, or remove it`,
+               ],
+            ]);
+         }
+         for (const [note, route] of [
+            ["#(authorizes) a = 1", "authorize"],
+            ["#(secures)", "secure"],
+            ["#(Secure)", "secure"],
+            ['#(carry) ["none"]', "carries"],
+         ] as const) {
+            const [found] = await findings(model(note));
+            expect(found.message).toContain(
+               `where \`#(${route})\` is not read, so it does nothing`,
+            );
+            expect(found.rewrite).toBe(
+               `write \`#(${route})\` on ${HOMES[route]}, or remove it`,
+            );
+         }
+      });
+
+      it(`on ${where}, #(classification) is read, and does not warn`, async () => {
+         expect(await findings(model('#(classification) "phi.x"'))).toEqual([]);
+         const [near] = await findings(model('#(clasification) "phi.x"'));
+         expect(near.rewrite).toBe("write `#(classification)`");
+      });
+   }
+
+   it("#(classification) in a query's extend is what a #(carries) is held to", async () => {
+      const refusal = async (note: string) => {
+         const def = await modelDef(
+            `source: s0 is ${RAW} extend {\n  #(classification) "none"\n  dimension: c is a\n}\n` +
+               `#(carries) ["none"]\nsource: s is s0 extend {}\n` +
+               `run: s extend {\n  ${note}\n  dimension: b is c\n} -> { group_by: b }\n`,
+         );
+         return ceilingRefusal(def, def.queryList.at(-1));
+      };
+      expect(await refusal("# label=x")).toBeUndefined();
+      expect(await refusal('#(classification) "phi.x"')).toContain("phi.x");
+   });
+
+   it("on a join in a query's extend, #(carries) is read, and does not warn", async () => {
+      expect(
+         await findings(
+            `${S}run: s extend {\n  #(carries) ["none"]\n  join_one: j is s with a\n} -> { group_by: a }\n`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("on a join declared inside a query, #(classification) warns in either spelling", async () => {
+      const join = (note: string) =>
+         `extend {\n  ${note}\n  join_one: j is s with a\n}`;
+      for (const model of [
+         (note: string) => `${S}run: s ${join(note)} -> { group_by: a }\n`,
+         (note: string) =>
+            `${S}run: s -> {\n  extend: {\n    ${note}\n    join_one: j is s with a\n  }\n  group_by: a\n}\n`,
+         (note: string) =>
+            `${S}source: t is s extend {\n  join_one: k is s ${join(note)} -> { group_by: a } with a\n}\n`,
+      ]) {
+         const exact = await findings(model('#(classification) "phi.x"'));
+         expect(exact.map((f) => [f.codes, f.outcome])).toEqual([
+            [ACCESS_CODES, "unservable"],
+         ]);
+         expect(exact[0].rewrite).toContain("the field it classifies");
+         const loose = await findings(model('#(Classification) "phi.x"'));
+         expect(loose.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+         expect(loose[0].message).not.toContain("fails closed");
+         expect(loose[0].rewrite).toContain("the field it classifies");
+      }
+   });
+
+   it("in a view inside a query's extend, a route is refused when a run: runs it and warns when none does", async () => {
+      const query = (note: string) =>
+         `query: q is ${RAW} extend {\n  view: x is {\n    ${note}\n    group_by: a\n  }\n} -> { group_by: a }\n`;
+      for (const [note, code] of [
+         ["#(authorize) a = 1", "authorize-invalid"],
+         ["#(access_filter) a = 1", "access-filter-invalid"],
+         ['#(classification) "phi.x"', "classification-invalid"],
+      ]) {
+         const ran = await findings(`${query(note)}run: q + { nest: x }\n`);
+         expect(ran.map((f) => [f.code, f.codes, f.outcome])).toEqual([
+            [code, undefined, "malformed"],
+         ]);
+         const unran = await findings(query(note));
+         expect(unran.map((f) => [f.codes, f.outcome])).toEqual([
+            [ACCESS_CODES, "unservable"],
+         ]);
+      }
+   });
+
+   it("a loose spelling where the route is not read does not say it fails closed", async () => {
+      for (const model of [shapes[3][1], runs[0][1]]) {
+         const [found] = await findings(
+            S.replace("source: s is", "source: u is") +
+               model("#(Secure)").replace("run: s", "run: u"),
+         );
+         expect(found.message).not.toContain("fails closed");
+         expect(found.rewrite).toBe(
+            "write `#(secure)` on a given, or remove it",
+         );
+      }
+   });
+
+   it("a misspelled gate on a given or in a join's extend warns", async () => {
+      for (const model of [
+         `##! experimental { givens }\n#(authorise) a = 1\ngiven: G :: string is 'x'\n`,
+         `${S}source: t is s extend { join_one: j is s extend {${dim("#(authorise) a = 1")}} with a }\n`,
+      ]) {
+         const found = await findings(model);
+         expect(found.map((f) => [f.codes, f.outcome, f.rewrite])).toEqual([
+            [
+               ACCESS_CODES,
+               "unservable",
+               "write `#(authorize)` on a source, or remove it",
+            ],
+         ]);
+      }
+   });
+
    it("a note on what a run: reuses is reported once, on its declaration", async () => {
       for (const model of [
          `${S}query: q is s -> {\n  group_by:\n    #(private)\n    b is a\n}\nrun: q\nrun: q\n`,
@@ -610,6 +791,9 @@ run: s -> {
   group_by: a
 }
 >>>malloy
+#(secure)
+run: s -> { group_by: a }
+>>>malloy
 run: s -> { group_by: a }
 `,
       });
@@ -624,6 +808,7 @@ run: s -> { group_by: a }
       ).toEqual([
          ["book.malloynb", "warn", "line 4"],
          ["book.malloynb", "warn", "line 8"],
+         ["book.malloynb", "warn", "line 12"],
       ]);
    });
 

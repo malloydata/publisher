@@ -96,6 +96,7 @@ import {
    invalidCode,
    listed,
    misplacedRouteFindings,
+   ownCheckCovers,
    ownedTagFindings,
    routeAt,
    statementRouteFindings,
@@ -522,6 +523,13 @@ function bareRouteRewrite(
    return `write \`${spelled}${rest ? ` ${rest.trim()}` : ""}\``;
 }
 
+/** Where a note on `route`, which governs access or classification, goes. */
+function governanceHome(route: string): string {
+   return route === "classification"
+      ? "the field it classifies, in the source"
+      : listed(PUBLISHER_ROUTES[route]?.attachesTo ?? []);
+}
+
 /**
  * The exact line to write for a near miss of an owned `#(route)`: the note's
  * level and block bar, the route spelled right, then all the note said, taken
@@ -573,32 +581,51 @@ function unquotedProse(text: string): string {
 }
 
 /**
- * What to write for a near miss of `route`, which governs access or
- * classification: the route, and on a query's output, where it is not read
- * or fails the load spelled right, where to move it. `#(classification)` is
- * read on the outputs of a query-shaped source or a named query. A gate is
- * read only on a source, and one misspelled there is refused, so one that
- * warns is always somewhere to move it from.
+ * Whether `route`, which governs access or classification, is read where
+ * `note` is written. On a query's output, only `#(classification)` is, on
+ * the outputs of a query-shaped source or a named query. On a field declared
+ * inside a query (`accessOnly`), `#(classification)` is read off a dimension
+ * or a measure, and `#(carries)` off a join, when a query is held to a
+ * `#(carries)`; nothing is read off a view there.
  */
-function governanceRewrite(route: string, note: ScannedNote): string {
-   const spelled = `write \`#(${route})\``;
-   if (
-      (!note.output && gateNearMissRoute(note.text) === undefined) ||
-      (route === "classification" && note.sourceShaped)
-   ) {
-      return spelled;
+function readsGovernance(route: string, note: ScannedNote): boolean {
+   if (note.output) {
+      return route === "classification" && note.sourceShaped === true;
    }
-   const home =
-      route === "classification"
-         ? "the field it classifies, in the source"
-         : listed(PUBLISHER_ROUTES[route]?.attachesTo ?? []);
-   return `${spelled} on ${home}, or remove it`;
+   if (note.placement === undefined) return true;
+   if (note.accessOnly && note.placement === "view") return false;
+   if (note.accessOnly && note.placement === "join") return route === "carries";
+   return (PUBLISHER_ROUTES[route]?.attachesTo ?? []).includes(note.placement);
+}
+
+/**
+ * Whether another check fails the load on `route` spelled right where
+ * `note` is written: every misplaced one on a declaration, and a gate or a
+ * `#(classification)` on a query's output.
+ */
+function refusedWhereMisplaced(route: string, note: ScannedNote): boolean {
+   if (note.accessOnly) return false;
+   return !note.output || (route !== "secure" && route !== "carries");
 }
 
 /** The first line of a note, shortened for a message. */
 function shown(text: string): string {
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
    return line.length > 80 ? `${line.slice(0, 77)}...` : line;
+}
+
+/**
+ * Whether the gate check refuses a misspelled gate where `note` is written:
+ * on what a model declares, but not on a query's output, a given, or a field
+ * inside a join.
+ */
+function gateCheckReads(note: ScannedNote): boolean {
+   if (note.output) return false;
+   return (
+      note.placement === undefined ||
+      note.placement === "source" ||
+      ownCheckCovers("authorize", note)
+   );
 }
 
 /** Why `written`, a near miss of `spelling`, does nothing. */
@@ -635,10 +662,11 @@ function misspelledGovernanceRoute(text: string): string | undefined {
 
 /**
  * The warning for a note an author may take for protection and Publisher
- * does not read: a word that sounds like an access rule (`#(private)`), or a
- * near miss of a route that governs access or classification. `unreadIn` says
- * where the note is written when nothing reads any route there (`before a
- * \`run:\` statement`).
+ * does not read: a word that sounds like an access rule (`#(private)`), a
+ * near miss of a route that governs access or classification, or such a
+ * route spelled right where it is not read and no other check refuses it.
+ * `unreadIn` says where a note on a `run:` is written, when nothing reads
+ * any route there (`before a \`run:\` statement`).
  */
 function accessNearMiss(
    note: ScannedNote,
@@ -659,6 +687,11 @@ function accessNearMiss(
       ...(note.subject ? { subject: note.subject } : {}),
       ...(note.at ? { at: note.at } : {}),
    });
+   const where =
+      unreadIn ??
+      (note.output
+         ? "on a query's output"
+         : `on ${listed(note.placement ? [note.placement] : [])}${note.accessOnly ? " inside a query" : ""}`);
    const gate = gateNearMissRoute(note.text);
    const loose = gate ?? looseGovernanceRoute(note.text);
    if (loose === undefined) {
@@ -672,22 +705,36 @@ function accessNearMiss(
       }
    }
    const route = loose ?? misspelledGovernanceRoute(note.text);
-   if (route === undefined) return undefined;
-   const rewrite = governanceRewrite(route, note);
-   const unread =
-      unreadIn ??
-      (note.output && gate !== undefined ? "on a query's output" : undefined);
-   if (unread !== undefined) {
+   if (route === undefined) {
+      const exact = publisherRouteOf(note.text.trimStart());
+      if (
+         exact === undefined ||
+         !isGovernanceRoute(exact) ||
+         readsGovernance(exact, note) ||
+         refusedWhereMisplaced(exact, note)
+      ) {
+         return undefined;
+      }
+      return finding(
+         exact,
+         `\`#(${exact})\` is written ${where}, where it is not read, so it does nothing`,
+         `write it on ${governanceHome(exact)}, or remove it`,
+      );
+   }
+   const spelled = `write \`#(${route})\``;
+   if (!readsGovernance(route, note)) {
       return finding(
          route,
          `\`${written}\` is not read as \`#(${route})\`, and is written ` +
-            `${unread}, where \`#(${route})\` is not read, so it does nothing`,
-         rewrite,
+            `${where}, where \`#(${route})\` is not read, so it does nothing`,
+         `${spelled} on ${governanceHome(route)}, or remove it`,
       );
    }
    if (gate !== undefined || loose === undefined) {
-      return finding(route, notReadAs(written, `#(${route})`), rewrite);
+      return finding(route, notReadAs(written, `#(${route})`), spelled);
    }
+   // Read as the route, failing closed (`governanceRouteOf`): the warning
+   // asks for the spelling every reader agrees on.
    const glued = publisherRouteOf(note.text.trimStart()) === route;
    return finding(
       route,
@@ -695,7 +742,7 @@ function accessNearMiss(
          (glued
             ? "nothing may be glued to the route"
             : "it is not spelled that way"),
-      glued ? `put a space after \`#(${route})\`` : rewrite,
+      glued ? `put a space after \`#(${route})\`` : spelled,
    );
 }
 
@@ -809,9 +856,9 @@ export function annotationNearMisses(
          if (misplaced) findings.push({ ...misplaced, ...where });
          continue;
       }
-      // The gate check refuses a misspelled gate everywhere but on an output
-      // field, which it does not read.
-      if (!note.output && gateNearMissRoute(note.text) !== undefined) continue;
+      if (gateCheckReads(note) && gateNearMissRoute(note.text) !== undefined) {
+         continue;
+      }
       const access = accessNearMiss(note);
       if (access) {
          findings.push(access);
@@ -1105,14 +1152,18 @@ function stageNoteFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
  * there, and on what the `run:` itself extends, as it does on what a model
  * declares.
  */
-export function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
+function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
    const queries = Array.isArray(modelDef.queryList) ? modelDef.queryList : [];
    if (queries.length === 0) return [];
    const findings: AnnotationFinding[] = [];
    const seen = new Set<string>();
    let declared: Set<string> | undefined;
    const placedByDeclarations = (key: string): boolean => {
-      declared ??= declaredNoteKeys(modelDef);
+      // Not the notes that walk checks for access only: a misplaced route
+      // among them is refused here.
+      declared ??= noteKeys(
+         authoredNotes(modelDef).filter((n) => !n.accessOnly),
+      );
       return declared.has(key);
    };
    const report = (
@@ -1179,16 +1230,49 @@ export function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
       }
       walkStages(q.pipeline);
    }
-   findings.push(...runAccessFindings(modelDef));
+   const refused = noteKeys(findings);
+   findings.push(
+      ...runAccessFindings(modelDef).filter(
+         (f) => !f.at || !refused.has(notePositionKey(f.at)),
+      ),
+   );
    return findings;
+}
+
+/**
+ * `findings`, of what a model declares, and those of its `run:` statements
+ * ({@link gateBeforeRunFindings}). A note a `run:` is refused for has that
+ * one finding, not a warning beside it.
+ */
+export function withRunFindings(
+   findings: readonly AnnotationFinding[],
+   modelDef: ModelDef,
+): readonly AnnotationFinding[] {
+   const run = gateBeforeRunFindings(modelDef);
+   if (run.length === 0) return findings;
+   const refused = noteKeys(run.filter((f) => f.outcome === "malformed"));
+   return [
+      ...findings.filter(
+         (f) =>
+            f.outcome === "malformed" ||
+            !f.at ||
+            !refused.has(notePositionKey(f.at)),
+      ),
+      ...run,
+   ];
 }
 
 /**
  * The notes on `modelDef`'s `run:` statements an author may take for
  * protection ({@link accessNearMiss}), warnings only. A note on what a
- * `run:` reuses is its declaration's to report.
+ * `run:` reuses is its declaration's to report. `unrefused` is for a
+ * `run:` {@link gateBeforeRunFindings} does not read, an earlier notebook
+ * cell's: a route it would refuse warns.
  */
-export function runAccessFindings(modelDef: ModelDef): AnnotationFinding[] {
+export function runAccessFindings(
+   modelDef: ModelDef,
+   { unrefused = false }: { unrefused?: boolean } = {},
+): AnnotationFinding[] {
    const queries = Array.isArray(modelDef.queryList) ? modelDef.queryList : [];
    if (queries.length === 0) return [];
    const found = runNotes(modelDef, queries).flatMap((note) => {
@@ -1202,24 +1286,28 @@ export function runAccessFindings(modelDef: ModelDef): AnnotationFinding[] {
          {
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
-            ...(unreadIn ? { output: true as const } : {}),
+            ...(unreadIn
+               ? { output: true as const }
+               : { placement: note.placement }),
+            ...(note.accessOnly && note.sourceShaped
+               ? { sourceShaped: true as const }
+               : {}),
+            ...(note.accessOnly || unrefused
+               ? { accessOnly: true as const }
+               : {}),
          },
          unreadIn,
       );
       return access ? [access] : [];
    });
    if (found.length === 0) return [];
-   const declared = declaredNoteKeys(modelDef);
+   const declared = noteKeys(authoredNotes(modelDef));
    return found.filter((f) => !f.at || !declared.has(notePositionKey(f.at)));
 }
 
-/** Where each note {@link authoredNotes} places was written. */
-function declaredNoteKeys(modelDef: ModelDef): Set<string> {
-   return new Set(
-      authoredNotes(modelDef).flatMap((n) =>
-         n.at ? [notePositionKey(n.at)] : [],
-      ),
-   );
+/** Where each of `notes` was written. */
+function noteKeys(notes: readonly { at?: DocumentLocation }[]): Set<string> {
+   return new Set(notes.flatMap((n) => (n.at ? [notePositionKey(n.at)] : [])));
 }
 
 /**
@@ -1730,11 +1818,16 @@ export function authoredNotes(
       owner: string;
       fields?: readonly FieldDef[];
       pipeline?: readonly PipeSegment[];
+      sourceShaped?: true;
    }[] = [];
    const addInsideQuerySource = (struct: unknown, owner: string) => {
       if (!isQuerySource(struct)) return;
       const base = baseOf(struct.query.structRef);
-      accessOnly.push({ owner, pipeline: struct.query.pipeline });
+      accessOnly.push({
+         owner,
+         pipeline: struct.query.pipeline,
+         sourceShaped: true,
+      });
       if (base) {
          accessOnly.push({ owner, fields: base.fields });
          addInsideQuerySource(base, owner);
@@ -2010,15 +2103,19 @@ export function authoredNotes(
    }
    const only = { accessOnly: true } as const;
    // Grows as it is read.
-   for (const { owner, fields, pipeline } of accessOnly) {
+   for (const { owner, fields, pipeline, sourceShaped } of accessOnly) {
       if (pipeline && outputsCarryOwn(pipeline)) {
-         addOutputs(pipeline, owner, undefined, false, only);
+         addOutputs(pipeline, owner, undefined, sourceShaped === true, only);
       }
       if (!fields || walkedLists.has(fields) || !carriesOwn(fields)) continue;
       walkedLists.add(fields);
       for (const field of fields) {
          const subject = `${owner}.${field.as ?? field.name}`;
-         add(ownLevelNotes(field.annotations), { subject, ...only });
+         add(ownLevelNotes(field.annotations), {
+            subject,
+            placement: fieldPlacement(field),
+            ...only,
+         });
          if (field.type === "turtle") {
             accessOnly.push({ owner: subject, pipeline: field.pipeline });
          }
