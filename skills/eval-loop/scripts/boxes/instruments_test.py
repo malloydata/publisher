@@ -63,10 +63,15 @@ class Registry(unittest.TestCase):
     def test_a_route_checked_against_a_golden_repaired_since_is_not_scored_from(self):
         """The stored routes were read by model version alone, so a repaired golden was scored by the fields
         the old one needed."""
+        import itertools
         import json
+        from unittest import mock
         import golden_routes
-        from boxes import score_search, values
-        with tempfile.TemporaryDirectory() as t:
+        import record
+        from boxes import chain, redo, score_search, values
+        # Each write a second apart: written in one second, which Routes is the newest is chance.
+        clock = (f"2030-01-01T00:{n // 60:02d}:{n % 60:02d}Z" for n in itertools.count())
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(record, "now", lambda: next(clock)):
             set_dir, st = fixtures.write_set(pathlib.Path(t)), Store(pathlib.Path(t) / "record", "p")
             old = pin.workload(set_dir)
             m = measure_search.measure(old.items, fixtures.SUBJECT, old.id, fixtures.send)
@@ -99,6 +104,15 @@ class Registry(unittest.TestCase):
             self.assertEqual({x["qid"]: x["golden_sha"] for x in now.items},
                              {x["qid"]: x["golden_sha"] for x in w.shas if x["qid"] in fixtures.ROUTE_NEEDS})
             self.assertIsInstance(now, values.Routes)
+            # A Scorecard stored by accept.py holds the Routes it read, so it can be made again (box.py redo).
+            st = Store(pathlib.Path(t) / "again", "p")
+            st.write_routes(fixtures.routes(old))
+            by = score_search.scorer()
+            sc = score_search.score(m, score_search.goldens(set_dir, w.id), w, by,
+                                    pin.routes_now(st, set_dir, w, fixtures.SUBJECT))
+            chain.keep_scorecard(st, m, sc, by, fixtures.SUBJECT, w, "run")
+            self.assertEqual(st.routes(sc.routes_id).id, sc.routes_id)
+            self.assertEqual(redo.rescore(st, sc, lambda *_: by)[1].id, sc.id)
 
     def test_a_search_measure_of_a_set_with_no_search_targets_says_so_once(self):
         import json

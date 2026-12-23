@@ -108,14 +108,16 @@ def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) ->
 
 def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: values.Workload) -> values.Routes:
     """`got` with only the routes checked against the goldens of `w`. A Workload keeps its id when a golden is
-    repaired, so the newest Routes stored for it may say how the golden before the repair is reached: such a
-    question is read from the set's routes files, which hold it once it was checked again, else it has no
-    route and cannot be judged."""
+    repaired, so the newest Routes stored for it may say how the golden before the repair is reached. Such a
+    question, and one `got` does not hold, is read from the set's routes files, which hold it once it was
+    checked again; with none there it has no route and cannot be judged."""
     shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
     old = {it["qid"] for it in got.items if it["qid"] in shas and (it.get("golden_sha") or "") != shas[it["qid"]]}
-    if not old:
+    held = {it["qid"] for it in got.items} - old
+    again = [it for it in route_items(pathlib.Path(set_dir), w, got.content_hash) if it["qid"] not in held] \
+        if set_dir and set(shas) - held else []
+    if not old and not again:
         return got
-    again = [it for it in route_items(pathlib.Path(set_dir), w, got.content_hash) if it["qid"] in old] if set_dir else []
     return dataclasses.replace(got, workload_id=w.id, items=sorted(
         [it for it in got.items if it["qid"] not in old] + again, key=lambda it: it["qid"]))
 

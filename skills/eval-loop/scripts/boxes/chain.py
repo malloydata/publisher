@@ -70,7 +70,19 @@ def keep_scorecard(st: box_store.Store, m: values.Measurement, sc: values.Scorec
         st.write_measurement(m, s, w, searches=False)
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)
+    keep_routes(st, sc, s, w, pathlib.Path(w.set_dir))
     st.write_scorecard(sc)
+
+
+def keep_routes(st: box_store.Store, sc: values.Scorecard, s: values.Subject, w: values.Workload,
+                set_dir: pathlib.Path) -> None:
+    """The Routes value Score read is the Scorecard's parent, so it is in the record: one built from the
+    set's routes files is stored the first time a run reads it (paid run 7, bug 3: a base run's
+    Scorecard named a Routes value no row held, and its answer page said no route was written)."""
+    if sc.routes_id and not st.rows("routes", routes_id=sc.routes_id):
+        built = pin.routes_now(st, set_dir, w, s)
+        if built.id == sc.routes_id and built.items:
+            st.write_routes(built)
 
 
 def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path,
@@ -89,13 +101,7 @@ def answer_run(st: box_store.Store, set_dir: pathlib.Path, run_dir: pathlib.Path
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)
     st.write_scorecard(sc)
-    # The Routes value Score read is the Scorecard's parent, so it is in the record: one built from the
-    # set's routes files is stored the first time a run reads it (paid run 7, bug 3: a base run's
-    # Scorecard named a Routes value no row held, and its answer page said no route was written).
-    if sc.routes_id and not st.rows("routes", routes_id=sc.routes_id):
-        built = pin.routes_now(st, set_dir, w, s)
-        if built.id == sc.routes_id and built.items:
-            st.write_routes(built)
+    keep_routes(st, sc, s, w, set_dir)
     # What a script can diagnose from the record alone: stale routes (SC3), never a search miss.
     from boxes import diagnose_answer
     # The Routes value the Scorecard names, read back: Diagnose tells a right answer with no route from it.
