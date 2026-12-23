@@ -798,9 +798,11 @@ table.** From 0.30.0 a full build of a `refresh="incremental"` table records, on
 before its SQL ran. Each type is the database's own, precision included (`DECIMAL(10,2)`), but for the
 output of an `.sql()` source outside DuckDB and MotherDuck. Postgres names its type without the
 precision (`numeric`). On BigQuery and Snowflake it is Malloy's type, which tells a whole number from
-any other number (`INT64` to `NUMERIC` is seen), but not `NUMERIC` from `FLOAT64`, one scale from
-another, Snowflake's `TIMESTAMP_NTZ` from its `TIMESTAMP_LTZ`, or what an array or a struct holds. A
-change those types do not show does not rebuild the table: rebuild it with `--reseed`.
+any other number (`INT64` to `NUMERIC` is seen). It does not tell BigQuery's `NUMERIC`, `BIGNUMERIC`
+and `FLOAT64` apart, one scale from another, Snowflake's `FLOAT` from a `NUMBER` with a scale or its
+`TIMESTAMP_NTZ` from its `TIMESTAMP_LTZ`, or what an array, a struct, or a Snowflake object or map
+holds. A change those types do not show does not rebuild the table, which can then hold rows from
+before and after it: rebuild it with `--reseed`.
 Before each later refresh the run reads those types again, one catalog read per
 upstream table and one describe per `.sql()` read, and compares. When they differ, that refresh is one
 full rebuild, which records the new types, and the next is incremental again; a column the source does
