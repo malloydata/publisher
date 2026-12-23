@@ -175,7 +175,9 @@ from check_must_not_use import candidate as must_not_use_candidate
 from json_scan import json_objects  # noqa: E402
 import golden_rows
 import ledger
-from publisher_rest import access_refusal, get_json, givens_taken, try_query  # the direct paths to a Publisher
+from publisher_rest import access_refusal, get_json, givens_taken  # the direct paths to a Publisher
+# Under the name the tests replace. The strict reader: no rows is evidence here (refusal_check).
+from publisher_rest import rows_or_error as try_query
 
 # Golden's rules (eval-loop's boxes/golden_rules.py) own the number and row
 # comparisons, the value columns and the statuses: this file asks them.

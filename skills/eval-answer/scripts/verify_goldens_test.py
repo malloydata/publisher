@@ -661,6 +661,22 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         self.assertEqual((promoted, ran), (["q0"], ["run: range", "run: y2019"]))
         self.assertIn("2 query(s) ran on the truth package and none contradicts it", said)
 
+    def test_an_answer_with_no_result_in_it_does_not_confirm_a_gap(self):
+        """A sign-in page's JSON, say, answered 200: it read as "no rows", which verified the golden."""
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
+        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", "evidence": [self.GAP]})
+
+        class Reply(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        out = io.StringIO()
+        with unittest.mock.patch("urllib.request.urlopen", lambda *a, **k: Reply(b'{"message": "sign in"}')), \
+             unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+             contextlib.redirect_stdout(out):
+            r = verify(self.tmp, "http://truth", "samples", promote=True, show_values=True)
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("so the gap is not confirmed", out.getvalue())
+
     def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
         promoted, _, said = self.refuse(
             {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019": ([{"n": 162}], None)},
