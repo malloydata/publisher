@@ -75,6 +75,32 @@ def pull(request):
             yield {"id": i + 1, "note": "n", "updated_at": updated_at}
 '''
 
+BUILTINS["deaf"] = '''
+from datetime import datetime
+
+import pyarrow as pa
+
+MANIFEST, _ = source("rows", "merge", ("id",), "at", at={"type": "array"}, arrow={"type": "boolean"}, ends={"type": "boolean"})
+
+
+def plan(settings):
+    return dlt_sync_support.StreamPlan("merge", ("id",), "at", settings.get("ends", True))
+
+
+def pull(request):
+    low, high = request.window  # never applied: every range gets every row
+    number = request.columns["at"] == "number"
+    rows = [
+        {"id": i + 1, "at": None if at == "null" else int(at) if number else datetime.fromisoformat(at), "asked": f"{low}|{high}|{request.send_end}"}
+        for i, at in enumerate(request.settings["at"])
+    ]
+    if request.settings.get("arrow"):
+        kind = pa.int64() if number else pa.timestamp("us", tz="UTC")
+        yield pa.table({"id": pa.array([r["id"] for r in rows], pa.int64()), "at": pa.array([r["at"] for r in rows], kind), "asked": pa.array([r["asked"] for r in rows])})
+    else:
+        yield from rows
+'''
+
 BUILTINS["catalog"] = '''
 MANIFEST, plan = source("products", "replace")
 
@@ -317,7 +343,7 @@ def is_type(value, kind):
 
 
 def violations(schema, value, path="$"):
-    """The contract's schema, as far as it uses JSON Schema: $ref, oneOf, if/then, const, enum, type, pattern, minimum, minItems, required, properties, items."""
+    """The contract's schema, as far as it uses JSON Schema: $ref, oneOf, if/then, const, enum, type, pattern, minimum, minItems, maxItems, required, properties, additionalProperties, items."""
     if "$ref" in schema:
         return violations(schemas()[schema["$ref"].rsplit("/", 1)[1]], value, path)
     if "oneOf" in schema:
@@ -341,8 +367,16 @@ def violations(schema, value, path="$"):
         for name, sub in schema.get("properties", {}).items():
             if name in value:
                 found += violations(sub, value[name], f"{path}.{name}")
+        others = schema.get("additionalProperties", True)
+        for name in value.keys() - schema.get("properties", {}).keys():
+            if others is False:
+                found.append(f"{path}: {name} is not allowed")
+            elif others is not True:
+                found += violations(others, value[name], f"{path}.{name}")
     if isinstance(value, list) and len(value) < schema.get("minItems", 0):
         found.append(f"{path}: has fewer than {schema['minItems']} items")
+    if isinstance(value, list) and len(value) > schema.get("maxItems", len(value)):
+        found.append(f"{path}: has more than {schema['maxItems']} items")
     if isinstance(value, list) and "items" in schema:
         for index, item in enumerate(value):
             found += violations(schema["items"], item, f"{path}[{index}]")
@@ -371,6 +405,18 @@ class ContractSchemaTests(unittest.TestCase):
         self.assertEqual(found({"type": "finished", "outcome": "cancelled"}), [])
         self.assertEqual(found({"type": "finished", "outcome": "failed", "code": "source-error"}), [])
         self.assertNotEqual(found({"type": "finished", "outcome": "failed"}), [])
+
+    def test_a_credential_takes_at_most_ten_hosts_and_a_maps_values_keep_their_schema(self):
+        stream = {"name": "products", "type": [{"name": "sku", "type": "string"}], "cursorType": None, "boundary": None}
+        run = {"runId": "run-1", "asOf": "2000-03-01T00:00:00Z", "protocol": 3, "network": "any", "source": "builtin:url", "settings": {}, "secrets": {}, "staging": {"dir": "/work", "maxBytes": 1}, "streams": [stream]}
+
+        def found(**over):
+            return violations({"$ref": "#/components/schemas/RunInput"}, {**run, **over})
+
+        self.assertEqual(found(credential={"hosts": ["a.example.com"] * 10}), [])
+        self.assertEqual(found(credential={"hosts": ["a.example.com"] * 11}), ["$.credential.hosts: has more than 10 items"])
+        self.assertEqual(found(secrets={"token": "SEKRET"}), ["$.secrets.token: 'SEKRET' does not match ^DLT_SECRET_[0-9]+$"])
+        self.assertEqual(violations({"type": "object", "properties": {"a": {}}, "additionalProperties": False}, {"a": 1, "b": 2}), ["$: b is not allowed"])
 
     def test_a_stream_declares_at_least_one_field(self):
         stream = {"name": "products", "type": [], "cursorType": "number", "boundary": None}
@@ -582,11 +628,82 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(sum(o["rows"] for _, o in self.objects(events)), 1)  # only id 12, at 2000-02-26T00:00:00Z, is in the window; its start is inclusive
 
     def test_the_boundary_less_the_lag_and_the_run_clock_bound_the_pull_exactly(self):
-        events, _ = self.run_to_end(self.run_input(asOf="2000-01-20T00:00:00Z", streams=[self.stream(boundary="2000-01-10T00:00:00Z")]))
+        events, _ = self.run_to_end(self.run_input(asOf="2000-01-20T00:00:00Z", streams=[self.stream(boundary="2000-01-10T00:00:00Z", cursorType="timestamptz")]))
         self.assertEqual([r["from"] for r in events[1]["ranges"]][0], "2000-01-09T23:00:00Z")
         self.assertEqual(events[1]["ranges"][-1]["to"], "2000-01-20T00:00:00Z")
         ids = sorted(row["id"] for _, o in self.objects(events) for row in pq.read_table(o["path"]).to_pylist())
         self.assertEqual(ids, [3, 4])  # the rows of 2000-01-12 and 2000-01-17
+
+    def deaf_run(self, at, arrow=False, ends=True, kind="timestamptz", **over):
+        """The `deaf` built-in's events and the rows it staged, each as (id, the window it was asked for)."""
+        columns = [{"name": "id", "type": "number"}, {"name": "at", "type": kind}, {"name": "asked", "type": "string"}]
+        stream = self.stream("rows", type=columns, **over)
+        for path in self.out.iterdir():
+            path.unlink()
+        events, stderr = self.run_to_end(self.run_input("deaf", settings={"at": at, "arrow": arrow, "ends": ends}, streams=[stream]))
+        rows = [(int(row["id"]), row["asked"]) for table in self.staged_tables(events) for row in table.to_pylist()]
+        return events, sorted(rows), stderr
+
+    def test_a_first_pull_keeps_every_older_row_and_none_at_or_past_as_of(self):
+        at = ["1999-01-01T00:00:00+00:00", "2000-02-29T23:59:59+00:00", "2000-03-01T00:00:00+00:00", "2000-03-02T00:00:00+00:00", "null"]
+        for arrow in (False, True):
+            with self.subTest(arrow=arrow):
+                events, rows, stderr = self.deaf_run(at, arrow)
+                self.assert_clean(events, stderr)
+                ids = [i for i, _ in rows]
+                self.assertEqual((ids.count(1), ids.count(2), ids.count(3), ids.count(4)), (1, 1, 0, 0), rows)
+                self.assertEqual(ids.count(5), 8, "a NULL cursor is in every range, and the keyed merge keeps one")
+                asked = [window for i, window in rows if i == 5]
+                self.assertEqual((sum(w.startswith("None|") for w in asked), sum(w.endswith("|True") for w in asked)), (1, 7), asked)
+                self.assertTrue(any(w.endswith("|2000-03-01 00:00:00+00:00|False") for w in asked), "the last range's end is real and not to be sent")
+
+    def test_a_boundary_pull_keeps_from_and_drops_as_of_whatever_the_source_ignored(self):
+        at = ["2000-02-25T23:59:59+00:00", "2000-02-26T00:00:00+00:00", "2000-02-29T23:59:59+00:00", "2000-03-01T00:00:00+00:00", "null"]
+        for arrow in (False, True):
+            with self.subTest(arrow=arrow):
+                events, rows, stderr = self.deaf_run(at, arrow, boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")
+                self.assert_clean(events, stderr)
+                self.assertEqual([i for i, _ in rows], [2, 3, 5], rows)
+                self.assertEqual({w for _, w in rows}, {"2000-02-26 00:00:00+00:00|2000-03-01 00:00:00+00:00|True"})
+
+    def test_a_source_that_cannot_be_asked_for_an_end_is_sent_none_and_its_rows_are_still_held_to_it(self):
+        at = ["1999-01-01T00:00:00+00:00", "2000-03-01T00:00:00+00:00"]
+        events, rows, stderr = self.deaf_run(at, ends=False)
+        self.assert_clean(events, stderr)
+        self.assertEqual(rows, [(1, "None|2000-03-01 00:00:00+00:00|False")])
+        events, rows, stderr = self.deaf_run(at + ["2000-02-27T00:00:00+00:00"], ends=False, boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")
+        self.assert_clean(events, stderr)
+        self.assertEqual(rows, [(3, "2000-02-26 00:00:00+00:00|2000-03-01 00:00:00+00:00|False")])
+
+    def test_a_pull_whose_only_rows_are_just_past_as_of_commits_empty(self):
+        for arrow in (False, True):
+            with self.subTest(arrow=arrow):
+                events, rows, stderr = self.deaf_run(["2000-03-01T00:00:01+00:00", "2002-01-01T00:00:00+00:00"], arrow)
+                self.assert_clean(events, stderr)
+                self.assertEqual((rows, len([e for e in events if e["type"] == "range_complete"])), ([], 8))
+
+    def test_a_number_cursor_that_is_not_unix_seconds_is_a_type_mismatch(self):
+        millis = ["951000000000", "951000000001"]  # 2000-02, in milliseconds
+        for arrow in (False, True):
+            with self.subTest(arrow=arrow):
+                events, rows, _ = self.deaf_run(millis, arrow, kind="number")
+                self.assertEqual(rows, [])
+                self.assertEqual([(e["range"], e["code"]) for e in events if e["type"] == "stream_failed"], [(7, "type-mismatch")])
+                self.assertEqual(len([e for e in events if e["type"] == "range_complete"]), 7)
+
+    def test_a_number_cursor_with_any_row_in_reach_or_a_boundary_commits_what_it_kept(self):
+        as_of = 951868800  # 2000-03-01T00:00:00Z
+        millis = "951000000000"
+        for label, at, over, kept in (
+            ("one row in range", [str(as_of - 60), millis], {}, [1]),
+            ("under a year past asOf", [str(as_of + 86400 * 364)], {}, []),
+            ("a NULL cursor", ["null", millis], {}, [1] * 8),
+            ("a boundary", [millis], {"boundary": as_of - 3600, "cursorType": "number"}, []),
+        ):
+            with self.subTest(label):
+                events, rows, stderr = self.deaf_run(at, kind="number", **over)
+                self.assert_clean(events, stderr)
+                self.assertEqual([i for i, _ in rows], kept)
 
     def test_a_stream_the_source_lacks_fails_alone_and_the_run_goes_on(self):
         events, _ = self.run_to_end(self.run_input("catalog", streams=[self.stream("ghost"), self.stream("products")]))
@@ -674,7 +791,7 @@ class ChildContractTests(unittest.TestCase):
                 path.unlink()
 
     def test_a_row_dated_on_the_boundarys_day_is_pulled_again_by_a_date_cursor(self):
-        stream = self.stream("days", type=[{"name": "id", "type": "number"}, {"name": "day", "type": "date"}], boundary="2000-01-10T09:00:00Z")
+        stream = self.stream("days", type=[{"name": "id", "type": "number"}, {"name": "day", "type": "date"}], boundary="2000-01-10T09:00:00Z", cursorType="date")
         events, _ = self.run_to_end(self.run_input("dated", asOf="2000-01-12T00:00:00Z", streams=[stream]))
         self.assertEqual(events[1]["ranges"], [{"range": 0, "from": "2000-01-10T08:00:00Z", "to": "2000-01-12T00:00:00Z"}])
         ids = sorted(row["id"] for table in self.staged_tables(events) for row in table.to_pylist())

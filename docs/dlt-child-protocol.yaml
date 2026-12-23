@@ -121,7 +121,7 @@ components:
             - $ref: "#/components/schemas/CursorType"
             - type: "null"
         boundary:
-          description: "The table's `max(cursor)`, or null. A stream with no boundary is pulled whole, and one with it from the boundary less the cursor's lag."
+          description: "The table's `max(cursor)`, or null. A stream with no boundary is pulled whole, and one with it from the boundary less the cursor's lag. A stream with a boundary names its `cursorType`."
           oneOf:
             - $ref: "#/components/schemas/Bound"
             - type: "null"
@@ -140,7 +140,7 @@ components:
         network:
           description: >-
             `public`: the child refuses connections to non-public addresses that are made through Python's `socket`
-            module (requests, urllib3, the Stripe SDK, dlt's REST client, asyncio), checked on each connect and each
+            module (requests, urllib3, dlt's REST client, asyncio), checked on each connect and each
             redirect hop. It defends against untrusted data steering a connection (a URL, a redirect, a name that
             rebinds), not against the source's own code: Python or native, that code can reach any address, by
             calling `_socket.socket.connect` directly, by assigning it back over `socket.socket.connect`, or through

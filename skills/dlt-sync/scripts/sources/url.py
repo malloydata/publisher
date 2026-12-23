@@ -173,7 +173,7 @@ def _parse(url: str) -> Any:
 
 
 def _options(settings: Mapping[str, Any]) -> dict[str, Any]:
-    """The read options over the manifest's defaults; a null one is unset, as the sync stored it."""
+    """The read options over the manifest's defaults; a null one is unset."""
     return {**_DEFAULTS, **{k: v for k, v in (settings.get("options") or {}).items() if v is not None}}
 
 

@@ -51,7 +51,8 @@ class PullRequest:
 
     settings: Mapping[str, Any]
     columns: Mapping[str, str]  # the stream's declared columns, name to Malloy type
-    window: tuple[Any, Any] | None  # [from, to) of a cursor stream; an end that is None is not sent
+    window: tuple[Any, Any] | None  # [from, to) of a cursor stream, `from` None for no lower bound; the child drops the rows outside it
+    send_end: bool = True  # False where `to` must not be sent as a request parameter
     preview: bool = False
     session: Any = None  # the session that carries the run's credential, None without one
 
@@ -168,6 +169,14 @@ def json_text(values: list[Any], map_type: bool = False) -> Any:
     return pa.ExtensionArray.from_storage(pa.json_(), pa.array(text, type=pa.string()))
 
 
+def nested_as_json(item: Any) -> Any:
+    """The batch or table with each struct, list and map column as JSON text typed json, converted whole."""
+    import pyarrow as pa
+
+    columns = [json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns]
+    return type(item).from_arrays(columns, names=item.schema.names)
+
+
 def nested_to_json(item: Any) -> Iterator[Any]:
     """The batch or table with each struct, list and map column as JSON text typed json, in slices whose nested columns are at most NESTED_SLICE_BYTES of arrow, or one row of at most MAX_NESTED_ROW_BYTES."""
     import pyarrow as pa
@@ -183,8 +192,7 @@ def nested_to_json(item: Any) -> Iterator[Any]:
     elif size > MAX_NESTED_ROW_BYTES:
         raise Refusal("one row's nested values are too large to convert", "narrow what the source yields", "stream-too-large")
     else:
-        columns = [json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns]
-        yield type(item).from_arrays(columns, names=item.schema.names)
+        yield nested_as_json(item)
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
@@ -210,7 +218,7 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
         if "valueKey" in rule and value.get(rule["valueKey"]) in (None, ""):
             return f"{path}.{rule['valueKey']} is missing"
         for name, inner in known.items():
-            if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset, as the sync stored it
+            if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset
                 return fault
         if isinstance(others, Mapping):
             for name, item in value.items():
@@ -220,17 +228,17 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
 
 
 def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
-    """Each setting, nested ones included, that both manifests have and whose default differs, as `<source>.<setting>`."""
+    """Each setting, nested ones included, that both manifests have and whose older default the current one changes or drops, as `<source>.<setting>`."""
 
-    def defaults(manifest: Mapping[str, Any]) -> dict[str, str]:
-        found: dict[str, str] = {}
+    def defaults(manifest: Mapping[str, Any]) -> dict[str, str | None]:
+        found: dict[str, str | None] = {}
         pending = [(entry["name"], entry.get("settings", {})) for entry in manifest["builtins"]]
         while pending:
             path, settings = pending.pop()
             for name, rule in settings.items():
-                found[f"{path}.{name}"] = json.dumps(rule.get("default"), sort_keys=True)  # as text, so False is not 0
+                found[f"{path}.{name}"] = json.dumps(rule["default"], sort_keys=True) if "default" in rule else None  # as text, so False is not 0
                 pending.append((f"{path}.{name}", rule.get("properties", {})))
         return found
 
     before, after = defaults(older), defaults(current)
-    return sorted(path for path in before.keys() & after.keys() if before[path] != after[path])
+    return sorted(path for path in before.keys() & after.keys() if before[path] is not None and before[path] != after[path])

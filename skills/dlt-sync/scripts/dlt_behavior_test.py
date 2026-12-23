@@ -399,28 +399,19 @@ class DltBehaviorTests(unittest.TestCase):
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
 class JsonHintedTests(unittest.TestCase):
-    """An inferred stream's nested columns become JSON text in bounded slices, whatever the source."""
+    """An inferred stream's nested columns become JSON text, a row of any size."""
 
-    def batch(self, rows):
+    def test_a_row_past_the_built_ins_row_bound_is_converted(self):
         import pyarrow as pa
 
-        return pa.record_batch({"id": pa.array(range(rows)), "doc": pa.array([{"tags": ["x" * 200] * 20} for _ in range(rows)])})
-
-    def test_a_batch_past_the_slice_bound_is_converted_in_slices_and_joined_whole(self):
-        import pyarrow as pa
-
-        item = self.batch(200)
-        for whole in (item, pa.Table.from_batches([item])):
-            with self.subTest(type(whole).__name__), unittest.mock.patch.object(dlt_sync.support, "NESTED_SLICE_BYTES", 20_000):
+        value = {"tags": ["x" * (1 << 20)] * 17}
+        batch = pa.record_batch({"id": pa.array([1]), "doc": pa.array([value])})
+        for whole in (batch, pa.Table.from_batches([batch])):
+            with self.subTest(type(whole).__name__):
                 out = dlt_sync.json_hinted(whole).data  # with_hints wraps the item
                 self.assertIsInstance(out, type(whole))
-                self.assertEqual(out.column("id").to_pylist(), list(range(200)))
-                self.assertEqual([json.loads(v) for v in out.column("doc").to_pylist()], [{"tags": ["x" * 200] * 20}] * 200)
-
-    def test_one_row_past_the_row_bound_is_stream_too_large(self):
-        with unittest.mock.patch.object(dlt_sync.support, "MAX_NESTED_ROW_BYTES", 1_000), self.assertRaises(dlt_sync.Refusal) as refused:
-            dlt_sync.json_hinted(self.batch(1))
-        self.assertEqual(refused.exception.code, "stream-too-large")
+                self.assertEqual(out.column("id").to_pylist(), [1])
+                self.assertEqual(json.loads(out.column("doc")[0].as_py()), value)
 
 
 if __name__ == "__main__":

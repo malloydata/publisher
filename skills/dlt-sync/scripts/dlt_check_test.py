@@ -108,7 +108,22 @@ class CheckTests(unittest.TestCase):
         for name, directory in self.dirs.items():
             self.assertEqual(sorted(directory.iterdir()), [], f"{name} is not empty")
 
-    def test_a_value_that_breaks_its_declared_type_is_reported_as_sync_reports_it(self):
+    def test_an_item_wrapped_with_hints_is_checked(self):
+        source = self.root / "hinted.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='hinted')\n"
+            "def hinted():\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        yield dlt.mark.with_hints({'id': 1}, dlt.mark.make_hints(columns={'id': {'name': 'id', 'data_type': 'bigint'}}))\n"
+            "    return rows\n"
+        )
+        code, out, err = self.check(f"{source}:hinted")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(sum(self.rows(out, "rows")), 1)
+
+    def test_a_value_that_breaks_its_declared_type_is_reported_as_a_type_mismatch(self):
         code, out, err = self.check(EXAMPLE, "--type", "orders.customer=number")
         self.assertEqual(code, 1)
         self.assertIn(f"error: stream orders: type-mismatch: {MISMATCH}", err)

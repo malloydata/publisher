@@ -6,6 +6,7 @@ python3 -m unittest dlt_run_test
 """
 import contextlib
 import http.server
+import importlib.util
 import io
 import json
 import os
@@ -745,6 +746,18 @@ class SecretTests(RunTestCase):
         self.assertEqual(dlt_sync.secret_leaves([{"credentials": {"inner": ["z9"]}}]), ["z9"])  # a table under a credential key is all credential
         self.assertEqual(dlt_sync.secret_leaves(['{"password": "pw1", "port": 5}']), ['{"password": "pw1", "port": 5}', "pw1"])  # as JSON text too
 
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
+    def test_an_undecorated_source_functions_secret_is_found(self):
+        source = Path(self.tmp.name, "plain_vault.py")
+        source.write_text("import dlt\n\ndef vault(token: str = dlt.secrets.value, count: int = 3):\n    return []\n")
+        spec = importlib.util.spec_from_file_location("plain_vault", source)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["plain_vault"] = module
+        self.addCleanup(sys.modules.pop, "plain_vault", None)
+        spec.loader.exec_module(module)
+        with unittest.mock.patch.dict(os.environ, {"SOURCES__VAULT__TOKEN": "TOKEN-VALUE", "SOURCES__VAULT__COUNT": "9"}):
+            self.assertEqual(dlt_sync.dlt_secrets(module, "vault"), {"token": "TOKEN-VALUE"})
+
     def test_text_that_looks_like_a_deeply_nested_table_is_not_parsed_into_a_crash(self):
         self.assertEqual(dlt_sync.scrub("a b", ["[" * 100000]), "a b")
 
@@ -1025,8 +1038,6 @@ class RunCommandTests(unittest.TestCase):
         self.assertIn("not reachable", err)
 
     def test_dlt_secrets_find_the_source_functions_secrets_in_dlts_config(self):
-        import importlib.util
-
         source = Path(self.tmp.name, "vault_source.py")
         source.write_text("import dlt\nfrom dlt.common.typing import TSecretStrValue\n\n@dlt.source\ndef vault(token: str = dlt.secrets.value, typed: TSecretStrValue = dlt.config.value, count: int = 3):\n    return []\n")
         spec = importlib.util.spec_from_file_location("vault_source", source)

@@ -27,6 +27,7 @@ import fcntl
 import functools
 import http.client
 import importlib.util
+import inspect
 import ipaddress
 import json
 import os
@@ -296,7 +297,7 @@ AUTH_SECRETS = {
     "url": ("url",),
 }
 OPTIONAL_SECRETS = frozenset({"password"})
-CREDENTIAL_HOST = re.compile(r"[^\s/\\?#@*]+")  # an exact host, with or without a port: never a url, a userinfo or a wildcard
+CREDENTIAL_HOST = re.compile(r"[^\s/\\?#@*:]+(?::([0-9]+))?")  # an exact host, with or without a port: never a url, a userinfo or a wildcard
 TOKEN_URL = re.compile(r"https://[^\s\\/?#@]+(/[^\s\\?#]*)?")  # https, with no userinfo, query or fragment
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 GUARD_MESSAGE = "a connection to a non-public address is refused"
@@ -632,7 +633,7 @@ def secret_fields(spec: Any) -> set[str]:
 def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> dict[str, Any]:
     """The settings the run gives, a null or blank one unset, once they and the secrets fit the source's manifest.
 
-    The server does not validate settings against the manifest, so this is the only check of them. A message names the side and key, never a value."""
+    The server checks the settings against the manifest first; this is the second check. A message names the side and key, never a value."""
     sent = {side: {key: value for key, value in values.items() if value is not None and value != ""} for side, values in (("secrets", secrets), ("settings", settings))}
     declared = {side: manifest.get(side, {}) for side in sent}
     for key in sorted(declared["settings"].keys() & declared["secrets"].keys() & sent["settings"].keys() & sent["secrets"].keys()):
@@ -716,7 +717,8 @@ def scrub(text: str, secrets: Iterable[Any]) -> str:
 
 
 def child_code(error: BaseException) -> str:
-    """What a failure reports as, by its cause chain: an exception naming its own `child_code`, a value that breaks a declared type, the code of the source's HTTP answer, a type named for a rejected credential, else source-error."""
+    """What a failure reports as, by its cause chain: the first exception that names its own `child_code`, breaks a declared type or carries an HTTP status decides; with none, a type named for a rejected credential anywhere in it, else source-error."""
+    named_rejected = False
     seen: set[int] = set()
     cause: BaseException | None = error
     while cause is not None and id(cause) not in seen:
@@ -730,12 +732,11 @@ def child_code(error: BaseException) -> str:
         status = getattr(response, "status_code", None)
         if type(cause).__name__ == "DataValidationError":
             return "type-mismatch"
-        if status and (answered := support.http_code(status, getattr(response, "headers", None) or {})) != "source-error":
-            return answered
-        if CREDENTIAL_ERROR_NAMES.search(type(cause).__name__):
-            return "credential-rejected"
+        if status:
+            return support.http_code(status, getattr(response, "headers", None) or {})
+        named_rejected = named_rejected or bool(CREDENTIAL_ERROR_NAMES.search(type(cause).__name__))
         cause = cause.__cause__ or cause.__context__
-    return "source-error"
+    return "credential-rejected" if named_rejected else "source-error"
 
 
 def on_disk(path: str | os.PathLike[str]) -> int:
@@ -765,7 +766,7 @@ class StagingFull(Refusal):
         if local:
             super().__init__(f"the run's staging reached its {limit >> 30} GiB limit", "narrow the stream with --streams, or the window with --start and --end", "staging-full")
         else:
-            super().__init__("the run's staging reached staging.maxBytes", "raise sync.stagingMaxBytes, or narrow the stream", "staging-full")
+            super().__init__("the run's staging reached staging.maxBytes", "raise dlt.stagingMaxBytes, or narrow the stream", "staging-full")
 
 
 @dataclass
@@ -879,7 +880,9 @@ def credential_secrets(credential: Any) -> tuple[str, ...]:
     if not isinstance(credential, dict):
         raise refuse("")
     hosts = credential.get("hosts")
-    if not (isinstance(hosts, list) and 1 <= len(hosts) <= 10 and all(isinstance(host, str) and CREDENTIAL_HOST.fullmatch(host) for host in hosts)):
+    named = hosts if isinstance(hosts, list) and 1 <= len(hosts) <= 10 else []
+    found = [CREDENTIAL_HOST.fullmatch(host) if isinstance(host, str) else None for host in named]
+    if not found or not all(match and 1 <= int(match[1] or 443) <= 65535 for match in found):
         raise refuse(".hosts")
     auth = credential.get("auth", {})
     if not isinstance(auth, dict):
@@ -907,6 +910,7 @@ def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildR
         raise Refusal("RunInput is not an object")
     if raw.get("protocol") != CHILD_PROTOCOL:
         raise Refusal(f"RunInput.protocol {raw.get('protocol')!r} is not {CHILD_PROTOCOL}")
+    _field(raw, "runId", str)
     network = _field(raw, "network", str)
     if network not in ("public", "any"):
         raise Refusal("RunInput.network is neither public nor any")
@@ -922,19 +926,30 @@ def parse_run_input(raw: Any, environ: Mapping[str, str] = os.environ) -> ChildR
         if not isinstance(entry, dict):
             raise Refusal("RunInput.streams holds a non-object")
         name = _field(entry, "name", str)
-        cursor_type = entry.get("cursorType")
+        for key in ("cursorType", "boundary"):
+            if key not in entry:
+                raise Refusal(f"a stream in RunInput.streams has no {key}")
+        cursor_type, boundary = entry["cursorType"], entry["boundary"]
+        if boundary is not None and cursor_type is None:
+            raise Refusal("a stream has a boundary and no cursorType")
         if not IDENTIFIER.fullmatch(name) or (cursor_type is not None and cursor_type not in CURSOR_TYPES):
             raise Refusal("a stream's name or cursorType is not one this child runs")
         if any(known.name == name for known in streams):
             raise Refusal(f"RunInput.streams names {name} twice")
-        columns = {_field(c, "name", str): _field(c, "type", str) for c in _field(entry, "type", list) if isinstance(c, dict)}
+        declared = _field(entry, "type", list)
+        if not all(isinstance(column, dict) for column in declared):
+            raise Refusal("a stream's type holds a non-object")
+        columns = {_field(c, "name", str): _field(c, "type", str) for c in declared}
         if not columns:  # an empty `columns` is the untyped mode `check` and `run` use, which would stage every field the host did not declare
             raise Refusal("a stream's type declares no field")
         if any(kind not in TYPE_HINTS for kind in columns.values()):
             raise Refusal("a stream's type has a column type this child does not know")
-        streams.append(ChildStream(name, columns, cursor_type, entry.get("boundary"), None))
+        streams.append(ChildStream(name, columns, cursor_type, boundary, None))
     credential = raw.get("credential")
-    taken = credential_secrets(credential) if "credential" in raw else ()
+    taken = ()
+    if "credential" in raw:
+        taken = credential_secrets(credential)
+        credential = {**credential, "hosts": [host.lower() for host in credential["hosts"]]}
     secrets = secret_values(raw.get("secrets"), environ)
     for name in sorted(secrets.keys() - set(taken)):
         raise Refusal(f"RunInput.secrets.{name} is not a secret the credential's auth takes")
@@ -1313,11 +1328,7 @@ def json_hinted(item: Any) -> Any:
 
     if not isinstance(item, (pa.Table, pa.RecordBatch)):
         return item
-    slices = list(support.nested_to_json(support.dense(item)))
-    if len(slices) > 1:
-        item = pa.concat_tables(slices) if isinstance(item, pa.Table) else pa.concat_batches(slices)
-    else:
-        item = slices[0]
+    item = support.nested_as_json(support.dense(item))
     names = [field_.name for field_ in item.schema if field_.type == pa.json_()]
     if not names:
         return item
@@ -1417,10 +1428,11 @@ def extract_stream(
     prefix: str | None = None,
     declared: Mapping[str, str] | None = None,
     partial: bool = False,
+    hold: Callable[[Any], Any] | None = None,
 ) -> tuple[list[Staged], set[str]]:
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen.
 
-    With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed."""
+    With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed. `hold` drops rows from each typed item."""
     import dlt
     import pyarrow as pa
 
@@ -1442,7 +1454,8 @@ def extract_stream(
                 if isinstance(item, (pa.Table, pa.RecordBatch)) or items >= BUDGET_CHECK_ITEMS:
                     items = 0
                     budget.check()
-            yield json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial)
+            typed = json_hinted(item) if declared is None else declared_item(item, declared, normalize, partial)
+            yield typed if hold is None else hold(typed)
 
     pipeline = dlt.pipeline(
         pipeline_name=f"dlt-sync-{stream}",
@@ -1556,12 +1569,60 @@ def select_streams(source: Any, wanted: str | None, normalize: Callable[[str], s
 # ---------------------------------------------------------------------------- the sync child
 
 
+def as_instant(value: Any) -> Any:
+    """A cursor value or window end in one comparable form: a date or time as an aware UTC datetime, a number as it is."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return datetime(value.year, value.month, value.day, tzinfo=UTC) if isinstance(value, date) else value
+
+
+class CursorRows:
+    """A built-in cursor stream's rows, typed as declared, held to each range's `from <= cursor < to`; a NULL cursor is kept."""
+
+    def __init__(self, cursor: str, normalize: Callable[[str], str], as_of: datetime) -> None:
+        self.cursor, self.normalize = cursor, normalize
+        self.far_after = (as_of + timedelta(days=365)).timestamp()
+        self.far = self.near = False  # over all ranges: a `number` cursor more than a year past asOf, and any other row
+
+    def keeps(self, value: Any, window: tuple[Any, Any]) -> bool:
+        if value is None:
+            self.near = True
+            return True
+        if isinstance(value, float) and value > self.far_after:
+            self.far = True
+        else:
+            self.near = True
+        low, high = window
+        return (low is None or as_instant(value) >= as_instant(low)) and as_instant(value) < as_instant(high)
+
+    def hold(self, item: Any, window: tuple[Any, Any]) -> Any:
+        """The item `declared_item` made, less its rows outside the window; None, which dlt skips, when none is left."""
+        import pyarrow as pa
+
+        if item is None:
+            return None
+        if isinstance(item, list):
+            return [kept for entry in item if (kept := self.hold(entry, window)) is not None] or None
+        if isinstance(item, dict):
+            value = next((value for key, value in reversed(item.items()) if self.normalize(key) == self.cursor), None)
+            return item if self.keeps(value, window) else None
+        names = [name for name in item.schema.names if self.normalize(name) == self.cursor]
+        values = item.column(names[-1]).to_pylist() if names else [None] * item.num_rows
+        kept = item.filter(pa.array([self.keeps(value, window) for value in values], pa.bool_()))
+        return kept if kept.num_rows else None
+
+    def none_in_reach(self) -> bool:
+        """Every row the source gave is more than a year past asOf: a `number` cursor that is not in unix seconds."""
+        return self.far and not self.near
+
+
 @dataclass
 class Pullable:
     resource: Any  # a dlt resource (`check`, `run`), or a built-in's pull of one window
     spec: Spec
     facts: Facts | None  # the resource's hints; None for a built-in, which states its plan itself
     ends: bool = True  # whether the source can be asked for an end
+    held: CursorRows | None = None  # a built-in cursor stream's window filter
 
 
 # By declared stream name: what the source gave for it, or why it could not be read; a stream the source lacks is absent.
@@ -1617,12 +1678,13 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
             opened[stream.name] = Refusal(f"the stream {stream.name} has a cursor and no key", None, "type-mismatch")
             continue
         pull = functools.partial(built_in_rows, module, settings, stream.columns)
-        opened[stream.name] = Pullable(pull, Spec(stream.name, plan.mode, plan.key, plan.cursor), None, plan.ends)
+        held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor else None
+        opened[stream.name] = Pullable(pull, Spec(stream.name, plan.mode, plan.key, plan.cursor), None, plan.ends, held)
     return opened
 
 
-def built_in_rows(module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], window: tuple[Any, Any] | None) -> Iterable[Any]:
-    return module.pull(support.PullRequest(settings, columns, window))
+def built_in_rows(module: Any, settings: Mapping[str, Any], columns: Mapping[str, str], window: tuple[Any, Any] | None, send_end: bool = True) -> Iterable[Any]:
+    return module.pull(support.PullRequest(settings, columns, window, send_end))
 
 
 def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
@@ -1630,14 +1692,16 @@ def make_pull(run: ChildRun, workdir: Path, budget: Budget) -> Pull:
 
     def pull(found: Pullable, window: tuple[Any, Any] | None, label: str) -> list[Staged]:
         stream = declared[found.spec.stream]
-        rows = found.resource
+        rows, hold = found.resource, None
         if found.facts is None:
             rows = found.resource(window)
+            if found.held and window:
+                hold = functools.partial(found.held.hold, window=window)
         elif window is not None:
             apply_window(found.resource, found.facts.cursor_path, *window)
         # dlt's own directories stay in the workdir (`<staging.dir>/dlt` hosted), no deeper than the host removes.
         try:
-            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial)
+            files, _ = extract_stream(rows, found.spec.stream, run.out_dir, workdir / label, budget, label, stream.columns or None, stream.partial, hold)
         finally:
             shutil.rmtree(workdir / label, ignore_errors=True)  # dlt's intermediate files: scratch holds at most one range's
         return files
@@ -1729,12 +1793,15 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             ranges=[{"range": i, "from": low, "to": high} for i, (low, high) in enumerate(ranges)],
         )
         for index, (low, high) in enumerate(ranges):
-            window = None
+            window, asked = None, found
             if cursor_type is not None:
-                # A built-in is sent no end it cannot be asked for, nor the last one of a pull with no boundary; the range still says what it covers.
-                open_end = found.facts is None and (not found.ends or (stream.boundary is None and index == len(ranges) - 1))
-                window = (window_value(low, cursor_type, first=index == 0), None if open_end else window_value(high, cursor_type))
-            staged = pull(found, window, f"{stream.name}.r{index}")
+                window = (window_value(low, cursor_type, first=index == 0), window_value(high, cursor_type))
+                # A built-in sends no end it cannot be asked for, nor the last one of a pull with no boundary.
+                if found.facts is None and (not found.ends or (stream.boundary is None and index == len(ranges) - 1)):
+                    asked = replace(found, resource=functools.partial(found.resource, send_end=False))
+            staged = pull(asked, window, f"{stream.name}.r{index}")
+            if index == len(ranges) - 1 and stream.boundary is None and found.held and found.held.none_in_reach():
+                raise mismatch(f"every {spec.cursor} is more than a year after asOf, so the cursor is not in unix seconds")
             objects = check_range(run, stream, spec, staged)
             wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects)
             staged = []
@@ -2472,8 +2539,10 @@ def dlt_secrets(module: Any, attribute: str) -> dict[str, Any]:
         sections = [f"sources.{module.__name__}.{attribute}", f"sources.{module.__name__}", f"sources.{attribute}", "sources"]
         if isinstance(name, str):
             sections.insert(2, f"sources.{name}")
-        spec = get_fun_spec(function)
-        for key in sorted(secret_fields(spec)) if spec else ():
+        parameters = inspect.signature(getattr(function, "__wrapped__", function)).parameters
+        keys = {key for key, parameter in parameters.items() if parameter.default is dlt.secrets.value}
+        spec = get_fun_spec(function)  # a secret-typed hint (`TSecretStrValue`) is one whatever its default, which the signature cannot show
+        for key in sorted(keys | (secret_fields(spec) if spec else set())):
             for section in sections:
                 found = dlt.secrets.get(f"{section}.{key}")
                 if found is not None:
