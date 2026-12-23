@@ -11,7 +11,7 @@
 
 `url` takes a `url` credential; `rest_api` takes `bearer`, `api_key`, `http_basic` or `oauth2_client_credentials`. The credential holds how its secret is sent and which hosts it reaches.
 
-An `oauth2_client_credentials` token is asked for once a pull, and again when it nears its end. The token endpoint's `400`, `401` or `403`, or an answer with no token, is `credential-rejected`; its `404` is `source-inaccessible`; a rate limit, any other failure and an answer over 1 MiB are `source-error`. A `401` from the API is `source-error` once it has taken that token in the same pull, since the next pull asks for a new one.
+An `oauth2_client_credentials` token is asked for once a pull, and again when it nears its end. The token endpoint's `400`, `401` or `403`, or an answer with no token, is `credential-rejected`; its `404` is `source-inaccessible`; a rate limit, any other failure and an answer over 1 MiB are `source-error`. A `401` from the API is `source-error` once it has answered a request with that token with a `2xx` in the same pull, since the next pull asks for a new one.
 
 Only the declared columns are staged, each converted to its type (`contract.md`, Types); a preview stages every field. No zone is guessed: declare a time with an offset `timestamptz` and one without `timestamp`. An Excel time has none.
 

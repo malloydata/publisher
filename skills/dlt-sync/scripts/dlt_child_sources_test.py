@@ -385,10 +385,17 @@ class SourceContractTests(ChildCase):
                         self.assertEqual(len(self.rows_and_codes(events)[0]), 2)
                         self.assert_not_said(stderr, secrets)
 
-    def test_a_secret_percent_encoded_in_lower_case_hex_or_twice_fails_in_a_row_and_is_masked_in_a_404s_url(self):
-        secrets = {"token": "cs-0123456789+/abcdef"}
+    def test_a_secret_percent_encoded_in_any_librarys_way_or_twice_fails_in_a_row_and_is_masked_in_a_404s_url(self):
         columns, paginator = [("id", "number"), ("note", "string")], {"paginator": {"type": "json_link", "next_url_path": "next"}}
-        for form in ("cs-0123456789%2b%2fabcdef", "cs-0123456789%252B%252Fabcdef", "cs-0123456789%252b%252fabcdef"):
+        for token, form in (
+            ("cs-0123456789+/abcdef", "cs-0123456789%2b%2fabcdef"),
+            ("cs-0123456789+/abcdef", "cs-0123456789%252B%252Fabcdef"),
+            ("cs-0123456789+/abcdef", "cs-0123456789%252b%252fabcdef"),
+            ("cs-(0123456789)*/~%abcdef", "cs-(0123456789)*%2F~%25abcdef"),  # JavaScript's encodeURIComponent
+            ("cs-(0123456789)*/~%abcdef", "cs-(0123456789)*/~%25abcdef"),  # its encodeURI
+            ("cs-(0123456789)*/~%abcdef", "cs-%280123456789%29*%2F%7E%25abcdef"),  # Java's URLEncoder
+        ):
+            secrets = {"token": token}
             mock = self.api(lambda _query, _headers, mock: (404, {}, {}) if "/gone" in mock.lines[-1] else (200, {}, {"items": [{"id": 1, "note": mock.note}], "next": f"/gone?after={form}"}))
             for mock.note, code in ((f"to {form}.", "secret-in-rows"), ("n", "source-inaccessible")):
                 with self.subTest(form, code=code):

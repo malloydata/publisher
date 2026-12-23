@@ -101,6 +101,15 @@ class SecretFormTests(Transport):
         plain = {"token": TOKEN}
         self.assertEqual([form for form in credentials.secret_forms("bearer", plain) if "%" in form], [])
 
+    def test_a_value_is_a_form_as_javascript_and_java_percent_encode_it_and_an_ordinary_key_gains_none(self):
+        forms = credentials.secret_forms("bearer", {"token": "tok-012 (3)*/~;a=b"})
+        for text in ("tok-012%20(3)*%2F~%3Ba%3Db", "tok-012%20(3)*/~;a=b", "tok-012+%283%29*%2F%7E%3Ba%3Db", "tok-012+%283%29*%2f%7e%3ba%3db"):  # encodeURIComponent, encodeURI, URLEncoder
+            with self.subTest(text):
+                self.assertIn(text, forms)
+        for key in (TOKEN, "sk_live.0123456789-abcDEF"):
+            self.assertEqual(dlt_sync_support.quotings(key), {key})
+        self.assertEqual(len(dlt_sync_support.quotings("aGVsbG8gd29ybGQ+/w==")), 5)  # a base64 key: raw, and with its `/` kept or not in either case of hex
+
     def test_a_url_secrets_path_and_query_is_a_form_with_lower_case_hex_too(self):
         forms = credentials.secret_forms("url", {"url": "https://api.acme.com/file?sig=aB%2BcD%2Fef"})
         for text in ("/file?sig=aB%2bcD%2fef", "%2ffile%3fsig%3daB%252bcD%252fef"):
@@ -412,8 +421,11 @@ class TokenTests(Transport):
         [
             ((401, 401), ["credential-rejected"] * 2),
             ((200, 401, 401), [200, "source-error", "source-error"]),
-            ((404, 401), [404, "source-error"]),
-            ((503, 401), [503, "source-error"]),
+            ((301, 401), [301, "credential-rejected"]),
+            ((302, 401), [302, "credential-rejected"]),
+            ((404, 401), [404, "credential-rejected"]),
+            ((503, 401), [503, "credential-rejected"]),
+            ((200, 503, 302, 401), [200, 503, 302, "source-error"]),
         ],
     )
     def test_a_401_on_an_issued_token_the_api_took_earlier_in_the_pull_is_no_rejection(self, statuses, outcomes):

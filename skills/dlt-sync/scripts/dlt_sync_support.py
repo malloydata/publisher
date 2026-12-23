@@ -45,8 +45,9 @@ def lower_hex(quoted: str) -> str:
 
 
 def quotings(text: str) -> set[str]:
-    """`text` percent-encoded each way, its hex pairs in either case."""
-    quoted = {quote(text), quote(text, safe=""), quote_plus(text)}
+    """`text` percent-encoded as Python, JavaScript (`encodeURIComponent`, `encodeURI`) and Java (`URLEncoder`) do, its hex pairs in either case."""
+    java = quote_plus(text, safe="*")  # with its `~` as `%7E`, which requests turns back in a link it follows
+    quoted = {quote(text), quote(text, safe=""), quote_plus(text), quote(text, safe="!'()*"), quote(text, safe="!'()*;/?:@&=+$,#"), java, java.replace("~", "%7E")}
     return quoted | {lower_hex(form) for form in quoted}
 
 

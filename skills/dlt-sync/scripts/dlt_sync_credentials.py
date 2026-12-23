@@ -204,13 +204,13 @@ def _mounted(session: requests.Session, auth: Any, adapter: CheckedAdapter) -> r
 class _ClientCredentials(OAuth2ClientCredentials):
     """dlt's client credentials grant, with a failed or tokenless answer refused: dlt would send the token "None"."""
 
-    accepted = None  # the Authorization header last answered with anything but a 401
+    accepted = None  # the Authorization header last answered with a 2xx: a redirect or a 5xx may come before the token is read
 
     def judge(self, response: requests.Response, sent: str | None) -> None:
         """Fails a 401 on a token the API took earlier in this run: the token ended early, and the client that asked for it was not refused."""
-        if response.status_code != 401:
+        if 200 <= response.status_code < 300:
             self.accepted = sent
-        elif sent == self.accepted:
+        elif response.status_code == 401 and sent == self.accepted:
             response.close()
             raise Refusal("the source answered 401 to a token it accepted earlier in this pull", "run again: the next pull asks for a new token")
 

@@ -391,7 +391,7 @@ components:
         `secret-in-rows` (a row the source sent holds the secret), `stream-unknown`,
         `stream-too-large` (the stream's data, or the memory to read it, is past what one run takes) and
         `type-mismatch`. Retryable: `source-error` (anything else about the source or the request: a setting the manifest
-        refuses, and a 401 on an issued access token once a request with that token got any other answer in the same pull,
+        refuses, and a 401 on an issued access token once a request with that token got a 2xx in the same pull,
         since the next pull asks for a new token) and `staging-full`. Any other code is `ingest-source-error`. Codes the
         host decides itself (ingest-sources-too-large, ingest-path-outside-staging) are never read from a child.
       type: string
