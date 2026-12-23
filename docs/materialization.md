@@ -761,7 +761,8 @@ principal or setting a fingerprint moves no address ([below](#one-stored-table-s
 a secret, a search path) leaves the old tables at their addresses: run a full build after it. An edit that does change the
 identity takes every stored table on that connection out of serving at once, before the edited
 connection answers a query: each source answers by its `freshness.fallback` until the build plan is
-made again and holds the table's address, or a build makes the new table. Two
+made again and holds the table's address, or a build makes the new table. A run in progress during
+such an edit fails and records none of its tables. Two
 definitions of one text share one table; two of different texts are two tables, whatever SQL they
 compile to. A source whose text address cannot be computed is refused, as `address_unresolved`.
 

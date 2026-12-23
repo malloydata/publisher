@@ -545,9 +545,9 @@ export class BindingLifecycle implements BoundTables {
    /** The database entries the last bind was given, as given. */
    private givenDatabaseEntries: FreshnessManifest | undefined;
    /**
-    * The last bind was judged while a connection edit had tables unbound: what
-    * it declined is judged again by the plan derived after the edit
-    * ({@link planChanged}).
+    * The last bind was judged while a connection edit had tables unbound:
+    * each plan derived until the next bind judges what it declined again
+    * ({@link planChanged}), since another edit may move the address back.
     */
    private admittedDuringEdit = false;
    /** The bound extract generations, by address. */
@@ -888,7 +888,6 @@ export class BindingLifecycle implements BoundTables {
       }
       outsideQueryPin(() => this.publish());
       if (this.admittedDuringEdit && unbound.size === 0 && !this.plan.failed) {
-         this.admittedDuringEdit = false;
          this.readmit();
       }
    }

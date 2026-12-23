@@ -329,6 +329,16 @@ export interface MaterializationEnvironment {
    /** Every configured storage destination (see `BuildEnvironment`). */
    listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
+   /**
+    * The connections as they are now, and whether an edit since pointed one
+    * `pkg` builds from elsewhere (Environment.connectionsMovedSince). Absent
+    * in test doubles: none did.
+    */
+   connectionsNow?(): number;
+   connectionsMovedSince?(
+      generation: number,
+      pkg: MaterializationPackage,
+   ): boolean;
 
    getPackage(
       packageName: PackageName,

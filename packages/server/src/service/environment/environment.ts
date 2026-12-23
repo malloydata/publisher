@@ -2204,6 +2204,89 @@ export class Environment {
    }
 
    /**
+    * Compile a copy of a package that may come to serve
+    * ({@link copyFindable}), with the generation of the connections it
+    * began at.
+    */
+   private async createCopy(
+      packageName: string,
+      packagePath: string,
+      cleanupOnFailure: boolean,
+      options: Parameters<typeof Package.create>[5],
+   ): Promise<Package> {
+      const generation = this.connectionGeneration;
+      const created = await Package.create(
+         this.environmentName,
+         packageName,
+         packagePath,
+         () => this.malloyConfig.malloyConfig,
+         cleanupOnFailure,
+         options,
+      );
+      this.connectionsKnownTo.set(created, generation);
+      return created;
+   }
+
+   /**
+    * The connection generation each copy was made at, or was last findable
+    * at: the edits after it are ones {@link connectionsChanged} did not tell
+    * the copy of.
+    */
+   private readonly connectionsKnownTo = new WeakMap<Package, number>();
+
+   /**
+    * Every copy a query can come to read becomes findable through here: the
+    * unversioned one as it enters `packages`, a version's as it enters the
+    * version cache. Synchronous with that step. {@link connectionsChanged}
+    * tells only the copies it can find, so a connection edit made while this
+    * one loaded, or waited to be swapped in, is applied to it now, as the
+    * edit would have.
+    */
+   private copyFindable(_package: Package): void {
+      const generation = this.connectionsKnownTo.get(_package);
+      this.connectionsKnownTo.set(_package, this.connectionGeneration);
+      if (generation === undefined) return;
+      this.applyConnectionEditsSince(generation, _package);
+   }
+
+   /** Mark `_package` with what the connection edits after `generation` did. */
+   private applyConnectionEditsSince(
+      generation: number,
+      _package: Package,
+   ): void {
+      if (this.connectionGeneration === generation) return;
+      const changed = this.connectionsChangedSince(generation);
+      if (!Environment.planUsesAny(_package, changed)) return;
+      const moved = this.connectionsChangedSince(generation, "moved");
+      const all = _package.materialization().plan.connectionNames() ?? [];
+      this.schedulePlanRefresh(_package, changed ?? all, moved ?? all);
+   }
+
+   /** The connections' generation, for {@link connectionsMovedSince}. */
+   public connectionsNow(): number {
+      return this.connectionGeneration;
+   }
+
+   /**
+    * Whether an edit after `generation` pointed a connection `pkg` builds
+    * from elsewhere.
+    */
+   public connectionsMovedSince(generation: number, pkg: Package): boolean {
+      const moved = this.connectionsChangedSince(generation, "moved");
+      if (moved?.size === 0) return false;
+      return (
+         Environment.planUsesAny(pkg, moved) ||
+         pkg
+            .getExtractPlan()
+            .some(
+               (extract) =>
+                  moved?.has(extract.originConnection) ||
+                  moved?.has(extract.connection),
+            )
+      );
+   }
+
+   /**
     * Every connection the edits after `generation` changed, together: a load
     * that two quick edits overtook derived its plan before both, so the
     * latest edit's connections alone would miss the first one's. Undefined
@@ -2932,8 +3015,6 @@ export class Environment {
       const tracking = this.loadsInFlight.track(packageName, tracked, scope);
       return tracking.then((result) => {
          if (this.connectionGeneration !== generation) {
-            const changed = this.connectionsChangedSince(generation);
-            const moved = this.connectionsChangedSince(generation, "moved");
             const loaded = [
                ...(result instanceof Package ? [result] : []),
                ...[this.resident(packageName)],
@@ -2942,14 +3023,8 @@ export class Environment {
                   .map(([, , version]) => version),
             ];
             for (const _package of new Set(loaded)) {
-               if (_package && Environment.planUsesAny(_package, changed)) {
-                  const all =
-                     _package.materialization().plan.connectionNames() ?? [];
-                  this.schedulePlanRefresh(
-                     _package,
-                     changed ?? all,
-                     moved ?? all,
-                  );
+               if (_package) {
+                  this.applyConnectionEditsSince(generation, _package);
                }
             }
          }
@@ -5455,6 +5530,7 @@ export class Environment {
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
+            versionFindable: (loaded) => this.copyFindable(loaded),
             onVersionCached: (_packageName, _versionId, loaded) => {
                const earlier = this.failuresBeforeLoad.get(loaded);
                this.failuresBeforeLoad.delete(loaded);
@@ -7492,50 +7568,43 @@ export class Environment {
       manifest: Promise<FetchedManifest> | undefined,
       stored: Promise<readonly ManifestEntry[]> | undefined,
    ): Promise<Package> {
-      return Package.create(
-         this.environmentName,
-         packageName,
-         versionPath,
-         () => this.malloyConfig.malloyConfig,
-         false,
-         {
-            versionId: version.versionId,
-            extracts: {
-               ...this.extractEnvironment(),
-               ...(manifest
-                  ? {
-                       entriesAtLoad: manifest.then(
-                          (fetched) => extractEntriesOf(fetched.extractEntries),
-                          () => [],
-                       ),
-                    }
-                  : stored
-                    ? { entriesAtLoad: stored }
-                    : {}),
-            },
-            database: manifest?.then(
-               (fetched) => fetched.tableNameManifest,
-               () => undefined,
-            ),
-            ...(refreshSchemas ? { refreshSchemas } : {}),
-            inputs: {
-               ...inputs,
-               // What its stored tables' addresses fold for its files.
-               ...((files) => (files ? { versionFiles: files } : {}))(
-                  decodeVersionFiles(version.fileManifest),
-               ),
-               // A check that does not finish keeps the verdicts of the
-               // copy this load replaces.
-               previousVerdicts:
-                  this.versionService?.cache
-                     .peek(packageName, version.versionId)
-                     ?.getInputVerdicts() ??
-                  this.peekSlot(packageName, version.versionId)?.inputs.recheck
-                     ?.previous?.verdicts ??
-                  this.lastVerdictsFor(packageName, version),
-            },
+      return this.createCopy(packageName, versionPath, false, {
+         versionId: version.versionId,
+         extracts: {
+            ...this.extractEnvironment(),
+            ...(manifest
+               ? {
+                    entriesAtLoad: manifest.then(
+                       (fetched) => extractEntriesOf(fetched.extractEntries),
+                       () => [],
+                    ),
+                 }
+               : stored
+                 ? { entriesAtLoad: stored }
+                 : {}),
          },
-      );
+         database: manifest?.then(
+            (fetched) => fetched.tableNameManifest,
+            () => undefined,
+         ),
+         ...(refreshSchemas ? { refreshSchemas } : {}),
+         inputs: {
+            ...inputs,
+            // What its stored tables' addresses fold for its files.
+            ...((files) => (files ? { versionFiles: files } : {}))(
+               decodeVersionFiles(version.fileManifest),
+            ),
+            // A check that does not finish keeps the verdicts of the
+            // copy this load replaces.
+            previousVerdicts:
+               this.versionService?.cache
+                  .peek(packageName, version.versionId)
+                  ?.getInputVerdicts() ??
+               this.peekSlot(packageName, version.versionId)?.inputs.recheck
+                  ?.previous?.verdicts ??
+               this.lastVerdictsFor(packageName, version),
+         },
+      });
    }
 
    /**
@@ -8628,11 +8697,9 @@ export class Environment {
             const _package = await withPackageRelativeErrors(
                packagePath,
                async () => {
-                  const created = await Package.create(
-                     this.environmentName,
+                  const created = await this.createCopy(
                      packageName,
                      packagePath,
-                     () => this.malloyConfig.malloyConfig,
                      false,
                      {
                         extracts: {
@@ -8811,6 +8878,7 @@ export class Environment {
          }
       }
       this.packages.set(packageKeyOf(packageName), pkg);
+      this.copyFindable(pkg);
       // Its bind's changes to the retry record, held until it was accepted.
       const bindRecord = this.deferredBindRecords.get(pkg) ?? [];
       this.deferredBindRecords.delete(pkg);
@@ -8941,11 +9009,9 @@ export class Environment {
       return this.trackPackageLoad(packageName, async () => {
          this.transition(packageName, { type: "beginLoad" });
          try {
-            const addedPackage = await Package.create(
-               this.environmentName,
+            const addedPackage = await this.createCopy(
                packageName,
                packagePath,
-               () => this.malloyConfig.malloyConfig,
                false,
                {
                   extracts: this.extractEnvironment(),
@@ -9208,11 +9274,9 @@ export class Environment {
          inputs?: PackageLoadInputs;
       },
    ): Promise<Package> {
-      const pkg = await Package.create(
-         this.environmentName,
+      const pkg = await this.createCopy(
          packageName,
          treePath,
-         () => this.malloyConfig.malloyConfig,
          // Freshly staged, so a failed load's half-built tree is ours to
          // remove.
          true,

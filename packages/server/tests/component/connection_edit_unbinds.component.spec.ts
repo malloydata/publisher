@@ -23,6 +23,7 @@ import { parsePackageName, VersionRef } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type { BindingLifecycle } from "../../src/service/materialization/binding_lifecycle";
 import { runStoreBindingResolverFor } from "../../src/service/materialization/run/run_history";
+import { locks } from "../../src/service/locks";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
@@ -144,22 +145,28 @@ async function fixture(model: string, options: Options = {}) {
       () => repo,
       () => env,
    );
-   const run = await service.createMaterialization(
-      "e1",
-      "pkg",
-      (options.versioned ? { version: "1.0.0" } : {}) as never,
-   );
    const running = (
       service as unknown as { runningAbortControllers: Map<string, unknown> }
    ).runningAbortControllers;
-   let built = await repo.getMaterializationById(run.id);
-   while (
-      running.has(run.id) ||
-      !["MANIFEST_FILE_READY", "FAILED"].includes(built?.status ?? "")
-   ) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      built = await repo.getMaterializationById(run.id);
-   }
+   /** The run's record, once it has settled. */
+   const settled = async (run: { id: string }) => {
+      let row = await repo.getMaterializationById(run.id);
+      while (
+         running.has(run.id) ||
+         !["MANIFEST_FILE_READY", "FAILED"].includes(row?.status ?? "")
+      ) {
+         await new Promise((resolve) => setTimeout(resolve, 20));
+         row = await repo.getMaterializationById(run.id);
+      }
+      return row;
+   };
+   const built = await settled(
+      await service.createMaterialization(
+         "e1",
+         "pkg",
+         (options.versioned ? { version: "1.0.0" } : {}) as never,
+      ),
+   );
    expect(built?.error ?? null).toBeNull();
    const table = Object.values(
       (
@@ -185,9 +192,9 @@ async function fixture(model: string, options: Options = {}) {
       return refresh(...args);
    };
 
-   const ask = async (query = READ): Promise<Answer> => {
+   const ask = async (query = READ, on = pkg): Promise<Answer> => {
       try {
-         const result = await pkg
+         const result = await on
             .getModel("m.malloy")!
             .runQuery(
                unrecordedAudit(),
@@ -209,6 +216,11 @@ async function fixture(model: string, options: Options = {}) {
    };
    return {
       env,
+      envPath,
+      src,
+      service,
+      settled,
+      built,
       pkg,
       first,
       ask,
@@ -237,6 +249,32 @@ async function fixture(model: string, options: Options = {}) {
    };
 }
 
+/** `fn` as another request runs it, holding none of the caller's locks. */
+function apart(fn: () => Promise<void>): Promise<void> {
+   return new Promise((resolve, reject) => {
+      locks.detach(() => fn().then(resolve, reject));
+   });
+}
+
+/** Run `then` once, right after the first call of `target[method]` settles. */
+function afterFirst(
+   target: object,
+   method: string,
+   then: () => Promise<void>,
+): void {
+   const methods = target as Record<
+      string,
+      (...a: never[]) => Promise<unknown>
+   >;
+   const original = methods[method].bind(target);
+   methods[method] = async (...args) => {
+      methods[method] = original;
+      const result = await original(...args);
+      await apart(then);
+      return result;
+   };
+}
+
 async function withFixture(
    model: string,
    options: Options,
@@ -248,6 +286,11 @@ async function withFixture(
    } finally {
       await f.close();
    }
+}
+
+/** The version rows' store, whose writes a spec waits behind. */
+function registryOf(versions: object): object {
+   return (versions as { registry: object }).registry;
 }
 
 /** Poll until `ask` answers from the stored table, or give up. */
@@ -355,6 +398,146 @@ describe("a connection edit that moves stored-table addresses", () => {
          await binding.bindCompiled({ database: given });
          expect(await f.ask()).toEqual({ total: LIVE, from: null });
          await f.planned();
+         expect(await servedAgain(f.ask)).toEqual({
+            total: WRONG,
+            from: "database",
+         });
+      });
+   }, 120_000);
+
+   it("applies an edit to a version that loaded before it and serves after it", async () => {
+      await withFixture(SOURCE, { versioned: true }, async (f) => {
+         const versions = f.env.getVersionService()!;
+         const manifest = path.join(f.envPath, "host_manifest.json");
+         fs.writeFileSync(manifest, JSON.stringify(f.built!.manifest));
+         versions.cache.evict("pkg", "1.0.0");
+         // The bind loads a copy off the cache, writes the row, then swaps
+         // the copy in: the edit lands during the row write.
+         afterFirst(registryOf(versions), "setVersionManifestPath", () =>
+            f.edit(connection("b"), false),
+         );
+         const loaded = await versions.setManifest("pkg", "1.0.0", manifest);
+         expect(versions.cache.peek("pkg", "1.0.0")).toBe(loaded);
+         expect(await f.ask(READ, loaded)).toEqual({ total: LIVE, from: null });
+         await loaded.materialization().plan.whenCurrent(60_000);
+         expect(await f.ask(READ, loaded)).toEqual({ total: LIVE, from: null });
+      });
+   }, 120_000);
+
+   it("applies an edit to a published version from the moment it is found", async () => {
+      await withFixture(SOURCE, { versioned: true }, async (f) => {
+         const versions = f.env.getVersionService()!;
+         const next = path.join(path.dirname(f.src), "next");
+         writePackageFiles(
+            next,
+            { "m.malloy": SOURCE },
+            { manifest: { name: "pkg", description: "f", version: "1.0.1" } },
+         );
+         afterFirst(registryOf(versions), "commitPublish", () =>
+            f.edit(connection("b"), false),
+         );
+         let found: Answer | undefined;
+         f.env.setLatestMovedHook(async (_name: string, version: string) => {
+            const copy = versions.cache.peek("pkg", version)!;
+            found = await f.ask(READ, copy);
+         });
+         await versions.publish(
+            "pkg",
+            async (staging: string) => {
+               await fs.promises.cp(next, staging, { recursive: true });
+            },
+            { sourceLocation: next, promotion: "on-publish" },
+         );
+         expect(found).toEqual({ total: LIVE, from: null });
+      });
+   }, 120_000);
+
+   it("fails a run that an edit overtook, and records none of its tables", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         f.letGo();
+         const runSQL = f.first.runSQL.bind(f.first);
+         let edited = false;
+         f.first.runSQL = async (sql, ...rest) => {
+            if (!edited && /create.*table/i.test(sql)) {
+               edited = true;
+               await apart(() => f.edit(connection("b"), false));
+            }
+            return runSQL(sql, ...rest);
+         };
+         const run = await f.settled(
+            await f.service.createMaterialization("e1", "pkg", {
+               forceRefresh: true,
+            }),
+         );
+         expect(edited).toBe(true);
+         expect(run?.status).toBe("FAILED");
+         expect(run?.error).toContain("edited to point elsewhere");
+         expect((await f.ask()).total).toBe(LIVE);
+      });
+   }, 120_000);
+
+   it("finishes a run that only a rotated credential overtook", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         f.letGo();
+         const runSQL = f.first.runSQL.bind(f.first);
+         let edited = false;
+         f.first.runSQL = async (sql, ...rest) => {
+            if (!edited && /create.*table/i.test(sql)) {
+               edited = true;
+               await apart(() => f.edit(connection("a", "rotated"), false));
+            }
+            return runSQL(sql, ...rest);
+         };
+         const run = await f.settled(
+            await f.service.createMaterialization("e1", "pkg", {
+               forceRefresh: true,
+            }),
+         );
+         expect(edited).toBe(true);
+         expect(run?.error ?? null).toBeNull();
+         expect(run?.status).toBe("MANIFEST_FILE_READY");
+      });
+   }, 120_000);
+
+   it("answers live when a stored view's query fails after the edit", async () => {
+      await withFixture(VIEW, {}, async (f) => {
+         const runSQL = f.first.runSQL.bind(f.first);
+         let edited = false;
+         f.first.runSQL = async (sql, ...rest) => {
+            if (!edited && sql.includes("summary_t")) {
+               edited = true;
+               await apart(() => f.edit(connection("b"), false));
+               throw new Error("permission denied for table");
+            }
+            return runSQL(sql, ...rest);
+         };
+         expect(await f.ask("run: s -> v")).toEqual({
+            total: LIVE,
+            from: "live_fallback",
+         });
+         expect(edited).toBe(true);
+      });
+   }, 120_000);
+
+   it("binds the table again after an edit that overtook its re-admission", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         const binding = f.pkg.materialization()
+            .binding as unknown as BindingLifecycle;
+         await f.edit(connection("b"));
+         await f.edit(connection("a"));
+         await binding.bindCompiled({ database: binding.givenDatabase()! });
+         // Hold the commits, so the re-admission waits behind one.
+         let release: () => void = () => undefined;
+         const chain = binding as unknown as { commitChain: Promise<unknown> };
+         chain.commitChain = chain.commitChain.then(
+            () => new Promise<void>((resolve) => (release = resolve)),
+         );
+         await f.planned();
+         await f.edit(connection("b"));
+         release();
+         await f.pkg.materialization().plan.whenCurrent(60_000);
+         await f.edit(connection("a"));
+         await f.pkg.materialization().plan.whenCurrent(60_000);
          expect(await servedAgain(f.ask)).toEqual({
             total: WRONG,
             from: "database",

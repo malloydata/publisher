@@ -2865,9 +2865,16 @@ function storedTablesOf(answer: Exclude<Answer, { leg: "live" }>): string[] {
 
 /** Whether a connection edit since the pin unbound a table `answer` reads. */
 function unboundSincePin(answer: Answer, pinned: Pinned): boolean {
+   if (answer.leg === "live") return false;
+   // A view's or keyed table's id is in `databaseRead` only after a run that
+   // succeeded, and this is asked of one that failed too.
+   const { viewTable, keyedTable } = answer.answer;
+   const own = [viewTable, keyedTable].flatMap((t) =>
+      t?.tableId === undefined ? [] : [t.tableId],
+   );
    return (
-      answer.leg !== "live" &&
-      pinned.snapshot.unboundSince?.(storedTablesOf(answer)) === true
+      pinned.snapshot.unboundSince?.([...storedTablesOf(answer), ...own]) ===
+      true
    );
 }
 
