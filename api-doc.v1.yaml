@@ -10388,10 +10388,10 @@ components:
       description: "One table a running run is building. `updatedAt` moves on each phase change and on each renewal of the
         run's lease, every 30 seconds while the run holds it. A renewal says the server running the build is alive and
         still holds the run; it says nothing about whether the build's statement is advancing. A target whose
-        `updatedAt` is older than a few lease intervals belongs to a server that stopped renewing: one that is gone,
-        whose run is failed with `LEASE_EXPIRED` once its lease lapses, or one that cannot reach its store for now. A
-        live but slow statement keeps its target fresh until it ends, or until `materialization.runTimeoutSeconds`
-        ends the run when that is set."
+        `updatedAt` is older than about 90 seconds (three missed renewals) belongs to a server that stopped renewing:
+        one that is gone, whose run is failed with `LEASE_EXPIRED` once its lease lapses, or one that cannot reach
+        its store for now. A live but slow statement keeps its target fresh until it ends, or until
+        `materialization.runTimeoutSeconds` ends the run when that is set."
       required:
         - sourceEntityId
         - tableName

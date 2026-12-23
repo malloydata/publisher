@@ -16198,8 +16198,9 @@ components:
             renewal of the run's lease (every 30 seconds). That renewal says
             the server running the build is alive and still holds the run; it
             says nothing about whether the build's statement is advancing. A
-            target in one of those phases whose `updatedAt` is older than a
-            few lease intervals belongs to a server that stopped renewing.
+            target in one of those phases whose `updatedAt` is older than
+            about 90 seconds (three missed renewals) belongs to a server that
+            stopped renewing.
         startedAt:
           type: string
           format: date-time
