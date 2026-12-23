@@ -141,8 +141,8 @@
                "size": 36150
             },
             "scripts/verify_goldens.py": {
-               "digest": "sha256:1844fbd9d8e83af7eb9a1ed2d50b231f4b48a7622ea6f8e1fe7ce28741b2f654",
-               "size": 110562
+               "digest": "sha256:a339190cfa849de7e08ca7d1c98a913a4499fc9f3d89afb0e4b6bff702f46ac6",
+               "size": 112737
             }
          },
          "bodies": {
@@ -630,8 +630,8 @@
                "size": 14872
             },
             "scripts/confirm_golden.py": {
-               "digest": "sha256:b1d9d31c8f274d15726cf0e8dc884b2f588eae4c1bfbfde48de123f03fc45192",
-               "size": 36353
+               "digest": "sha256:114e0a1301d4330bf6f0a77fc157f10bb66f98d2f6607d5279f575b1be9c4a9a",
+               "size": 36732
             },
             "scripts/costmodel.py": {
                "digest": "sha256:78c4db91ca0c13dcf6e1351594f1810acd61d4b056f82d0eb8e809d3bd7346f9",
