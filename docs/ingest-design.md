@@ -991,7 +991,8 @@ merged: leave `cursor` out, and the table is replaced whole.
 
 **No field is picked for a column,** by `url` or `rest_api`: two that are one declared column fail `type-mismatch`. In a
 `url` file these are names that dlt normalises alike (`a__b` and `a_b`, `Amount` and `amount`, `id` twice), and the fix
-is to rename one in the file. A repeat the type does not declare takes a suffix.
+is to rename one in the file. A repeat the type does not declare takes a suffix. A key repeated inside one JSON
+object is its last value, as JSON parsers read it.
 
 **A pull lands every row the API has for the range, or fails.** A page is parsed whole and holds at most 128 MiB once
 decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of memory as ordinary rows and 4 GiB as tiny

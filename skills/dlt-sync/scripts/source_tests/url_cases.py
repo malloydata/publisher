@@ -941,9 +941,15 @@ class UrlSourceTests(Support):
                 with self.assertRaises(dlt_sync.Refusal) as refused:
                     next(self.pulled(path, fmt, [column]))
                 self.assertEqual(refused.exception.code, "type-mismatch")
-                self.assertEqual(str(refused.exception), f"rename one of two fields in the file, which are both the column {column}: `{names[0]}` and `{names[1]}`")
+                self.assertEqual(str(refused.exception), f"two fields in the file are both the column {column}: `{names[0]}` and `{names[1]}`")
+                self.assertEqual(refused.exception.fix, "rename one in the file")
                 table = pa.Table.from_batches(list(self.pulled(path, fmt, ["other"])))  # a repeat the type does not declare loads
                 self.assertEqual(table.column_names, [names[0], f"{names[1]}_1"])
+
+    def test_a_blank_header_is_named_as_its_generated_column(self):
+        path = _named_file(self.tmp_path(), "csv", ["", "column_0"])
+        with self.assertRaisesRegex(dlt_sync.Refusal, "`column_0` and `column_0`"):
+            next(self.pulled(path, "csv", ["column_0"]))
 
     def test_a_suffix_that_holds_a_declared_column_is_a_second_field_of_it_and_one_passed_over_is_not(self):
         path = _named_file(self.tmp_path(), "csv", ["x", "x", "x_1"])

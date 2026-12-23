@@ -9,7 +9,8 @@
 `MANIFEST` states the settings and their defaults, `plan` the stream's and `pull` reads it. The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
 
 Fields that are one column as dlt normalises names (`a__b` and `a_b`, `Amount` and `amount`, `id` twice) are told apart by
-a suffix, and a pull whose type declares that column is refused, so it never picks one of them.
+a suffix, and a pull whose type declares that column is refused, so it never picks one of them. A key repeated inside one
+JSON object is its last value, as JSON parsers read it.
 
 The child parses internet bytes so the Publisher server never does; a source parquet is read and re-written, never
 passed through. Which hosts it may reach is the child's `network` setting, which guards every connect, redirects included.
@@ -769,13 +770,14 @@ def _names(header: Iterable[Any], declared: Collection[str] = ()) -> list[str]:
     for i, cell in enumerate(header):
         raw = "" if cell is None else str(cell)
         name = raw.strip() or f"column_{i}"
+        written = raw if raw.strip() else name
         normal = _NAMING.normalize_identifier(name)
         if normal in taken and normal in declared:
-            raise dlt_sync_support.mismatch(f"rename one of two fields in the file, which are both the column {normal}: `{taken[normal]}` and `{raw}`")
+            raise dlt_sync_support.Refusal(f"two fields in the file are both the column {normal}: `{taken[normal]}` and `{written}`", "rename one in the file", "type-mismatch")
         while normal in taken:
             name = f"{name}_{i}"
             normal = _NAMING.normalize_identifier(name)
-        taken[normal] = raw
+        taken[normal] = written
         names.append(name)
     return names
 
