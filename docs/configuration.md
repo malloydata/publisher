@@ -519,7 +519,8 @@ What to know before turning it on:
   for a question. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
   was saved. A 429, a 5xx or a timeout is retried up to five times with exponential backoff and jitter,
   honouring `Retry-After`; a rejected key or another 4xx fails at once. A failed build is tried again by
-  the next question after a 60 second cool-down.
+  the next question after a 60 second cool-down, or at once when a
+  [credential file](#credentials-from-a-file) changed since that build started.
 - What a search returns while the index is building: a normal result (not an error) with empty
   `sources`, `retrieval: "indexing"`, `retrieval_progress` (`embedded` of `total` vector rows) and a
   warning that says to ask again in a few seconds. A listing
@@ -625,8 +626,9 @@ one warning at startup.
 the same way for every provider: a 429, 408, 5xx or timeout is retried up to five times with
 jittered exponential backoff and `Retry-After` honoured; a 401, 403 or other 4xx fails at once.
 After three failed calls in a row a provider is refused for a minute so a dead endpoint costs a few
-timeouts, not one per entity. A reply body that drops or times out after good headers counts as a
-network failure and is retried; only a body that arrives whole and is not JSON fails at once. OpenAI's
+timeouts, not one per entity; a new key in the LLM credential file is tried at once. A reply body that
+drops or times out after good headers counts as a network failure and is retried; only a body
+that arrives whole and is not JSON fails at once. OpenAI's
 `gpt-5` and `o`-series models are sent no `temperature`, because the API rejects it; every other
 model is sent `0`. Vertex AI errors show the caller the status and a fixed sentence, since its
 messages name the project, and a credentials failure shows the fix without the key file path; the
@@ -685,7 +687,9 @@ no key; the log says so once per change, naming the file and never quoting it (a
 by its position). The key is masked in errors, as a key from a variable is.
 
 A key the provider refuses (401 or 403) is a provider error, not a missing key: the build fails, or
-the search answers `error`, as with a bad key in a variable. To take a key away, write
+the search answers `error`, as with a bad key in a variable. Once the file's key, base URL or headers
+change, the next search builds again without waiting out the cool-down; the same content written again
+does not count as a change. To take a key away, write
 `"apiKey": null` with a `reason` to the file before the key stops working, not after. A `null`
 with no `reason` counts as no key at all, so every search answers `error`.
 
@@ -705,7 +709,7 @@ for the key, so its vectors answer as soon as the key is back. A rebuild that ru
 file holds no key reuses the questions and doc parts already stored, and asks the LLM for nothing. Either way the package keeps answering from the
 index it has while the new one builds. If that build fails, the old index keeps answering and the
 build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
-hour.
+hour, or at the next search once either file's content changed.
 
 What `get_context` answers with an embedding credential file configured:
 
