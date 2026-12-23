@@ -32,14 +32,26 @@ const withClient = () => {
 /** A search whose answers the test releases, one text at a time and in any order. */
 const controlledSearch = () => {
    const waiting = new Map<string, (page: OptionPage) => void>();
+   /** The texts whose search is still running: neither answered nor cancelled. */
+   const running = new Set<string>();
    const run = mock(
-      (text: string) =>
-         new Promise<OptionPage>((resolve) => waiting.set(text, resolve)),
+      (text: string, signal?: AbortSignal) =>
+         new Promise<OptionPage>((resolve, reject) => {
+            running.add(text);
+            waiting.set(text, (page) => {
+               running.delete(text);
+               resolve(page);
+            });
+            signal?.addEventListener("abort", () => {
+               running.delete(text);
+               reject(signal.reason);
+            });
+         }),
    );
    const search: OptionSearch = { key: ["givenSuggestSearch", "MAKER"], run };
    const answer = (text: string, values: string[]) =>
       act(() => waiting.get(text)?.({ values, truncated: false }));
-   return { search, run, answer };
+   return { search, run, answer, running };
 };
 
 describe("useOptionSearch", () => {
@@ -105,6 +117,112 @@ describe("useOptionSearch", () => {
          expect(result.current.page?.values).toEqual(["Genesis"]),
       );
       expect(run).toHaveBeenCalledTimes(2);
+   });
+});
+
+describe("a search the reader has typed past", () => {
+   it("is cancelled, so a name typed slowly has one search running, not one per letter", async () => {
+      const { search, run, answer, running } = controlledSearch();
+      const { result, rerender } = renderHook(
+         ({ typed }) => useOptionSearch(search, typed),
+         { initialProps: { typed: "g" }, wrapper: withClient() },
+      );
+      const texts = ["g", "ge", "gen", "gene", "gener"];
+      for (const [i, typed] of texts.entries()) {
+         rerender({ typed });
+         await waitFor(() => expect(run).toHaveBeenCalledTimes(i + 1));
+         expect([...running]).toEqual([typed]);
+      }
+      expect(run.mock.calls.map(([, signal]) => signal?.aborted)).toEqual([
+         true,
+         true,
+         true,
+         true,
+         false,
+      ]);
+      await answer("gener", ["General Motors, LLC"]);
+      await waitFor(() =>
+         expect(result.current.page?.values).toEqual(["General Motors, LLC"]),
+      );
+      expect(result.current.failed).toBe(false);
+   });
+
+   it("is cancelled at the next keystroke, when the box is cleared, and when the picker goes away", async () => {
+      const { search, run, running } = controlledSearch();
+      const { result, rerender, unmount } = renderHook(
+         ({ typed }) => useOptionSearch(search, typed),
+         { initialProps: { typed: "gen" }, wrapper: withClient() },
+      );
+      await waitFor(() => expect([...running]).toEqual(["gen"]));
+      rerender({ typed: "gene" });
+      expect([...running]).toEqual([]);
+      expect(result.current).toMatchObject({ searching: true, failed: false });
+
+      await waitFor(() => expect([...running]).toEqual(["gene"]));
+      rerender({ typed: "" });
+      expect([...running]).toEqual([]);
+
+      rerender({ typed: "ford" });
+      await waitFor(() => expect([...running]).toEqual(["ford"]));
+      unmount();
+      expect([...running]).toEqual([]);
+      expect(run).toHaveBeenCalledTimes(3);
+   });
+
+   it("is asked again when the reader types back to it, and is not a failure", async () => {
+      const { search, run, answer } = controlledSearch();
+      const { result, rerender } = renderHook(
+         ({ typed }) => useOptionSearch(search, typed),
+         { initialProps: { typed: "gen" }, wrapper: withClient() },
+      );
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      rerender({ typed: "gene" });
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+      rerender({ typed: "gen" });
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+      expect(result.current.failed).toBe(false);
+      await answer("gen", ["Genesis"]);
+      await waitFor(() =>
+         expect(result.current.page?.values).toEqual(["Genesis"]),
+      );
+   });
+
+   it("keeps running while another picker still waits on the same search", async () => {
+      const { search, run, answer, running } = controlledSearch();
+      const Wrapper = withClient();
+      const { result, rerender } = renderHook(
+         ({ first }) => ({
+            first: useOptionSearch(search, first),
+            second: useOptionSearch(search, "gen"),
+         }),
+         { initialProps: { first: "gen" }, wrapper: Wrapper },
+      );
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+      rerender({ first: "" });
+      expect([...running]).toEqual(["gen"]);
+      await answer("gen", ["Genesis"]);
+      await waitFor(() =>
+         expect(result.current.second.page?.values).toEqual(["Genesis"]),
+      );
+   });
+
+   it("reports a search that failed, and does not send it again by itself", async () => {
+      const run = mock(async () => {
+         throw new Error("down");
+      });
+      const { result } = renderHook(
+         () => useOptionSearch({ key: ["k"], run }, "gen"),
+         {
+            // The app's own client retries; a search does not.
+            wrapper: ({ children }: { children: ReactNode }) => (
+               <QueryClientProvider client={new QueryClient()}>
+                  {children}
+               </QueryClientProvider>
+            ),
+         },
+      );
+      await waitFor(() => expect(result.current.failed).toBe(true));
+      expect(run).toHaveBeenCalledTimes(1);
    });
 });
 
