@@ -103,7 +103,7 @@ import {
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
-import { declaredFreshnessIndex } from "./run/freshness_stamp";
+import { servedFreshnessIndex } from "./run/freshness_stamp";
 import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./domain/incremental";
@@ -819,7 +819,7 @@ export class PackageMaterialization {
       let sources: NonNullable<BuildPlan["sources"]>;
       let bound: FreshnessManifest;
       let materialization: ApiPackage["materialization"];
-      let declared: ReturnType<typeof declaredFreshnessIndex>;
+      let declared: ReturnType<typeof servedFreshnessIndex>;
       let facts: FreshnessFacts;
       try {
          sources = this.plan.buildPlan?.sources ?? {};
@@ -827,7 +827,10 @@ export class PackageMaterialization {
          materialization = this.owner.metadata?.().materialization;
          // A bound entry carries only its `dataAsOf`: held to the
          // declarations serving holds it to (binding_lifecycle.ts).
-         declared = declaredFreshnessIndex(this.plan.servingPlan());
+         declared = servedFreshnessIndex(
+            this.plan.servingPlan(),
+            this.simulated,
+         );
          facts = this.plan.freshnessFacts;
       } catch {
          return verdicts;
@@ -849,6 +852,7 @@ export class PackageMaterialization {
             ownWindow,
             packageWindow: materialization?.freshness?.window,
             schedule,
+            simulated: this.simulated,
             bound: entry
                ? withDeclaredFreshness(
                     entry,
