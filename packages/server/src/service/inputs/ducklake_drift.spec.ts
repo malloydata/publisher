@@ -36,6 +36,7 @@ import {
    ExtractBinder,
    ExtractBoundConnection,
 } from "../extracts/extract_binding";
+import { DescribeTimeoutError } from "../extracts/describe_timeout";
 import { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
@@ -472,6 +473,29 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       }
       await check();
       expect(pkg.inputCheckUnfinished()).toBe(false);
+   });
+
+   it("stops describing them when the managed connection never opens", async () => {
+      const pkg = await load({ contract, check: "later" });
+      const describeOrigins = ExtractBinder.prototype.describeOrigins;
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockResolvedValue(undefined);
+      await pkg.readInputCheck();
+      const binder = describes.mock.contexts[0] as ExtractBinder;
+      describes.mockRestore();
+      const opens = binder as unknown as {
+         base(name: string): Promise<unknown>;
+      };
+      const base = opens.base;
+      opens.base = (name) =>
+         name === "lake" ? new Promise(() => {}) : base.call(binder, name);
+      expect(
+         await describeOrigins.call(binder, 200).catch((e: unknown) => e),
+      ).toBeInstanceOf(DescribeTimeoutError);
+      opens.base = base;
+      expect((await describeOrigins.call(binder))?.findings.size).toBe(1);
    });
 
    it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {

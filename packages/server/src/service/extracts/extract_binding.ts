@@ -228,6 +228,7 @@ import {
 import { extractPhysicalName } from "../address/extract_name";
 import { scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
+import { settings } from "../../settings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
@@ -3143,10 +3144,28 @@ export class ExtractBinder {
     * Describe each extract at its origin now (docs/extracts.md,
     * "Findings"), changing nothing served: {@link holdOriginFindings}
     * installs what it found. Undefined when the package declares none.
+    * Rejects once `limitMs` pass, so a catalog or an origin that accepts
+    * and never answers holds up no caller: `packageLoad.jobTimeoutMs`, or
+    * the describes' own timeouts together when they are longer.
     */
-   async describeOrigins(): Promise<OriginCheck | undefined> {
+   async describeOrigins(limitMs?: number): Promise<OriginCheck | undefined> {
       const scan = await this.current();
-      if (scan.declarations.length === 0) return undefined;
+      const extracts = scan.declarations.length;
+      if (extracts === 0) return undefined;
+      const limit =
+         limitMs ??
+         Math.max(
+            settings.get("packageLoad.jobTimeoutMs"),
+            Math.ceil(extracts / LOAD_DESCRIBE_CONCURRENCY) *
+               DEFAULT_DESCRIBE_TIMEOUT_MS,
+         );
+      return new DescribeDeadline(limit).bound(
+         "the package's extracts",
+         this.describeScan(scan),
+      );
+   }
+
+   private async describeScan(scan: ExtractScan): Promise<OriginCheck> {
       const describes: Describes = {
          whatIf: false,
          memo: new Map(),
