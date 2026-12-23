@@ -11,7 +11,8 @@
  */
 
 import { activeName, fieldNameOf } from "../../model/ir/fields";
-import type { Reroot } from "./served_copy";
+import { cutZonesOf, oneZone } from "./cut_zones";
+import type { JoinedTruncations, Reroot } from "./served_copy";
 import {
    readSourceClassifications,
    type FieldClassification,
@@ -338,11 +339,14 @@ function servedColumn(
 export function materializedColumnsOf(
    subject: RerootSubject,
    plan: MaterializePlan,
+   /** Keep an inlined join's truncations cut in a zone, for the read checks. */
+   keepsZoned: boolean,
 ):
    | {
         columns: ServedColumn[];
         columnsLeftOut: string[];
         inlinedJoins: InlinedJoin[];
+        joinedTruncations: JoinedTruncations[];
         /** The inlined joins' fields left out of their records, by name. */
         joinedLeftOut: string[];
      }
@@ -385,7 +389,7 @@ export function materializedColumnsOf(
    });
    if (!own) return undefined;
    const { columns, columnsLeftOut } = own;
-   const joined = inlinedJoinsOf(plan, def.fields, stored, lineage);
+   const joined = inlinedJoinsOf(plan, def.fields, stored, lineage, keepsZoned);
    if ("missing" in joined) {
       problems.push({
          sourceName,
@@ -453,7 +457,13 @@ export function materializedColumnsOf(
       });
       return columns.length > 0 ? [{ ...j, columns }] : [];
    });
-   return { columns, columnsLeftOut, inlinedJoins, joinedLeftOut };
+   return {
+      columns,
+      columnsLeftOut,
+      inlinedJoins,
+      joinedLeftOut,
+      joinedTruncations: joined.zoned,
+   };
 }
 
 /**
@@ -920,8 +930,13 @@ function inlinedJoinsOf(
    fields: unknown[] | undefined,
    stored: ReadonlyMap<string, string>,
    lineage: ReadonlyMap<string, FieldClassification>,
+   keepsZoned: boolean,
 ):
-   | { joins: InlinedJoin[]; leftOut: { name: string; why: string }[] }
+   | {
+        joins: InlinedJoin[];
+        leftOut: { name: string; why: string }[];
+        zoned: JoinedTruncations[];
+     }
    | { missing: string } {
    const joinDefs = new Map(
       (
@@ -940,6 +955,7 @@ function inlinedJoinsOf(
    );
    const out: InlinedJoin[] = [];
    const leftOut: { name: string; why: string }[] = [];
+   const zoned: JoinedTruncations[] = [];
    for (const join of plan.inline ?? []) {
       const def = joinDefs.get(join);
       if (!def || givenReadingFilterTerms(def).length > 0) continue;
@@ -980,14 +996,19 @@ function inlinedJoinsOf(
             continue;
          }
          const timeframe = field?.timeframe;
-         // Cut in the joined source's own query, whose zone no read of the
-         // record knows: only a query reading it answers live.
-         if (typeof timeframe === "string" && type !== "date" && zonedQuery) {
-            leftOut.push({
-               name: c.dimension,
-               why: `${ref()} holds a time truncation its source computed in a time zone of its own`,
-            });
-            continue;
+         // Cut in the joined source's own query: a query may read it only in
+         // that zone, which a compile with no read checks leaves out.
+         if (typeof timeframe === "string" && type !== "date") {
+            const cutIn = keepsZoned ? cutZonesOf(def, [c.dimension]) : [];
+            if (cutIn.length > 0) {
+               zoned.push({ names: [c.dimension], cutIn: oneZone(cutIn) });
+            } else if (!keepsZoned && zonedQuery) {
+               leftOut.push({
+                  name: c.dimension,
+                  why: `${ref()} holds a time truncation its source computed in a time zone of its own`,
+               });
+               continue;
+            }
          }
          const { notes, annotated } = joinedColumnNotes(
             field,
@@ -1011,7 +1032,7 @@ function inlinedJoinsOf(
          });
       }
    }
-   return { joins: out, leftOut };
+   return { joins: out, leftOut, zoned };
 }
 
 /**
@@ -1146,6 +1167,8 @@ export type AuthorReroot = Reroot & {
     * zone its query's stages truncated them in ({@link zonedTruncations}).
     */
    stageZonedTruncations?: { zone: string | undefined; names: string[] };
+   /** Its truncations cut in the query of a source it joins. */
+   joinedTruncations?: JoinedTruncations[];
    /**
     * The stored columns left out of the `type:`, so only a query reading
     * one fails to compile here and answers live; their absence is not a lost

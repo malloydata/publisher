@@ -138,6 +138,45 @@ source: inlined_utc_dims is raw extend {
   join_one: visits_utc on id = visits_utc.id
   dimension: joined_day is visits_utc.visit_day
 }
+#(materialize) name="inlined_uses_t" inline=["visits"]
+source: inlined_uses is raw extend {
+  join_one: visits on id = visits.id
+  dimension:
+    joined_month is visits.visit_day.month
+    joined_late is visits.visit_day > @2025-12-01
+    joined_hour is hour(visits.visit_day)
+  measure: last_day is max(visits.visit_day)
+  view: by_month is { group_by: joined_month; aggregate: n is count() }
+}
+source: inlined_child is inlined extend {
+  dimension: child_day is visits.visit_day
+  dimension: child_pick is pick visits.visit_day when id > 2 else ts.day
+}
+source: inlined_child_filtered is inlined extend {
+  where: visits.visit_day > @2025-08-15
+}
+#(materialize) name="inlined_paris_t" inline=["visits"]
+source: inlined_paris is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: visits on id = visits.id
+  dimension: joined_day is visits.visit_day, joined_month is visits.visit_day.month
+  measure: last_day is max(visits.visit_day)
+}
+source: inlined_paris_filtered is inlined_paris extend {
+  where: visits.visit_day > @2025-08-15
+}
+#(materialize) name="inlined_utc_paris_t" inline=["visits_utc"]
+source: inlined_utc_paris is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: visits_utc on id = visits_utc.id
+  dimension: joined_day is visits_utc.visit_day, big is amt > 5
+}
+source: ev_joined_utc is raw extend { join_one: visits_utc on id = visits_utc.id }
+#(materialize) name="joined_utc_day_paris_t"
+source: joined_utc_day_paris is ev_joined_utc -> {
+  timezone: 'Europe/Paris'
+  group_by: visit_day is visits_utc.visit_day
+}
 #(materialize) name="stage_dims_t" inline=["visits"]
 source: stage_dims is raw -> {
   timezone: 'America/Los_Angeles'
@@ -311,6 +350,72 @@ const CASES: [string, string, Outcome][] = [
    [
       "a filter on a dimension over an inlined join's day",
       "run: inlined_dims -> { where: joined_day = @2025-12-31 00:00; group_by: id }",
+      "live",
+   ],
+   ...["joined_month", "last_day"].map((f): [string, string, Outcome] => [
+      `${f}, over an inlined join's day`,
+      `run: inlined_uses -> { ${f === "last_day" ? "aggregate" : "group_by"}: ${f} }`,
+      "live",
+   ]),
+   [
+      "a view over an inlined join's day",
+      "run: inlined_uses -> by_month",
+      "live",
+   ],
+   [
+      "a source whose fields use an inlined join's day, not reading them",
+      "run: inlined_uses -> { aggregate: n is count(), t is amt.sum() }",
+      "table",
+   ],
+   [
+      "a child source's dimension over an inlined join's day",
+      "run: inlined_child -> { group_by: id, child_day }",
+      "live",
+   ],
+   [
+      "a child source's other field",
+      "run: inlined_child -> { aggregate: t is amt.sum() }",
+      "table",
+   ],
+   [
+      "a child source filtered on an inlined join's day",
+      "run: inlined_child_filtered -> { aggregate: n is count() }",
+      "live",
+   ],
+   ...[
+      "group_by: id, joined_day",
+      "group_by: id, joined_month",
+      "aggregate: last_day",
+   ].map((body): [string, string, Outcome] => [
+      `an inlined join's day read where it was cut (${body})`,
+      `run: inlined_paris -> { ${body} }`,
+      "table",
+   ]),
+   [
+      "a source filtered on an inlined join's day, where it was cut",
+      "run: inlined_paris_filtered -> { aggregate: n is count() }",
+      "table",
+   ],
+   [
+      "the same, read in another zone",
+      "run: inlined_paris_filtered -> { timezone: 'UTC'; aggregate: n is count() }",
+      "live",
+   ],
+   ...["visits_utc.visit_day", "joined_day"].map(
+      (f): [string, string, Outcome] => [
+         `an inlined join's day cut in no zone, read in Paris (${f})`,
+         `run: inlined_utc_paris -> { group_by: id, x is ${f} }`,
+         "live",
+      ],
+   ),
+   [
+      "another field of that source",
+      "run: inlined_utc_paris -> { group_by: id, k is visits_utc.id }",
+      "table",
+   ],
+   [
+      "a reader in Paris of a joined day cut in no zone",
+      "run: joined_utc_day_paris -> { timezone: 'Europe/Paris'; group_by: visit_day }",
       "live",
    ],
    [

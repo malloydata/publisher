@@ -557,9 +557,12 @@ export async function checkZonedColumns(
       compiled.zonedColumns?.get(b.sourceIDs?.[0] ?? "");
    const stagedOf = (b: Binding) =>
       compiled.stageZonedTruncations?.get(b.sourceIDs?.[0] ?? "");
+   const joinedOf = (b: Binding) =>
+      compiled.joinedTruncations?.get(b.sourceIDs?.[0] ?? "");
+   const joined = tablesRead.filter((b) => joinedOf(b) !== undefined);
    const zoned = tablesRead.filter((b) => zonedOf(b) !== undefined);
    const staged = tablesRead.filter((b) => stagedOf(b) !== undefined);
-   if (zoned.length === 0 && staged.length === 0) return;
+   if (zoned.length + staged.length + joined.length === 0) return;
    const stages = await stageReadsOf(attempt);
    for (const stage of stages) {
       const { view, zones } = stage;
@@ -568,20 +571,27 @@ export async function checkZonedColumns(
       // zone the query's first stage computes in: the identity only in the
       // one its query truncated it in, and only when every zone the query
       // sets is that one too.
+      const cutsIn = (zone: string | undefined) =>
+         zones?.stage !== undefined &&
+         sameZone(zones.stage.zone, zone) &&
+         zones.set.every((z) => sameZone(z, zone));
       const stagedElsewhere = staged.filter(reads).flatMap((b) => {
          const { zone, names } = stagedOf(b)!;
-         return zones?.stage === undefined ||
-            !sameZone(zones.stage.zone, zone) ||
-            zones.set.some((z) => !sameZone(z, zone))
-            ? [{ binding: b, names }]
-            : [];
+         return cutsIn(zone) ? [] : [{ binding: b, names }];
       });
+      // One a joined source's query cut, in that query's zone.
+      const joinedElsewhere = joined.filter(reads).flatMap((b) =>
+         joinedOf(b)!
+            .filter(({ cutIn }) => cutIn === undefined || !cutsIn(cutIn.zone))
+            .map(({ names }) => ({ binding: b, names: new Set(names) })),
+      );
       const elsewhere = zoned
          .filter((b) => reads(b) && readsInAnotherZone(compiled, zones, b))
          .map((b) => ({ binding: b, names: zonedOf(b) ?? new Set<string>() }));
       declineZonedReads(attempt, view, zones, [
          ...elsewhere,
          ...stagedElsewhere,
+         ...joinedElsewhere,
       ]);
    }
 }

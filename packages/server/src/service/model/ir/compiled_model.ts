@@ -195,6 +195,13 @@ export function sameZone(
 export function queryStageZone(
    def: unknown,
 ): { zone: string | undefined } | undefined {
+   return joinsZonedQuery(def) ? undefined : ownStageZone(def);
+}
+
+/** {@link queryStageZone}, whatever a joined source's query computed in. */
+export function ownStageZone(
+   def: unknown,
+): { zone: string | undefined } | undefined {
    const query = (
       def as { query?: { structRef?: unknown; pipeline?: unknown } } | undefined
    )?.query;
@@ -212,8 +219,7 @@ export function queryStageZone(
       base === null ||
       typeof base !== "object" ||
       base.query !== undefined ||
-      base.type === "query_source" ||
-      joinsZonedQuery(def)
+      base.type === "query_source"
    ) {
       return undefined;
    }
@@ -275,10 +281,20 @@ export function stageZonedTruncations(def: unknown): Set<string> {
  */
 export function joinsZonedQuery(def: unknown, depth = 0): boolean {
    if (depth > MAX_WALK_DEPTH) return true;
-   const query = (
-      def as { query?: { structRef?: unknown; pipeline?: unknown } } | undefined
-   )?.query;
-   if (query === undefined) return false;
+   const query = (def as { query?: { structRef?: unknown } } | undefined)
+      ?.query;
+   return (
+      query !== undefined &&
+      (reachedJoins(query).some(holdsZonedQuery) ||
+         joinsZonedQuery(query.structRef, depth + 1))
+   );
+}
+
+/** The joins a query's own stages reach: every one, where a stage records none. */
+export function reachedJoins(query: {
+   structRef?: unknown;
+   pipeline?: unknown;
+}): unknown[] {
    const stages = (Array.isArray(query.pipeline) ? query.pipeline : []) as (
       | { activeJoins?: unknown; extendSource?: unknown }
       | undefined
@@ -293,14 +309,13 @@ export function joinsZonedQuery(def: unknown, depth = 0): boolean {
         )
       : undefined;
    const base = query.structRef as { fields?: unknown } | null | undefined;
-   const joins = [base?.fields, ...stages.map((s) => s?.extendSource)]
+   return [base?.fields, ...stages.map((s) => s?.extendSource)]
       .flatMap((fields) => (Array.isArray(fields) ? fields : []))
       .filter(
          (f) =>
             f?.join !== undefined &&
             (reached === undefined || reached.has(String(f.as ?? f.name))),
       );
-   return joins.some(holdsZonedQuery) || joinsZonedQuery(base, depth + 1);
 }
 
 /**
@@ -316,7 +331,7 @@ export function holdsZonedQuery(def: unknown): boolean {
 }
 
 /** Whether any part of a compiled query sets a `queryTimezone`. */
-function anyTimezone(node: unknown, depth = 0): boolean {
+export function anyTimezone(node: unknown, depth = 0): boolean {
    if (!node || typeof node !== "object" || depth > MAX_WALK_DEPTH) {
       return depth > MAX_WALK_DEPTH;
    }

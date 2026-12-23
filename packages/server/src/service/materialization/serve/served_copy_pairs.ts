@@ -19,6 +19,7 @@ import {
 import type { FieldClassification } from "../../governance/classification";
 import { collectEntryPointGates } from "../../governance/gate_classification";
 import { hiddenAccess, holdsZonedQuery } from "../../model/ir/compiled_model";
+import { cutZonesOf, oneZone } from "./cut_zones";
 import {
    flatPairQueryVerdict,
    pairConditionReads,
@@ -33,6 +34,7 @@ import type { BigIntegerRead } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";
 import { SourceMap } from "../text/source_map";
 import type {
+   JoinedTruncations,
    JoinedColumn,
    PairBlockReroot,
    PairHopColumns,
@@ -338,6 +340,8 @@ export function pairRerootOf(
       column: { name: string; type: string },
    ) => BigIntegerRead | undefined = () => undefined,
    leafKeyChecked: (sourceID: string) => boolean = () => false,
+   /** Keep the child truncations cut in a zone, for the read checks. */
+   keepsZoned = false,
 ): PairReroot | undefined {
    const blocks = plan.pairBlocks;
    const block = blocks
@@ -361,10 +365,11 @@ export function pairRerootOf(
       lineage,
       bigRead,
       fresh,
+      keepsZoned,
    );
    if (!records) return undefined;
    const { own, others, childStoredDimensions, annotatedFields } = records;
-   const { leftOut } = records;
+   const { leftOut, zoned } = records;
    const parentRowField = fresh(block.parentRowColumn);
    const levelRows: { column: ServedColumn; field: string }[] = [];
    for (const hop of block.hops ?? []) {
@@ -439,6 +444,7 @@ export function pairRerootOf(
       annotatedFields,
       parentMeasures,
       ...(leftOut.length > 0 ? { leftOut } : {}),
+      ...(zoned.length > 0 ? { joinedTruncations: zoned } : {}),
       childStoredDimensions,
       ...(own.hops ? { hops: own.hops } : {}),
       ...(levelRows.length > 0 ? { levelRows } : {}),
@@ -474,8 +480,10 @@ function pairRecordsOf(
       column: { name: string; type: string },
    ) => BigIntegerRead | undefined,
    fresh: (base: string) => string,
+   keepsZoned: boolean,
 ) {
    const blocks = plan.pairBlocks;
+   const zoned: JoinedTruncations[] = [];
    const childStoredDimensions: string[] = [];
    const annotatedFields: string[] = [];
    const leftOut: string[] = [];
@@ -525,16 +533,17 @@ function pairRecordsOf(
             missing = true;
             continue;
          }
-         // Cut in the joined source's own query, whose zone no read of the
-         // record knows (`inlinedJoinsOf`): left out of the record, so only
-         // a query reading it answers live.
-         if (
-            typeof field?.timeframe === "string" &&
-            type !== "date" &&
-            holdsZonedQuery(map.node(sourceID)?.def)
-         ) {
-            leftOut.push(c.dimension);
-            continue;
+         // Cut in the joined source's own query: read only in that zone, or
+         // left out (`inlinedJoinsOf`).
+         if (typeof field?.timeframe === "string" && type !== "date") {
+            const def = map.node(sourceID)?.def;
+            const cutIn = keepsZoned ? cutZonesOf(def, [c.dimension]) : [];
+            if (cutIn.length > 0) {
+               zoned.push({ names: [c.dimension], cutIn: oneZone(cutIn) });
+            } else if (!keepsZoned && holdsZonedQuery(def)) {
+               leftOut.push(c.dimension);
+               continue;
+            }
          }
          const { notes, annotated } = joinedColumnNotes(
             field,
@@ -605,7 +614,14 @@ function pairRecordsOf(
       .filter((b) => b !== block)
       .map((b) => recordOf(b, false));
    if (missing) return undefined;
-   return { own, others, childStoredDimensions, annotatedFields, leftOut };
+   return {
+      own,
+      others,
+      childStoredDimensions,
+      annotatedFields,
+      leftOut,
+      zoned,
+   };
 }
 
 /**
