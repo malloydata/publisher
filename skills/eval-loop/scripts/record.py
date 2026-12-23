@@ -7384,6 +7384,12 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if p and (p["role"], p.get("cand")) != (role, cand):
         raise Refused(f"check {p['n']} ({p['role'] or 'plain'}) is half measured.",
                       "R measure until it has run a and run b, then R check")
+    if p and side_complete(p["a"], slices) and side_complete(p["b"], slices):
+        # A check is two runs of one model. A third would be one of the two again (the same label), and which
+        # two were compared would depend on how often R measure was typed.
+        raise Refused(f"check {p['n']} has both its runs ({', '.join(r['label'] for r in p['a'] + p['b'])}), and a "
+                      f"check compares two, so a third measurement has no place in it. Nothing was run.",
+                      "R check. To measure this model again after it, R measure starts a new check")
     if a.quick and p and (p["a"] or p["b"]):
         raise Refused("--quick is one run on its own, and a check is already started.",
                       "R measure without --quick")

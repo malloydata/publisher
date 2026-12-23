@@ -1323,6 +1323,25 @@ class ImproveQualityTest(Base):
         self.assertEqual({s: (r["passed"], r["scored"]) for s, r in total.items()},
                          {"a": ("10", "10"), "b": ("10", "10")})
 
+    def test_a_third_measurement_of_a_whole_check_is_refused_and_the_check_still_stands(self):
+        """A third R measure before R check put run b in the check twice, and R check then refused the two sides as
+        cut into different slices. A check is two runs, so with both measured there is nothing left to measure."""
+        for slices in ((None,), ("half-a", "half-b")):
+            with self.subTest(slices=slices):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.R("begin", "--task", "measure-quality", "--target", TARGET)
+                wf = self.state()["workflow"]
+                words = [("--slice", s) if s else () for s in slices]
+                for w in (*words, *words):
+                    self.R("measure", *w)
+                before, calls = self.state()["pending"], len(self.fake.calls)
+                msg = self.refused("measure", *words[0])
+                self.assertIn(f"check 1 has both its runs (q-{wf}-1a", msg)
+                self.assertIn("Fix: R check", msg)
+                self.assertEqual((self.state()["pending"], len(self.fake.calls)), (before, calls))
+                self.assertEqual(self.R("check")[0], 0)
+                self.assertEqual([r["verdict"] for r in self.rows("opt_check__")], ["VALID"])
+
     def test_check_stores_a_range_per_run_and_split(self):
         golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
         (self.set / "cases.jsonl").write_text("".join(json.dumps(
