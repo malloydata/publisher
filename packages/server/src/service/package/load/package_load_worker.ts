@@ -129,7 +129,10 @@ import {
 } from "./schema_cache";
 import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../../model/render_tag_targets";
-import { modelAnnotationFindings } from "../../model/model_annotation_findings";
+import {
+   modelAnnotationFindings,
+   notebookAnnotationFindings,
+} from "../../model/model_annotation_findings";
 import { authorSqlInventory } from "../../model/author_sql_inventory";
 import { physicalTableReads } from "../../model/physical_table_reads";
 import { governsAccess } from "../../model/ir/array_query";
@@ -1891,7 +1894,14 @@ async function compileNotebookModel(
          checked && checked.warnings.length > 0 ? checked.warnings : undefined,
       governsAccess: modelDef ? governsAccess(modelDef) : undefined,
       annotationFindings: modelDef
-         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
+         ? [
+              ...notebookAnnotationFindings(
+                 modelDef,
+                 cells.map((cell) =>
+                    cell.type === "code" ? cell.modelDef : undefined,
+                 ),
+              ),
+           ]
          : undefined,
       authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
       physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,

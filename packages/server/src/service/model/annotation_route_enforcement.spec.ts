@@ -87,7 +87,9 @@ describe("#(agent-hidden), deprecated, warning until 0.31.0 (D1)", () => {
    it("says it has no effect, and names curation, which also makes a source unqueryable by name", async () => {
       const [finding] = await findings(`#(agent-hidden)\n${RAW}\n`);
       expect(finding?.message).toContain("is deprecated and has no effect");
-      expect(finding?.message).toContain("0.31.0 fails the load on it");
+      expect(finding?.message).toContain(
+         "0.31.0 refuses a new publish with it, and a version already published keeps loading",
+      );
       expect(finding?.message).toContain("is ignored");
       expect(finding?.rewrite).toContain("remove it");
       expect(finding?.rewrite).toContain("index.malloy");

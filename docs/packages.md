@@ -408,7 +408,20 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it.
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.31.0 refuses a new publish with it, and a version
+  already published keeps loading.
+- `annotation-access-near-miss`, after `annotation-near-miss` in the warning's `codes`: the near miss
+  is of a route that governs access or classification (`#(authorize)`, `#(access_filter)`,
+  `#(secure)`, `#(classification)`, `#(carries)`), or the note is a word that sounds like one:
+  `private`, `restricted`, `row_filter`, `pii`, `mask` or another of the words listed in
+  [annotation-rules.md](annotation-rules.md). The warning names the annotation to use. Find these first: 0.31.0 fails the
+  load on them, versions already published included. An annotation another tool reads keeps its word
+  with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
+  model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
+  those five routes spelled right has these codes too when it is written inside a query, where
+  annotations of its kind do not go (`#(secure)` in a view's stage): the warning names the place to put it.
+- `annotation-rule-in-text` (a `warn`): one of those five routes, with a payload that would work, inside
+  the text of another annotation (`#(doc) Orders. #(authorize) false`). Put it on a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
@@ -459,9 +472,10 @@ are the exceptions, because a declaration loaded inert builds nothing, and a gat
 leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`, `# (authorize)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
-edits of `authorize` or `access_filter`, on a source, a field or a named query. A word that contains
-a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another application's route and
-only warns. Each model reports only the annotations in its own file, so a file several models import
+edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
+or a named query outputs, where no gate goes, it warns. A longer
+word is not refused: `#(authorized)` is one of the words that sound like an access rule, so it warns,
+and 0.31.0 fails the load on it, and `#(reauthorize)` reads as another application's route. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
 their line, and a misspelled gate or materialization route as an `error` (code
 `annotation-gate-near-miss` or `materialization-near-miss`), so an editor sees the refusal before a

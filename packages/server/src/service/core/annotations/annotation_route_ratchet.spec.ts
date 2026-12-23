@@ -111,6 +111,8 @@ const KEPT: Record<string, number> = {
    // Near-miss and typo scans: they match what the registry does not read.
    "service/core/annotations/annotation_placement.ts": 1,
    "service/model/annotation_near_miss.ts": 6,
+   // An access rule inside another note's text, which no route reads.
+   "service/model/rule_in_text.ts": 2,
    // The one-route-per-line check (annotation decision D1): a second
    // route's opener after a tag payload, which MOTLY reads as a comment,
    // and a block note, which that check leaves alone.
