@@ -36,10 +36,11 @@ import {
 import {
    askTag,
    Checks,
-   clean,
    Client,
+   freshGauge,
    held,
    latenciesOf,
+   LIMITED,
    load,
    memoryFigures,
    MIB,
@@ -48,7 +49,6 @@ import {
    sampleMemory,
    settle,
    sleep,
-   summary,
    Watch,
    type Check,
    type Job,
@@ -72,6 +72,15 @@ const SPILL_POLL_MS = 50;
 /** Shorter windows hold too few builds and answers to judge a p95 by. */
 const JUDGED_LOAD_S = 30;
 
+/**
+ * The numbers in a package's model and in its files, one for each package and
+ * version, so an answer names the version it came from (lib/answers.ts). The
+ * small packages are 1 and up; version k of the replaced one is REPLACED + k.
+ */
+const STORED = 501;
+const COPIED = 502;
+const REPLACED = 1000;
+
 /** Write a package folder: its data, one index.malloy, and its version. */
 async function writePackage(
    dir: string,
@@ -79,6 +88,7 @@ async function writePackage(
    version: string,
    rows: Parameters<typeof writeData>[1],
    malloy: string,
+   data = 0,
 ): Promise<string> {
    mkdirSync(dir, { recursive: true });
    writeFileSync(
@@ -86,16 +96,16 @@ async function writePackage(
       JSON.stringify({ name, version, description: "duckdb load test" }),
    );
    writeFileSync(path.join(dir, "index.malloy"), malloy);
-   await writeData(dir, rows);
+   await writeData(dir, rows, { data });
    return dir;
 }
 
-/** A small package whose `tagged` answer names `tag`, so no other can pass for it. */
+/** A small package whose model and files both carry `number`, so no other can pass for it. */
 const taggedPackage = (
    dir: string,
    name: string,
    version: string,
-   tag: number,
+   number: number,
    rows: number,
 ): Promise<string> =>
    writePackage(
@@ -103,7 +113,8 @@ const taggedPackage = (
       name,
       version,
       { parquet: rows },
-      dimSource() + factSource("fact", "fact.parquet", { version: tag }),
+      dimSource() + factSource("fact", "fact.parquet", { model: number }),
+      number,
    );
 
 const jobs = (
@@ -115,7 +126,12 @@ const jobs = (
    as.map((a) => ({
       name: `${prefix} ${a.name}`,
       run: () => client.ask(pkg, a),
+      mayRunOut: a.name === "distinct",
    }));
+
+/** The same jobs, none of them let off when DuckDB runs out of memory. */
+const withRoom = (all: Job[]): Job[] =>
+   all.map((j) => ({ ...j, mayRunOut: false }));
 
 const roundRobin =
    (all: Job[]) =>
@@ -225,10 +241,10 @@ source: copied is fact -> { select: id, grp, amount } extend {
 }
 `;
 
-const copied = (rows: number): Answer => ({
+const copied = (rows: number, data: number): Answer => ({
    name: "extract",
    malloy: "run: copied -> { aggregate: n, total }",
-   rows: [{ n: rows, total: total(rows) }],
+   rows: [{ n: rows, total: total(rows, data) }],
 });
 
 // ── Growth over a long run (D10) ──────────────────────────────────────────
@@ -313,6 +329,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
       dimSource() +
          factSource("fact", "fact.parquet", { rollup: true }) +
          storedSource("fact"),
+      STORED,
    );
    const smallDirs: string[] = [];
    for (let i = 1; i <= z.sandboxes; i++) {
@@ -326,13 +343,13 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          ),
       );
    }
-   /** A version of the package D8 and D10b replace; its number is its tag. */
+   /** A version of the package D8 and D10b replace. */
    const versionDir = (k: number): Promise<string> =>
       taggedPackage(
          path.join(work, "versions", String(k)),
          "replaced",
          `1.0.${k}`,
-         k,
+         REPLACED + k,
          small,
       );
 
@@ -395,20 +412,21 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
       const smallJobs: Job[] = smallDirs.map((_, i) => ({
          name: "small tagged",
          run: () =>
-            askTag(client, `small_${i + 1}`, small, (tag) => tag === i + 1),
+            askTag(
+               client,
+               `small_${i + 1}`,
+               small,
+               ({ model, data }) => model === i + 1 && data === i + 1,
+            ),
       }));
-      const parquetJobs = jobs(
-         client,
-         "big",
-         "parquet",
-         questions("fact", parquet),
+      const parquetJobs = withRoom(
+         jobs(client, "big", "parquet", questions("fact", parquet)),
       );
-      const csvJobs = jobs(client, "big", "csv", questions("fact_csv", csv));
-      const jsonJobs = jobs(
-         client,
-         "big",
-         "json",
-         questions("fact_json", json),
+      const csvJobs = withRoom(
+         jobs(client, "big", "csv", questions("fact_csv", csv)),
+      );
+      const jsonJobs = withRoom(
+         jobs(client, "big", "json", questions("fact_json", json)),
       );
       const pageJob: Job = {
          name: "parquet page",
@@ -442,15 +460,19 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             roundRobin(smallJobs),
             sleep(z.loadS * 1000),
          );
-         checks.add(
+         checks.answers(
             "D1",
             "every sandbox answers as itself, asked together",
-            clean(together) && first.every((w) => !w),
-            first.find((w) => w) ?? summary(together),
-            { "D1 p95 ms": percentile(latenciesOf(together), 0.95) },
+            [together],
+            {
+               wrong: first.find((w) => w),
+               figures: {
+                  "D1 p95 ms": percentile(latenciesOf(together), 0.95),
+               },
+            },
          );
          const loaded = await client.loaded();
-         // The gauge is read at most once in 10 s.
+         await freshGauge();
          const boxes = await settle(
             async () =>
                (await sampleMemory(server, await client.metrics())).sandboxes,
@@ -495,15 +517,11 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             ["json", jsonJobs],
          ] as const) {
             const r = await load(1, roundRobin(all), sleep(z.loadS * 1000));
-            checks.add(
-               "D2",
-               `${format} answers are right`,
-               clean(r),
-               summary(r),
-               {
+            checks.answers("D2", `${format} answers are right`, [r], {
+               figures: {
                   [`D2 p95 ms ${format}`]: percentile(latenciesOf(r), 0.95),
                },
-            );
+            });
          }
       });
 
@@ -552,9 +570,18 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          );
       });
 
+      /** What a flush left before D4's burst, and what the burst held. */
+      let beforeLoad: Memory | undefined;
       let afterLoad: Memory | undefined;
+      const flushedNow = async (): Promise<Memory> => {
+         await x.probe("gc");
+         await x.probe("flush");
+         await sleep(1000);
+         return sampleMemory(server, await client.metrics());
+      };
       await phase("D4", async () => {
          const alone = await load(1, roundRobin(mix), sleep(z.loadS * 1000));
+         beforeLoad = await flushedNow();
          const watch = new Watch(server, client, 1000);
          const r = await load(
             z.clients,
@@ -564,33 +591,52 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          const samples = await watch.stop();
          afterLoad = samples.at(-1);
          const p95 = percentile(latenciesOf(r), 0.95);
-         checks.add(
+         checks.answers(
             "D4",
-            `${z.clients} clients get right answers`,
-            clean(r) && clean(alone),
-            `${summary(r)}; p95 ${p95.toFixed(0)} ms, alone ${percentile(latenciesOf(alone), 0.95).toFixed(0)} ms`,
-            { "D4 p95 ms": p95, "D4 answers a second": r.requests / z.loadS },
+            `one client, then ${z.clients}, get right answers`,
+            [alone, r],
+            {
+               more: `p95 ${percentile(latenciesOf(alone), 0.95).toFixed(0)}, then ${p95.toFixed(0)} ms`,
+               figures: {
+                  "D4 p95 ms": p95,
+                  "D4 answers a second": r.answered / z.loadS,
+               },
+            },
          );
       });
 
       await phase("D6", async () => {
+         if (!beforeLoad) {
+            checks.add(
+               "D6",
+               "memory freed after a load goes back",
+               "not judged",
+               "needs D4, whose load it follows",
+            );
+            return;
+         }
          await sleep(15_000);
          const idle = await sampleMemory(server, await client.metrics());
          const collected = await memory();
-         await x.probe("flush");
-         await sleep(1000);
-         const flushed = await sampleMemory(server, await client.metrics());
-         const base = held(beforeSandboxes);
-         const ratio = (held(idle) ?? NaN) / (held(flushed) ?? NaN);
+         const flushed = await flushedNow();
+         const over = (now: Memory, then: Memory): number =>
+            (held(now) ?? NaN) / (held(then) ?? NaN);
          checks.add(
             "D6",
             "idle after load, it holds at most 1.15 × what a flush leaves",
-            JUDGES_MEMORY ? ratio <= 1.15 : "not judged",
-            `before ${mibOf(base)}, under load ${mibOf(afterLoad && held(afterLoad))}, idle ${mibOf(held(idle))}, collected ${mibOf(held(collected))}, flushed ${mibOf(held(flushed))} MiB; DuckDB counts ${mibOf(flushed.duckdbBytes)}`,
+            JUDGES_MEMORY ? over(idle, flushed) <= 1.15 : "not judged",
+            `under load ${mibOf(afterLoad && held(afterLoad))}, idle ${mibOf(held(idle))}, collected ${mibOf(held(collected))}, flushed ${mibOf(held(flushed))} MiB; DuckDB counts ${mibOf(flushed.duckdbBytes)}`,
             {
                ...memoryFigures("D6 idle", idle),
                ...memoryFigures("D6 flushed", flushed),
             },
+         );
+         // What a flush cannot free is held for good, or leaked.
+         checks.add(
+            "D6",
+            "a flush after the load leaves at most 1.3 × what one before it left",
+            JUDGES_MEMORY ? over(flushed, beforeLoad) <= 1.3 : "not judged",
+            `${mibOf(held(beforeLoad))}, then ${mibOf(held(flushed))} MiB`,
          );
       });
 
@@ -603,18 +649,27 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                "1.0.0",
                { parquet: json },
                dimSource() + factSource("fact", "fact.parquet") + EXTRACT_MODEL,
+               COPIED,
             ),
          );
       }
+      /** Build a package's tables; what went wrong, if anything. */
+      const built = async (pkg: string): Promise<string | undefined> => {
+         const b = await client.build(pkg);
+         const failed = Object.keys(b.manifest?.failures ?? {}).length;
+         return b.status === "MANIFEST_FILE_READY" && failed === 0
+            ? undefined
+            : `${pkg}: ${b.status}, ${failed} failed: ${b.error ?? JSON.stringify(b.manifest?.failures ?? {}).slice(0, 200)}`;
+      };
       await phase("D7", async () => {
-         const answers = [stored(json), rolled("fact", json)];
+         const answers = [stored(json, STORED), rolled("fact", json, STORED)];
          const reads = [
             ...jobs(client, "stored", "stored", answers),
             ...jobs(
                client,
                "stored",
                "base",
-               questions("fact", json).slice(0, 3),
+               questions("fact", json, STORED).slice(0, 3),
             ),
          ];
          // Asked before any build: an extract is never answered live, so it is
@@ -624,17 +679,12 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             roundRobin(reads),
             sleep(z.loadS * 1000),
          );
-         const built = async (pkg: string): Promise<string | undefined> => {
-            const b = await client.build(pkg);
-            const failed = Object.keys(b.manifest?.failures ?? {}).length;
-            return b.status === "MANIFEST_FILE_READY" && failed === 0
-               ? undefined
-               : `${pkg}: ${b.status}, ${failed} failed: ${b.error ?? JSON.stringify(b.manifest?.failures ?? {}).slice(0, 200)}`;
-         };
          const problems: (string | undefined)[] = [];
          if (lake) {
             problems.push(await built("copied"));
-            reads.push(...jobs(client, "copied", "copied", [copied(json)]));
+            reads.push(
+               ...jobs(client, "copied", "copied", [copied(json, COPIED)]),
+            );
          }
          const building = (async () => {
             for (let i = 0; i < z.rounds; i++) {
@@ -644,12 +694,10 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          })();
          const busy = await load(z.clients, roundRobin(reads), building);
          const failed = problems.filter((p) => p !== undefined);
-         checks.add(
-            "D7",
-            "answers stay right before and during builds",
-            clean(quiet) && clean(busy),
-            `before: ${summary(quiet)}; during: ${summary(busy)}`,
-         );
+         checks.answers("D7", "answers stay right before and during builds", [
+            quiet,
+            busy,
+         ]);
          checks.add(
             "D7",
             `${problems.length} builds succeed under load`,
@@ -671,7 +719,9 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          for (const [pkg, a, from] of [
             ["stored", answers[0]!, "database"],
             ["stored", answers[1]!, "database"],
-            ...(lake ? [["copied", copied(json), "extract"] as const] : []),
+            ...(lake
+               ? [["copied", copied(json, COPIED), "extract"] as const]
+               : []),
          ] as const) {
             const { reply, wrong } = await client.ask(pkg, a);
             checks.add(
@@ -717,7 +767,10 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                c,
                "replaced",
                small,
-               (v) => v >= oldest && v <= begun,
+               ({ model, data }) =>
+                  model === data &&
+                  model >= REPLACED + oldest &&
+                  model <= REPLACED + begun,
             );
          },
       });
@@ -729,16 +782,18 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                c,
                "replaced",
                small,
-               (got) => got === v,
+               ({ model, data }) =>
+                  model === REPLACED + v && data === REPLACED + v,
                `1.0.${v}`,
             );
             // Deleted once two newer ones are out: refusing it then is right.
             const gone = begun >= v + 2 && [404, 410].includes(r.reply.status);
-            return gone ? { reply: r.reply } : r;
+            return gone ? { reply: r.reply, gone } : r;
          },
       });
 
       await phase("D8", async () => {
+         await freshGauge();
          const before = await sampleMemory(server, await client.metrics());
          const r = await load(
             z.clients,
@@ -748,15 +803,23 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                ]!,
             replace(client, (done) => done < z.rounds * 2, 500),
          );
-         checks.add(
+         checks.answers(
             "D8",
             `every answer is its version's while ${z.rounds * 2} versions are replaced`,
-            clean(r),
-            summary(r),
-            { "D8 p95 ms latest": percentile(latenciesOf(r, "latest"), 0.95) },
+            [r],
+            {
+               figures: {
+                  "D8 p95 ms latest": percentile(
+                     latenciesOf(r, "latest"),
+                     0.95,
+                  ),
+               },
+            },
          );
          const want = (await client.versionIds("replaced")).length;
          const base = (before.sandboxes ?? NaN) + want - 1;
+         // An older reading would be from before the last replacements.
+         await freshGauge();
          const end = await settle(
             async () =>
                (await sampleMemory(server, await client.metrics())).sandboxes,
@@ -830,20 +893,27 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          const all = [
             ...mix,
             ...jobs(client, "stored", "stored", [
-               stored(json),
-               rolled("fact", json),
+               stored(json, STORED),
+               rolled("fact", json, STORED),
             ]),
          ];
+         const problems: (string | undefined)[] = [];
          const end = Date.now() + z.steadyS * 1000;
          const rebuilds = (async () => {
             while (Date.now() < end) {
-               await client.build("stored");
+               problems.push(await built("stored"));
                await sleep(Math.min(20_000, Math.max(0, end - Date.now())));
             }
          })();
          const r: LoadResult = await load(z.clients, roundRobin(all), rebuilds);
          const samples = await watch.stop();
-         checks.add("D10", "answers stay right", clean(r), summary(r));
+         checks.answers("D10", "answers stay right", [r]);
+         checks.add(
+            "D10",
+            "every rebuild succeeds",
+            problems.length > 0 && problems.every((p) => !p),
+            problems.find((p) => p) ?? `${problems.length} did`,
+         );
          const memoryRise = growth(samples, held);
          const long = z.steadyS >= 300;
          checks.add(
@@ -1021,10 +1091,14 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          try {
             const c = new Client(s, ENV);
             const again = jobs(c, "big", "parquet", questions("fact", parquet));
+            const watch = new Watch(s, c, 1000);
             const r = await load(
                z.clients,
                roundRobin(again),
                sleep(z.loadS * 1000),
+            );
+            const most = Math.max(
+               ...(await watch.stop()).map((m) => m.rssBytes ?? 0),
             );
             const under = await sampleMemory(s, await c.metrics());
             // The server's own flush while queries run is counted there too.
@@ -1041,16 +1115,14 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                "the memory governor releases memory under pressure",
                count === 0 ? "not judged" : "reported",
                count === 0
-                  ? `never under pressure: ${mibOf(held(under))} of ${mibOf(max)} MiB`
-                  : `${count} releases; ${mibOf(held(under))} MiB under load, ${mibOf(held(after))} MiB 30 s later`,
+                  ? `never under pressure: at most ${mibOf(most)} of ${mibOf(max)} MiB`
+                  : `${count} releases; resident at most ${mibOf(most)} of ${mibOf(max)} MiB; private ${mibOf(held(under))} MiB as the load ended, ${mibOf(held(after))} MiB 30 s later`,
                memoryFigures("D6b idle", after),
             );
-            checks.add(
-               "D6b",
-               "answers stay right under pressure",
-               clean(r),
-               summary(r),
-            );
+            checks.answers("D6b", "answers stay right under pressure", [r], {
+               floor: LIMITED,
+               short: "not judged",
+            });
          } finally {
             await x.stop();
          }
@@ -1078,6 +1150,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                   namedJob(c),
                ];
                const refusals: string[] = [];
+               const newestBefore = newest;
                const r = await load(
                   z.clients,
                   roundRobin(again),
@@ -1094,9 +1167,11 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                const last = (await watch.stop()).at(-1);
                // A 503 is the governor doing its work; anything else is not.
                const bad = refusals.filter((e) => !/ 503 /.test(e));
+               const replaced = newest - newestBefore;
                return {
-                  ok: clean(r) && bad.length === 0,
-                  detail: `${summary(r)}; ${newest} versions published so far, ${refusals.length} publishes refused${bad[0] ? `, one with ${bad[0]}` : ""}; at the end private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
+                  load: r,
+                  wrong: bad[0] ?? (replaced ? undefined : "nothing replaced"),
+                  more: `${replaced} versions replaced, ${refusals.length} publishes refused; at the end private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
                };
             },
          ),

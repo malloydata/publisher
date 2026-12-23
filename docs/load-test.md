@@ -211,9 +211,14 @@ leak.
 These two measure memory, CPU and latency, and compare every answer by value, so a run that is fast
 and wrong fails. The harness writes data that is integer arithmetic on the row number and works out
 each expected answer in JavaScript from that arithmetic, using neither Malloy nor DuckDB
-(`perf/lib/answers.ts`). Packages and versions differ in one constant, so an answer also proves which
-one gave it. One wrong answer fails the run at any size; so does an error where an answer was due, which
-is counted apart.
+(`perf/lib/answers.ts`). Every package and version has a number of its own, in a constant of its model
+and again in every row of its files, so an answer proves whose model and whose files gave it. One wrong
+answer fails the run at any size; so does an error where an answer was due, which is counted apart.
+
+A refusal proves nothing, so a check on answers also needs answers: at least 20, at least one to every
+kind of question asked, and at most 1% refused with a 503 where no memory limit is set, 90% under one.
+The report prints how many were answered and how many refused. Under a memory limit a package's sandbox
+may be too small for the largest aggregate, and says so (D5); those are counted apart.
 
 Each sample splits memory into the main heap, the load workers' heaps, DuckDB's own count and, on
 Linux, the process's private memory. Memory is judged on Linux only: on macOS a process's size does
@@ -223,22 +228,24 @@ A check's outcome is `holds`, `FAILS`, or one of three that are not a pass:
 `pending` (it waits for work that has not landed; the row named is one of the
 [0.30.0 plan](plans/0.30.0-plan.md)'s), `not judged`
 (this run or machine cannot answer it) and `reported` (a figure with no bar). "vs" marks a bar
-against the comparison baseline, which `compare.md` judges.
+against the comparison baseline, which `compare.md` judges. A comparison fails when this checkout fails a
+check, is over one of those bars or has no figure for one. What the baseline fails is listed and fails
+nothing.
 
-| `duckdb` | What it does                                                                                                   | Holds when                                                                                                                                                       |
-| -------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1       | Many packages, each with its own sandbox, asked in turn and then together                                      | right; no more sandboxes than loaded versions; private memory per package ≤ 1.25 × (vs)                                                                          |
-| D2       | The same rows as Parquet, CSV and JSON                                                                         | right; p95 ≤ 1.25 × (vs)                                                                                                                                         |
-| D3       | Results at the row and byte limits, and past them                                                              | 200 and complete at the limit, 413 past it, right after ten refusals                                                                                             |
-| D4       | Scans, joins, large aggregates, sorts and pages from many clients                                              | right; the only refusal is a 503; p95 ≤ 1.25 × (vs)                                                                                                              |
-| D5       | An aggregate that outgrows a low `duckdb.memoryLimit`, in a package's sandbox and through a connection         | the sandbox, which may not spill, says it ran out and answers the next query; the connection spills and is right, alone and three at once; no spill file is left |
-| D6       | Idle after the load, a collection, then one flush of DuckDB's allocator                                        | idle private memory ≤ 1.15 × what the flush leaves: the server gave freed memory back by itself                                                                  |
-| D6b      | The same load over the memory governor's high-water mark                                                       | reported: what the governor's own releases give back. Answers stay right                                                                                         |
-| D7       | A stored table, a rollup and an extract rebuilt while they are read                                            | right before, during and after; then `servedFrom` names the table or the extract; p95 during builds ≤ 2 × before, judged from the default size up                |
-| D8       | Versions published and deleted under query load                                                                | an answer from `latest` is from a version that was `latest` during the request, one from a named version is that version's; replaced sandboxes close             |
-| D9       | Clients that hang up, and queries past their `timeoutMs`                                                       | the query stops and its slot is free within 30 s; 504 within 2 s of the limit                                                                                    |
-| D10      | The whole mix, steady, with rebuilds                                                                           | over the last half: private memory ≤ 1% a minute; open files and threads flat. Judged at 5 minutes or longer                                                     |
-| D10b     | Queries, loads and replacements in a memory limit the kernel enforces, governor on, default load workers and 4 | right; memory the kernel cannot take back stays under the limit for the whole run; nothing is killed                                                             |
+| `duckdb` | What it does                                                                                                   | Holds when                                                                                                                                                                                                |
+| -------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1       | Many packages, each with its own sandbox, asked in turn and then together                                      | right; no more sandboxes than loaded versions; private memory per package, after a flush, ≤ 1.5 × (vs): DuckDB 2.0's sandbox is larger than 1.5's                                                         |
+| D2       | The same rows as Parquet, CSV and JSON                                                                         | right; p95 ≤ 1.25 × (vs)                                                                                                                                                                                  |
+| D3       | Results at the row and byte limits, and past them                                                              | 200 and complete at the limit, 413 past it, right after ten refusals                                                                                                                                      |
+| D4       | Scans, joins, large aggregates, sorts and pages from many clients                                              | right; the only refusal is a 503; p95 ≤ 1.25 × (vs)                                                                                                                                                       |
+| D5       | An aggregate that outgrows a low `duckdb.memoryLimit`, in a package's sandbox and through a connection         | the sandbox, which may not spill, says it ran out and answers the next query; the connection spills and is right, alone and three at once; no spill file is left                                          |
+| D6       | Idle after the load, a collection, then one flush of DuckDB's allocator                                        | idle private memory ≤ 1.15 × what the flush leaves: the server gave freed memory back by itself. What the flush leaves ≤ 1.3 × what one left before the load, and ≤ 1.25 × (vs): nothing is kept for good |
+| D6b      | The same load over the memory governor's high-water mark                                                       | reported: what the governor's own releases give back. Answers stay right, or `not judged` when too few came                                                                                               |
+| D7       | A stored table, a rollup and an extract rebuilt while they are read                                            | right before, during and after; then `servedFrom` names the table or the extract; p95 during builds ≤ 2 × before, judged from the default size up                                                         |
+| D8       | Versions published and deleted under query load                                                                | an answer from `latest` is from a version that was `latest` during the request, one from a named version is that version's; replaced sandboxes close                                                      |
+| D9       | Clients that hang up, and queries past their `timeoutMs`                                                       | the query stops and its slot is free within 30 s; 504 within 2 s of the limit                                                                                                                             |
+| D10      | The whole mix, steady, with rebuilds                                                                           | every rebuild succeeds; over the last half: private memory ≤ 1% a minute; open files and threads flat. Judged at 5 minutes or longer                                                                      |
+| D10b     | Queries, loads and replacements in a memory limit the kernel enforces, governor on, default load workers and 4 | right; memory the kernel cannot take back stays under the limit for the whole run; nothing is killed                                                                                                      |
 
 | `storage` | What it does                                                                                            | Holds when                                                                                                |
 | --------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -246,7 +253,7 @@ against the comparison baseline, which `compare.md` judges.
 | S2        | Restart with the saves deleted                                                                          | pending saved compiled models (C2a, C2b)                                                                  |
 | S3        | Kill the server under queries and publishes, then restart                                               | every version whose publish answered is there and right; the one cut off is whole or absent               |
 | S4        | Replace versions under load, then delete all but one of each package                                    | right; the deleted ones unload and their sandboxes close                                                  |
-| S5        | Versions that change nothing, one model file, or the file all others import                             | reported: memory and disk per version. Pending: sharing (C2a, M4)                                         |
+| S5        | Versions that change no model file, one, or the file all others import                                  | reported: memory and disk per version. Pending: sharing (C2a, M4)                                         |
 | S6        | A build plan asked for once, again, and by eight clients at once                                        | the same plan each time. Pending: computed only when asked for, and once (C2d)                            |
 | S7        | Reads over every version, and replacements, in the memory limit of D10b                                 | as D10b                                                                                                   |
 | S7b       | More versions than the byte budget on loaded versions holds                                             | pending the budget (M4)                                                                                   |

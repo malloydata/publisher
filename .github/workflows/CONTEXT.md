@@ -303,9 +303,9 @@ with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-`load-test.yml` runs the fleet load test (`docs/load-test.md`): the `tenants`, `scale` and `churn`
-scenarios, or the old-versus-new comparison, with the catalog on a throwaway Postgres so it can count
-catalog statements per request. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
+`load-test.yml` runs the fleet load test (`docs/load-test.md`): any of its scenarios (`tenants`, `scale`,
+`churn`, `duckdb`, `storage`), or the old-versus-new comparison. A throwaway Postgres holds the catalog, so
+it can count catalog statements per request, and the managed database of the `duckdb` scenario's extract. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
 (`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
 
 `nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its

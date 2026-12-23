@@ -6,7 +6,7 @@
 
 import type { Server, ServerKind } from "./server.ts";
 import { MemoryLimit } from "./proc.ts";
-import { MIB, sleep, type Checks } from "./drive.ts";
+import { LIMITED, MIB, sleep, type Checks, type LoadResult } from "./drive.ts";
 
 export interface LoadSize {
    // duckdb
@@ -139,7 +139,7 @@ export const ceilingEnv = (
 /**
  * Run `work` against a server inside a memory limit the kernel enforces, with
  * the governor on, once with the default number of load workers and once with
- * four. `work` answers what was wrong with the answers it got, if anything.
+ * four. `work` answers the load it ran, and what else was wrong, if anything.
  */
 export async function underCeiling(
    x: LoadContext,
@@ -149,7 +149,7 @@ export async function underCeiling(
    work: (
       server: Server,
       onSample: () => void,
-   ) => Promise<{ ok: boolean; detail: string }>,
+   ) => Promise<{ load: LoadResult; wrong?: string; more: string }>,
 ): Promise<void> {
    const mib = x.size.ceilingMib;
    for (const workers of [undefined, 4]) {
@@ -169,15 +169,19 @@ export async function underCeiling(
             env: { ...start.env, ...ceilingEnv(mib, workers) },
             limit,
          });
-         const { ok, detail } = await work(server, sample);
+         const { load, wrong, more } = await work(server, sample);
          // A killed server's exit reaches us a moment after its sockets close.
          await sleep(500);
          const alive = server.proc.exitCode === null && !server.proc.killed;
-         checks.add(
+         checks.answers(
             id,
             `right answers under a ${mib} MiB limit, ${named}`,
-            ok && alive,
-            `${alive ? "" : "THE SERVER EXITED; "}${detail}`,
+            [load],
+            {
+               floor: LIMITED,
+               wrong: alive ? wrong : "THE SERVER EXITED",
+               more,
+            },
          );
          const kills = limit?.kills() ?? 0;
          checks.add(

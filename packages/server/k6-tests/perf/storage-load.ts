@@ -27,8 +27,8 @@ import {
 import {
    askTag,
    Checks,
-   clean,
    Client,
+   freshGauge,
    held,
    load,
    memoryFigures,
@@ -37,7 +37,6 @@ import {
    sampleMemory,
    settle,
    sleep,
-   summary,
    Watch,
    type Check,
    type Job,
@@ -58,12 +57,18 @@ const DRAIN_MS = 60_000;
 const PLANS_AT_ONCE = 8;
 
 /**
- * What a new version changes: nothing but its number; one model file; or the
- * file every other model imports (and the one that names the version, so that
- * its answers can be told apart).
+ * What a new version changes beside its number and its rows: no model file; the
+ * one that names the version; or that one and the file every other model
+ * imports.
  */
 const PACKAGES = ["same", "onefile", "basefile"] as const;
 type Pkg = (typeof PACKAGES)[number];
+/** Each package numbers its versions from here, so no two share a number. */
+const FROM: Record<Pkg, number> = {
+   same: 10_000,
+   onefile: 20_000,
+   basefile: 30_000,
+};
 
 const idOf = (k: number): string => `1.0.${k}`;
 
@@ -89,7 +94,7 @@ class Versions {
             preset: x.size.preset,
             rows: ROWS,
          });
-         await writeData(base, { parquet: ROWS }, FOLDER);
+         await writeData(base, { parquet: ROWS }, { folder: FOLDER });
          const index = path.join(base, "index.malloy");
          writeFileSync(
             index,
@@ -104,9 +109,14 @@ class Versions {
       return new Versions(base, dir);
    }
 
-   write(pkg: Pkg, k: number): string {
+   async write(pkg: Pkg, k: number): Promise<string> {
       const dir = path.join(this.dir, pkg, String(k));
       cpSync(this.base, dir, { recursive: true });
+      await writeData(
+         dir,
+         { parquet: ROWS },
+         { folder: FOLDER, data: FROM[pkg] + k },
+      );
       writeFileSync(
          path.join(dir, "publisher.json"),
          JSON.stringify({
@@ -120,7 +130,7 @@ class Versions {
          dimSource(FOLDER) +
             factSource("fact", "fact.parquet", {
                folder: FOLDER,
-               version: this.tag(pkg, k),
+               model: this.model(pkg, k),
             }) +
             storedSource("fact"),
       );
@@ -138,9 +148,9 @@ class Versions {
       return dir;
    }
 
-   /** What version `k`'s answer names. */
-   tag(pkg: Pkg, k: number): number {
-      return pkg === "same" ? 0 : k;
+   /** The number in version `k`'s model; its files' is always FROM + k. */
+   private model(pkg: Pkg, k: number): number {
+      return FROM[pkg] + (pkg === "same" ? 0 : k);
    }
 
    latest(pkg: Pkg): number {
@@ -148,7 +158,7 @@ class Versions {
    }
 
    async publish(client: Client, pkg: Pkg, k: number): Promise<void> {
-      const dir = this.write(pkg, k);
+      const dir = await this.write(pkg, k);
       try {
          await client.publish(pkg, dir);
          this.live.get(pkg)!.add(k);
@@ -166,13 +176,14 @@ class Versions {
                client,
                pkg,
                ROWS,
-               (t) => t === this.tag(pkg, k),
+               ({ model, data }) =>
+                  model === this.model(pkg, k) && data === FROM[pkg] + k,
                idOf(k),
             );
             const gone =
                !this.live.get(pkg)!.has(k) &&
                [404, 410].includes(r.reply.status);
-            if (gone) return { reply: r.reply };
+            if (gone) return { reply: r.reply, gone };
             const state = this.live.get(pkg)!.has(k) ? "published" : "deleted";
             return r.wrong
                ? { ...r, wrong: `${idOf(k)}, ${state}: ${r.wrong}` }
@@ -203,14 +214,20 @@ class Versions {
    }
 }
 
-/** Run jobs one after another; the first thing wrong, if anything. */
-async function inTurn(all: Job[]): Promise<string | undefined> {
+/** Run jobs one after another: the first thing wrong, if any, and how many were right. */
+async function inTurn(
+   all: Job[],
+): Promise<{ wrong?: string; answered: number }> {
+   if (all.length === 0) return { wrong: "nothing was asked", answered: 0 };
    let first: string | undefined;
+   let answered = 0;
    for (const job of all) {
-      const { wrong } = await job.run();
-      if (wrong) first ??= `${job.name}: ${wrong}`;
+      const { wrong, gone } = await job.run();
+      if (wrong || gone)
+         first ??= `${job.name}: ${wrong ?? "refused as deleted"}`;
+      else answered++;
    }
-   return first;
+   return { wrong: first, answered };
 }
 
 function diskBytes(dir: string): number {
@@ -235,7 +252,11 @@ async function publishAll(
    }
 }
 
-function writeConfig(file: string, versions: Versions): void {
+async function writeConfig(file: string, versions: Versions): Promise<void> {
+   const packages: { name: Pkg; location: string }[] = [];
+   for (const p of PACKAGES) {
+      packages.push({ name: p, location: await versions.write(p, 1) });
+   }
    writeFileSync(
       file,
       JSON.stringify({
@@ -243,10 +264,7 @@ function writeConfig(file: string, versions: Versions): void {
          environments: [
             {
                name: ENV,
-               packages: PACKAGES.map((p) => ({
-                  name: p,
-                  location: versions.write(p, 1),
-               })),
+               packages,
                connections: [],
             },
          ],
@@ -263,7 +281,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
    const versions = await Versions.open(x, path.join(work, "versions"));
    const root = path.join(work, "root");
    const configPath = path.join(work, "config.json");
-   writeConfig(configPath, versions);
+   await writeConfig(configPath, versions);
    const phase = async (
       id: string,
       run: () => Promise<void>,
@@ -302,10 +320,10 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.add(
          "S1",
          `after a restart all ${total} versions answer as published`,
-         !latest && !all,
-         latest ??
-            all ??
-            `ready in ${server.bootMs} ms, each latest ${latestMs} ms later, every version ${allMs} ms later; CPU ${cpuReady.toFixed(1)}, ${cpuLatest.toFixed(1)}, ${cpuAll.toFixed(1)} s`,
+         !latest.wrong && !all.wrong && all.answered === total,
+         latest.wrong ??
+            all.wrong ??
+            `${all.answered} answered right; ready in ${server.bootMs} ms, each latest ${latestMs} ms later, every version ${allMs} ms later; CPU ${cpuReady.toFixed(1)}, ${cpuLatest.toFixed(1)}, ${cpuAll.toFixed(1)} s`,
          {
             "S1 ready ms": server.bootMs,
             "S1 ms to every latest": server.bootMs + latestMs,
@@ -314,6 +332,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             "S1 CPU s to every latest": cpuLatest,
             "S1 CPU s to every version": cpuAll,
          },
+         { answered: all.answered },
       );
       checks.pending(
          "S1",
@@ -342,7 +361,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       const warm = await inTurn(
          PACKAGES.map((p) => versions.job(client, p, versions.latest(p))),
       );
-      const wrong = [warm];
+      const wrong = [warm.wrong];
       const figures: Record<string, number> = {};
       const start0 = await read();
       const loaded0 = await client.loaded();
@@ -350,11 +369,13 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          const before = await read();
          const had = await client.loaded(pkg);
          wrong.push(
-            await inTurn(
-               [...versions.live.get(pkg)!].map((k) =>
-                  versions.job(client, pkg, k),
-               ),
-            ),
+            (
+               await inTurn(
+                  [...versions.live.get(pkg)!].map((k) =>
+                     versions.job(client, pkg, k),
+                  ),
+               )
+            ).wrong,
          );
          const after = await read();
          const more = (await client.loaded(pkg)) - had;
@@ -479,16 +500,18 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       const cutOff =
          known.has(idOf(begun)) && !versions.live.get("onefile")!.has(begun);
       if (cutOff) versions.live.get("onefile")!.add(begun);
-      const wrong = await inTurn(versions.all(c));
-      checks.add(
+      const { wrong, answered } = await inTurn(versions.all(c));
+      checks.answers(
          "S3",
          "killed under load, a server comes back with every published version, each right",
-         clean(r) && lost.length === 0 && !wrong,
-         wrong ??
-            (lost.length
-               ? `lost ${lost.map(idOf).join(", ")}`
-               : `before it: ${summary(r)}; the publish it cut off is ${cutOff ? "there, and right" : "not there"}; ready again in ${again.bootMs} ms`),
-         { "S3 ready ms": again.bootMs },
+         [r],
+         {
+            wrong:
+               wrong ??
+               (lost.length ? `lost ${lost.map(idOf).join(", ")}` : undefined),
+            more: `after it, ${answered} versions answered right; the publish it cut off is ${cutOff ? "there" : "not there"}; ready again in ${again.bootMs} ms`,
+            figures: { "S3 ready ms": again.bootMs },
+         },
       );
    });
 
@@ -530,8 +553,9 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             const last = (await watch.stop()).at(-1);
             const bad = refused.filter((e) => !/ 503 /.test(e));
             return {
-               ok: clean(r) && bad.length === 0 && r.requests > r.refused,
-               detail: `${summary(r)}; ${replaced} replaced, ${refused.length} refused${bad[0] ? `, one with ${bad[0]}` : ""}; ${loaded} loaded at the end; private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
+               load: r,
+               wrong: bad[0] ?? (replaced ? undefined : "nothing replaced"),
+               more: `${replaced} replaced, ${refused.length} replacements refused; ${loaded} loaded at the end; private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
             };
          },
       ),
@@ -563,11 +587,10 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             }
          })(),
       );
-      checks.add(
+      checks.answers(
          "S4",
          `answers stay right while ${z.rounds * 2} versions are replaced`,
-         clean(r),
-         summary(r),
+         [r],
       );
       const read = async () => {
          await x.probe("gc");
@@ -587,6 +610,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          (n) => n <= PACKAGES.length,
          DRAIN_MS,
       );
+      await freshGauge();
       const boxes = await settle(
          async () =>
             (await sampleMemory(server, await client.metrics())).sandboxes,
@@ -594,7 +618,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          DRAIN_MS,
       );
       const after = await read();
-      const wrong = await inTurn(versions.all(client));
+      const { wrong, answered } = await inTurn(versions.all(client));
       checks.add(
          "S4",
          "deleting all but one version of each package unloads them",
@@ -605,6 +629,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             ...memoryFigures("S4 full", full),
             ...memoryFigures("S4 unloaded", after),
          },
+         { answered },
       );
    });
 
@@ -630,7 +655,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          const old = await Versions.open(x, path.join(dir, "versions"));
          mkdirSync(dir, { recursive: true });
          const config = path.join(dir, "config.json");
-         writeConfig(config, old);
+         await writeConfig(config, old);
          const at = { root: path.join(dir, "root"), configPath: config };
          const before = await x.start({
             ...at,
@@ -649,15 +674,16 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          });
          const cpuReady = cpuOf(server);
          const client = new Client(server, ENV);
-         const wrong = await inTurn(old.all(client));
+         const now = await inTurn(old.all(client));
          checks.add(
             "S10",
             `a folder ${serverLabel(from)} made serves all ${total} versions here`,
-            !wrongBefore && !wrong,
-            wrongBefore ??
-               wrong ??
-               `ready in ${server.bootMs} ms with ${cpuReady.toFixed(1)} s of CPU; ${cpuOf(server).toFixed(1)} s once every version answered`,
+            !wrongBefore.wrong && !now.wrong && now.answered === total,
+            wrongBefore.wrong ??
+               now.wrong ??
+               `${now.answered} answered right; ready in ${server.bootMs} ms with ${cpuReady.toFixed(1)} s of CPU; ${cpuOf(server).toFixed(1)} s once every version answered`,
             { "S10 ready ms": server.bootMs, "S10 CPU s to ready": cpuReady },
+            { answered: now.answered },
          );
       });
    }

@@ -9,8 +9,8 @@
 import {
    difference,
    readTag,
-   total,
    type Answer,
+   type Origin,
    type Row,
 } from "./answers.ts";
 import { procSample, type ProcSample } from "./proc.ts";
@@ -36,17 +36,25 @@ export interface Check {
    claim: string;
    outcome: Outcome;
    detail: string;
+   /** Right answers behind the outcome, and requests a 503 refused. */
+   answered?: number;
+   refused?: number;
    /** Figures by name; compare.ts puts the two builds' side by side. */
    figures: Record<string, number>;
 }
 
-/** Bars against the baseline, by the start of a figure's name: new/old at most this. */
+/**
+ * Bars against the baseline, by the start of a figure's name: new/old at most
+ * this. D1's is wide because a sandbox of DuckDB 2.0 is larger than one of 1.5:
+ * six full runs against 0.29.1 gave 1.24 to 1.37.
+ */
 export const BASELINE_BARS: ReadonlyArray<
    readonly [prefix: string, bar: number]
 > = [
-   ["D1 private MiB per sandbox", 1.25],
+   ["D1 private MiB per sandbox, flushed", 1.5],
    ["D2 p95 ms", 1.25],
    ["D4 p95 ms", 1.25],
+   ["D6 flushed private MiB", 1.25],
    ["S1 ready ms", 1.25],
    ["S1 CPU s to ready", 1.25],
 ];
@@ -61,6 +69,7 @@ export class Checks {
       outcome: Outcome | boolean,
       detail: string,
       figures: Record<string, number | undefined> = {},
+      counts: { answered?: number; refused?: number } = {},
    ): void {
       const check: Check = {
          scenario: this.scenario,
@@ -69,6 +78,7 @@ export class Checks {
          outcome:
             outcome === true ? "holds" : outcome === false ? "FAILS" : outcome,
          detail,
+         ...counts,
          figures: Object.fromEntries(
             Object.entries(figures).filter(
                (f): f is [string, number] =>
@@ -78,6 +88,53 @@ export class Checks {
       };
       this.list.push(check);
       console.log(`[fleet]   ${id} ${check.outcome}: ${claim}: ${detail}`);
+   }
+
+   /**
+    * A check on the answers of one load or more: every answer right, no error,
+    * and enough answered to prove it. Too few is `short`, never a pass.
+    */
+   answers(
+      id: string,
+      claim: string,
+      loads: LoadResult[],
+      {
+         floor = UNLIMITED,
+         short = "FAILS",
+         wrong,
+         more,
+         figures = {},
+      }: {
+         floor?: Floor;
+         short?: "FAILS" | "not judged";
+         /** Something else that was wrong. */
+         wrong?: string;
+         /** More to say. */
+         more?: string;
+         figures?: Record<string, number | undefined>;
+      } = {},
+   ): void {
+      const few = loads.map((r) => shortfall(r, floor)).find((s) => s);
+      const sum = (read: (r: LoadResult) => number): number =>
+         loads.reduce((n, r) => n + read(r), 0);
+      this.add(
+         id,
+         claim,
+         wrong || !loads.every(clean) ? false : few ? short : true,
+         [
+            wrong,
+            few && `TOO FEW ANSWERS: ${few}`,
+            loads.map(summary).join(", then "),
+            more,
+         ]
+            .filter((s) => s)
+            .join("; "),
+         figures,
+         {
+            answered: sum((r) => r.answered),
+            refused: sum((r) => r.refused + r.ranOut),
+         },
+      );
    }
 
    pending(id: string, claim: string, waitsFor: string): void {
@@ -299,19 +356,33 @@ const SETTLED = new Set([
 /** One request of a load: what is wrong with its answer, if anything. */
 export interface Job {
    name: string;
-   run: () => Promise<{ reply: Reply; wrong?: string }>;
+   /** `gone`: rightly refused, since its version was deleted meanwhile. */
+   run: () => Promise<{ reply: Reply; wrong?: string; gone?: boolean }>;
+   /** It may need more memory than DuckDB has here, and says so (D5). */
+   mayRunOut?: boolean;
 }
 
 export interface LoadResult {
    requests: number;
+   /** Answered 200 with the right rows. */
+   answered: number;
    /** Answered 200 with the wrong rows. */
    wrong: string[];
    wrongCount: number;
    /** Not answered: an error status other than a 503, or no reply. */
    failed: string[];
    failedCount: number;
-   /** 503s, which name a limit the server is holding to. */
+   /** 503s, which name a limit the server is holding to, and what they said. */
    refused: number;
+   refusals: Map<string, number>;
+   /** 503s of a job that may run out of DuckDB's memory, and did. */
+   ranOut: number;
+   /** Rightly refused: the version was deleted meanwhile. */
+   gone: number;
+   /** Jobs asked, by name. */
+   asked: Set<string>;
+   mayRunOut: Set<string>;
+   /** Of the right answers, by job. */
    latencies: Map<string, number[]>;
 }
 
@@ -320,12 +391,12 @@ export const percentile = (values: number[], p: number): number =>
       Math.min(values.length - 1, Math.floor(values.length * p))
    ] ?? NaN;
 
-/** Ask a tagged package which one it is; `allowed` says whether it may be that one. */
+/** Ask a tagged package whose model and files it reads; `allowed` says whether it may be those. */
 export async function askTag(
    client: Client,
    pkg: string,
    rows: number,
-   allowed: (tag: number) => boolean,
+   allowed: (from: Origin) => boolean,
    versionId?: string,
 ): ReturnType<Job["run"]> {
    const reply = await client.query(pkg, "run: fact -> { aggregate: tagged }", {
@@ -334,16 +405,15 @@ export async function askTag(
    if (reply.status !== 200) {
       return { reply, wrong: `${reply.status} ${reply.text.slice(0, 200)}` };
    }
-   const got = readTag(reply.rows);
-   const want = total(rows);
+   const from = readTag(reply.rows, rows);
    return {
       reply,
       wrong:
-         got.total !== want
-            ? `total ${got.total}, not ${want}`
-            : allowed(got.version)
+         from === undefined
+            ? `${JSON.stringify(reply.rows).slice(0, 120)} is the total of no version's files`
+            : allowed(from)
               ? undefined
-              : `the answer is number ${got.version}'s`,
+              : `answered by the model of number ${from.model} over the files of number ${from.data}`,
    };
 }
 
@@ -359,11 +429,17 @@ export async function load(
 ): Promise<LoadResult> {
    const result: LoadResult = {
       requests: 0,
+      answered: 0,
       wrong: [],
       wrongCount: 0,
       failed: [],
       failedCount: 0,
       refused: 0,
+      refusals: new Map(),
+      ranOut: 0,
+      gone: 0,
+      asked: new Set(),
+      mayRunOut: new Set(),
       latencies: new Map(),
    };
    let done = false;
@@ -376,14 +452,22 @@ export async function load(
          const job = next(n++);
          let reply: Reply | undefined;
          let wrong: string | undefined;
+         let gone: boolean | undefined;
+         result.asked.add(job.name);
+         if (job.mayRunOut) result.mayRunOut.add(job.name);
          try {
-            ({ reply, wrong } = await job.run());
+            ({ reply, wrong, gone } = await job.run());
          } catch (err) {
             wrong = err instanceof Error ? err.message : String(err);
          }
          result.requests++;
          if (reply?.status === 503) {
-            result.refused++;
+            if (job.mayRunOut && reply.text.includes(RAN_OUT)) result.ranOut++;
+            else {
+               result.refused++;
+               const said = reply.reason ?? reply.text.slice(0, 160);
+               result.refusals.set(said, (result.refusals.get(said) ?? 0) + 1);
+            }
             // As a client told to come back would.
             await sleep(250);
             continue;
@@ -401,6 +485,11 @@ export async function load(
             if (!reply) await sleep(250);
             continue;
          }
+         if (gone) {
+            result.gone++;
+            continue;
+         }
+         result.answered++;
          const seen = result.latencies.get(job.name) ?? [];
          seen.push(reply!.ms);
          result.latencies.set(job.name, seen);
@@ -414,9 +503,38 @@ export async function load(
 export const clean = (r: LoadResult): boolean =>
    r.wrongCount === 0 && r.failedCount === 0;
 
+/** What DuckDB's own memory limit is refused with, as docs/configuration.md says. */
+export const RAN_OUT = "QUERY_RESOURCES_EXHAUSTED";
+
+/** The least a load must have answered for its answers to prove anything. */
+export interface Floor {
+   answers: number;
+   /** Of the requests a 503 could refuse, the most that one did. */
+   refusedShare: number;
+}
+/** With no memory limit set, a refusal is the exception. */
+export const UNLIMITED: Floor = { answers: 20, refusedShare: 0.01 };
+/** Under the memory governor most may be refused, but not nearly all. */
+export const LIMITED: Floor = { answers: 20, refusedShare: 0.9 };
+
+/** Why a load answered too little to judge, if it did. */
+export function shortfall(r: LoadResult, floor: Floor): string | undefined {
+   if (r.answered < floor.answers) {
+      return `${r.answered} answered, of at least ${floor.answers}`;
+   }
+   const share = r.refused / (r.answered + r.refused);
+   if (share > floor.refusedShare) {
+      return `${(share * 100).toFixed(1)}% refused, of at most ${floor.refusedShare * 100}%`;
+   }
+   const never = [...r.asked].filter(
+      (name) => !r.latencies.has(name) && !r.mayRunOut.has(name),
+   );
+   return never.length ? `never answered: ${never.join(", ")}` : undefined;
+}
+
 /** What a load came to, in a check's words. */
 export const summary = (r: LoadResult): string =>
-   `${r.requests} requests, ${r.wrongCount} wrong answers, ${r.failedCount} errors, ${r.refused} refused with a 503${[...r.wrong.slice(0, 3), ...r.failed.slice(0, 3)].map((s) => `; ${s}`).join("")}`;
+   `${r.answered} of ${r.requests} requests answered right, ${r.wrongCount} wrong answers, ${r.failedCount} errors, ${r.refused} refused with a 503${r.refused ? ` (${[...r.refusals].map(([why, n]) => `${n} ${why}`).join(", ")})` : ""}${r.ranOut ? `, ${r.ranOut} past DuckDB's memory limit` : ""}${r.gone ? `, ${r.gone} for a version deleted meanwhile` : ""}${[...r.wrong.slice(0, 3), ...r.failed.slice(0, 3)].map((s) => `; ${s}`).join("")}`;
 
 // ── Memory ────────────────────────────────────────────────────────────────
 
@@ -527,6 +645,12 @@ export class Watch {
       return this.samples;
    }
 }
+
+/** The server reads its sandboxes at most once in 10 s, so a gauge can be that old. */
+const GAUGE_AGE_MS = 11_000;
+
+/** Wait until the sandbox gauge can only show what is open from now on. */
+export const freshGauge = (): Promise<void> => sleep(GAUGE_AGE_MS);
 
 /** Poll until `read` satisfies `good` or `ms` pass; the last reading, and how long it took. */
 export async function settle<T>(

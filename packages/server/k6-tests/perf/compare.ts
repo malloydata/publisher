@@ -98,29 +98,79 @@ const cmp = (a: number | undefined, b: number | undefined): string =>
       ? "–"
       : `${(b / a).toFixed(2)}×`;
 
-/** The duckdb and storage scenarios side by side, held to the bars set against the baseline. */
+interface Compared {
+   figure: string;
+   was?: number;
+   now?: number;
+   /** `holds` or `–` where nothing is wrong. */
+   verdict: string;
+}
+
+/** Every figure either side has, held to the bars set against the baseline. */
+function compareFigures(old: LoadedRun, cur: LoadedRun): Compared[] {
+   const [before, after] = [old, cur].map(
+      (run) => new Map(run.checks.flatMap((c) => Object.entries(c.figures))),
+   ) as [Map<string, number>, Map<string, number>];
+   return [...new Set([...after.keys(), ...before.keys()])].map((figure) => {
+      const was = before.get(figure);
+      const now = after.get(figure);
+      const bar = BASELINE_BARS.find(([p]) => figure.startsWith(p))?.[1];
+      const verdict =
+         bar === undefined
+            ? "–"
+            : was === undefined || was <= 0 || now === undefined
+              ? "no data"
+              : now <= was * bar || (/ ms/.test(figure) && now - was < 5)
+                ? "holds"
+                : `OVER ${bar}×`;
+      return { figure, was, now, verdict };
+   });
+}
+
+/**
+ * What makes a comparison fail: the new build's own checks, and the bars
+ * against the baseline, one it has no figure for included. What the baseline
+ * fails is listed in compare.md and is no fault of this checkout.
+ */
+export function comparisonFaults(
+   old: LoadedRun,
+   cur: LoadedRun,
+   exits: { old: number; new: number },
+): string[] {
+   const fails = (run: LoadedRun): boolean =>
+      run.checks.some((c) => c.outcome === "FAILS");
+   return [
+      ...(exits.new !== 0 ? ["this checkout's run failed"] : []),
+      // With no failing check to explain it, the baseline's run broke.
+      ...(exits.old !== 0 && !fails(old) ? ["the baseline's run broke"] : []),
+      ...compareFigures(old, cur)
+         .filter((f) => f.verdict !== "–" && f.verdict !== "holds")
+         .map((f) => `${f.figure}: ${f.verdict}`),
+   ];
+}
+
+/** The duckdb and storage scenarios side by side. */
 function checksCompare(old: LoadedRun, cur: LoadedRun): string[] {
-   const before = new Map(old.checks.flatMap((c) => Object.entries(c.figures)));
-   const rows = cur.checks
-      .flatMap((c) => Object.entries(c.figures))
-      .map(([figure, now]) => {
-         const was = before.get(figure);
-         const bar = BASELINE_BARS.find(([p]) => figure.startsWith(p))?.[1];
-         const verdict =
-            bar === undefined
-               ? "–"
-               : was === undefined || was <= 0
-                 ? "no data"
-                 : now <= was * bar || (/ ms/.test(figure) && now - was < 5)
-                   ? "holds"
-                   : `over ${bar}×`;
-         return [
-            figure,
-            was === undefined ? "–" : was.toFixed(2),
-            now.toFixed(2),
-            cmp(was, now),
-            verdict,
+   const num2 = (v: number | undefined): string =>
+      v === undefined ? "–" : v.toFixed(2);
+   const rows = compareFigures(old, cur).map((f) => [
+      f.figure,
+      num2(f.was),
+      num2(f.now),
+      cmp(f.was, f.now),
+      f.verdict,
+   ]);
+   const counts = cur.checks
+      .filter((c) => c.answered !== undefined)
+      .map((c) => {
+         const was = old.checks.find(
+            (o) => o.id === c.id && o.claim === c.claim,
+         );
+         const both = (r?: typeof c): string[] => [
+            String(r?.answered ?? "–"),
+            String(r?.refused ?? "–"),
          ];
+         return [c.id, c.claim, ...both(was), ...both(c)];
       });
    const failing = (run: LoadedRun): string[] =>
       run.checks
@@ -136,6 +186,20 @@ function checksCompare(old: LoadedRun, cur: LoadedRun): string[] {
       "",
       ...list("Failing on the baseline", failing(old)),
       ...list("Failing on this checkout", failing(cur)),
+      "Right answers, and requests a 503 refused:",
+      "",
+      table(
+         [
+            "",
+            "check",
+            "answered old",
+            "refused old",
+            "answered new",
+            "refused new",
+         ],
+         counts,
+      ),
+      "",
       table(["figure", "old", "new", "new/old", "verdict"], rows),
       "",
       "A hosted runner varies by 10 to 20% from run to run: read a single result near its bar as undecided.",
@@ -405,9 +469,14 @@ if (import.meta.main) {
          process.exit(1);
       }
    }
-   const report = buildCompare(loadRun(oldDir), loadRun(newDir));
+   const [old, cur] = [loadRun(oldDir), loadRun(newDir)];
+   const faults = comparisonFaults(old, cur, { old: oldExit, new: newExit });
+   const result = faults.length
+      ? `**The comparison fails:** ${faults.join("; ")}.`
+      : "**The comparison holds.**";
+   const report = `${buildCompare(old, cur)}\n${result}\n`;
    writeFileSync(path.join(o.out, "compare.md"), report);
    console.log(`\n${report}`);
    console.log(`[compare] results in ${o.out}`);
-   if (oldExit !== 0 || newExit !== 0) process.exitCode = 1;
+   if (faults.length > 0) process.exitCode = 1;
 }

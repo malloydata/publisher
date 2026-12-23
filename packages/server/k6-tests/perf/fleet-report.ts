@@ -737,8 +737,15 @@ function checksSection(run: LoadedRun): string[] {
          `${[...tally].map(([outcome, n]) => `${n} ${outcome}`).join(", ")}. "pending" waits for work that has not landed; "not judged" is a question this run or this machine cannot answer; "reported" is a figure with no bar. None of the three is a pass. Memory is judged on Linux only.`,
          "",
          table(
-            ["", "check", "outcome", "measured"],
-            checks.map((c) => [c.id, cell(c.claim), c.outcome, cell(c.detail)]),
+            ["", "check", "outcome", "answered", "refused", "measured"],
+            checks.map((c) => [
+               c.id,
+               cell(c.claim),
+               c.outcome,
+               String(c.answered ?? "–"),
+               String(c.refused ?? "–"),
+               cell(c.detail),
+            ]),
          ),
          "",
          table(

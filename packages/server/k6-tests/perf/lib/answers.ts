@@ -18,11 +18,12 @@ const REGIONS = 12;
 /** Prime and larger than any row count, so `pad` is distinct on every row. */
 const PAD_MOD = 2_147_483_647;
 
-/** What a version adds to `tagged`, times its number: far above any total. */
+/** What a model adds to `tagged`, times its number: far above any total. */
 const TAG = 1_000_000_000_000;
 
 const keyOf = (i: number): number => (i * 7919) % KEYS;
-const amountOf = (i: number): number => (i * 31 + 17) % 1009;
+/** `data` is the number of the files' owner, added to every row, so a total names it. */
+const amountOf = (i: number, data = 0): number => ((i * 31 + 17) % 1009) + data;
 /** NULL on every eleventh row. */
 const qtyOf = (i: number): number | null => (i % 11 === 0 ? null : i % 5);
 const padOf = (i: number): string => `p${(i * 1_000_003) % PAD_MOD}`;
@@ -30,11 +31,11 @@ const regionOf = (key: number): string =>
    `r${String(key % REGIONS).padStart(2, "0")}`;
 
 /** Labels hold a comma and quotes, which a CSV reader must unquote. */
-export const FACT_SQL = (rows: number): string => `SELECT
+export const FACT_SQL = (rows: number, data = 0): string => `SELECT
    i AS id,
    (i * 7919) % ${KEYS} AS k,
    (i % 7)::INTEGER AS grp,
-   ((i * 31 + 17) % 1009)::INTEGER AS amount,
+   ((i * 31 + 17) % 1009 + ${data})::INTEGER AS amount,
    CASE WHEN i % 11 = 0 THEN NULL ELSE (i % 5)::INTEGER END AS qty,
    'L' || (i % 97) || ', "q"' AS label,
    'p' || ((i * 1000003) % ${PAD_MOD}) AS pad
@@ -48,36 +49,39 @@ export interface Rows {
    json: number;
 }
 
-/** Write `folder`: fact.parquet, dim.parquet and, when asked for, fact.csv and fact.json. */
+/**
+ * Write `folder`: fact.parquet, dim.parquet and, when asked for, fact.csv and
+ * fact.json, all of them the files of number `data`.
+ */
 export async function writeData(
    dir: string,
    rows: Partial<Rows> & { parquet: number },
-   folder = "data",
+   { folder = "data", data: number = 0 } = {},
 ): Promise<void> {
-   const data = path.join(dir, folder);
-   const marker = path.join(data, ".rows.json");
-   const wanted = JSON.stringify(rows);
+   const at = path.join(dir, folder);
+   const marker = path.join(at, ".rows.json");
+   const wanted = JSON.stringify({ ...rows, data: number });
    if (existsSync(marker) && readFileSync(marker, "utf8") === wanted) return;
-   mkdirSync(data, { recursive: true });
+   mkdirSync(at, { recursive: true });
    const file = (name: string): string =>
-      `'${path.join(data, name).replaceAll("'", "''")}'`;
+      `'${path.join(at, name).replaceAll("'", "''")}'`;
    const instance = await DuckDBInstance.create(":memory:");
    const c = await instance.connect();
    try {
       await c.run(
-         `COPY (${FACT_SQL(rows.parquet)}) TO ${file("fact.parquet")} (FORMAT parquet)`,
+         `COPY (${FACT_SQL(rows.parquet, number)}) TO ${file("fact.parquet")} (FORMAT parquet)`,
       );
       await c.run(
          `COPY (SELECT i AS k, 'r' || lpad((i % ${REGIONS})::VARCHAR, 2, '0') AS region, (i % 13)::INTEGER AS weight FROM range(${KEYS}) t(i)) TO ${file("dim.parquet")} (FORMAT parquet)`,
       );
       if (rows.csv) {
          await c.run(
-            `COPY (${FACT_SQL(rows.csv)}) TO ${file("fact.csv")} (FORMAT csv, HEADER)`,
+            `COPY (${FACT_SQL(rows.csv, number)}) TO ${file("fact.csv")} (FORMAT csv, HEADER)`,
          );
       }
       if (rows.json) {
          await c.run(
-            `COPY (${FACT_SQL(rows.json)}) TO ${file("fact.json")} (FORMAT json)`,
+            `COPY (${FACT_SQL(rows.json, number)}) TO ${file("fact.json")} (FORMAT json)`,
          );
       }
    } finally {
@@ -87,11 +91,11 @@ export async function writeData(
    writeFileSync(marker, wanted);
 }
 
-/** One fact source over a data file. `version` is what its `tagged` measure proves. */
+/** One fact source over a data file. `model` is the number its `tagged` measure carries. */
 export function factSource(
    name: string,
    file: string,
-   { version = 0, rollup = false, folder = "data" } = {},
+   { model = 0, rollup = false, folder = "data" } = {},
 ): string {
    return `source: ${name} is duckdb.table('${folder}/${file}') extend {
   join_one: dim with k
@@ -103,7 +107,7 @@ export function factSource(
     no_qty is count() { where: qty is null }
     labels is count(label)
     weighted is source.sum(amount * dim.weight)
-    tagged is amount.sum() + ${version * TAG}
+    tagged is amount.sum() + ${model * TAG}
 ${rollup ? '    #(rollup) grain=["grp"] freshness.window="24h"\n    rolled is amount.sum()\n' : ""}}
 `;
 }
@@ -126,10 +130,23 @@ source: stored_by_k is ${from} -> {
 }
 `;
 
-/** The answer a version's `tagged` gives, split into the version and the total. */
-export function readTag(rows: Row[]): { version: number; total: number } {
-   const v = Number(rows[0]?.tagged);
-   return { version: Math.floor(v / TAG), total: v % TAG };
+/** Whose model and whose data files gave an answer, by their numbers. */
+export interface Origin {
+   model: number;
+   data: number;
+}
+
+/**
+ * The origin a `tagged` answer over `rows` rows names, or undefined when its
+ * total is no files': the model adds its number times TAG, and the files their
+ * number once a row.
+ */
+export function readTag(answer: Row[], rows: number): Origin | undefined {
+   const v = Number(answer[0]?.tagged);
+   const data = ((v % TAG) - total(rows)) / rows;
+   return Number.isInteger(data) && data >= 0
+      ? { model: Math.floor(v / TAG), data }
+      : undefined;
 }
 
 export interface Answer {
@@ -166,17 +183,17 @@ interface Expected {
    top: Row[];
 }
 
-const answered = new Map<number, Expected>();
-/** Every expected answer over the first `rows` rows, in one pass. */
-export function expected(rows: number): Expected {
-   const known = answered.get(rows);
+const answered = new Map<string, Expected>();
+/** Every expected answer over the first `rows` rows of files `data`, in one pass. */
+export function expected(rows: number, data = 0): Expected {
+   const known = answered.get(`${rows}/${data}`);
    if (known) return known;
    const all = empty();
    const byGroup = Array.from({ length: Math.min(7, rows) }, empty);
    const byKey = Array.from({ length: KEYS }, empty);
    const top: { id: number; amount: number }[] = [];
    for (let i = 0; i < rows; i++) {
-      const amount = amountOf(i);
+      const amount = amountOf(i, data);
       const qty = qtyOf(i);
       const key = keyOf(i);
       for (const t of [all, byGroup[i % 7]!, byKey[key]!]) {
@@ -211,13 +228,13 @@ export function expected(rows: number): Expected {
       byKey,
       top,
    };
-   answered.set(rows, result);
+   answered.set(`${rows}/${data}`, result);
    return result;
 }
 
 /** The questions asked of one fact source, with their answers. */
-export function questions(source: string, rows: number): Answer[] {
-   const e = expected(rows);
+export function questions(source: string, rows: number, data = 0): Answer[] {
+   const e = expected(rows, data);
    const { n, total, hi, q, no_qty } = e.all;
    return [
       {
@@ -254,46 +271,53 @@ export function questions(source: string, rows: number): Answer[] {
          malloy: `run: ${source} -> { select: id, amount; order_by: amount desc, id; limit: 10 }`,
          rows: e.top,
       },
-      distinct(source, rows),
+      distinct(source, rows, data),
    ];
 }
 
 /** One group per row: the aggregate that needs the most memory, so the one that spills. */
-export function distinct(source: string, rows: number): Answer {
+export function distinct(source: string, rows: number, data = 0): Answer {
    return {
       name: "distinct",
       malloy: `run: ${source} -> { group_by: pad; aggregate: c is count(), s is amount.sum() } -> { aggregate: groups is count(), most is c.max(), total is s.sum() }`,
-      rows: [{ groups: rows, most: 1, total: total(rows) }],
+      rows: [{ groups: rows, most: 1, total: total(rows, data) }],
    };
 }
 
 const totals = new Map<number, number>();
-/** The sum of `amount` over the first `rows` rows. */
-export function total(rows: number): number {
+/** The sum of `amount` over the first `rows` rows of files `data`. */
+export function total(rows: number, data = 0): number {
    let sum = totals.get(rows);
    if (sum === undefined) {
       sum = 0;
       for (let i = 0; i < rows; i++) sum += amountOf(i);
       totals.set(rows, sum);
    }
-   return sum;
+   return sum + rows * data;
 }
 
 /** The rolled-up measure by its grain, which a rollup may answer. */
-export function rolled(source: string, rows: number): Answer {
+export function rolled(source: string, rows: number, data = 0): Answer {
    return {
       name: "rollup",
       malloy: `run: ${source} -> { group_by: grp; aggregate: rolled; order_by: grp }`,
-      rows: expected(rows).byGroup.map((t, grp) => ({ grp, rolled: t.total })),
+      rows: expected(rows, data).byGroup.map((t, grp) => ({
+         grp,
+         rolled: t.total,
+      })),
    };
 }
 
-export function stored(rows: number): Answer {
+export function stored(rows: number, data = 0): Answer {
    return {
       name: "stored",
       malloy: "run: stored_by_k -> { aggregate: groups, grand, rows_in }",
       rows: [
-         { groups: Math.min(KEYS, rows), grand: total(rows), rows_in: rows },
+         {
+            groups: Math.min(KEYS, rows),
+            grand: total(rows, data),
+            rows_in: rows,
+         },
       ],
    };
 }
