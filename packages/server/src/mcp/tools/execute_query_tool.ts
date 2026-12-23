@@ -137,19 +137,17 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-JSON, Credible's execute_query shape plus _columns, servedFrom and path:
-- rows: flat objects keyed by column name.
-- _columns: each column's type and, where set, subtype, timeframe, label, measure, format (currency, percent...), timezone (absent: UTC), nest fields. Counts toward the payload cap.
-- _meta: what flat rows drop (schema, render tags, annotations, connection_name, query_timezone).
-- _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
-- _limit_hit: the row count equals a server_default cap; a query's own limit:/top: never sets it.
-- _rows_truncated / _total_rows / _returned_rows: only when the payload cap dropped rows.
+JSON: Credible's shape plus _columns, servedFrom and path:
+- rows: flat objects keyed by column name; numbers past 2^53 are strings.
+- _columns: each column's type and, where set, subtype, timeframe, label, measure, format (currency...), timezone (absent: UTC), nest fields.
+- _meta: schema, render tags, annotations, connection_name, query_timezone.
+- _query_row_limit: the cap in the SQL; _limit_source: "query" (its own limit:/top:) or "server_default".
+- _limit_hit: the row count equals a server_default cap.
+- _rows_truncated / _total_rows / _returned_rows: when the payload cap dropped rows.
 - _query_id: the warehouse query-history id, where enabled.
 - servedFrom: "database" (stored table), "extract" (partly or all) or "live_fallback"; null if live.
-- path.servedBy: kind, tier, tableId, via, mode (e.g. local, published; simulated under simulation). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
-- warning, renderLogErrors: only when they apply.
-
-Values above 2^53 come back as JSON strings.`;
+- path.servedBy: kind, tier, tableId, via, mode (e.g. local, simulated). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
+- warning, renderLogErrors: when they apply.`;
 
 /**
  * execute_query's documented differences from the REST query route. Each

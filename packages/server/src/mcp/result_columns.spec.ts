@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "bun:test";
 import type * as Malloy from "@malloydata/malloy-interfaces";
-import { buildQueryEnvelope } from "./query_envelope";
+import {
+   buildQueryEnvelope,
+   MAX_RESULT_CHARS,
+   serializeEnvelope,
+} from "./query_envelope";
 import { resultColumns } from "./result_columns";
 
 const a = (...values: string[]) => values.map((value) => ({ value }));
@@ -234,19 +238,25 @@ describe("resultColumns", () => {
    });
 
    it("never reads an @env reference into a label", () => {
-      const [column] = resultColumns({
-         schema: {
-            fields: [
-               {
-                  kind: "dimension",
-                  name: "x",
-                  type: { kind: "string_type" },
-                  annotations: a("# label=@env.SECRET\n"),
-               },
-            ],
-         },
-      } as unknown as Malloy.Result);
-      expect(column).toEqual({ name: "x", type: "string" });
+      // Set, because an unset variable leaves no label with or without the guard.
+      process.env.RESULT_COLUMNS_SPEC_LABEL = "leaked";
+      try {
+         const [column] = resultColumns({
+            schema: {
+               fields: [
+                  {
+                     kind: "dimension",
+                     name: "x",
+                     type: { kind: "string_type" },
+                     annotations: a("# label=@env.RESULT_COLUMNS_SPEC_LABEL\n"),
+                  },
+               ],
+            },
+         } as unknown as Malloy.Result);
+         expect(column).toEqual({ name: "x", type: "string" });
+      } finally {
+         delete process.env.RESULT_COLUMNS_SPEC_LABEL;
+      }
    });
 
    it("never reads an @env reference into a nest's timezone", () => {
@@ -346,23 +356,50 @@ describe("resultColumns", () => {
       ]);
    });
 
-   it("is left out when the schema alone is over the result budget", () => {
-      const schemaChars = JSON.stringify(storefront.schema, null, 2).length;
-      const over = buildQueryEnvelope(
-         [{ category: "Outerwear" }],
-         1000,
-         storefront,
-         [],
-         schemaChars - 1,
-      );
-      expect("_columns" in over).toBe(false);
-      const fits = buildQueryEnvelope(
-         [{ category: "Outerwear" }],
-         1000,
-         storefront,
-         [],
-         schemaChars,
-      );
-      expect(fits._columns).toHaveLength(5);
+   describe("the result budget", () => {
+      const rows = [{ category: "Outerwear" }, { category: "Jeans" }];
+      const build = (r: unknown[], result: Malloy.Result, limit?: number) =>
+         buildQueryEnvelope(r, 1000, result, [], limit);
+      const sizeOf = (r: unknown[], result: Malloy.Result) =>
+         serializeEnvelope(build(r, result, Infinity)).length;
+
+      it("keeps _columns while a row fits beside it", () => {
+         const wide = Array.from({ length: 200 }, () => ({
+            category: "x".repeat(100),
+         }));
+         const cut = build(wide, storefront, sizeOf([], storefront) + 5_000);
+         expect(cut._rows_truncated).toBe(true);
+         expect(cut._returned_rows).toBeGreaterThan(0);
+         expect(cut._columns).toHaveLength(5);
+      });
+
+      it("drops _columns before it drops the last row", () => {
+         const full = sizeOf(rows, storefront);
+         expect(build(rows, storefront, full)._columns).toHaveLength(5);
+         const over = build(rows, storefront, full - 1);
+         expect("_columns" in over).toBe(false);
+         expect(over.rows).toEqual(rows);
+         expect(over._rows_truncated).toBeUndefined();
+      });
+
+      it("drops _columns when an answer with no rows fits only without it", () => {
+         const labels = {
+            connection_name: "duckdb",
+            schema: {
+               fields: Array.from({ length: 10 }, (_, i) => ({
+                  kind: "dimension",
+                  name: `c${i}`,
+                  type: { kind: "string_type" },
+                  annotations: a(`# label="${"x".repeat(6_000)}"\n`),
+               })),
+            },
+         } as unknown as Malloy.Result;
+         const empty = build([], labels);
+         expect(sizeOf([], labels)).toBeGreaterThan(MAX_RESULT_CHARS);
+         expect("_columns" in empty).toBe(false);
+         expect(serializeEnvelope(empty).length).toBeLessThanOrEqual(
+            MAX_RESULT_CHARS,
+         );
+      });
    });
 });

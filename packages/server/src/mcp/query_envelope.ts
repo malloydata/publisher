@@ -33,7 +33,8 @@ interface QueryEnvelope {
     * and the zone a timestamp reads in. Publisher only, for now: Credible's
     * envelope carries the same facts only inside `_meta.schema`, so shared
     * skills must not rely on this field. It counts against the result budget,
-    * and is left out when `_meta.schema` alone is over it.
+    * and is left out when no row would fit beside it (or, with no rows, when
+    * the answer would not).
     */
    _columns?: ResultColumn[];
    /** Malloy metadata the flat rows drop: field types, render tags, timezone. */
@@ -150,14 +151,9 @@ export function buildQueryEnvelope(
       rowLimit > 0 &&
       rowCount === rowLimit;
 
-   // `_columns` restates the schema; when the schema alone is over the
-   // budget it would only inflate a payload that cannot fit anyway.
-   const schemaFits =
-      JSON.stringify(result.schema ?? null, bigIntReplacer, 2).length <= limit;
-
    const envelope: QueryEnvelope = {
       rows,
-      ...(schemaFits && { _columns: resultColumns(result) }),
+      _columns: resultColumns(result),
       _meta: {
          schema: result.schema,
          annotations: result.annotations ?? [],
@@ -204,14 +200,19 @@ export function buildQueryEnvelope(
  * empty result. It is reachable: one row with a large text column passes the
  * upstream maxBytes ceiling. The search measures the longer of the two wordings.
  *
- * When the envelope without rows already exceeds the limit (a very wide
- * schema), the result is returned over-limit rather than emptied further.
+ * `_columns` restates `_meta.schema`, so it goes before the last row does:
+ * when no row fits beside it, the search runs again without it.
+ *
+ * When the envelope without rows or `_columns` already exceeds the limit (a
+ * very wide schema), it is returned over-limit rather than emptied further.
  */
 function fitToBudget(envelope: QueryEnvelope, limit: number): QueryEnvelope {
    if (serializeEnvelope(envelope).length <= limit) return envelope;
 
    const rows = envelope.rows;
-   if (!Array.isArray(rows) || rows.length === 0) return envelope;
+   const withoutColumns = { ...envelope };
+   delete withoutColumns._columns;
+   if (!Array.isArray(rows) || rows.length === 0) return withoutColumns;
    const total = rows.length;
 
    const truncating: QueryEnvelope = {
@@ -245,6 +246,10 @@ function fitToBudget(envelope: QueryEnvelope, limit: number): QueryEnvelope {
       } else {
          high = mid - 1;
       }
+   }
+
+   if (best === 0 && envelope._columns !== undefined) {
+      return fitToBudget(withoutColumns, limit);
    }
 
    return {
