@@ -8875,7 +8875,7 @@ components:
       description: >-
         How the package's last compile ended: of its `latest` version, or of its
         files when it has no versions. Added in 0.30.0. Absent when there is no
-        result yet. A version's result comes only from a compile against the
+        result to show. A version's result comes only from a compile against the
         contract it was published with, so a change in the warehouse never
         makes it `failed`. A version compiled any other way, as one bound to a
         host's manifest is, records none; when every file of it compiles, an

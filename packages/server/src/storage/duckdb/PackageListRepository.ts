@@ -234,7 +234,8 @@ export function compileColumns(
  * What `compile` changes on a package's or a version's row. A failed read
  * leaves the last result as it is, never replaces a later one, and is cleared
  * by any later outcome. A `read` that compiled every file leaves out an
- * earlier failure and keeps an earlier success.
+ * earlier failure, keeping its own time so that nothing older comes back, and
+ * keeps an earlier success.
  */
 function outcomeUpdate(compile: LastCompile | ReadOutcome): {
    set: string;
@@ -252,16 +253,17 @@ function outcomeUpdate(compile: LastCompile | ReadOutcome): {
    const cleared =
       "last_read_failure_at = CASE WHEN last_read_failure_at > CAST(? AS TIMESTAMP) THEN last_read_failure_at END";
    if (compile.result === "read") {
-      const unless = (column: string) =>
-         `${column} = CASE WHEN last_compile_result = 'failed' THEN NULL ELSE ${column} END`;
-      const dropped = [
-         "last_compile_result",
-         "last_compile_at",
-         "last_compile_error",
-      ].map(unless);
+      if (!compile.compiled) return { set: cleared, values: [at], at };
+      const kept = (column: string, otherwise: string) =>
+         `${column} = CASE WHEN last_compile_result = 'succeeded' THEN ${column} ELSE ${otherwise} END`;
       return {
-         set: [...(compile.compiled ? dropped : []), cleared].join(", "),
-         values: [at],
+         set: [
+            kept("last_compile_result", "NULL"),
+            kept("last_compile_at", "CAST(? AS TIMESTAMP)"),
+            kept("last_compile_error", "NULL"),
+            cleared,
+         ].join(", "),
+         values: [at, at],
          at,
       };
    }

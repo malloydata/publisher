@@ -309,6 +309,58 @@ describe("a published package's list entry", () => {
       expect(await entry(env)).toEqual(facts);
    });
 
+   // The copy a bind loads compiles live, where the one served fails against
+   // its contract: refused, the bind changes nothing, the entry included.
+   for (const [what, loaded, signed] of [
+      ["a loaded version", true, false],
+      ["a version not loaded", false, false],
+      ["a version it loads under its lock", false, true],
+   ] as const) {
+      it(`keeps a failed result when a host's bind of ${what} is refused`, async () => {
+         await publish(await newEnvironment(), source("1.0.0"));
+         const version = path.join(envPath, PKG, "1.0.0");
+         fs.writeFileSync(path.join(version, "model.malloy"), BROKEN);
+         fs.writeFileSync(path.join(version, "data", "t.csv"), "id,zz\n1,2\n");
+         let env = await newEnvironment();
+         expect([...(await load(env)).refusedModelPaths()]).toHaveLength(1);
+         const failed = await entry(env);
+         expect(failed.lastCompile?.result).toBe("failed");
+         if (!loaded) env = await newEnvironment();
+
+         const manifest = path.join(root, "manifest.json");
+         const built = {
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {},
+         };
+         fs.writeFileSync(manifest, JSON.stringify(built));
+         const bind = () =>
+            env
+               .getVersionService()!
+               .setManifest(
+                  PKG,
+                  "1.0.0",
+                  manifest,
+                  undefined,
+                  undefined,
+                  signed ? { location: manifest } : undefined,
+               );
+         const mark = spyOn(repo, "markVersionHostOwned").mockRejectedValue(
+            new Error("store down"),
+         );
+         try {
+            await expect(bind()).rejects.toThrow();
+         } finally {
+            mark.mockRestore();
+         }
+         expect(await entry(env)).toEqual(failed);
+
+         await bind();
+         const { lastCompile: _, ...facts } = failed;
+         expect(await entry(env)).toEqual(facts);
+      });
+   }
+
    it("says so beside the result when its connection moves to another dialect", async () => {
       const { restore } = installSettings({
          env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
