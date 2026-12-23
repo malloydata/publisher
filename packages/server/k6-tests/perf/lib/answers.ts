@@ -300,7 +300,9 @@ export function stored(rows: number): Answer {
 
 /** `count` rows in id order, each with a constant `width` characters wide. */
 export const listing = (source: string, count: number, width = 0): string =>
-   `run: ${source} -> { select: id, amount, pad${width ? `, wide is repeat('x', ${width})` : ""}; order_by: id; limit: ${count} }`;
+   // The filter: DuckDB sorts every row it is given, wide included, so without
+   // it the memory a page needs grows with the table and not with the page.
+   `run: ${source} -> { select: id, amount, pad${width ? `, wide is repeat('x', ${width})` : ""}; ${width ? `where: id < ${count}; ` : ""}order_by: id; limit: ${count} }`;
 
 /** What is wrong with a listing's rows, if anything. */
 export function checkListing(
