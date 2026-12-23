@@ -58,32 +58,30 @@ describe("readGivenControlSpec", () => {
 
    it("returns nothing for an untagged declaration, so the type decides", () => {
       expect(readGivenControlSpec([])).toEqual({});
-      expect(readGivenControlSpec([`#(doc) A caller-facing note\n`])).toEqual(
-         {},
-      );
    });
 
    it("ignores a control kind it does not recognize", () => {
       expect(readGivenControlSpec([`# control=radio`])).toEqual({});
    });
 
-   it("reads helper text from the plain-tag description form", () => {
+   it("reads helper text from the given's #(doc), the one description", () => {
       expect(
-         readGivenControlSpec([
-            `# description="Earliest report date to include"`,
-         ]),
+         readGivenControlSpec([`#(doc) Earliest report date to include\n`]),
       ).toEqual({ description: "Earliest report date to include" });
    });
 
-   it("leaves the older #(description=…) spelling to the client that parses it", () => {
-      // Not an oversight: `#(description="…")` is an app-route annotation, so it
-      // survives on `MalloyGivenApi.annotations` and its existing client-side
-      // reader keeps working. Only the plain-tag form is derived here, and the
-      // two must not both populate `description` or a given carrying both would
-      // depend on which one won.
+   it("reads a deprecated helper-text spelling only when there is no #(doc)", () => {
+      // `description-deprecated` (description_note.ts): each warns until
+      // 0.31.0 fails the load on it, and is read until then.
       expect(
-         readGivenControlSpec([`#(description="Region to focus on")`]),
-      ).toEqual({});
+         readGivenControlSpec([`# description="Earliest report date"`]),
+      ).toEqual({ description: "Earliest report date" });
+      expect(
+         readGivenControlSpec([
+            `#(description="Region to focus on")`,
+            `#(doc) Region`,
+         ]),
+      ).toEqual({ description: "Region" });
    });
 
    it("treats an empty value as absent, so it cannot name a target either", () => {
@@ -103,7 +101,7 @@ describe("readGivenControlSpec", () => {
       // whitespace-only is the same intent typed differently.
       expect(readGivenControlSpec([`# label=""`])).toEqual({});
       expect(readGivenControlSpec([`# label="   "`])).toEqual({});
-      expect(readGivenControlSpec([`# description=""`])).toEqual({});
+      expect(readGivenControlSpec([`#(doc)\n`])).toEqual({});
       // The value still has to survive when it says something, or the guard
       // above would pass by deleting the feature.
       expect(readGivenControlSpec([`# label="Region"`])).toEqual({
@@ -426,11 +424,11 @@ describe("readGivenControlSpec", () => {
       // costs the whole control contract rather than just that one value.
       expect(
          readGivenControlSpec([
-            `# label="Single" description="Set when status=f'open'"`,
+            `# label="Set when status=f'open'" control="select"`,
          ]),
       ).toEqual({
-         label: "Single",
-         description: "Set when status=f'open'",
+         label: "Set when status=f'open'",
+         control: "select",
       });
    });
 });

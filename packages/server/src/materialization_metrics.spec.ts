@@ -1036,7 +1036,7 @@ const CODE_FAMILY =
 
 /** The producers of the findings the metric counts: the readers, the registry's placement checks, the D1 note-shape checks, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:core\/annotations\/(?:annotation_reader|annotation_placement|column_note|dbmeta_note|index_note|note_shape_findings)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|annotation_placement|column_note|dbmeta_note|description_note|index_note|note_shape_findings)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1102,7 +1102,10 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
       ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
-      invalidCodes(),
+      invalidCodes().filter((c) => c.endsWith("-invalid")),
+   // A route that attached somewhere until a release: `#(markdown)`.
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-misplaced`":
+      invalidCodes().filter((c) => c.endsWith("-misplaced")),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
    // assertNoEmptyGates: a gate note with no condition, on either gate route.

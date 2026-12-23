@@ -39,12 +39,13 @@ until that release fails the load on it. Moving a route to failing is one line i
 **Annotation decision D1 (0.29.0): a malformed or misdirected note on any route fails the load.**
 A note Publisher reads that is written so its reader cannot read it, or reads it as something other
 than what was written, fails the load with its line and the line to write, governance routes
-included. Three shapes were still in use when the decision was taken, so they warn through 0.30.x and
+included. Two shapes were still in use when the decision was taken, so they warn through 0.30.x and
 fail the load in 0.31.0: `#(agent-hidden)` in any use (`agent-hidden-deprecated`; through 0.30.x a
 finding's `code` and `codes[0]` stay the 0.28 code `deprecated-agent-hidden`, with
-`agent-hidden-deprecated` after it in `codes`), a near miss of any
-route (`annotation-near-miss`; a near miss of a gate or a materialization route already failed),
-and `#(description="…")` given helper text (annotation decision D2's). A field or source with no
+`agent-hidden-deprecated` after it in `codes`), and a near miss of any
+route (`annotation-near-miss`; a near miss of a gate or a materialization route already failed).
+The older spellings of a given's helper text are annotation decision D2's: they warn in 0.30.0 and
+fail the load in 0.31.0 (`description-deprecated`). A field or source with no
 annotation is never an error: coverage (`classification-coverage`) still only warns.
 
 | Rule | Code | Outcome |
@@ -68,6 +69,8 @@ annotation is never an error: coverage (`classification-coverage`) still only wa
 | Any key on a `#@` note the route does not read, persisting or not (`#@ -persist bogus=1`, `#@ whatever`); a materialization route word after `#@` (`#@ materialize`, `#@ rollup`, `#@ extract`) | `persist-unknown-key`; `materialization-near-miss` | fails the load |
 | On a given, a `control=` other than `"select"` or `"multiselect"`, or a `range_min=` or `range_max=` that is not a number | `given-control-bad-value` | fails the load |
 | An owned `#` tag only Publisher reads (`drill`, `artifact`, `givens`, a given's control tags) where it does not attach (`# drill { to="r" }` on a source). A tag Malloy's renderer reads by the same name (`label`, `description`, `dashboard`) is never checked | `drill-misplaced`, `artifact-misplaced`, `givens-misplaced`, `given-control-misplaced` | fails the load |
+| A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | warns; fails the load in 0.31.0 (D2) |
+| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | warns; fails the load from 0.31.0 |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
@@ -136,12 +139,17 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
-**Given helper text is a description.** A given is described the way every other object is, with
-`#(doc)`, the one author-written description; its control tags (`label`, `control`, `range_min`,
-`range_max`, `suggest`) stay bare `#` tags. The older bare tag `# description="…"`, which the server
-returns as `Given.description`, is still read when there is no `#(doc)`. `#(description="…")` is an
-app route that does not exist: for a value of more than one word Malloy reports `malformed-route`,
-and it is listed as deprecated in [publisher-v1.md](publisher-v1.md#model-annotations). See
+**`#(doc)` is the one description.** Every object Publisher reads, a given included, is described by
+its `#(doc)` note: retrieval, the Console and a report's controls read it, and the server returns a
+given's as `Given.description`. A given's control tags (`label`, `control`, `range_min`, `range_max`,
+`suggest`) stay bare `#` tags. `#"` stays Malloy's fallback, and `#(dbmeta) description=` is the
+connection's, never written by hand. Since 0.30.0 every other spelling names the exact `#(doc)` line
+to write. On a given, `#(description="…")`, `#(description) …` and the control tag key
+`# description="…"` warn as `description-deprecated` and are still read when there is no `#(doc)`,
+until 0.31.0 fails the load on them. `#(markdown)`, which is report prose read only on the model file
+(a `##|(markdown) name` block), warns as `markdown-misplaced` on a source, a query or a given, until
+0.31.0 fails the load on it. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
+`annotation-near-miss`, with the whole line to write, `#(doc) Revenue`. See
 [givens](givens.md#annotations).
 
 **Not yet.**

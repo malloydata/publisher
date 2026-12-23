@@ -189,7 +189,7 @@ describe("D1: a near miss of any route warns in 0.29.0", () => {
    for (const [note, rewrite] of [
       [`#(clasification) "pii"`, "#(classification)"],
       [`#(docs) "x"`, "#(doc)"],
-      [`#(markdwon) "x"`, "#(markdown)"],
+      [`#(markdwon) "x"`, "#(doc)"],
       [`#(db_meta) description="x"`, "#(dbmeta)"],
       [`#(Doc) "x"`, "#(doc)"],
       [`#(carry) ["pii"]`, "#(carries)"],

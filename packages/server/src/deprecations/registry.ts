@@ -410,7 +410,7 @@ export const DEPRECATIONS = [
       kind: "deprecation",
       surface: "annotation",
       oldForm:
-         "`# artifact` on a query, `dashboard_columns`, a note below the tag, `#(description)` on a given",
+         "`# artifact` on a query, `dashboard_columns`, a note below the tag",
       replacement: "a model-level `## artifact` report with `layout=`",
       stage: "warns",
       deprecatedIn: "0.23.0",
@@ -434,6 +434,37 @@ export const DEPRECATIONS = [
       uses: [],
       uncountedBecause:
          "refused: the package fails to load, which is its own signal",
+      docs: "docs/annotation-reference.md",
+   },
+   {
+      id: "description-forms",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm:
+         'a given\'s helper text written `#(description="…")`, `#(description) …` or `# description="…"`',
+      replacement:
+         "`#(doc)`, the one description of what it sits on, a given's helper text included",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "0.31.0",
+      uses: [],
+      uncountedBecause:
+         "a package warning names each use (`description-deprecated`, counted on `publisher_annotation_findings_total`)",
+      docs: "docs/givens.md",
+   },
+   {
+      id: "markdown-off-model",
+      kind: "deprecation",
+      surface: "annotation",
+      oldForm: "`#(markdown)` on a source, a named query or a given",
+      replacement:
+         "`#(doc)`, the one description of what it sits on; report prose is a model-level `##|(markdown) name` block",
+      stage: "warns",
+      deprecatedIn: "0.30.0",
+      removeIn: "0.31.0",
+      uses: [],
+      uncountedBecause:
+         "a package warning names each use (`markdown-misplaced`, counted on `publisher_annotation_findings_total`)",
       docs: "docs/annotation-reference.md",
    },
    {

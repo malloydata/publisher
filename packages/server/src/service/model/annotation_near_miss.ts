@@ -76,12 +76,19 @@ import {
    type Placement,
 } from "../core/annotations/annotation_reader";
 import {
+   coveredGivens,
+   deprecatedDescriptionFinding,
+   type GivenNotes,
+} from "../core/annotations/description_note";
+import {
    agentHiddenPlacementFinding,
+   beforeEach,
    deprecatedRouteFinding,
    enforced,
    invalidCode,
    misplacedRouteFindings,
    ownedTagFindings,
+   routeAt,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -483,6 +490,56 @@ function bareRouteRewrite(
    return `write \`${spelled}${rest ? ` ${rest.trim()}` : ""}\``;
 }
 
+/**
+ * The exact line to write for a near miss of an owned `#(route)`: the note's
+ * level and block bar, the route spelled right, then all the note said, taken
+ * out of the brackets when it was written inside them (`#(doc "Revenue")`,
+ * `#(docs) Revenue` and `# (doc) Revenue` are all `#(doc) Revenue`). Any
+ * other route, a `#@` directive, or a note whose text cannot be read out
+ * whole, gets the spelling.
+ */
+function nearMissRewrite(text: string, intended: Intended): string {
+   const plain = `write \`${intended.spelling}\``;
+   // Only a prose route's text carries over as written: another route's
+   // payload may not be the intended route's (`#(dbtt) x` is `#(pipeline)`).
+   if (
+      !intended.spelling.startsWith("#(") ||
+      PUBLISHER_ROUTES[intended.route]?.payload !== "prose"
+   ) {
+      return plain;
+   }
+   const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
+   const opener = /^[#|]+/.exec(line)?.[0] ?? "#";
+   const said = nearMissProse(line.slice(opener.length));
+   if (said === undefined) return plain;
+   return `write \`${opener}(${intended.route})${said ? ` ${said}` : ""}\``;
+}
+
+/** What a misspelled prose note says, after its `#`s, or undefined when its shape is not one read here. */
+function nearMissProse(rest: string): string | undefined {
+   // `(docs) Revenue`, `[doc] Revenue`, `doc Revenue`.
+   const after =
+      /^\s*[([{<]\s*[A-Za-z_][\w-]*\s*[)\]}>](.*)$/.exec(rest) ??
+      /^\s*[A-Za-z_][\w-]*(?:\s+(.*))?$/.exec(rest);
+   if (after) return unquotedProse(after[1] ?? "");
+   // `(doc "Revenue")`, `(doc="Revenue")`, `(doc: "Revenue")`.
+   const quoted =
+      /^\s*\(\s*[A-Za-z_][\w-]*\s*[=:]?\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\)\s*$/.exec(
+         rest,
+      );
+   if (quoted) return unquotedProse(quoted[1]);
+   // `(doc Revenue)`.
+   return /^\s*\(\s*[A-Za-z_][\w-]*\s+([^()"'=:\s][^()]*?)\s*\)\s*$/.exec(
+      rest,
+   )?.[1];
+}
+
+/** A `"…"` or `'…'` prose payload without its quotes; anything else as written. */
+function unquotedProse(text: string): string {
+   const quoted = /^(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1$/.exec(text.trim());
+   return quoted ? quoted[2].replace(/\\(.)/g, "$1") : text.trim();
+}
+
 /** The first line of a note, shortened for a message. */
 function shown(text: string): string {
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
@@ -502,9 +559,16 @@ export function annotationNearMisses(
        * plans no rollup, so its planner never reads them.
        */
       rollupKeys?: boolean;
+      /**
+       * The model's givens ({@link givenNotes}), so the advice for an old
+       * description keeps the text of each given it is on. Without them it is
+       * read as its given's only description.
+       */
+      givens?: readonly GivenNotes[];
    } = {},
 ): AnnotationFinding[] {
    const notes = [...scanned];
+   const covers = coveredGivens(options.givens ?? []);
    const findings: AnnotationFinding[] = [];
    for (const note of notes) {
       const where = {
@@ -534,6 +598,18 @@ export function annotationNearMisses(
             })),
          );
          continue;
+      }
+      if (note.placement === "given") {
+         const description = deprecatedDescriptionFinding({
+            ...note,
+            covers: note.at && covers.get(notePositionKey(note.at)),
+         });
+         if (description) findings.push(description);
+         // A `#` tag is still read for its other words: a bare `# secure`
+         // beside `description=` fails the load as it does without it.
+         if (description && publisherRouteOf(note.text.trimStart()) !== "") {
+            continue;
+         }
       }
       const retired = note.output
          ? undefined
@@ -602,8 +678,15 @@ export function annotationNearMisses(
          });
          continue;
       }
-      const intended = intendedRoute(note.text);
-      if (intended === undefined) continue;
+      const meant = intendedRoute(note.text);
+      if (meant === undefined) continue;
+      // The route to write, which where the note sits may be another:
+      // `#(markdwon)` on a source is `#(doc)`.
+      const at = meant === "malformed" ? "" : routeAt(meant.route, placement);
+      const intended =
+         meant === "malformed" || meant.bare || at === meant.route
+            ? meant
+            : { ...meant, route: at, spelling: `#(${at})` };
       // On an output field, `#(column)`'s near misses and a bare tag named
       // for a route (`# dbt …`, `# doc …` in a view's stage) are checked:
       // the bare tag does nothing there as anywhere else.
@@ -617,7 +700,7 @@ export function annotationNearMisses(
       const written = shown(note.text);
       if (intended !== "malformed" && intended.bare) {
          const level = note.text.trimStart().startsWith("##") ? "##" : "#";
-         const spelled = `${level}(${intended.route})`;
+         const spelled = `${level}(${at})`;
          // A retired route with no route to spell in its place (`# dbt …`,
          // retired for `#(pipeline) dbt=…`): its own code and rewrite.
          const spec = PUBLISHER_ROUTES[intended.route];
@@ -652,13 +735,14 @@ export function annotationNearMisses(
             message:
                `\`${written}\` is a render tag named for \`${spelled}\`, ` +
                `which nothing reads, so it does nothing`,
-            rewrite: bareRouteRewrite(
-               spelled,
-               intended.route,
-               payloadOfNote(note.text.trimStart())
-                  .replace(/^\s*[A-Za-z_]\w*/, "")
-                  .trimEnd(),
-            ),
+            rewrite:
+               bareRouteRewrite(
+                  spelled,
+                  at,
+                  payloadOfNote(note.text.trimStart())
+                     .replace(/^\s*[A-Za-z_]\w*/, "")
+                     .trimEnd(),
+               ) + beforeEach(note),
             ...where,
          });
          continue;
@@ -709,7 +793,7 @@ export function annotationNearMisses(
               `nothing (did you mean \`${intended.spelling}\`?)`,
          rewrite: intended.glued
             ? `put a space after \`${intended.spelling}\``
-            : `write \`${intended.spelling}\``,
+            : nearMissRewrite(note.text, intended) + beforeEach(note),
          ...where,
       });
    }
@@ -1326,6 +1410,27 @@ function statementFields(
       }
    }
    return declared;
+}
+
+/**
+ * An object's notes as the lists Malloy keeps, in the order it reads them:
+ * inherited, then written before its statement, then on it.
+ */
+function noteLists(annote: AnnotationsDef | undefined): AnnotationNote[][] {
+   if (annote === undefined) return [];
+   return [
+      ...noteLists(annote.inherits),
+      ...(annote.blockNotes ? [annote.blockNotes] : []),
+      ...(annote.notes ? [annote.notes] : []),
+   ];
+}
+
+/** Each given of a model with its notes, for {@link annotationNearMisses}. */
+export function givenNotes(modelDef: ModelDef): GivenNotes[] {
+   return Object.values(modelDef.givens ?? {}).map((given) => ({
+      name: given.name,
+      lists: noteLists(given.annotations),
+   }));
 }
 
 /**
