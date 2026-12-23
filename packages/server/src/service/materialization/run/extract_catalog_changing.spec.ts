@@ -106,6 +106,11 @@ describe("the snapshots that changed each extract table", () => {
       expect(await read((e) => [{ m: [{ e, l: ["7", "3"] }] }])).toEqual([
          3, 7,
       ]);
+      // More snapshots than one call takes as arguments.
+      const many = Array.from({ length: 1_000_000 }, (_, i) => String(i));
+      expect(await read((e) => [{ m: [{ e, l: many }] }])).toHaveLength(
+         many.length,
+      );
       for (const answer of [
          () => [],
          () => [{}],

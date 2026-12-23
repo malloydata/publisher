@@ -206,7 +206,7 @@ async function snapshotsChangingLive(
    const out = tables.map((): number[] => []);
    for (const change of listedItems(row?.m)) {
       const { table, snapshots } = entryChanges(change, tableOf);
-      out[table].push(...snapshots);
+      for (const id of snapshots) out[table].push(id);
    }
    return out.map((ids) => [...new Set(ids)].sort((a, b) => a - b));
 }

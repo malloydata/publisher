@@ -597,11 +597,14 @@ On an admin-only server, beyond those two rules, the host's list is the only gua
 so a snapshot a server still reads is protected only by not being listed. Before expiring:
 
 - Leave off the list every snapshot a stored or bound manifest names, and the `snapshot` each serving
-  replica's `/status` reports ([extracts.md](extracts.md)).
+  replica's `/status` reports ([extracts.md](extracts.md)). A replica that names none for an extract it has
+  served (`awaiting_build` just after a rebind, or `catalog_unreadable`) may still read one: expire none of
+  that extract's until it does.
 - Leave off the snapshot with an address's newest fence epoch while an older owner may still run, or that
   owner's build is no longer refused ([the fence](host-integration.md#the-fence-an-epoch-per-placement)).
 - After the last rebind, wait out running queries: the larger of `query.maxTimeoutMs`, `query.timeoutMs`
-  and one hour. Keep the previous generation if you want to roll back to it.
+  and one hour. With `query.maxTimeoutMs` 0 a request may ask for longer, so set a limit or check that none
+  still runs. Keep the previous generation if you want to roll back to it.
 - Take the list from the snapshots older than any running build, which has committed one no manifest names
   yet.
 - Never list the `extract.snapshot` of an entry a running build starts from (its base generation's, or an

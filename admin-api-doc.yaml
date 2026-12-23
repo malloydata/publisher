@@ -1156,8 +1156,13 @@ paths:
         On an admin-only process, beyond the latest and each live generation
         table's newest, the host's list is the only guard: no manifest is read.
         Before expiring, after the last rebind, wait out running queries (the
-        larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour), and
-        keep the previous generation if you want to roll back to it. Deleting
+        larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour; with
+        `query.maxTimeoutMs` 0 a request may ask for longer, so set a limit or
+        check that none still runs), and keep the previous generation if you
+        want to roll back to it. A replica whose `/status` names no `snapshot`
+        for an extract it has served (`awaiting_build` just after a rebind, or
+        `catalog_unreadable`) may still read one: expire none of that extract's
+        until it does. Deleting
         the newest materialization rolls a package back to the one before it,
         which reads nothing once its snapshot is expired.
 
@@ -1169,7 +1174,8 @@ paths:
         `extract.snapshot` of an entry it starts from (its base generation's, or
         an upstream extract's), even once no manifest names it. A listed
         snapshot may carry a load's record and idempotency key, which end with
-        it.
+        it, or the newest fence epoch of an address: leave that one off the list
+        while an older owner may still run, or its build is no longer refused.
 
         Repeating a call is safe: a listed id that is already expired comes back
         in `notFound`.
