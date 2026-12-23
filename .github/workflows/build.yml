@@ -587,15 +587,8 @@ jobs:
       # through Publisher too (history_server.model_rows), beside the writers.
       # About 15 minutes, so it runs only when the test gate's `history` says the
       # change reaches it (on every push).
-      - name: History model through Publisher (npx only)
-        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
-        working-directory: skills/eval-loop/scripts
-        env:
-          HISTORY_SERVER_REQUIRED: "1"
-        run: python3 -m unittest history_malloy_test history_model_test record_test
-      # The eval loop's commands end to end against this job's built server: only the model
-      # calls and the loader of a stored record are stood in for. On Python 3.11.2, as in the
-      # skills Python job, and without putting it on PATH for the steps after it.
+      # On Python 3.11.2, as in the skills Python job, and
+      # without putting it on PATH for the steps after these two.
       - name: Setup Python 3.11.2 for the eval loop
         id: loop_python
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
@@ -603,6 +596,15 @@ jobs:
         with:
           python-version: "3.11.2"
           update-environment: false
+      - name: History model through Publisher (npx only)
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        working-directory: skills/eval-loop/scripts
+        env:
+          HISTORY_SERVER_REQUIRED: "1"
+          LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
+        run: '"$LOOP_PYTHON" -m unittest history_malloy_test history_model_test record_test'
+      # The eval loop's commands end to end against this job's built server: only the model
+      # calls and the loader of a stored record are stood in for.
       - name: Eval loop end to end (npx only)
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
         working-directory: skills/eval-loop/scripts
