@@ -71,7 +71,7 @@ export const GLOSSARY = [
   { term: 'Keep rule', get plain() { return `A quality change is kept only when the working questions, taken together, come out right more often with it, and no holdout question that passed every try before starts to fail; losing a working question that passed every try before needs a written reason from the agent running the loop. ${latencyKeepWords()}` } },
   { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions a change is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
   { term: 'Baseline', plain: 'One change’s own before: the measurement of the model without it, that the measurement with it is compared against.' },
-  { term: 'Before', plain: 'On the Overview, Quality and Latency pages: the first measurement in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
+  { term: 'Before', plain: 'For answers right: the newest earlier measurement that asked the same questions with the same goldens as the latest, and could score the same ones. For query time: the first replay in this record. Anywhere else it names what it is before: “before Quality change 2” is the model that change started from.' },
   { term: 'After', plain: 'One change’s own after: the measurement taken with it in place, compared against the one before it.' },
   { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
   { term: 'Workflow', match: ['workflows'], plain: 'A named procedure a run follows, such as measure-quality, improve-quality or review-set. A run may follow several.' },
@@ -2831,8 +2831,9 @@ export function leftLive(rows) {
 }
 
 // ---- First and latest: the one before and after of the Overview, Quality and Latency pages ----
-// "Before" is the first full measurement in the record, "after" the latest, both of the model people use
-// (history.malloy quality_history and latency_history). A measurement's answers right are its questions right on
+// Query time: "before" is the first replay in the record, "after" the latest (history.malloy latency_history). Answers
+// right: "after" is the latest measurement and "before" the one it may be compared with, the newest earlier one of the
+// same questions and goldens, with the same questions scored (quality_history compared_with). The model says which: nothing here works it out. A measurement's answers right are its questions right on
 // EVERY try, whole, with each try's own count one line away: a question right on one try and wrong on another is a
 // failure the loop fixes, never half a point. One improve run's own before and after is named with the run.
 /** A count as it is said: "81"; one decimal for a number that is not whole ("3.5 turns each"). Null for none. */
@@ -2857,6 +2858,46 @@ export function firstAndLatest(points) {
   const first = list.find((p) => isTrue(p.is_first)) || list[0]
   const latest = list.find((p) => isTrue(p.is_latest)) || list.at(-1)
   return { first, latest, n: list.length }
+}
+/**
+ * The latest measurement of a quality history and the one it is compared with: { before, latest, n }. `before` is null
+ * when no earlier one asked the same questions with the same goldens and could score the same ones (the model's `compared_with` names it). Null
+ * with no point.
+ */
+export function comparedPair(points) {
+  const f = firstAndLatest(points)
+  if (!f) return null
+  return { before: comparedPoint(points, f.latest), latest: f.latest, n: f.n }
+}
+const comparedPoint = (points, p) => (p?.compared_with ? points.find((x) => x.check_key === p.compared_with) || null : null)
+/** How the set, or which of its questions could be scored, changed at a quality point, in a few words: "the set grew from 12 to 16 questions", "3 more questions could be scored". Null when neither did. */
+export function setChangeWords(p) {
+  if (!p?.set_change) return null
+  return { grew: `the set grew from ${p.answers_before} to ${p.answers} questions`, shrank: `the set shrank from ${p.answers_before} to ${p.answers} questions`,
+    questions: 'some questions changed', goldens: 'some goldens changed', scored: scoredWords(num(p.scored_more)) }[p.set_change] || 'the record does not say whether the questions and goldens stayed the same'
+}
+const scoredWords = (n) => (n ? `${Math.abs(n)} ${n > 0 ? 'more' : 'fewer'} ${Math.abs(n) === 1 ? 'question' : 'questions'} could be scored` : 'different questions could be scored')
+/** For a change that went back to what an earlier check measured (that check is its compared_with): which check. */
+const backTo = (a) => `back to the same questions and goldens as the check of ${when(a.started_at)}`
+/**
+ * The set's newest change, under the quality headline: which checks are not compared, and why. A change that went back
+ * to an earlier check's questions and goldens names that check, the one it is compared with. Null with none.
+ */
+export function setChangeLine(points) {
+  const p = (points || []).filter((x) => x.set_change).at(-1)
+  if (!p) return null
+  const said = `${cap1(setChangeWords(p))} at the check of ${when(p.started_at)}`, a = comparedPoint(points, p)
+  return a ? `${said}, ${backTo(a)}. Those two are compared, and the checks between them are not.` : `${said}, so the checks before it are not compared with it.`
+}
+/**
+ * What the newest kept edit did, and the two checks that show it: "With Quality change 1: 15 of 16 right, against 13 of
+ * 16 before it, on the same questions and goldens (the checks of Dec 13, 01:00 and Dec 13, 03:00)." Null with none.
+ */
+export function keptEditLine(points) {
+  const p = (points || []).filter((x) => isTrue(x.edit_between)).at(-1)
+  const a = comparedPoint(points, p)
+  if (!a) return null
+  return `${String(p.state_label).split(':')[0]}: ${countText(p.right_every)} of ${p.answers} right, against ${countText(a.right_every)} of ${a.answers} before it, on the same questions and goldens (the checks of ${when(a.started_at)} and ${when(p.started_at)}).`
 }
 /**
  * A measurement is all its tries; its number is the questions right on every one of them. These say which runs a measurement's tries are (a
@@ -2940,57 +2981,60 @@ export function measurementScoreLine(rows) {
 }
 /**
  * The quality headline's words: { first, latest } each "74 of 88", the questions right on EVERY try of the
- * measurement, and the sentence's other parts. With one measurement, `latest` alone. Null with none.
+ * measurement, and the sentence's other parts. `first` is the measurement the latest may be compared with
+ * (comparedPair). With none, `latest` alone: a number on other questions is never set beside it. "Went from" is said
+ * only when a kept edit came between the two. Null with none.
  */
 export function qualityHeadWords(points) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
   const said = (p) => `${countText(p.right_every)} of ${p.answers}`
-  if (f.n === 1 || f.first === f.latest) return { only: true, latest: said(f.latest), parts: ['Answers right: ', ' at the only measurement so far.'] }
-  return { first: said(f.first), latest: said(f.latest), parts: ['Answers right went from ', ' at the first measurement to ', ' at the latest.'] }
+  if (!f.before) return { only: true, latest: said(f.latest), parts: ['Answers right: ', f.n === 1 ? ' at the only measurement so far.' : ' at the latest measurement.'] }
+  return { first: said(f.before), latest: said(f.latest), parts: isTrue(f.latest.edit_between) ? ['Answers right went from ', ' to ', ', on the same questions and goldens.']
+    : ['Answers right: ', ' at the check before and ', ` at the latest, on the same questions and goldens${f.latest.edit_between == null ? '' : ', with no change kept between them'}.`] }
 }
 /** The rule the headline counts by, said where each try's own count is shown. */
 export const RIGHT_EVERY_TRY = 'A question counts as right only when every try got it right.'
 /**
  * The small line under the quality headline: the rule, then each try's own count: "A question counts as right only
- * when every try got it right. Each try on its own: 81 and 74 right at first, 87 and 86 at the latest." Null when no
+ * when every try got it right. Each try on its own: 81 and 74 right before, 87 and 86 at the latest." Null when no
  * measurement had two tries.
  */
 export function qualityTriesLine(points) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
-  const a = triesOf(f.first.right_tries), b = triesOf(f.latest.right_tries)
+  const a = triesOf(f.before?.right_tries), b = triesOf(f.latest.right_tries)
   const and = (t) => `${t.slice(0, -1).join(', ')} and ${t.at(-1)}`
-  if (f.first === f.latest) return b.length > 1 ? `${RIGHT_EVERY_TRY} Each try on its own: ${and(b)} right.` : null
+  if (!f.before) return b.length > 1 ? `${RIGHT_EVERY_TRY} Each try on its own: ${and(b)} right.` : null
   if (a.length < 2 && b.length < 2) return null
   const at = (t, when) => (t.length > 1 ? `${and(t)}${when}` : `${t[0] ?? 'one try'}${when}`)
-  return `${RIGHT_EVERY_TRY} Each try on its own: ${at(a, ' right at first')}, ${at(b, ' at the latest')}.`
+  return `${RIGHT_EVERY_TRY} Each try on its own: ${at(a, ' right before')}, ${at(b, ' at the latest')}.`
 }
 /**
  * The questions right on some tries and not all, under the quality headline: "Right on some tries and not all: 7
- * questions at first, 1 at the latest. Each is a failure to fix, never half a point." Null when no measurement had one.
+ * questions before, 1 at the latest. Each is a failure to fix, never half a point." Null when no measurement had one.
  */
 export function rightSomeLine(points) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
-  const a = num(f.first.right_some) ?? 0, b = num(f.latest.right_some) ?? 0
+  const a = num(f.before?.right_some) ?? 0, b = num(f.latest.right_some) ?? 0
   if (!a && !b) return null
-  const said = f.first === f.latest ? plural(b, 'question') : `${plural(a, 'question')} at first, ${b} at the latest`
+  const said = !f.before ? plural(b, 'question') : `${plural(a, 'question')} before, ${b} at the latest`
   // The reading's own name (rules.json framework.series, compare_rules.SERIES_READINGS), never typed here.
   return `${framework().series.some_tries} and not all: ${said}. Each is a failure to fix, never half a point.`
 }
 /**
- * One split's line under the headline, first → latest: "Working questions: 53 → 61 of 63", in questions right on
+ * One split's line under the headline, before → latest: "Working questions: 53 → 61 of 63", in questions right on
  * every try. Null when the split has no questions. `key` is 'working' or 'holdout' (the views' column prefix).
  */
 export function splitLine(points, key) {
-  const f = firstAndLatest(points)
+  const f = comparedPair(points)
   if (!f) return null
   const n = num(f.latest[`${key}_answers`])
   if (!n) return null
   const name = key === 'working' ? 'Working questions' : 'Holdout questions'
-  const a = countText(f.first[`${key}_right_every`]), b = countText(f.latest[`${key}_right_every`])
-  return f.first === f.latest || a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
+  const a = countText(f.before?.[`${key}_right_every`]), b = countText(f.latest[`${key}_right_every`])
+  return a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
 }
 /** The latency headline's words, the typical query before any kept change → latest. Null with none. */
 export function latencyHeadWords(points) {
@@ -3068,7 +3112,8 @@ export function qualityPointTip(p) {
   const right = `${countText(p.right_every)} of ${n} right${triesWords(p.right_tries) ? ` on every try (${triesWords(p.right_tries)})` : ''}`
   const some = num(p.right_some) ? `${num(p.right_some)} ${lowerFirst(framework().series.some_tries)} and not all` : ''
   const splits = [num(p.working_answers) ? `Working ${countText(p.working_right_every)} of ${p.working_answers}` : null, num(p.holdout_answers) ? `Holdout ${countText(p.holdout_right_every)} of ${p.holdout_answers}` : null].filter(Boolean)
-  return [p.state_label, right, some, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : ''].filter(Boolean)
+  return [p.state_label, right, some, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : '',
+    p.set_change ? `${cap1(setChangeWords(p))}: not compared with the point before.` : ''].filter(Boolean)
 }
 /** What a point of the latency chart says on hover. */
 export function latencyPointTip(p) {
@@ -3077,25 +3122,37 @@ export function latencyPointTip(p) {
 /**
  * One improve run, from its first measurement to its last of the model people use: "Answers right 74 → 82 of 88",
  * or for latency "typical query 0.71 s → 0.03 s, slowest 5% 11.5 s → 2.02 s". Null when the run measured nothing.
- * `points` are the history's over_time rows; a run's own before and after are its first and last of them.
+ * `points` are the history's over_time rows; a run's own before and after are its first and last of them. For
+ * quality, "before" is the run's earliest measurement of the same questions and goldens as its last (sameSetChain), and a
+ * run whose set changed says so, and says when it changed back. Another run may have measured between two of this one's
+ * checks: which checks may be compared is followed over every point, and this run's are read from it.
  */
 export function runChange(points, workflowRunId, kind) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
   if (!mine.length) return null
-  const a = mine[0], b = mine.at(-1)
   if (kind === 'quality') {
+    const a = sameSetChain(points, mine)[0], b = mine.at(-1)
     const n = b.answers
+    const p = mine.slice(1).filter((x) => x.set_change).at(-1), moved = setChangeWords(p), back = comparedPoint(points, p)
     const rest = pointScoreRest(b)
-    return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}`
+    const apart = moved ? `; ${moved} during the run, ${back ? backTo(back) : 'and the checks before that are not compared'}` : ''
+    return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}${apart}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}${apart}`
   }
+  const a = mine[0], b = mine.at(-1)
   const pair = (x, y) => { const t = timesShown(x, y); return !t ? null : t[0] === t[1] ? `about the same (${t[0]})` : movedBy(x, y) === 'same' ? `about the same (${t[0]} → ${t[1]})` : `${t[0]} → ${t[1]}` }
   if (a === b) return `typical query ${secs(b.p50_ms)}, slowest 5% ${secs(b.p95_ms)}`
   return `typical query ${pair(a.p50_ms, b.p50_ms)}, slowest 5% ${pair(a.p95_ms, b.p95_ms)}`
 }
+/** A run's quality points (`mine`) that may be compared with its last one, oldest first: each point names the one before it (compared_with), which may be another run's. */
+function sameSetChain(points, mine) {
+  const chain = [mine.at(-1)]
+  for (let p = comparedPoint(points, chain[0]); p; p = comparedPoint(points, p)) if (mine.includes(p)) chain.unshift(p)
+  return chain
+}
 /** The tries behind runChange's numbers, for its hover: the rule, then each try's own count. Null for latency or one try. */
 export function runTries(points, workflowRunId) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
-  const t = mine.map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
+  const t = (mine.length ? sameSetChain(points, mine) : []).map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
   if (!t.length) return null
   return `${RIGHT_EVERY_TRY} Each try on its own: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
 }

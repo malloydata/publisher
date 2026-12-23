@@ -271,6 +271,7 @@ names:
 | `not_indexed` | Say what the field is first, in a sentence with no rule word ("only", "never", "always", "must", "should", "do not", "exclude", "unless", "avoid", "instead of", "note that", "filter by"); put the rule second (13) | describe |
 | `sibling_won` | Say on each of the two which rows it counts, or publish one (14). A joined field served only under its own source takes a dimension on the source people query | describe, curate, or structure |
 | `copy_gives_another_answer` | The curate edit, above | curate |
+| `value_not_returned` | `#(index)` on the readable name people say, when the model has one, beside the code (5). Check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one. The search check cannot keep it: it is held for the answer phase | index |
 | `server_cut` | None: it is the search tool's. Report it with the trace row | none |
 
 **The loop does not invent a business meaning.** A measure over a field the

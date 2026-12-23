@@ -10,7 +10,7 @@
 // There is one .html file: a console lists each one under public/ as a data app of its own. When index.html's
 // <html data-run> names a workflow run, the Runs page links to that run's page first.
 //   #/                    How it works: the two loops, before any number
-//   #/overview            Overview: answers right and query time, each from the first measurement to the latest
+//   #/overview            Overview: answers right at the latest check beside the one it may be compared with, and query time from the first replay to the latest
 //                         (the one before and after), with its chart over time and the kept changes marked on it;
 //                         each improve run; what needs a person
 //   #/quality             the rules; the questions and their goldens; quality over time with every edit and why it was
@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
-  countText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
+  countText, triesOf, triesWords, firstAndLatest, comparedPair, setChangeWords, setChangeLine, keptEditLine, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
   searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 // Every query's rows, with a change's words added (withWords).
@@ -477,7 +477,8 @@ function tableBlock({ kicker, what, queries, rows, columns, open, sort = null, f
 // A trend over runs: the value at each point, a click opening that point's page. `also` adds a second line. A key
 // above the chart names each line. `tip(point)` gives a point's hover lines: what it measured and its numbers.
 // `marks` ([{ index, text, page, tip }], words.js marksOn) put a labelled line at a point, a click opening `page`.
-function trendChart(body, points, { value, name = 'Value', meaning = '', also = null, low, high, format, page, what = 'measurement', marks = [], tip = null, extra = [], key = null }) {
+// `breaks` are the points each line starts again at: the set changed there, so no line joins the two sides.
+function trendChart(body, points, { value, name = 'Value', meaning = '', also = null, low, high, format, page, what = 'measurement', marks = [], tip = null, extra = [], key = null, breaks = [] }) {
   if (points.length < 2) {
     const one = points[0]
     return put(body, h('p', { class: 'missing', text: `No trend yet: there is one ${what} so far, and a line needs two.` }),
@@ -486,8 +487,9 @@ function trendChart(body, points, { value, name = 'Value', meaning = '', also = 
   const labels = chartTimes(points.map((p) => p.started_at))
   // With `extra` dots the two lines are measured at only some points: each joins across the rest, which are not missing.
   const sparse = extra.length ? { join: true, gaps: false } : {}
-  const series = [{ name, values: points.map(value), color: '--accent', ...sparse }]
-  if (also) series.push({ name: also.name, values: points.map(also.value), color: '--text-soft', ...sparse })
+  const line = (l) => splitAt(points.map(l.value), breaks).map((values) => ({ name: l.name, values, color: l.color, ...(breaks.length ? { gaps: false } : {}), ...sparse }))
+  const series = line({ name, value, color: '--accent' })
+  if (also) series.push(...line({ name: also.name, value: also.value, color: '--text-soft' }))
   if (low) series.push({ name: 'Low end of the range', values: points.map(low), color: '--text-soft', dashed: true }, { name: 'High end of the range', values: points.map(high), color: '--text-soft', dashed: true })
   for (const e of extra) series.push({ ...e, values: points.map(e.value) })
   put(body, h('p', { class: 'trend-key' }, (key || [[name, meaning, 'accent'], ...(also ? [[also.name, also.meaning, 'soft']] : [])]).map(([n, m, c]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: n }), m ? `: ${m}` : ''))))
@@ -653,13 +655,19 @@ const latencyLead = (rows, cands, overview = false) => {
   const c = keptAfter(cands, 'latency', other?.started_at)
   return (overview ? overviewLatencyLine(c) : keptLatencyLine(c)) || latencyNow(usableRows.at(-1))
 }
+// One line's values as a line for each stretch between `breaks` (point indexes), empty outside its stretch.
+const splitAt = (values, breaks) => [0, ...breaks].map((from, k, starts) => values.map((v, i) => (i >= from && i < (starts[k + 1] ?? values.length) ? v : null)))
+// The chart's words for a point where the set changed: the mark on it, and the mark's hover.
+const setMark = (p) => ({ text: cap(setChangeWords(p).replace(/^the /, '')), tip: [`${cap(setChangeWords(p))}.`, 'This check is not compared with the one before it, so the line stops here and starts again.'] })
 // Quality over time: answers right and search found, at each try of the model in use, with each candidate marked.
-function qualityTrend(body, rows, cands, edits = []) {
+function qualityTrend(body, rows, cands, edits = [], history = []) {
   const pts = trendPoints(rows, cands)
   if (!pts.length) return put(body, state(NO_QUALITY))
   const planted = new Set(arr(edits).filter((e) => e.kind === 'planted').map((e) => e.workflow_run_id))
-  trendChart(body, pts, { value: (x) => x.pass_rate, name: 'Answers right', meaning: 'the share the judge marked right', also: { name: 'Search found', meaning: 'the share of what they needed that search returned', value: (x) => (x.entities_needed ? x.entities_found / x.entities_needed : null) },
-    format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality', edits)),
+  // The first try of each measurement the model marks as not comparable with the one before it (set_change).
+  const moved = arr(history).filter((m) => m.set_change).map((m) => ({ m, index: pts.findIndex((x) => partRunIds(x).some((id) => measurementTries(m).includes(id))) })).filter((x) => x.index > 0)
+  trendChart(body, pts, { breaks: moved.map((x) => x.index), value: (x) => x.pass_rate, name: 'Answers right', meaning: 'the share the judge marked right', also: { name: 'Search found', meaning: 'the share of what they needed that search returned', value: (x) => (x.entities_needed ? x.entities_found / x.entities_needed : null) },
+    format: pct, page: (x) => ['measurement', x.run_id], what: 'measurement', marks: [...marksOn(pts.map((x) => x.started_at), changesOf(cands, 'quality', edits)), ...moved.map(({ m, index }) => ({ index, ...setMark(m) }))],
     tip: (x) => [cap(qualityPointWhat(x, planted.has(x.workflow_run_id))), ...qualityPointCounts(x)] })
 }
 // Latency, one before-and-after pair per candidate, oldest first. Only a pair is a fair comparison: the published
@@ -698,8 +706,9 @@ const editOf = (edits, c) => (c ? arr(edits).find((e) => e.candidate_id === c.ca
 const detail = (...kids) => h('details', { class: 'detail' }, h('summary', { text: 'More detail' }), ...kids)
 const newestOf = (cands, kind) => arr(cands).filter((c) => c.kind === kind && c.candidate_id).sort((x, y) => new Date(x.last_event_at) - new Date(y.last_event_at)).at(-1) || null
 // ---- First and latest, with the chart over time: the top of the Overview, Quality and Latency pages ----
-// One definition of before and after: the first full measurement in the record and the latest, both of the model
-// people use (history.malloy quality_history and latency_history). The Overview's two sections and the top of the
+// One definition of before and after, both of the model people use. Query time: the first replay and the latest
+// (latency_history). Answers right: the latest measurement and the one it may be compared with (quality_history
+// compared_with: the same questions and goldens). The Overview's two sections and the top of the
 // Quality and Latency pages are this one block, so the two never disagree. Its numbers, its points and its kept-change
 // markers each open what they show, and carry a data-guide name a guided walk-through can point at.
 const sortAt = (rows) => [...arr(rows)].sort((x, y) => new Date(x.started_at) - new Date(y.started_at))
@@ -707,7 +716,7 @@ const changeShort = (name) => String(name || '').split(':')[0] || 'A change'
 /** The headline: a sentence whose two numbers open their measurements. `w` is qualityHeadWords or latencyHeadWords. */
 function headSentence(kind, w, first, latest) {
   const hover = (p, which) => (kind === 'quality'
-    ? [`Opens the ${which} measurement${triesOf(p.right_tries).length > 1 ? ', try 1' : ''}.`, triesWords(p.right_tries) ? ` ${cap(triesWords(p.right_tries))}.` : ''].join('')
+    ? [`Opens the ${which === 'first' ? 'earlier' : which} measurement${triesOf(p.right_tries).length > 1 ? ', try 1' : ''}.`, triesWords(p.right_tries) ? ` ${cap(triesWords(p.right_tries))}.` : ''].join('')
     : `Opens the ${which} replay.`)
   const num = (text, p, which) => h('a', { href: store.linkTo('measurement', measurementTries(p)[0]), class: 'head-num', title: hover(p, which), 'data-guide': `${kind}-${which}-number` }, text)
   const [a, b, c] = w.parts
@@ -717,9 +726,9 @@ function headSentence(kind, w, first, latest) {
  * The chart over time: every full measurement of the model people use, oldest first, on one line, a click on a point
  * opening it; each kept change a marked line that opens the change. A change that was not kept is a hollow dot off
  * the line, named so in its hover: the model people use never had it. Quality is drawn in questions right on every try of
- * a measurement, latency on a log scale, since a typical query and the slowest 5% can be a thousand times apart.
+ * a measurement, and its line stops where the set, or which of its questions could be scored, changed; latency on a log scale, since a typical query and the slowest 5% can be a thousand times apart.
  */
-function historyChart(kind, points, { notKept = [], markers = [], repairs = [] } = {}) {
+function historyChart(kind, points, { notKept = [], markers = [], repairs = [], before = points[0] } = {}) {
   const quality = kind === 'quality'
   const all = sortAt([...points.map((p) => ({ p, kept: true, started_at: p.started_at })), ...notKept.map((p) => ({ p, kept: false, started_at: p.started_at }))])
   const labels = chartTimes(all.map((x) => x.started_at))
@@ -727,8 +736,11 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
   const log = (ms) => (Number(ms) > 0 ? Math.log10(Number(ms)) : null)
   const on = (kept, get) => all.map((x) => (x.kept === kept ? get(x.p) : null))
   const n = points.at(-1)?.answers
+  // Where the set, or which of its questions could be scored, changed: no line joins the checks on either side.
+  const moved = quality ? points.filter((p, i) => i > 0 && p.set_change) : []
+  const name = moved.length ? 'Answers right' : `Answers right, of ${n}`
   const series = quality
-    ? [{ name: `Answers right, of ${n}`, values: on(true, (p) => Number(p.right_every)), color: '--accent', join: true, gaps: false, r: 4 },
+    ? [...splitAt(on(true, (p) => Number(p.right_every)), moved.map((p) => all.findIndex((x) => x.p === p))).map((values) => ({ name, values, color: '--accent', join: true, gaps: false, r: 4 })),
       notKept.length ? { name: 'With a change not kept', values: on(false, (p) => Number(p.right_every)), color: '--accent', line: false, hollow: true, gaps: false, r: 4 } : null]
     : [{ name: 'Typical query', values: on(true, (p) => log(p.p50_ms)), color: '--accent', join: true, gaps: false, r: 4 },
       { name: 'Slowest 5%', values: on(true, (p) => log(p.p95_ms)), color: '--text-soft', join: true, gaps: false, r: 4 },
@@ -741,12 +753,14 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
       : [m.title || m.candidate_name, `Kept ${when(m.kept_at)}.`, 'It opens the change: what it changed, and why it was kept.'],
     onPick: () => store.open('candidate', m.candidate_id) }))
   for (const r of repairs) if (points[r.index]) refs.push({ x: labelOf(points[r.index]), label: r.text, tip: [`${cap(r.text)} at the start of this run.`, 'Scores on either side of this line were scored against different right answers, so they are not exactly comparable.', 'It opens the run.'], onPick: r.workflow_run_id ? () => store.open('run', r.workflow_run_id) : undefined })
+  // A correction of the goldens already marked at a point says why its goldens changed.
+  for (const p of moved) if (p.set_change !== 'goldens' || !repairs.some((r) => points[r.index] === p)) { const m = setMark(p); refs.push({ x: labelOf(p), label: m.text, tip: m.tip }) }
   // The ceiling: every answer right.
   if (quality && n) refs.push({ y: Number(n), label: `All ${n} right` })
   const tip = (i) => { const x = all[i]; return x.kept ? (quality ? qualityPointTip(x.p) : latencyPointTip(x.p))
     : [x.p.state_label, quality ? `${countText(x.p.right_every)} of ${x.p.answers} right${triesWords(x.p.right_tries) ? ` on every try (${triesWords(x.p.right_tries)})` : ''}` : `Typical query ${secs(x.p.p50_ms)}; slowest 5% ${secs(x.p.p95_ms)}`,
       x.p.candidate_status ? cap(candidateWords({ status: x.p.candidate_status, reason: x.p.candidate_reason, kind: 'latency', undecided: x.p.candidate_undecided, confirm_run_id: x.p.candidate_confirm_run_id }).status_label) : 'It was not kept.', 'Off the line: the model people use never had this change.'] }
-  const key = h('p', { class: 'trend-key' }, (quality ? [['accent', `Answers right, of ${n}`, 'the questions right on every try of each measurement']] : [['accent', 'Typical query', 'half the queries finish within it'], ['soft', 'Slowest 5%', 'one query in twenty takes this long or longer']]).map(([c, name, m]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: name }), `: ${m}`)),
+  const key = h('p', { class: 'trend-key' }, (quality ? [['accent', name, `the questions right on every try of each measurement${moved.length ? '; the line stops where the set, or which of its questions could be scored, changed' : ''}`]] : [['accent', 'Typical query', 'half the queries finish within it'], ['soft', 'Slowest 5%', 'one query in twenty takes this long or longer']]).map(([c, name, m]) => h('span', { class: 'trend-key__item' }, h('i', { class: `trend-key__swatch trend-key__swatch--${c}` }), h('strong', { text: name }), `: ${m}`)),
     notKept.length ? h('span', { class: 'trend-key__item' }, h('i', { class: 'trend-key__swatch trend-key__swatch--hollow' }), h('strong', { text: 'Hollow' }), ': a change that was not kept') : null)
   const el = h('div', { class: 'trend', 'data-guide': `${kind}-chart` })
   C.lines(el, labels, series.filter(Boolean), { format: quality ? (v) => countText(v) : (v) => timeTick(10 ** v), height: 240, endLabels: false,
@@ -756,7 +770,7 @@ function historyChart(kind, points, { notKept = [], markers = [], repairs = [] }
     tip, pickHint: 'Click to open this measurement.', refs, onPick: (l) => { const x = all[labels.indexOf(l)]; if (x) store.open('measurement', measurementTries(x.p)[0]) } })
   // The names a guide points at: the first and latest points, and each kept-change marker. The kit draws the chart
   // again on a resize, so they are put back after every draw.
-  const first = labelOf(points[0]), latest = labelOf(points.at(-1))
+  const first = labelOf(before), latest = labelOf(points.at(-1))
   const tag = () => {
     for (const r of el.querySelectorAll('.fx-keys [data-key]')) {
       const k = r.getAttribute('data-key')
@@ -793,7 +807,7 @@ function ringPoint(col, name) {
   pt.setAttribute('cy', dot.getAttribute('cy'))
 }
 /**
- * One section: "Answers right" or "Query time". The headline (first → latest, each number opening its measurement),
+ * One section: "Answers right" or "Query time". The headline (before → latest, each number opening its measurement),
  * the line or two that say what it is made of, then the chart. On the Overview a section with nothing measured is
  * hidden; on its own page it says so, and lists each improve run under the chart.
  */
@@ -802,7 +816,7 @@ function historyBlock(kind, { overview = false } = {}) {
   return block({
     kicker: quality ? 'Answers right' : 'Query time', key: `history-${kind}`, span: 12, period: false, allowEmpty: true, reserve: 380, headline: null,
     queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory, Q.runs] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory, Q.runs]),
-    what: quality ? 'Before is the first full measurement in this record, after the latest, both of the model people use. A full measurement answers every question, twice (two tries). A question counts as right only when both tries got it right: one right on one try and wrong on the other is a failure to fix, never half a point. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
+    what: quality ? 'The latest full measurement of the model people use, beside the newest earlier one that asked the same questions with the same goldens, and could score the same ones. Measurements of different questions are never compared: where the set changed, or a golden was verified or came into doubt, the line stops and starts again. A full measurement answers every question, twice (two tries). A question counts as right only when both tries got it right: one right on one try and wrong on the other is a failure to fix, never half a point. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
       : 'Before is the first replay of the workload in this record, after the latest, both of the model people use. The typical query and the slowest 5% count each query as often as people ran it. Each point opens its replay; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line. The scale is logarithmic.',
     draw: ([rows, notKept, markers, a, b, c, qualityRuns], body) => {
       const points = sortAt(rows)
@@ -812,12 +826,13 @@ function historyBlock(kind, { overview = false } = {}) {
       body.closest('.block').dataset.guide = `${kind}-section`
       if (!points.length) return overview ? hide(body) : put(body, state(quality ? NO_QUALITY : NO_REPLAY))
       const f = firstAndLatest(points)
+      const before = quality ? comparedPair(points).before || f.latest : f.first
       const w = quality ? qualityHeadWords(points) : latencyHeadWords(points)
-      put(body, headSentence(kind, w, f.first, f.latest))
-      if (quality) put(body, [rightSomeLine(points), qualityTriesLine(points), qualityScoreLine(points), splitLine(points, 'working'), splitLine(points, 'holdout')].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
+      put(body, headSentence(kind, w, before, f.latest))
+      if (quality) put(body, [setChangeLine(points), keptEditLine(points), rightSomeLine(points), qualityTriesLine(points), qualityScoreLine(points), splitLine(points, 'working'), splitLine(points, 'holdout')].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
       else put(body, [slowestLine(points), points.length > 1 ? 'Both count each query as often as people ran it in a day.' : null].filter(Boolean).map((t) => h('p', { class: 'split-line', text: t })))
       const repairs = quality ? placeRepairs(points.map((p) => ({ at: p.started_at, workflow_run_id: p.workflow_run_id })), repairMarks(a)) : []
-      if (points.length + arr(notKept).length > 1) put(body, historyChart(kind, points, { notKept: sortAt(notKept), markers: arr(markers), repairs }))
+      if (points.length + arr(notKept).length > 1) put(body, historyChart(kind, points, { notKept: sortAt(notKept), markers: arr(markers), repairs, before }))
       const cands = quality ? b : a
       const qh = quality ? points : sortAt(b), lh = quality ? sortAt(c) : points
       if (overview) return put(body, h('p', { class: 'lead2__say' }, link(kind, null, quality ? 'The Quality page: the questions, why answers failed, and every change' : 'The Latency page: the workload, the stored tables, and every change')))
@@ -1146,7 +1161,7 @@ function needsPerson(kicker, loops) {
 // The Overview: answers right and query time, each first to latest with its chart, then every improve run and what
 // needs a person. The Quality and Latency pages hold the rest.
 function overview() {
-  return [targetPicker(), pageHead('Overview', 'Answers right and query time, from the first measurement to the latest.'), blocks(historyBlock('quality', { overview: true }), searchHistoryBlock({ overview: true }), historyBlock('latency', { overview: true }), runsBlock()), needsLine()]
+  return [targetPicker(), pageHead('Overview', 'Answers right at the latest check, beside the last check it can be compared with, and query time from the first replay to the latest.'), blocks(historyBlock('quality', { overview: true }), searchHistoryBlock({ overview: true }), historyBlock('latency', { overview: true }), runsBlock()), needsLine()]
 }
 
 // Where a page's questions came from: each stored source, with how many questions it gave.
@@ -1208,7 +1223,7 @@ function improveRuns(cands, kind, qh = [], lh = [], runs = []) {
 function runsBlock() {
   return block({
     kicker: 'Each improve run', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.candidates, Q.qualityHistory, Q.latencyHistory, Q.runs],
-    what: 'Every improve run, newest first, from its own first measurement to its last. Open a run for what it tried and why; open its change for what it changed in the model and why it was kept.',
+    what: 'Every improve run, newest first, from its own first measurement to its last, compared only on the same questions and goldens. Open a run for what it tried and why; open its change for what it changed in the model and why it was kept.',
     headline: null,
     draw: ([cands, qh, lh, runs], body) => {
       // Runs that tried no change, counted from the rows: said only when there are some (readthrough T-17).
@@ -1369,11 +1384,11 @@ const qualityQuestionsPage = detailPage('quality-questions', 'The questions each
 const qualityScorePage = detailPage('quality-score', 'Every measurement and change in time order, and the number to quote.', () => blocks(
       block({
         kicker: 'The score over time', span: 12, period: false, allowEmpty: true, reserve: 400, queries: () => [Q.search, Q.candidates, Q.story, Q.allEdits, Q.qualityHistory],
-        what: 'The headline is the Overview’s: the first full measurement to the latest, each the questions right on every try. The chart shows every try on its own, with what search found for it. Each change is marked on the chart, then listed below in time order.',
+        what: 'The headline is the Overview’s: the latest full measurement beside the one it can be compared with, each the questions right on every try. The chart shows every try on its own, with what search found for it. Each change is marked on the chart, then listed below in time order.',
         // The same sentence as the Overview and the Quality page, from the same rows.
         headline: ([, , , , qh]) => { const w = qualityHeadWords(sortAt(qh)); return w ? (w.only ? `${w.parts[0]}${w.latest}${w.parts[1]}` : `${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`) : NO_QUALITY },
-        draw: ([rows, cands, story, edits], body) => {
-          qualityTrend(body, rows, cands, edits)
+        draw: ([rows, cands, story, edits, qh], body) => {
+          qualityTrend(body, rows, cands, edits, sortAt(qh))
           const items = [...scoredPoints(rows).map((p) => ({ at: p.started_at, p })), ...arr(cands).filter((c) => c.kind === 'quality' && c.candidate_id).map((c) => ({ at: c.tried_at || c.last_event_at, c }))]
             .sort((x, y) => new Date(x.at) - new Date(y.at))
           if (!items.length) return
@@ -1758,12 +1773,13 @@ function planOf(which) {
 /** Both guides' plans, for the places that offer either: { quality, latency }, each null when the rows cannot support it. */
 const guidePlans = () => Promise.all([planOf('quality'), planOf('latency')]).then(([quality, latency]) => ({ quality, latency }))
 async function qualityPlan(points, markers) {
-  const f = firstAndLatest(points)
-  if (!f || f.n < 2) return null
+  const pair = comparedPair(points)
+  if (!pair?.before) return null
+  const f = { first: pair.before, latest: pair.latest }
   const kept = markers.filter((m) => m.kind === 'quality')
-  // Every try of the first and of the latest measurement, each kept change's evidence (which questions it aimed
+  // Every try of the latest measurement and of the one it is compared with, each kept change's evidence (which questions it aimed
   // at) and its edit (what it added): what guide.js needs to pick a question the loop itself would call fixed.
-  const firstRuns = firstMeasurement(points).tries, latestRuns = latestMeasurement(points).tries
+  const firstRuns = measurementTries(f.first), latestRuns = measurementTries(f.latest)
   const [ft, lt, ev, eds] = await Promise.all([Promise.all(firstRuns.map((id) => kitQuery(Q.answers(id)))), Promise.all(latestRuns.map((id) => kitQuery(Q.answers(id)))),
     Promise.all(kept.map((m) => kitQuery(Q.evidence(m.candidate_id)))), Promise.all(kept.map((m) => kitQuery(Q.candidateEdits(m.candidate_id))))])
   const evidence = kept.flatMap((m, i) => arr(ev[i]).map((e) => ({ ...e, candidate_id: m.candidate_id })))
@@ -1835,7 +1851,7 @@ function questionLifePage() {
   // The names too: the change is shown by its name, never by its id (paid run 7's page showed the id).
   Promise.all([planOf('quality'), whenNamed()]).then(([plan]) => {
     const p = plan?.pick
-    if (!p) return body.replaceChildren(missing('This record has no question that was wrong at the first measurement and right at the latest after a kept change, so there is no example yet. The steps are the same for every question.'))
+    if (!p) return body.replaceChildren(missing('This record has no question that was wrong at the measurement before the latest and right at the latest after a kept change, on the same questions and goldens, so there is no example yet. The steps are the same for every question.'))
     const side = (kind, a, needs, m) => lifeSide(kind, kind === 'before' ? 'Before' : 'After', ` · ${measurementTitle(names.measurement.get(measurementTries(m)[0])?.label) || m.state_label}, ${when(m.started_at)}`, [
       ['What search returned', neededList(needs)],
       ['The agent’s query', a?.final_query ? h('pre', { class: 'text life2__code', text: a.final_query }) : missing('Not recorded.')],
@@ -1889,7 +1905,7 @@ function runsTable({ kicker, limit = null }) {
   return tableBlock({
     kicker, queries: () => [Q.runs, Q.runTotal, Q.qualityHistory, Q.latencyHistory, Q.searchRuns], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
     cut: limit ? null : ([rows, total]) => listedOf(rows.length, arr(total)[0]?.runs, 'run'),
-    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A run that measured the model is said from its first measurement to its last of the model people use: answers right (each the questions right on every try; hover for each try’s own count), or the typical query and the slowest 5%. A run that checked search first also says how that went: the changes the search check decided, how many it dropped with no answer run, and whether the gain reached the bar. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
+    what: 'One row for each run: what it ran, when, on which version of the package, and what it found, in one sentence. A run that measured the model is said from its first measurement to its last of the model people use, compared only on the same questions and goldens: answers right (each the questions right on every try; hover for each try’s own count), or the typical query and the slowest 5%. A run that checked search first also says how that went: the changes the search check decided, how many it dropped with no answer run, and whether the gain reached the bar. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
     rows: ([rows, , qh, lh, sr]) => [...rows].sort((x, y) => new Date(y.started_at) - new Date(x.started_at)).slice(0, limit ?? rows.length).map((w) => ({ ...w,
       result: [runOutcome(w, { quality: runChange(sortAt(qh), w.workflow_run_id, 'quality'), latency: runChange(sortAt(lh), w.workflow_run_id, 'latency') }), runSearchLine(arr(sr).find((x) => x.workflow_run_id === w.workflow_run_id))].filter(Boolean).map((t, i) => (i ? `${cap(t)}.` : t)).join(' '), tries: runTries(sortAt(qh), w.workflow_run_id), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })), plain: true,
     empty: 'No run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',

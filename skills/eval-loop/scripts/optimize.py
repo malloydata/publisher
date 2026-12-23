@@ -2,7 +2,8 @@
 """One command for a whole improve-quality run. Stdlib only.
 
   python3 eval.py optimize --set <set> --budget-usd 80 [--out <dir>] [--target <package>]
-                           [--max-candidates 3] [--package <history copy>] [--recording]
+                           [--max-candidates 3] [--objective answer_quality|first_search]
+                           [--package <history copy>] [--recording]
 
 It runs, in order, every step of workflows/improve-quality.md that a script
 can run:
@@ -42,7 +43,8 @@ decision voids the run.
 
 It stops trying candidates when the first of these holds (the loop's stop
 rules, boxes/loop_rules.py): `--max-candidates` were tried; every working
-question passes; no open failure cluster is owned by the model or a package
+question passes (with `--objective first_search`, only once the search phase
+has ended too); no open failure cluster is owned by the model or a package
 skill; or the conductor says nothing is worth trying. It stops the whole run
 early for two reasons: the budget (`--budget-usd`, checked before every
 step that spends), or a safety stop: a refusal of R's whose reason code is
@@ -409,8 +411,10 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             diagnose(run)
             st = run.st()
         rep = record.show_report(run.ns, st)
-        if (rep.get("standing") or {}).get("all_right"):
-            run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}")
+        if loop_rules.right_answers_next(all_right=bool((rep.get("standing") or {}).get("all_right")), phase=phase,
+                                         objective=rep["objective"], waiting=ph["waiting"]) != "go_on":
+            # The edits kept at search get their answer check after the loop (confirm, below).
+            run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}{record.first_search_left(run.ns, st)}")
             break
         # An unstable question is a failure with a finding of its own (record.unstable_findings).
         if phase != "search" and rep.get("clusters") and "nothing_left" in loop_rules.stops(
@@ -741,7 +745,7 @@ def optimize(a) -> int:
     try:
         # The budget and who conducts go on the run's own row, so a resume still has them.
         run.R("begin", "--task", "improve-quality", "--target", target, "--new",
-              "--budget-usd", str(a.budget_usd), "--conductor", "optimize",
+              "--budget-usd", str(a.budget_usd), "--conductor", "optimize", "--objective", a.objective,
               *(["--skip-set-audit", a.skip_set_audit] if a.skip_set_audit else []))
     except Stop as stop:
         print(f"optimize: could not start: {stop}", file=sys.stderr)
@@ -776,7 +780,8 @@ def optimize(a) -> int:
         # caller retries the push or the recording.
         code, reason = EXIT_REFUSED, f"{failed[0].replace('-', '_')}_failed"
     st = run.st()
-    summary = {"workflow": st.get("workflow"), "exit": code, "reason": reason or None,
+    summary = {"workflow": st.get("workflow"), "objective": record.objective_of(st), "exit": code,
+               "reason": reason or None,
                "spent_usd": record.spent_usd(run.ns, st),
                "candidates": {c["id"]: c.get("last") for c in st.cands().values()},
                "standing": record.standing_now(run.ns, run.st()),
@@ -800,6 +805,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
     ap.add_argument("--target", default=None, help="default eval.toml's [model] package")
     ap.add_argument("--max-candidates", type=int, default=loop_rules.MAX_CANDIDATES)
+    ap.add_argument("--objective", choices=tuple(loop_rules.RUN_OBJECTIVES), default=loop_rules.DEFAULT_OBJECTIVE,
+                    help="what the run works for (R begin's option, passed on)")
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the history package's editable copy: R publish-recording builds the app there")
     ap.add_argument("--recording", action="store_true", help="build the app as a recording")
@@ -956,7 +963,8 @@ def agent_main(argv: list[str] | None = None) -> int:
                                   skills_root=agent_harness.skills_roots(), model=model,
                                   save_transcript=a.transcript, **agent_spec(role, req))
     got = r.json if isinstance(r.json, dict) else {}
-    a.response.write_text(json.dumps({**got, "cost_usd": r.cost_usd}))
+    a.response.write_text(json.dumps({**got, "cost_usd": r.cost_usd,
+                                      "cost_estimated_usd": r.cost_estimated_usd}))
     return 0 if got else 1
 
 

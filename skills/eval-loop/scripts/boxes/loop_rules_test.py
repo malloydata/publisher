@@ -80,6 +80,26 @@ class SearchPhase(unittest.TestCase):
 
 
 
+class RightAnswersNext(unittest.TestCase):
+    """What right answers do to a run: the one rule optimize.py and R show both read."""
+
+    def after(self, objective, phase, waiting=(), all_right=True):
+        return lr.right_answers_next(all_right=all_right, phase=phase, objective=objective, waiting=waiting)
+
+    def test_they_end_the_run_in_every_phase_for_answer_quality(self):
+        for phase in ("search", "answer", ""):
+            self.assertEqual(self.after("answer_quality", phase), "end")
+            self.assertEqual(self.after("answer_quality", phase, ["c1"]), "answer_check")
+            self.assertEqual(self.after("answer_quality", phase, all_right=False), "go_on")
+
+    def test_they_end_nothing_for_first_search_while_the_search_phase_is_open(self):
+        self.assertEqual(self.after("first_search", "search"), "go_on")
+        self.assertEqual(self.after("first_search", "search", ["c1"]), "go_on")
+        # Once the phase has ended, or with no search check, they do.
+        self.assertEqual(self.after("first_search", "answer", ["c1"]), "answer_check")
+        self.assertEqual((self.after("first_search", "answer"), self.after("first_search", "")), ("end", "end"))
+
+
 class LostSteps(unittest.TestCase):
     def test_a_lost_step_counts_as_stopped_in_the_runs_numbers(self):
         steps = [{"seq": 1, "event": "started", "at": "2026-01-01T10:00:00+00:00", "task": "improve-quality"}]

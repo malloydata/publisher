@@ -12,6 +12,7 @@ loop keeps two changes at search, and their answer check loses a question.
 from __future__ import annotations
 
 import contextlib
+import csv
 import dataclasses
 import io
 import json
@@ -1162,7 +1163,58 @@ def guides(d: pathlib.Path) -> None:
     history_model_test.write_confirms(d)
 
 
-FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
+GREW_WF = "t_2612130000"
+
+
+def set_grew(d: pathlib.Path) -> None:
+    """A check of 12 questions with 10 right; then a run whose baseline check asks 16 of the same model and gets 13
+    and 14 right, and whose kept change's check asks the same 16 and gets 15 and 16."""
+    w = history_model_test.write
+    cid = f"{GREW_WF}_c1"
+    w(d, "candidate", [{"candidate_id": cid, "workflow_run_id": GREW_WF, "kind": "quality", "n": 1, "title": "edit 1"}])
+    w(d, "candidate_event", [{"candidate_id": cid, "workflow_run_id": GREW_WF, "at": "2026-12-13T03:30:00+00:00",
+                              "event": "kept"}])
+    checks = ((LWF, 1, "baseline", "", 12, (10, 10), "10T01"), (GREW_WF, 1, "baseline", "", 16, (13, 14), "13T01"),
+              (GREW_WF, 2, "candidate", cid, 16, (15, 16), "13T03"))
+    tries = [(f"q-{wf}-{n}{side}", wf, n, side, role, c, asked, right, f"2026-12-{at}:{m}:00+00:00")
+             for wf, n, role, c, asked, rights, at in checks for side, right, m in zip("ab", rights, ("00", "10"))]
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": wf, "kind": "quality", "role": role, "candidate_id": c,
+                          "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
+                         for r, wf, n, side, role, c, _, _, at in tries])
+    w(d, "answer", [{"run_id": r, "workflow_run_id": wf, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
+                     "outcome": "pass" if i <= right else "fail"}
+                    for r, wf, _, _, _, _, asked, right, _ in tries for i in range(1, asked + 1)])
+
+
+def scored_changed(d: pathlib.Path) -> None:
+    """Nine checks of one set, 16 questions, whose questions and goldens never change (a golden's status is no part of
+    its version). q11 to q13 have goldens nobody verified at check 1, are verified by check 2, q13's is in doubt at
+    check 4 and settled by check 5, and at check 6 the run leaves all three out, as a run does by default. Every try
+    of q16 fails at check 1, and of q10 at check 3: no verdict, for another reason. At check 8 the judge finds q13's
+    golden wrong on both tries, and at check 9 on one, where the other try failed."""
+    w = history_model_test.write
+    verified = {11, 12, 13}
+    # check -> (goldens that cannot be scored, questions whose tries fail, questions the run leaves out)
+    checks = {1: (verified, {16}, set()), 2: (set(), set(), set()), 3: (set(), {10}, set()), 4: ({13}, set(), set()),
+              5: (set(), set(), set()), 6: (set(), set(), verified), 7: (set(), set(), set()), 8: (set(), set(), set()),
+              9: (set(), set(), set())}
+    judged_wrong = {"q-8a": "not_counted", "q-8b": "not_counted", "q-9a": "not_counted", "q-9b": "none"}   # q13's
+    tries = [(f"q-{n}{side}", n, side, f"2026-12-1{n}T01:{m}:00+00:00") for n in checks for side, m in (("a", "00"), ("b", "10"))]
+    w(d, "measurement", [{"run_id": r, "workflow_run_id": LWF, "kind": "quality", "role": "baseline", "candidate_id": "",
+                          "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
+                         for r, n, side, at in tries])
+    w(d, "answer", [{"run_id": r, "workflow_run_id": LWF, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
+                     "no_golden": i in checks[n][0],
+                     "outcome": judged_wrong[r] if i == 13 and r in judged_wrong else
+                     "none" if i in checks[n][0] | checks[n][1] else "pass" if i <= 13 else "fail"}
+                    for r, n, _, _ in tries for i in range(1, 17) if i not in checks[n][2]])
+    # A Scorecard carries its whole set's versions, the questions the run left out included.
+    for f in d.glob(f"{record.PREFIX}scorecard__*.csv"):
+        rows = [{**x, "items_version": "iv", "goldens_version": "gv"} for x in csv.DictReader(f.open())]
+        record.write_csv(f, record.columns("scorecard"), rows)
+
+
+FIXTURES = {"set_grew": (set_grew,), "scored_changed": (scored_changed,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
             "held_out": (held_out_page,), "held_out_alone": (held_out_alone_rests_on_the_judges,),
             "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
@@ -1295,6 +1347,9 @@ class SearchFamily(Served):
             # converted one.
             self.assertLessEqual(r["named_in_description"], r["never_returned"], r)
             self.assertEqual(r["converted_tries"], 0, r)
+            # Every stored try's one call was a search, so the stricter first-call count is the same here.
+            self.assertEqual((r["first_call_passed"], r["first_call_judged"], r["first_call_unknown"]),
+                             (r["by_first_search"], r["questions"], 0), r)
         # The answer run's own reading is a row of the same source, one per try and question.
         own = SERVER.rows("done", "run: search_tries -> { where: instrument = 'answer'; group_by: check_run; "
                                   "aggregate: tries is count(), questions is count(qid) }")
@@ -2402,6 +2457,36 @@ class BeforeAndAfter(Served):
                             + r["no_verdict_answers"] == r["answers"] for r in tries))
         self.assertNotIn("rerun", {r["run_id"] for r in tries})
 
+    def test_a_measurement_is_compared_only_with_one_of_the_same_questions_and_goldens(self):
+        """The Overview read "10 of 12 to 13 of 16" as progress: the model was the same and the set had grown."""
+        got = SERVER.rows("set_grew", "run: quality_history -> { where: target = 't'; select: check_key, right_every, "
+                                      "answers, compared_with, edit_between, set_change, answers_before; order_by: check_key }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (f"{LWF}|1", 10, 12, None, None, None, None),
+            (f"{GREW_WF}|1", 13, 16, None, None, "grew", 12),
+            (f"{GREW_WF}|2", 15, 16, f"{GREW_WF}|1", True, None, 16)])
+
+    def test_a_change_in_which_questions_could_be_scored_is_never_a_before_and_after(self):
+        """Three goldens were verified, and the app read "10 of 16 at the check before and 13 of 16 at the latest"."""
+        got = SERVER.rows("scored_changed", "run: quality_history -> { where: target = 't'; select: check_n, right_every, "
+                                            "answers, no_reading, compared_with, set_change, scored_more; order_by: check_n }")
+        self.assertEqual([tuple(r.values()) for r in got], [
+            (1, 10, 16, 4, None, None, None),
+            (2, 13, 16, 0, None, "scored", 3),
+            # every try of one question failed: nothing changed in what is scored
+            (3, 12, 16, 1, f"{LWF}|2", None, 0),
+            (4, 12, 16, 1, None, "scored", -1),
+            # back to what checks 2 and 3 could score: compared with the newest of them
+            (5, 13, 16, 0, f"{LWF}|3", "scored", 1),
+            # the run left three out: the set did not shrink. Check 1 could score the same ones, but counts of 16
+            # and of 13 are never set side by side as the same questions
+            (6, 10, 13, 0, None, "scored", -3),
+            (7, 13, 16, 0, f"{LWF}|5", "scored", 3),
+            # the judge found one golden wrong: a try that does not count is no more scorable than a missing golden.
+            # Check 4 could score the same 15
+            (8, 12, 16, 1, f"{LWF}|4", "scored", -1),
+            (9, 12, 16, 1, f"{LWF}|8", None, 0)])
+
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
         over decided. The fixture's old near match is wrong now (fixture_values.py): no near match is counted."""
@@ -2486,6 +2571,20 @@ class AdHocJoins(Served):
                                    f"s.run_id = 's-{wf}-base1' }} -> {{ group_by: s.status; aggregate: n is count() }}")
         self.assertTrue(rows)
         self.assertTrue(all(r["status"] for r in rows), rows)
+
+
+class TextLiterals(Served):
+    def test_a_quoted_text_is_read_as_the_server_reads_it(self):
+        """The scorer reads the stored values a route filters on off its query (score_rules.text_literal). It
+        dropped the backslash of every escape, so `\\u0047B` read as `u0047B` where the server reads `GB`."""
+        from boxes import score_rules
+        for text in (r"'\u0047B'", r"'O\'Hare'", r'"a\"b"', r"'a\\b'", r"'a\nb\tc\r\f\bz'", r"'\Gx\x41'",
+                     r"'\ud83d\ude00'", r"'\\u0047'"):
+            with self.subTest(text):
+                (row,) = SERVER.rows("done", f"run: answers -> {{ group_by: x is {text}; limit: 1 }}")
+                self.assertEqual(score_rules.text_literal(text), row["x"])
+        # Not whole: the server drops it in silence, so the scorer does not say what was meant.
+        self.assertIsNone(score_rules.text_literal(r"'\u00B'"))
 
 
 class StoredRecord(Served):

@@ -145,7 +145,10 @@ how the try got its fields: `first_search`, `later_search`, `listing` or `never`
 to search for has `no_route` (`score_rules.no_route`), and a try that cannot be read is `undecided`. An
 item's status is the worst search outcome of its tries, its score their mean. Each try keeps the
 source that held everything, its rank, the fields still missing, the fields held by a joined source's own
-card (`by_join`), and how the searches were ranked. Each need row says which card held it (`found_on`).
+card (`by_join`), how the searches were ranked, and whether its very first call was a search that held
+everything (`first_call_complete`), and which stored values a right answer filters on came back
+(`stored_values`, from the route's query and the values each stored call keeps, `rankedSummary.values`). Compare
+and Decide read neither. Each need row says which card held it (`found_on`).
 
 A question has several routes (`golden_routes.py`): the golden agent's, a published source built on a
 route's source where the same query gives the golden's value, and the source and fields a right answer's
@@ -199,7 +202,10 @@ makes no call. A Finding is about a first search that fell short. For each try t
 or a listing, or never got its fields, it names the cause of each field the first search lacked, and groups
 the items that share a field and a cause into one Finding. The causes are one list
 (`diagnose_rules.SEARCH_CAUSES`; `framework.md` has the table), read from the server's own trace of the
-search. Each brings its code, its owner and the kinds of edit that act on it.
+search. Each brings its code, its owner and the kinds of edit that act on it. One cause, `value_not_returned`, is about
+a stored value: the field came back and the value did not. It is read from Score's `stored_values` on any
+try. `decide.SEARCH_RULE` reads fields only and would drop its fix, so it is no search change to
+try: the edit is held for the answer phase.
 
 Per item it gives the searches of the first call that could return the field, the first three
 hits of each, the same field on another source, and how the try got the field in the end. About the field itself:

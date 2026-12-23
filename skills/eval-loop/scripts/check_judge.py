@@ -205,8 +205,8 @@ def judge_sample(a: argparse.Namespace) -> int:
         conf.set_meta.get("targetModelPath") or "model.malloy"
     a.rebuild, a.rejudge = False, True
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
-    served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
-    model_src = served.read_text() if served else ""
+    served = rb.served_model_bytes(a.publisher, a.environment, a.package, a.model_path)
+    model_src = served.decode() if served else ""
     rows = []
     # What the judgements cost, from each judge call's own total; a
     # code-scored answer costs nothing.
@@ -398,10 +398,10 @@ def main(argv: list[str] | None = None) -> int:
                     HERE.parent.parent / "eval-judge" / "SKILL.md")
     jv, rsha = rb.judge_pins(judge_md)
     JUDGE_MD = ""   # the judge LOADS the skill; this arg only pins it
-    served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
-    model_src = served.read_text() if served else ""
+    served = rb.served_model_bytes(a.publisher, a.environment, a.package, a.model_path)
+    model_src = served.decode() if served else ""
     if not model_src:
-        print("warning: Publisher is not serving this model, so predictions "
+        print("warning: the served model is unknown (said above), so predictions "
               "cannot be re-executed and the judge sees prose only -- the same "
               "degraded input a real run would flag. Verdicts may differ for "
               "that reason alone.")

@@ -74,7 +74,7 @@ Never run `fetch.sh --all` or load the slow and fast packages unless the person 
 
 - `show.url`: APP followed by `#/overview`.
 - Read the Overview headless first. Say in one line what changed overall: how many answers were
-  right at the first measurement and at the latest, and the typical query time before and after,
+  right at the latest check and at the one it is compared with, and the typical query time before and after,
   in the page's own words and numbers. Add one line: in real use, each kept change is a pull
   request a person reviews.
 - This is the step's checkpoint (SKILL.md): offer "Review it and wrap up." with the question tool.

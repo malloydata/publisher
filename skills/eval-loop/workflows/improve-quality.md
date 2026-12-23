@@ -16,6 +16,23 @@ to the last kept model and the server serves it. The same holds for edits
 kept at search whose answer check does not confirm them, an undecided check
 included. The rest of this file is the same workflow step by step.
 
+**The objective** says what the run works for. A person, or the workflow's
+inputs, chooses it once, when the run begins: `--objective <name>` on `R
+begin` or `eval.py optimize`. You never choose it yourself, and nothing
+changes it later: a resume or a take-over keeps it, and naming another one
+there is refused. `R show` and `R end` print it.
+
+- `answer_quality` (the default): the run may stop once every working
+  question is right on every try, even when an agent found its fields only
+  by listing a source.
+- `first_search`: right answers alone do not stop the run while the search
+  phase is open. It goes on until that phase ends for one of its own reasons
+  (step 2, "The order"), or the budget is reached. When every question left
+  has a cause no search change can act on (the server's, the agent's or the
+  set's to fix), the run stops and names each working question with its cause
+  and owner; held-out ones are counted. An edit kept at search still needs
+  its answer check, which must lose no answer.
+
 **Read the run through `R show`**: each check's scores per group, each
 working question's verdicts, where each question stands over its tries (its
 series: `../reference/framework.md`, "What is scored"), the questions set
@@ -75,7 +92,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    counts it in the run's spend, and keeps the transcript in
    `<out>/model-reader/`; `R show` lists what it found
    (`../reference/roles.md`, "Model reader"). Then check the published model:
-   `R measure`, `R measure`, `R check` (no `--select`). If the check is
+   `R measure`, `R measure`, `R check` (no `--select`). The first `R measure`
+   has the routes of scored goldens that have none written before anything is
+   answered (`measure-quality.md`, step 3): without one, the search check
+   reads a question undecided. If the check is
    INVALID only because answers were voided, run `R check --recover`
    (`../reference/measurement.md`, "Voided answers"). If an answer run stops
    after its answers were paid for, `R measure` prints the rebuild that
@@ -167,7 +187,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
    every working question is right on every try of the newest check of the
-   current model (an unstable one is not right), or no finding owned by
+   current model (an unstable one is not right; with the objective
+   `first_search`, only once the search phase has ended too:
+   `right_answers_next` in `scripts/boxes/loop_rules.py`), or no finding owned by
    `model` or `package-skill` is open.
 
    **The order.** `R show` names the phase and what comes next.
@@ -215,9 +237,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       is an answer candidate by its kind.
       Any other kind is a search candidate while the phase is open, unless
       `--skip-search "<why>"` says search cannot see it (it changes only a
-      guide or a convention). The count of questions the first search
-      found is a headline beside the count of right answers: `R show` and
-      `R end` say both, at the start of the run and now.
+      guide or a convention). `R show` and `R end` head with right
+      answers, those answers' own first calls, and this phase's last
+      replay with the model it measured, at the start and now.
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
       edits kept at search. An edit that changed the model's fields still
