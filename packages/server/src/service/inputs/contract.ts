@@ -21,6 +21,7 @@
  * crosses the package-load worker.
  */
 
+import { redactSecrets } from "../../redaction";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { escapeControl, identifier, stringLiteral } from "../core/malloy_text";
 import {
@@ -997,13 +998,20 @@ export const UPSTREAM_TYPES_UNREAD = "upstream-types-unread";
 /** The most tables an `upstream-types-unread` warning names. */
 const UNREAD_TABLES_NAMED = 10;
 
-/** What `upstream-types-unread` says of `tables`, one or more. */
+/**
+ * What `upstream-types-unread` says of `tables`, one or more, each name
+ * redacted as a caller's text is: a DuckDB table can be a storage URL, whose
+ * bucket and signature are not for a package's readers.
+ */
 export function upstreamTypesUnreadMessage(
    tables: readonly UpstreamTable[],
 ): string {
    const named = tables
       .slice(0, UNREAD_TABLES_NAMED)
-      .map((t) => `"${t.table}" (connection "${t.connectionName}")`)
+      .map(
+         (t) =>
+            `"${redactSecrets(t.table)}" (connection "${redactSecrets(t.connectionName)}")`,
+      )
       .join(", ");
    const more = tables.length - UNREAD_TABLES_NAMED;
    return (

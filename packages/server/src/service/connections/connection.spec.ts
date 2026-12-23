@@ -4208,6 +4208,42 @@ describe("redactLookupFailure", () => {
       );
    });
 
+   it("answers a frozen error as a masked copy that classifies the same", () => {
+      const password = "hunter2-not-a-shape";
+      const config = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: { host: "db.internal", userName: "u", password },
+      };
+      const refused = (code: string, cause?: unknown) =>
+         Object.freeze(
+            Object.assign(new TypeError(`refused ${password}`, { cause }), {
+               code,
+            }),
+         );
+      const root = refused("ECONNREFUSED");
+      const open = new Error("open", { cause: root });
+      expect(redactLookupFailure(open, config)).toBe(open);
+      const frozen = refused("ETIMEDOUT", open);
+      const masked = redactLookupFailure(frozen, config) as Error;
+
+      expect(masked).toBeInstanceOf(TypeError);
+      expect(masked).toMatchObject({
+         message: "refused ***",
+         code: "ETIMEDOUT",
+      });
+      expect(masked.cause).toBe(open);
+      expect(open.cause).toBeInstanceOf(TypeError);
+      expect(open.cause).toMatchObject({
+         message: "refused ***",
+         code: "ECONNREFUSED",
+      });
+      for (const e of [masked, open.cause as Error]) {
+         expect(e.stack).toContain("refused ***");
+         expect(e.stack).not.toContain(password);
+      }
+   });
+
    it("leaves an error with no configured connection as it is", () => {
       const error = new Error("hunter2-not-a-shape");
       expect((redactLookupFailure(error, undefined) as Error).message).toBe(

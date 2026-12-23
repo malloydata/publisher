@@ -22,6 +22,7 @@ import {
    decodeContract,
    readingsThroughContract,
    tablesLackingNativeTypes,
+   upstreamTypesUnreadMessage,
    withNativeTypes,
    withReadingsNow,
    withUpstreamReadings,
@@ -425,6 +426,22 @@ describe("a contract's upstream readings", () => {
          "DOUBLE",
       ]);
       expect(tablesLackingNativeTypes(contract)).toEqual([]);
+   });
+
+   it("that are missing are named with no storage location or credential", () => {
+      const message = upstreamTypesUnreadMessage([
+         { connectionName: "lake", table: "main.orders" },
+         {
+            connectionName: "duckdb",
+            table: "s3://private-bucket/orders.parquet?X-Amz-Signature=c0ffee",
+         },
+         {
+            connectionName: "duckdb",
+            table: "https://u:hunter2@files.example.com/orders.csv?sig=c0ffee",
+         },
+      ]);
+      expect(message).toContain('"main.orders" (connection "lake")');
+      expect(message).not.toMatch(/private-bucket|c0ffee|hunter2/);
    });
 
    it("answer a plan, which reads only what they lack", async () => {

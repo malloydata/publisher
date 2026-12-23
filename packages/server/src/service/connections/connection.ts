@@ -3433,32 +3433,76 @@ async function testDuckDBConnection(
  * shapes. Opening a connection fails with the driver's text, which an author
  * now reads at the model line, so it gets the test path's treatment. So do its
  * stack and each cause, which a log prints with it. The error objects are
- * kept, so their types and causes still classify the failure; hosts and ports
- * stay readable, as in the test path, since they tell a wrong host from a
- * wrong password.
+ * kept, so their types and causes still classify the failure; one that cannot
+ * be changed (a frozen error) is answered as a masked copy of its type, with
+ * its code. Hosts and ports stay readable, as in the test path, since they
+ * tell a wrong host from a wrong password.
  */
 export function redactLookupFailure(error: unknown, config: unknown): unknown {
    if (!(error instanceof Error) || config === undefined) return error;
-   const seen = new Set<object>();
-   let current: unknown = error;
-   while (current && typeof current === "object" && !seen.has(current)) {
-      seen.add(current);
-      for (const key of ["message", "stack", "cause"]) {
-         const text = (current as Record<string, unknown>)[key];
-         if (typeof text !== "string") continue;
-         const redacted = redactTestFailure(text, config);
-         if (redacted === text) continue;
-         // Defined, not assigned: some errors' message is only a getter.
-         Object.defineProperty(current, key, {
-            value: redacted,
-            configurable: true,
-            writable: true,
-            enumerable: false,
-         });
-      }
-      current = (current as { cause?: unknown }).cause;
+   return maskedFailure(error, config, new Map());
+}
+
+/** The parts of an error {@link redactLookupFailure} masks. */
+const MASKED_PARTS = ["message", "stack", "cause"] as const;
+
+/**
+ * `value`, an error or a cause, masked in place; or its masked copy when it
+ * cannot be. `seen` maps each object met to what stands for it, so a cause
+ * that leads back to its own error ends the walk.
+ */
+function maskedFailure(
+   value: unknown,
+   config: unknown,
+   seen: Map<object, object>,
+): unknown {
+   if (typeof value === "string") return redactTestFailure(value, config);
+   if (!value || typeof value !== "object") return value;
+   const known = seen.get(value);
+   if (known) return known;
+   const target = canMask(value) ? value : unfrozenCopy(value);
+   seen.set(value, target);
+   for (const key of MASKED_PARTS) {
+      const part = (value as Record<string, unknown>)[key];
+      const masked = maskedFailure(part, config, seen);
+      if (masked === (target as Record<string, unknown>)[key]) continue;
+      // Defined, not assigned: some errors' message is only a getter.
+      Object.defineProperty(target, key, {
+         value: masked,
+         configurable: true,
+         writable: true,
+         enumerable: false,
+      });
    }
-   return error;
+   return target;
+}
+
+/** Whether each of {@link MASKED_PARTS} of `value` can be redefined. */
+function canMask(value: object): boolean {
+   return (
+      Object.isExtensible(value) &&
+      MASKED_PARTS.every(
+         (key) =>
+            Object.getOwnPropertyDescriptor(value, key)?.configurable !== false,
+      )
+   );
+}
+
+/** A copy of `value`, of its type and with its other own properties. */
+function unfrozenCopy(value: object): object {
+   const copy: object = value instanceof Error ? new Error() : {};
+   Object.setPrototypeOf(copy, Object.getPrototypeOf(value));
+   const own = Object.getOwnPropertyDescriptors(value);
+   for (const key of Reflect.ownKeys(own)) {
+      if ((MASKED_PARTS as readonly PropertyKey[]).includes(key)) continue;
+      Object.defineProperty(copy, key, {
+         value: (value as Record<PropertyKey, unknown>)[key],
+         configurable: true,
+         writable: true,
+         enumerable: own[key as string].enumerable ?? false,
+      });
+   }
+   return copy;
 }
 
 /**
