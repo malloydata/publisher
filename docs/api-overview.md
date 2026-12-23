@@ -91,7 +91,7 @@ environment's packages before they answer.
 
 - A package that does not compile is listed, one whose first publish failed included. A failed publish of a
   further version leaves the entry as it was.
-- No `lastCompile` means there is no result yet. That is so for a version not compiled since the upgrade to
+- No `lastCompile` means there is no result yet. That is so for any package not compiled since the upgrade to
   0.30.0, and for one with no complete input contract: only a compile against the contract counts, so a change in
   the warehouse never makes a published version `failed`. A package with no version has no contract: it compiles
   against the database as it is now, so there a dropped column the model names reads as `failed`.
@@ -100,9 +100,12 @@ environment's packages before they answer.
   wrong SQL in an `.sql()` source and a broken data file, as well as a refused login or an outage. The database's
   own message is not in the list: it is in the answer to the request that failed, or in `loadErrors` on
   `GET /status`. The next compile that reads everything removes the field.
+  After an upgrade to 0.30.0 it is absent until a compile fails to read, as `lastCompile` is until one ends.
 - A package that has only ever failed to be read, a first publish included, is listed with `lastReadFailure` and no
   `lastCompile`. So treat a package as not ready when `lastCompile.result` is `failed`, or when it has
   `lastReadFailure` and no `lastCompile`.
+- `finishedAt` moves whenever the package compiles again, after a restart for example, so a new time is not a new
+  publish.
 - A timeout or a cancelled load records nothing.
 - After a `failed` compile the package may still answer from the model compiled before. What this server is
   serving now is on `GET /status`; everything else about a package is on `GET …/packages/{pkg}`.

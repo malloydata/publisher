@@ -67,9 +67,9 @@ export class PackageListRepository {
 
    /**
     * Record a version's compile. A failed read is written beside the last
-    * result; any other outcome clears an earlier one. Changes nothing for a version with no row, or
-    * one published again since with other content, or when a later compile is
-    * recorded already.
+    * result; any other outcome clears an earlier one. Changes nothing for a
+    * version with no row, or one published again since with other content, or
+    * when a later compile is recorded already.
     */
    async recordVersionCompile(
       environmentId: string,
@@ -107,24 +107,19 @@ export class PackageListRepository {
       compile: LastCompile | (ReadOutcome & { result: "unread" }),
       facts: { location?: string; description?: string } = {},
    ): Promise<void> {
-      const { set, values, at } = outcomeUpdate(compile);
+      const at = compile.finishedAt.toISOString();
       const location = facts.location ?? null;
       await this.db.transaction(async (tx) => {
          if (compile.result !== "succeeded") {
-            const updated = await tx.all<{ id: string }>(
-               `UPDATE packages SET ${set}
-                 WHERE environment_id = ? AND name = ? RETURNING id`,
-               [...values, environmentId, packageName],
+            await updatePackageRow(tx, environmentId, packageName, compile);
+            // Nothing for a package that has a row.
+            await writeFailedFirstPublish(
+               tx,
+               environmentId,
+               packageName,
+               compile,
+               location,
             );
-            if (updated.length === 0) {
-               await writeFailedFirstPublish(
-                  tx,
-                  environmentId,
-                  packageName,
-                  compile,
-                  location,
-               );
-            }
             return;
          }
          // A package that has versions reads `packages.description` as one a
@@ -156,12 +151,7 @@ export class PackageListRepository {
             ],
          );
          if (inserted.length === 0) {
-            await tx.run(
-               `UPDATE packages SET ${set}
-                 WHERE environment_id = ? AND name = ?
-                   AND (last_compile_at IS NULL OR last_compile_at <= CAST(? AS TIMESTAMP))`,
-               [...values, environmentId, packageName, at],
-            );
+            await updatePackageRow(tx, environmentId, packageName, compile);
             // A real change of the package, so its revision moves.
             await tx.run(
                `UPDATE packages SET location = coalesce(CAST(? AS VARCHAR), location)${versioned ? "" : ", description = CAST(? AS VARCHAR)"},
@@ -183,22 +173,33 @@ export class PackageListRepository {
       });
    }
 
-   /** Record that a package's first publish failed; nothing when it has a row. */
+   /**
+    * Record that a package's first publish failed: on its row when it has one
+    * (a load without versions, or an older release, left it), else as a
+    * failed first publish. Nothing for a package that has versions.
+    */
    async recordFailedFirstPublish(
       environmentId: string,
       packageName: string,
       compile: CompileFailure,
       location: string | null,
    ): Promise<void> {
-      await this.db.transaction((tx) =>
-         writeFailedFirstPublish(
+      await this.db.transaction(async (tx) => {
+         await updatePackageRow(
+            tx,
+            environmentId,
+            packageName,
+            compile,
+            "AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.environment_id = packages.environment_id AND v.package_name = packages.name)",
+         );
+         await writeFailedFirstPublish(
             tx,
             environmentId,
             packageName,
             compile,
             location,
-         ),
-      );
+         );
+      });
    }
 
    /** Forget a failed first publish of the name: the package was deleted. */
@@ -246,6 +247,23 @@ function outcomeUpdate(compile: LastCompile | ReadOutcome): {
       values: [...compileColumns(compile), at],
       at,
    };
+}
+
+/** Write `compile` to the package's own row, unless a later one is there. */
+async function updatePackageRow(
+   tx: CatalogQueries,
+   environmentId: string,
+   packageName: string,
+   compile: LastCompile | ReadOutcome,
+   onlyIf = "",
+): Promise<void> {
+   const { set, values, at } = outcomeUpdate(compile);
+   await tx.run(
+      `UPDATE packages SET ${set}
+        WHERE environment_id = ? AND name = ?
+          AND (last_compile_at IS NULL OR last_compile_at <= CAST(? AS TIMESTAMP)) ${onlyIf}`,
+      [...values, environmentId, packageName, at],
+   );
 }
 
 /** Remove the failed first publish kept for the name, in whatever case. */

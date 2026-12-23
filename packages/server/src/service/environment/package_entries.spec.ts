@@ -5,7 +5,7 @@
 // lists"): the same whether or not a package is loaded, with how its last
 // compile ended. Real packages, a real registry and real compiles.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { ServiceUnavailableError } from "../../errors";
@@ -23,6 +23,7 @@ import { refusingPostgres } from "../../test_helpers/refusing_postgres";
 import { installSettings } from "../../test_helpers/settings_env";
 import type { ApiConnection } from "../connections/types/types";
 import { parsePackageName } from "../core/identity";
+import { getPackageLoadPool } from "../package/load/package_load_pool";
 import { Environment } from "./environment";
 
 const ENV_ID = "env-1";
@@ -171,6 +172,23 @@ describe("a published package's list entry", () => {
       expect(await entry(again)).toEqual(before);
    });
 
+   it("keeps a failed read through a load that stopped before it read anything", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await db.run("UPDATE version_contracts SET contract = 'not json'");
+      await db.run(
+         "UPDATE versions SET last_read_failure_at = last_compile_at",
+      );
+      const before = await entry(await newEnvironment());
+      expect(before.lastReadFailure).toEqual(UNREAD);
+      fs.writeFileSync(
+         path.join(envPath, PKG, "1.0.0", "publisher.json"),
+         "not json",
+      );
+      const env = await newEnvironment();
+      await expect(load(env)).rejects.toThrow();
+      expect(await entry(env)).toEqual(before);
+   });
+
    it("records a version's later compile that fails", async () => {
       await publish(await newEnvironment(), source("1.0.0"));
       fs.writeFileSync(
@@ -301,6 +319,45 @@ describe("a package whose first publish failed", () => {
       expect((await entry(restarted)).lastCompile?.result).toBe("succeeded");
    });
 
+   // As a watched start, then a start without watch mode, leaves it.
+   for (const before of ["succeeded", "no result"] as const) {
+      for (const [outcome, model] of [
+         ["failed", BROKEN],
+         ["unread", "source: t is duckdb.table('data/zzz.csv')\n"],
+      ] as const) {
+         it(`is listed ${outcome} on the row it has from a load without versions, which held ${before}`, async () => {
+            const watched = await newEnvironment();
+            await watched.setLiveRoot(PKG, source(undefined));
+            await load(watched);
+            if (before === "no result") {
+               await db.run(
+                  "UPDATE packages SET last_compile_result = NULL, last_compile_at = NULL",
+               );
+            }
+            const last = (await entry(watched)).lastCompile;
+            expect(last?.result).toBe(
+               before === "succeeded" ? "succeeded" : undefined,
+            );
+            const env = await newEnvironment();
+            await expect(
+               publish(env, source("1.0.0", model)),
+            ).rejects.toThrow();
+            const { lastCompile, lastReadFailure } = await entry(env);
+            if (outcome === "failed") {
+               expect(lastCompile?.result).toBe("failed");
+               expect(lastReadFailure).toBeUndefined();
+            } else {
+               expect(lastCompile).toEqual(last);
+               expect(lastReadFailure).toEqual(UNREAD);
+            }
+            await publish(env, source("1.0.0"));
+            const published = await entry(env);
+            expect(published.lastCompile?.result).toBe("succeeded");
+            expect(published.lastReadFailure).toBeUndefined();
+         });
+      }
+   }
+
    it("is listed when the publish checks refused it, with their codes", async () => {
       const env = await newEnvironment();
       await expect(
@@ -347,6 +404,41 @@ describe("a package with no version", () => {
       expect(lastCompile?.result).toBe("failed");
       expect(rest).toEqual({ ...before, lastCompile: undefined } as never);
       expect(env.hasLoadedPackage(PKG)).toBe(true);
+   });
+
+   it("lists what a recompile over a manifest's tables found", async () => {
+      const env = await newEnvironment();
+      const location = source(undefined);
+      await env.installPackage(PKG, copyFrom(location), {
+         update: { location },
+      });
+      const before = await entry(env);
+      const data = path.join(envPath, PKG, "data", "t.csv");
+      const kept = fs.readFileSync(data);
+      const pkg = await load(env);
+      // Reading the columns again, as when the ones kept have expired.
+      const pool = getPackageLoadPool();
+      const compile = pool.loadPackage.bind(pool);
+      const recompile = async () => {
+         const reads = spyOn(pool, "loadPackage").mockImplementation((job) =>
+            compile({ ...job, refreshSchemas: true }),
+         );
+         try {
+            await env.withPackageLock(PKG, () =>
+               env["bindingCoordinator"].goLive(pkg, true),
+            );
+         } finally {
+            reads.mockRestore();
+         }
+         return entry(env);
+      };
+      fs.rmSync(data);
+      expect(await recompile()).toEqual({ ...before, lastReadFailure: UNREAD });
+      fs.writeFileSync(data, kept);
+      const { lastCompile, lastReadFailure } = await recompile();
+      expect(lastCompile?.result).toBe("succeeded");
+      expect(lastCompile).not.toEqual(before.lastCompile);
+      expect(lastReadFailure).toBeUndefined();
    });
 
    it("lists a description a request changed", async () => {

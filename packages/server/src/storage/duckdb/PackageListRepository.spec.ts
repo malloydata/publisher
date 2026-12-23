@@ -290,6 +290,25 @@ describe("the package lists' rows", () => {
       expect(await record(failed(6))).toEqual([false, failed(6), null]);
    });
 
+   it("writes a failed first publish to the row of a package with no version, and never to one with versions", async () => {
+      await repo.recordPackageCompile(envId, "p", ok(1));
+      const first = async (
+         compile: Parameters<typeof repo.recordFailedFirstPublish>[2],
+      ) => {
+         await repo.recordFailedFirstPublish(envId, "p", compile, "/src/p");
+         const { package: row, neverPublished } = await only();
+         expect(neverPublished).toBe(false);
+         return [row.lastCompile, row.lastReadFailureAt];
+      };
+      expect(await first(unread(2))).toEqual([ok(1), at(2)]);
+      expect(await first(failed(3))).toEqual([failed(3), null]);
+      // One older than what is recorded changes nothing.
+      expect(await first(unread(2))).toEqual([failed(3), null]);
+      expect(await db.all("SELECT * FROM failed_first_publishes")).toEqual([]);
+      await publish("p", "1.0.0", { lastCompile: ok(4) });
+      expect(await first(failed(5))).toEqual([failed(3), null]);
+   });
+
    it("lists the package's row over a failure an older release left beside it", async () => {
       await repo.recordFailedFirstPublish(envId, "p", failed(1), null);
       // What 0.29 writes: it does not know the failure table.

@@ -1185,10 +1185,12 @@ export interface PackageLoadInputs {
     */
    versionFiles?: VersionFiles;
    /**
-    * Called when the load compiled from `contract` alone, whatever it found:
-    * its result, a failure included, is then the version's own.
+    * Called when the load's compile ended with no failed read, whatever it
+    * found. `fromContract`: it read `contract` alone, so its result, a
+    * failure included, is the version's own. Not called by a load that
+    * stopped before it compiled.
     */
-   onCompiledFromContract?: () => void;
+   onCompiled?: (fromContract: boolean) => void;
 }
 
 /**

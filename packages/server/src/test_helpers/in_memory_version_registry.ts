@@ -100,6 +100,14 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       location: string | null,
    ) => {
       const key = packageKey(environmentId, name);
+      if (packages.has(key)) {
+         if (versionsOf(environmentId, name).length > 0) return;
+         if (isResult(compile)) {
+            compiles.set(key, compile);
+            unread.delete(key);
+         } else unread.set(key, compile.finishedAt);
+         return;
+      }
       const none = {
          description: null,
          location: null,
@@ -170,11 +178,11 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          facts: { location?: string; description?: string } = {},
       ) => {
          const key = packageKey(environmentId, name);
-         if (packages.has(key)) {
-            if (isResult(compile)) {
-               compiles.set(key, compile);
-               unread.delete(key);
-            } else unread.set(key, compile.finishedAt);
+         if (packages.has(key) && isResult(compile)) {
+            compiles.set(key, compile);
+            unread.delete(key);
+         } else if (packages.has(key)) {
+            unread.set(key, compile.finishedAt);
          } else if (!isResult(compile) || compile.result === "failed") {
             recordFailed(environmentId, name, compile, facts.location ?? null);
          } else {

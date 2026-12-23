@@ -744,8 +744,8 @@ describe("get_context with no package named", () => {
          payload.packages.map((p: { package: string }) => p.package),
       ).toEqual(["a", "b", "c"]);
       expect(payload.warnings).toEqual([
-         "The last compile of prod/b failed, so it answers from an earlier model or not at all. list_packages says why, and get_status what is served.",
-         "The last compile of prod/c could not read the database, so it answers from an earlier model or not at all. get_status says why.",
+         "The last compile of prod/b failed, so it answers from an earlier model, in part, or not at all. list_packages says why, and get_status what is served.",
+         "The last compile of prod/c could not read the database, so it answers from an earlier model, in part, or not at all. get_status says why.",
       ]);
    });
 

@@ -432,6 +432,7 @@ import {
    type LoadGatedPackage,
 } from "./package_load_gates";
 import {
+   compileFailureOf,
    failedCompile,
    findingLines,
    holdsFailedRead,
@@ -704,6 +705,22 @@ function compileOfText(error: { malloyProblems?: unknown[] }): boolean {
             READ_FAILURE_CODES.has(problem.code)
          );
       })
+   );
+}
+
+/** How a recompile in place ended: a file that failed keeps its last good model. */
+function recompileResult(outcome: LoadPackageOutcome) {
+   const failures = outcome.models
+      .flatMap((m) => m.compilationError ?? [])
+      .map((error) =>
+         compileFailureOf(Model.deserializeCompilationError(error)),
+      );
+   return (
+      failures.find((failure) => failure?.result === "unread") ??
+      failures.find((failure) => failure !== undefined) ?? {
+         result: "succeeded" as const,
+         finishedAt: new Date(),
+      }
    );
 }
 
@@ -2402,7 +2419,12 @@ export class Package implements LoadGatedPackage {
       adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
-      if (outcome.compiledFromContract) inputs?.onCompiledFromContract?.();
+      const failedRead = outcome.models.some((m) =>
+         holdsFailedRead(m.compilationError?.malloyProblems),
+      );
+      if (!failedRead) {
+         inputs?.onCompiled?.(outcome.compiledFromContract === true);
+      }
       if (outcome.refused) {
          await Package.refuseLoad(
             packageName,
@@ -2585,9 +2607,7 @@ export class Package implements LoadGatedPackage {
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.inputsChecked = !pkg.capturedContract;
-      pkg.compile = outcome.models.some((m) =>
-         holdsFailedRead(m.compilationError?.malloyProblems),
-      )
+      pkg.compile = failedRead
          ? { result: "unread", finishedAt: detectedAt }
          : modelRefusals.length > 0
            ? failedCompile(findingLines(modelRefusals))
@@ -3353,7 +3373,7 @@ export class Package implements LoadGatedPackage {
    private compiledFromContract = false;
 
    /**
-    * How the compile that made this copy ended: `failed` when it refused a
+    * How the last compile of this copy ended: `failed` when it refused a
     * model file that does not compile, though the rest serves, and `unread`
     * when one could not read its database.
     */
@@ -5888,6 +5908,7 @@ export class Package implements LoadGatedPackage {
          if (this.getVersionId() === undefined) {
             this.packageMetadata.manifestLocation =
                outcome.packageMetadata.manifestLocation ?? null;
+            this.compile = recompileResult(outcome);
          }
          this.applyDiscoveryPolicyToModels();
          this.applySiblingModelResolverToModels();
@@ -6046,6 +6067,9 @@ export class Package implements LoadGatedPackage {
       );
       // A reload cancelled by now keeps nothing and binds nothing.
       commit();
+      if (this.getVersionId() === undefined) {
+         this.compile = { result: "unread", finishedAt: new Date() };
+      }
       this.recompileFailedWarnings = kept.map(recompileFailedWarning);
       this.keptModelStaleness = {
          message: this.recompileFailedWarnings.map((w) => w.message).join(" "),

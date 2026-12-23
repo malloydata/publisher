@@ -1009,6 +1009,17 @@ export class Environment {
       ownerExcludesRunStore: (pkg) =>
          !ownerPolicy(this.copyOwner(pkg)).bindingSources.has("run_store"),
       replan: (pkg) => this.replanIfContainersAppeared(pkg, { bind: true }),
+      // A load records its own copy's compile, once it serves.
+      recompiled: async (pkg) => {
+         if (pkg.getVersionId() !== undefined || !this.isLoadedCopy(pkg)) {
+            return;
+         }
+         await this.recordPackageCompile(
+            pkg.getPackageName(),
+            pkg.getLastCompile(),
+            pkg,
+         );
+      },
       simulationActive,
       logError: (message, fields) => logger.error(message, fields),
       strictSourceKinds: externalEnv("NODE_ENV") === "test",
@@ -7276,7 +7287,7 @@ export class Environment {
             const compiled = await this.recordingVersionCompile(
                packageName,
                version,
-               (onCompiledFromContract) =>
+               (onCompiled) =>
                   this.compileVersionCopy(
                      packageName,
                      versionPath,
@@ -7294,7 +7305,7 @@ export class Environment {
                            ?.inputs.recheck?.byQuery
                            ? { phase: "query" as const }
                            : {}),
-                        onCompiledFromContract,
+                        onCompiled,
                      },
                      manifest,
                      stored,
@@ -7476,12 +7487,15 @@ export class Environment {
    private async recordingVersionCompile(
       packageName: string,
       version: { versionId: string; contentHash?: string },
-      compile: (onCompiledFromContract: () => void) => Promise<Package>,
+      compile: (
+         onCompiled: (fromContract: boolean) => void,
+      ) => Promise<Package>,
    ): Promise<Package> {
-      let fromContract = false;
+      // Unset while nothing was compiled, which leaves the row as it is.
+      let fromContract: boolean | undefined;
       try {
-         const compiled = await compile(() => {
-            fromContract = true;
+         const compiled = await compile((alone) => {
+            fromContract = alone;
          });
          const ended = compiled.getLastCompile();
          await this.recordVersionCompile(
@@ -7505,7 +7519,9 @@ export class Environment {
                version,
                fromContract || failed.result === "unread"
                   ? failed
-                  : { result: "read", finishedAt: failed.finishedAt },
+                  : fromContract === false
+                    ? { result: "read", finishedAt: failed.finishedAt }
+                    : undefined,
             );
          }
          throw error;

@@ -164,7 +164,10 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       compile: LastCompile | (ReadOutcome & { result: "unread" }),
       facts?: { location?: string; description?: string },
    ): Promise<void>;
-   /** Record that a package's first publish failed; nothing when it has a row. */
+   /**
+    * Record that a package's first publish failed, on the row it has or as a
+    * failed first publish; nothing when it has versions.
+    */
    recordFailedFirstPublish(
       environmentId: string,
       packageName: string,

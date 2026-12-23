@@ -136,12 +136,12 @@ function healthWarnings(
       const unread = published((p) => p.lastReadFailure);
       if (broken.length > 0) {
          out.push(
-            `The last compile of ${names(broken)} failed, so ${broken.length === 1 ? "it answers" : "they answer"} from an earlier model or not at all. list_packages says why, and get_status what is served.`,
+            `The last compile of ${names(broken)} failed, so ${broken.length === 1 ? "it answers" : "they answer"} from an earlier model, in part, or not at all. list_packages says why, and get_status what is served.`,
          );
       }
       if (unread.length > 0) {
          out.push(
-            `The last compile of ${names(unread)} could not read the database, so ${unread.length === 1 ? "it answers" : "they answer"} from an earlier model or not at all. get_status says why.`,
+            `The last compile of ${names(unread)} could not read the database, so ${unread.length === 1 ? "it answers" : "they answer"} from an earlier model, in part, or not at all. get_status says why.`,
          );
       }
    }

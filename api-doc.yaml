@@ -8873,8 +8873,9 @@ components:
         changes it. A compile that could not read the database leaves it as it
         was and sets `lastReadFailure`; a timeout or a cancel records nothing. A
         package whose first publish failed is listed with its failure; a failed
-        publish of a further version leaves the entry as it was. After a `failed` compile the package may still answer from the model
-        compiled before: `GET /status` says.
+        publish of a further version leaves the entry as it was. After a `failed`
+        compile the package may still answer from the model compiled before:
+        `GET /status` says.
       required: [result, finishedAt]
       properties:
         result:
@@ -8929,7 +8930,9 @@ components:
             do not know the same way.
         message:
           type: string
-          description: What it means, in fixed words that name nothing of the package or the database.
+          description: >-
+            What it means, in fixed words that name nothing of the package or
+            the database.
         finishedAt:
           type: string
           format: date-time
