@@ -330,8 +330,8 @@ class Store:
 
     def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
         """The newest Routes stored for this subject (and this workload, when
-        named), or None. Routes are kept by question, so a workload of the
-        same questions with other searches reads the subject's."""
+        named), or None. With no workload named it may be another set's: a
+        reader keeps the questions it shares (pin.of_these_questions)."""
         got = pin_rules.newest_routes(self.rows("routes", subject_id=subject_id), subject_id, workload_id)
         return self.routes(got["routes_id"]) if got else None
 

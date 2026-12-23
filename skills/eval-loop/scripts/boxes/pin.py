@@ -106,6 +106,31 @@ def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) ->
             for q in sorted(lines) if q in shas]
 
 
+# The fields of an item that make it another question under the same qid. Its split, its tags, whose searches
+# it is measured with and how many tries it takes do not.
+ASKED = tuple(k for k in values.ITEM_FIELDS if k not in ("qid", "split", "tags", "searchesFrom", "tries"))
+
+
+def shared_questions(st: Any, workload_id: str, w: values.Workload) -> set[str]:
+    """The questions of `w` another stored Workload asks too, word for word (ASKED). A qid is unique in one set
+    only: two sets of one package may both have a `q1`. Empty when the record does not hold that Workload:
+    nothing then says what its questions were."""
+    if workload_id == w.id:
+        return {it["qid"] for it in w.items}
+    asked = lambda it: values.sha({k: it[k] for k in ASKED if it.get(k)})  # noqa: E731
+    theirs = {r["qid"]: asked(json.loads(r["item_json"])) for r in st.rows("workload_item", workload_id=workload_id)}
+    return {it["qid"] for it in w.items if theirs.get(it["qid"]) == asked(it)}
+
+
+def of_these_questions(st: Any, got: values.Routes | None, w: values.Workload) -> values.Routes | None:
+    """`got`, stored for whichever set was measured last, with only the routes of questions `w` asks too."""
+    if got is None:
+        return None
+    mine = shared_questions(st, got.workload_id, w)
+    items = [it for it in got.items if it["qid"] in mine]
+    return got if len(items) == len(got.items) else dataclasses.replace(got, workload_id=w.id, items=items)
+
+
 def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: values.Workload,
                      only_held: bool = False) -> values.Routes:
     """`got` with only the routes checked against the goldens of `w`. A Workload keeps its id when a golden is
@@ -125,9 +150,11 @@ def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: 
 
 
 def routes_now(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, s: values.Subject) -> values.Routes:
-    """The Routes of one Subject as Score may read them, storing nothing: the newest stored for it, each still
-    of its golden (of_these_goldens), else those of the set's routes files (`routes`)."""
-    got = (st.routes_of(w.id, s.id) or st.routes_of(None, s.id)) if st is not None else None
+    """The Routes of one Subject as Score may read them, storing nothing: the newest stored for it, each of a
+    question of this set (of_these_questions) and still of its golden (of_these_goldens), else those of the
+    set's routes files (`routes`)."""
+    got = (st.routes_of(w.id, s.id) or of_these_questions(st, st.routes_of(None, s.id), w)) \
+        if st is not None else None
     return of_these_goldens(got, set_dir, w) if got is not None else routes(pathlib.Path(set_dir), w, s)
 
 

@@ -5157,7 +5157,8 @@ def overfit_notes(a, st: State) -> list[dict]:
     routes = store.routes_of(None, final.subject_id) if final is not None else None
     if routes is not None:
         from boxes import pin
-        routes = pin.of_these_goldens(routes, a.set_dir, pin.workload(a.set_dir))
+        w = pin.workload(a.set_dir)
+        routes = pin.of_these_goldens(pin.of_these_questions(store, routes, w), a.set_dir, w)
     by_q = {i["qid"]: i for i in routes.items} if routes is not None else {}
     key = lambda fs: {(str(f.get("source")), str(f.get("name"))) for f in fs or []}  # noqa: E731
     out = []
