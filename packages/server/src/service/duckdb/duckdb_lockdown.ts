@@ -92,7 +92,12 @@ import {
    serializeSQL,
 } from "./single_select";
 import { sqlString } from "../core/quoting";
-import { canonicalJson, sha256Stream, short } from "../address/digest";
+import {
+   canonicalJson,
+   sha256Hex,
+   sha256Stream,
+   short,
+} from "../address/digest";
 
 /**
  * DuckDB options every Publisher instance opens with (applied in
@@ -1732,6 +1737,39 @@ async function assertMalloyParts(
    }
 }
 
+const MAX_ADMITTED_STATEMENTS = 5_000;
+
+/**
+ * The texts {@link assertStatementAllowed} has admitted, as SHA-256 digests,
+ * least recently used first: a dashboard sends the same SQL again and again,
+ * and parsing it can cost more than a small query. DuckDB's parse of a text
+ * depends on the text alone, so a text admitted on one is admitted always. No
+ * SQL is kept, and nothing is remembered of a refusal or without a parse.
+ */
+class AdmittedStatements {
+   private readonly digests = new Set<string>();
+
+   /** Of the UTF-16 the text is held as: in UTF-8, two lone surrogates read as one text. */
+   static digest(sql: string): string {
+      return sha256Hex(Buffer.from(sql, "utf16le"));
+   }
+
+   has(digest: string): boolean {
+      if (!this.digests.has(digest)) return false;
+      this.add(digest);
+      return true;
+   }
+
+   add(digest: string): void {
+      this.digests.delete(digest);
+      this.digests.add(digest);
+      if (this.digests.size > MAX_ADMITTED_STATEMENTS) {
+         this.digests.delete(this.digests.values().next().value!);
+      }
+   }
+}
+const admitted = new AdmittedStatements();
+
 /**
  * Refuse `sql` on `connection` unless it may run: on a locked instance, the
  * statements {@link refusedOnLockedInstance} or DuckDB's own parser
@@ -1747,6 +1785,8 @@ export async function assertStatementAllowed(
    sql: string,
 ): Promise<void> {
    if (!isConfigurationFrozen(connection)) return;
+   const digest = AdmittedStatements.digest(sql);
+   if (admitted.has(digest)) return;
    const internal = isInternalStatement(sql);
    const parsed = await serializeSQL(sql);
    const reason =
@@ -1758,13 +1798,23 @@ export async function assertStatementAllowed(
    // build's CTAS of the author's query included, cannot end the statement
    // it is in and start another.
    if (!internal && !operatorSetup.getStore()) {
-      const count = await countStatements(sql);
+      // The parse above already read one SELECT. Only a NUL can make the count
+      // differ from it, since the count reads the text up to the NUL.
+      const count =
+         parsed.statements?.length === 1 && !sql.includes("\0")
+            ? 1
+            : await countStatements(sql);
       if (count !== 1) {
          throw new DuckDBStatementRefusedError(
             count === undefined
                ? "SQL DuckDB's parser rejects"
                : `${count} statements in one call`,
          );
+      }
+      // Only what DuckDB judged: "not implemented" is its answer for a kind of
+      // statement it does not serialize, and any other error is no answer.
+      if (!parsed.error || parsed.errorType === "not implemented") {
+         admitted.add(digest);
       }
    }
 }
