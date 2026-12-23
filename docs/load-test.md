@@ -134,7 +134,7 @@ must be writable by uid 1000:
 ```bash
 OUT="$PWD/packages/server/k6-tests/results/m0-linux"   # git-ignored
 mkdir -p "$OUT" && chmod 777 "$OUT"
-docker run --rm --memory 8g --memory-swap 8g \
+docker run --rm --init --memory 8g --memory-swap 8g \
   -v "$PWD/packages/server/k6-tests:/publisher/packages/server/k6-tests:ro" \
   -v "$OUT:/m0" \
   <image> bun packages/server/k6-tests/perf/loaded-version-memory.ts --out /m0
@@ -148,12 +148,19 @@ bun k6-tests/perf/loaded-version-memory.ts --out DIR
 bun k6-tests/perf/loaded-version-memory.ts --out DIR-node --runtime node
 ```
 
+Each `replace` check runs until every version held has been replaced twice (`--turnovers`), and for
+at least `--minutes`. At 1 GiB that is 162 replacements of the small package, about half an hour at
+the slow pace.
+
 `--checks`, `--presets` and `--budgets-mib` narrow a run, and one that is repeated with the same
 `--out` reuses the versions it published. Loading stops at 85% of the container's memory limit
 (`--max-rss-mib`), so a limit that is too small cuts the larger packages short. The script prints one
 summary per check and writes every sample to `loaded-version-memory.json`. A server that exits on its
 own is recorded there with its exit code, signal and last sample, since one that is killed logs
-nothing. Until the budget itself exists, the script holds the number of versions the budget would
+nothing. A check that could not reach what it measures, such as a `governor` run in which back-pressure
+never set in, says `NOT ANSWERED`, and the script then exits 1, as it does for a failure. Stopped
+with Ctrl+C or SIGTERM, the script stops its server first; killed with SIGKILL, it leaves the server
+running (in the container, both end with it). Until the budget itself exists, the script holds the number of versions the budget would
 allow and unloads with `DELETE`.
 
 #### Entity fingerprints per load (#1727)

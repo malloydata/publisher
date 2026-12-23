@@ -31,7 +31,7 @@ import {
 import path from "path";
 import { loadedVersions, m0Manifest, m0Versions, slope } from "./lib/m0.ts";
 import { promSum } from "./lib/sampler.ts";
-import { startServer, type Server } from "./lib/server.ts";
+import { descendants, startServer, type Server } from "./lib/server.ts";
 
 const MIB = 2 ** 20;
 const ENV = "m0";
@@ -63,7 +63,8 @@ const USAGE = `usage: bun k6-tests/perf/loaded-version-memory.ts [options]
   --budgets-mib a,b      replace, unload: budgets to hold (default 1024,512; unload uses the first)
   --factor N             estimate: live heap per encoded byte (default 2.4 on Bun, 3.5 on Node)
   --overhead-mib N       estimate: fixed cost per version (default 10)
-  --minutes N            replace, unload: how long to replace, and to watch (default 5)
+  --minutes N            replace: replace for at least this long; unload: how long to watch (default 5)
+  --turnovers N          replace: and at least until every version held has been replaced N times (default 2)
   --slow-s N --fast-s N  replace: seconds between replacements (default 10 and 2)
   --governor-minutes N   governor: how long to watch (default 20; a version must idle 5 minutes first)
   --governor-max-mib N   governor: memory.maxBytes (default: the versions cross 80% of it partway)
@@ -106,6 +107,7 @@ const budgets = (args.get("budgets-mib") ?? "1024,512").split(",").map(Number);
 const factor = num("factor", runtime === "node" ? 3.5 : 2.4);
 const overheadMib = num("overhead-mib", 10);
 const minutes = num("minutes", 5);
+const turnovers = num("turnovers", 2);
 const governorMinutes = num("governor-minutes", 20);
 const port = num("port", 4711);
 const cgroupFile = (name: string): string | undefined => {
@@ -143,6 +145,9 @@ interface Sample extends Probe {
    loaded: number;
 }
 
+/** A check that ran but could not reach what it measures: neither an answer nor a fault. */
+class Unanswered extends Error {}
+
 const results: Record<string, unknown>[] = [];
 const save = (check: Check | "exit", data: Record<string, unknown>): void => {
    results.push({ check, ...data });
@@ -163,6 +168,48 @@ const save = (check: Check | "exit", data: Record<string, unknown>): void => {
    );
 };
 
+let interrupted = false;
+/** Once a signal has arrived nothing more may start; the handler ends the process. */
+const parkIfInterrupted = async (): Promise<void> => {
+   if (interrupted) await new Promise(() => {});
+};
+/** Killed itself, the script takes its server with it. SIGKILL cannot be caught. */
+async function interrupt(exitCode: number): Promise<void> {
+   if (interrupted) return;
+   interrupted = true;
+   console.log("\ninterrupted: stopping the server");
+   // Listed again each time: a server may have been starting. The image has no
+   // ps to list with; there the running server is asked by its own pid.
+   const running = (): number[] =>
+      [...new Set([...serverPids, ...descendants(process.pid)])].filter((pid) =>
+         sendSignal(pid, 0),
+      );
+   for (let i = 0; running().length > 0; i++) {
+      // SIGTERM once a second for 15 seconds, then SIGKILL.
+      if (i % 10 === 0) {
+         for (const pid of running()) {
+            sendSignal(pid, i < 150 ? "SIGTERM" : "SIGKILL");
+         }
+      }
+      await sleep(100);
+   }
+   process.exit(exitCode);
+}
+/** The servers started and not yet stopped. */
+const serverPids = new Set<number>();
+/** Whether the process was there to be signalled; 0 only asks. */
+function sendSignal(pid: number, signal: NodeJS.Signals | 0): boolean {
+   try {
+      process.kill(pid, signal);
+      return true;
+   } catch {
+      return false;
+   }
+}
+process.on("SIGHUP", () => void interrupt(129));
+process.on("SIGINT", () => void interrupt(130));
+process.on("SIGTERM", () => void interrupt(143));
+
 /** The server under measurement, over one package's published versions. */
 class Subject {
    private server?: Server;
@@ -182,6 +229,7 @@ class Subject {
    }
 
    async start(init: boolean, env: Record<string, string> = {}): Promise<void> {
+      await parkIfInterrupted();
       this.stopping = false;
       this.startedAt = Date.now();
       const log = path.join(out, `${this.name}.${Date.now()}.server.log`);
@@ -206,9 +254,12 @@ class Subject {
          },
       });
       this.server = server;
+      const { pid } = server.proc;
+      serverPids.add(pid);
       // A server killed by a signal logs nothing, so its end is recorded here.
       void server.proc.exited.then((code) => {
-         if (this.stopping) return;
+         serverPids.delete(pid);
+         if (this.stopping || interrupted) return;
          const end = {
             at: new Date().toISOString(),
             code,
@@ -485,10 +536,13 @@ async function steps(preset: string, shape: Shape): Promise<void> {
          loaded = reached;
          if (reached < step) break;
       }
+      // Without the point before any load: the first load warms the server up
+      // once, which is no part of what one more version costs.
+      const warm = points.slice(1);
       const per = (read: (p: (typeof points)[number]) => number) =>
          slope(
-            points.map((p) => p.after.loaded),
-            points.map(read),
+            warm.map((p) => p.after.loaded),
+            warm.map(read),
          );
       const heap = per((p) => p.after.heapBytes);
       const rss = per((p) => p.before.kernelRssBytes);
@@ -509,6 +563,9 @@ async function steps(preset: string, shape: Shape): Promise<void> {
          factor: heap && heap / encoded,
          points,
       });
+      if (heap === undefined) {
+         throw new Unanswered("a cost per version needs two steps to compare");
+      }
    } finally {
       await s.stop();
    }
@@ -521,11 +578,10 @@ async function replace(
 ): Promise<void> {
    const everyMs = num(`${pace}-s`, pace === "slow" ? 10 : 2) * 1000;
    const held = Math.max(1, Math.floor((budgetMib * MIB) / estimate(preset)));
-   const s = await subject(
-      preset,
-      "unbound",
-      held + Math.ceil((minutes * 60_000) / everyMs) + 1,
+   const most = Math.ceil(
+      Math.max((minutes * 60_000) / everyMs, turnovers * held),
    );
+   const s = await subject(preset, "unbound", held + most + 1);
    await s.start(false);
    try {
       const start = await s.sample();
@@ -537,7 +593,10 @@ async function replace(
       let k = filled;
       const began = Date.now();
       let sampled = began;
-      while (Date.now() - began < minutes * 60_000 && s.kernelRss() <= maxRss) {
+      const enough = (): boolean =>
+         k - filled >= turnovers * filled &&
+         Date.now() - began >= minutes * 60_000;
+      while (k - filled < most && !enough() && s.kernelRss() <= maxRss) {
          const t = Date.now();
          k++;
          await s.load(k);
@@ -561,7 +620,7 @@ async function replace(
       const collected = await s.sample(true);
       line("after the last, drained and collected", collected);
       console.log(
-         `  ${budgetMib} MiB held ${filled} ${preset}, ${k - filled} replaced (${pace}): RSS ${mib(settled)} MiB over the last quarter, peak ${mib(Math.max(...rss))}, ${mib(settled - start.kernelRssBytes)} over the start; ${mib(perMinute)} MiB a minute over the last half`,
+         `  ${budgetMib} MiB held ${filled} ${preset}, ${k - filled} replaced (${pace}, ${((k - filled) / filled).toFixed(1)} turnovers): RSS ${mib(settled)} MiB over the last quarter, peak ${mib(Math.max(...rss))}, ${mib(settled - start.kernelRssBytes)} over the start; ${mib(perMinute)} MiB a minute over the last half`,
       );
       save("replace", {
          preset,
@@ -570,7 +629,7 @@ async function replace(
          everyMs,
          held: filled,
          replaced: k - filled,
-         stoppedAtLimit: Math.max(...rss) > maxRss,
+         turnovers: (k - filled) / filled,
          settledRssBytes: settled,
          rssPerMinute: perMinute,
          start,
@@ -579,6 +638,11 @@ async function replace(
          drained,
          collected,
       });
+      if (filled < held || k - filled < turnovers * filled) {
+         throw new Unanswered(
+            `RSS passed --max-rss-mib with ${filled} of ${held} versions held and ${k - filled} replaced, so where it settles is not known`,
+         );
+      }
    } finally {
       await s.stop();
    }
@@ -595,8 +659,9 @@ async function unload(preset: string): Promise<void> {
       const full = await s.sample();
       line("full", full);
       for (let k = 1; k <= filled; k++) await s.remove(k);
-      await sleep(DRAIN_MS);
-      const drained = await s.sample();
+      // Sampled throughout, so a collection late in the wait is seen too.
+      const draining = await s.watch(DRAIN_MS, 2000);
+      const drained = draining.at(-1)!;
       line("unloaded and drained", drained);
       const idle = await s.watch(minutes * 60_000);
       line(`${minutes} minutes later, no collection forced`, idle.at(-1)!);
@@ -604,30 +669,38 @@ async function unload(preset: string): Promise<void> {
       line("collected", collected);
       const after = await s.watch(minutes * 60_000);
       line(`${minutes} minutes later`, after.at(-1)!);
-      // Half of what a collection returns, already returned without one.
-      const own = idle.findIndex(
-         (p) => p.heapBytes < (drained.heapBytes + collected.heapBytes) / 2,
-      );
+      // The versions are gone once less than half their live heap is held. A
+      // collection early in the drain returns only what loading left behind,
+      // so a mere fall in the heap does not show it.
+      const half =
+         collected.heapBytes +
+         (filled * PRESETS[preset]!.encodedMib * factor * MIB) / 2;
+      const own = [...draining, ...idle].find((p) => p.heapBytes < half);
       const apart = Math.max(
          ...[full, drained, ...idle, collected, ...after].map(
             (p) => Math.abs(p.rssBytes - p.kernelRssBytes) / p.kernelRssBytes,
          ),
       );
       console.log(
-         `  the runtime ${own < 0 ? "did not collect on its own" : `collected on its own within ${idle[own]!.s - drained.s} s`}; the two RSS readings differ by at most ${(apart * 100).toFixed(0)}%`,
+         `  the runtime ${own ? `collected the versions on its own, ${own.s - full.s} s after the last load` : "did not collect the versions on its own"}; the two RSS readings differ by at most ${(apart * 100).toFixed(0)}%`,
       );
       save("unload", {
          preset,
          held: filled,
-         collectedOnItsOwn: own >= 0,
+         collectedOnItsOwnAfterS: own ? own.s - full.s : null,
          rssReadingsApart: apart,
          start,
          full,
-         drained,
+         draining,
          idle,
          collected,
          after,
       });
+      if (full.heapBytes < half) {
+         throw new Unanswered(
+            "the versions held too little heap to tell whether the runtime collected them",
+         );
+      }
    } finally {
       await s.stop();
    }
@@ -673,7 +746,9 @@ async function governor(preset: string): Promise<void> {
       line(crossed ? "back-pressure on" : "back-pressure never set in", at);
       if (!crossed) {
          save("governor", { preset, maxBytes: max, crossed, at });
-         return;
+         throw new Unanswered(
+            `back-pressure never set in with ${k} versions asked for and memory.maxBytes at ${mib(max)} MiB; lower --governor-max-mib`,
+         );
       }
       const samples: (Sample & { backpressure: boolean })[] = [];
       for (
@@ -716,6 +791,7 @@ async function governor(preset: string): Promise<void> {
 
 mkdirSync(out, { recursive: true });
 let failed = 0;
+let unanswered = 0;
 const run = async (
    what: string,
    check: Check,
@@ -726,8 +802,15 @@ const run = async (
    try {
       await f();
    } catch (error) {
-      failed++;
+      await parkIfInterrupted();
       const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof Unanswered) {
+         unanswered++;
+         console.log(`  NOT ANSWERED: ${message}`);
+         save(check, { what, unanswered: message });
+         return;
+      }
+      failed++;
       console.log(`  FAILED: ${message}`);
       save(check, { what, failed: message });
    }
@@ -758,6 +841,6 @@ await run("saved", "saved", async () => {
    save("saved", { skipped: "C2a does not exist" });
 });
 console.log(
-   `\n${failed} check(s) failed; results in ${path.join(out, "loaded-version-memory.json")}`,
+   `\n${failed} check(s) failed, ${unanswered} not answered; results in ${path.join(out, "loaded-version-memory.json")}`,
 );
-process.exit(failed ? 1 : 0);
+process.exit(failed + unanswered > 0 ? 1 : 0);

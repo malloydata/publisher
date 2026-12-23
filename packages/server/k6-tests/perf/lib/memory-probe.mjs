@@ -18,6 +18,9 @@ import { isMainThread } from "node:worker_threads";
 const port = Number(process.env.M0_PROBE_PORT ?? "");
 if (isMainThread && port > 0) {
    const isBun = process.versions.bun !== undefined;
+   // As the server's heap gauge reads it (src/heap_used.ts): under Bun,
+   // process.memoryUsage().heapUsed lags to the last collection.
+   const { heapSize } = isBun ? await import("bun:jsc") : {};
    const collect = isBun ? () => globalThis.Bun.gc(true) : globalThis.gc;
    http
       .createServer(async (req, res) => {
@@ -33,7 +36,7 @@ if (isMainThread && port > 0) {
             JSON.stringify({
                // As the memory governor and the RSS gauge read it.
                rssBytes: process.memoryUsage.rss(),
-               heapBytes: process.memoryUsage().heapUsed,
+               heapBytes: heapSize?.() ?? process.memoryUsage().heapUsed,
                // Bun has no such ceiling, and asking it walks the heap.
                heapLimitBytes: isBun
                   ? undefined
