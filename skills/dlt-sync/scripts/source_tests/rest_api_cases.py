@@ -298,21 +298,20 @@ class RestApiTests(Support):
     # --- a data_selector walks one list, one row per element
 
     @parametrize(
-        "over, said, fix",
+        "over, named",
         [
-            ({"data_selector": "results[*].hits[*]"}, "data_selector takes `$`, keys and single indexes, with at most one [*]", "(results[0].hits[*]), or select the outer list and land the inner one as a column"),
-            ({"columns": {"id": "a.id", "at": "tags[*]"}}, "columns.at takes `$`, keys and single indexes", "['a b']"),
-            ({"paginator": {"type": "page_number", "total_path": "a b"}}, "paginator.total_path takes `$`, keys and single indexes", "['a b']"),
-            ({"method": "POST", "paginator": {"type": "cursor", "cursor_body_path": "$.after"}}, "paginator.cursor_body_path takes keys of letters, digits, `_`, `@` and `-`, joined by dots", "page.after"),
+            ({"data_selector": "results[*].hits[*]"}, "settings.data_selector"),
+            ({"columns": {"id": "a.id", "at": "tags[*]"}}, "settings.columns.at"),
+            ({"paginator": {"type": "page_number", "total_path": "a b"}}, "settings.paginator.total_path"),
+            ({"method": "POST", "paginator": {"type": "cursor", "cursor_body_path": "$.after"}}, "settings.paginator.cursor_body_path"),
         ],
     )
-    def test_a_path_the_manifest_does_not_take_is_named_with_what_a_path_takes(self, over, said, fix):
+    def test_a_path_the_manifest_does_not_take_is_refused_by_its_settings_name(self, over, named):
         self.monkeypatch().setattr(dlt_sync, "load_builtin", lambda path: rest_api)
         settings = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}, **over}
         with self.assertRaises(dlt_sync.Refusal) as refused:
             self.open_case({"settings": settings, "columns": {"id": "number", "at": "string"}})
-        self.assertEqual(str(refused.exception), said)
-        self.assertIn(fix, refused.exception.fix)
+        self.assertEqual(str(refused.exception), f"{named} is malformed")
 
     @parametrize("paginator", ["page_number", {"type": "offset", "limit": 2}])
     def test_a_key_after_the_list_pages_to_the_end(self, paginator):
@@ -738,7 +737,7 @@ class RestApiTests(Support):
                     continue
                 with self.assertRaises(dlt_sync.Refusal) as refused:
                     self.open_case(case)
-                self.assertTrue(str(refused.exception).startswith(case["refused"]), str(refused.exception))
+                self.assertTrue(str(refused.exception).removeprefix("settings.").startswith(case["refused"]), str(refused.exception))
 
     def open_case(self, case) -> None:
         """A case as the child runs it: the run's input, the source's plan, and the pull up to its first request."""
@@ -883,6 +882,12 @@ class RestApiTests(Support):
         mock = self.pages(page([row]))
         mapped = {"user_name": "userName", "first_tag": "tags[0]"}
         self.assertEqual(self.pull(self.settings(mock, columns=mapped), columns={"id": "number"}, preview=True), [{"user_name": "a", "tags": ["t"], "first_tag": "t"}])
+
+    @parametrize("preview", [False, True])
+    def test_a_null_columns_entry_is_unset(self, preview):
+        mock = self.pages(page(rows(1)))
+        unset = {"id": None, "nope": None, "Not A Name": None}
+        self.assertEqual(self.pull(self.settings(mock, columns=unset), columns={"id": "number"}, preview=preview), rows(1))
 
     def test_a_preview_refuses_two_fields_of_one_name_and_a_name_that_holds_the_secret(self):
         for row, code, said in (({"userName": 1, "user_name": 2}, "type-mismatch", "columns"), ({TOKEN: 1}, "secret-in-rows", "field name")):

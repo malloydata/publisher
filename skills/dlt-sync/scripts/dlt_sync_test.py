@@ -1821,7 +1821,7 @@ class RuleBreachTests(unittest.TestCase):
     def test_an_additional_properties_type_is_held_to_every_key_the_rule_does_not_name(self):
         rule = {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": {"type": "string", "maxLength": 3}}
         self.assertIsNone(self.breach(rule, {"n": 1, "a": "ok", "b": None}))
-        for bad, text in (({"LEAKY": 7}, "a value of settings.x must be of type string"), ({"LEAKY": "long LEAKY"}, "a value of settings.x is over 3 characters"), ({"n": "1"}, "settings.x.n must be of type integer")):
+        for bad, text in (({"LEAKY": 7}, "settings.x.LEAKY must be of type string"), ({"LEAKY": "long LEAKY"}, "settings.x.LEAKY is over 3 characters"), ({"n": "1"}, "settings.x.n must be of type integer")):
             self.assertEqual(self.breach(rule, bad), text, bad)
 
     def test_a_value_key_is_a_member_the_object_must_hold(self):

@@ -678,7 +678,7 @@ def secret_fields(spec: Any) -> set[str]:
     return {name for name, hint in spec.get_resolvable_fields().items() if is_secret_hint(hint)}
 
 
-def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any], explain: Callable[[str, Any], None] | None = None) -> dict[str, Any]:
+def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> dict[str, Any]:
     """The settings the run gives, a null or blank one unset, once they and the secrets fit the source's manifest.
 
     The server checks the settings against the manifest first; this is the second check. A message names the side and key, never a value."""
@@ -699,8 +699,6 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
         else:
             fault = f"settings.{key} is missing" if rule.get("required") else None
         if fault:
-            if explain and key in sent["settings"]:
-                explain(key, sent["settings"][key])  # the source's own refusal, where it has one
             raise Refusal(fault, "fix the sync's settings")
     for group in manifest.get("atLeastOne", ()):
         if not any(key in sent[side] for side, _, key in (name.partition(".") for name in group)):
@@ -1510,33 +1508,25 @@ def convert_column(column: Any, kind: str, name: str, builtin: bool = False) -> 
 
 
 def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[str], str], partial: bool = False, builtin: bool = False) -> Any:
-    """The item cut to the declared fields (matched after snake_case) and each value converted to its declared type under its column's name, so an undeclared field never reaches dlt.
+    """The item cut to the declared fields (matched after snake_case) and each value converted to its declared type, so an undeclared field never reaches dlt.
 
     With `partial` an undeclared field stays, as it would with no declaration at all: only the declared ones are converted."""
     import pyarrow as pa
 
-    def column_of(name: str, present: Collection[str]) -> str:
-        # dlt reads `a__b` as a path, not as the column `a_b`; beside a field already named `a_b` it keeps its own name.
-        column = normalize(name)
-        return column if column in declared and column not in present else name
-
-    def columns_of(names: list[str]) -> list[str]:
-        renamed = [column_of(name, names) for name in names]  # two that would share a name keep their own, for dlt to refuse
-        return [new if renamed.count(new) == 1 else name for name, new in zip(names, renamed, strict=True)]
-
     if isinstance(item, dict):
         if partial:
-            return {column_of(key, item): convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
-        return {column_of(key, item): convert_value(value, declared[normalize(key)], builtin, key) for key, value in item.items() if normalize(key) in declared}
+            return {key: convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
+        return {key: convert_value(value, declared[normalize(key)], builtin, key) for key, value in item.items() if normalize(key) in declared}
     if isinstance(item, (pa.Table, pa.RecordBatch)):
         item = support.dense(item)
         if partial:
             names = list(item.schema.names)
             columns = [convert_column(item.column(name), declared[normalize(name)], name) if normalize(name) in declared else item.column(name) for name in names]
-            return json_hinted(type(item).from_arrays(columns, names=columns_of(names)))
+            return json_hinted(type(item).from_arrays(columns, names=names))
         names = [name for name in item.schema.names if normalize(name) in declared]
         columns = [convert_column(item.column(name), declared[normalize(name)], name, builtin) for name in names]
-        return type(item).from_arrays(columns, names=columns_of(names))
+        # A built-in's columns take the names dlt would read, since it reads `a__b` as a path; an author's source keeps its own.
+        return type(item).from_arrays(columns, names=[normalize(name) for name in names] if builtin else names)
     if isinstance(item, list):
         return [declared_item(entry, declared, normalize, partial, builtin) for entry in item]
     if item is None:  # dlt skips it
@@ -1880,7 +1870,7 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
         if kind not in module.MANIFEST.get("auth", ()):
             raise Refusal(f"{run.source} takes no {kind} credential", "name a credential whose auth.type the source takes")
     session = load_credentials().CredentialSession(run.credential, run.secrets, run.forms)
-    settings = check_manifest(module.MANIFEST, run.settings, run.secrets, getattr(module, "explain", None))
+    settings = check_manifest(module.MANIFEST, run.settings, run.secrets)
     plan = module.plan(settings)
     (declared,) = module.MANIFEST["streams"]
     opened: dict[str, Pullable | BaseException] = {}

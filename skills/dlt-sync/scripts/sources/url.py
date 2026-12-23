@@ -8,6 +8,9 @@
 
 `MANIFEST` states the settings and their defaults, `plan` the stream's and `pull` reads it. The stream is always `file`. A query in `settings.url` is refused, since settings are read back and logged. A csv and a json file are read as UTF-8.
 
+Fields that are one column as dlt normalises names (`a__b` and `a_b`, `Amount` and `amount`, `id` twice) are told apart by
+a suffix, and a pull whose type declares that column is refused, so it never picks one of them.
+
 The child parses internet bytes so the Publisher server never does; a source parquet is read and re-written, never
 passed through. Which hosts it may reach is the child's `network` setting, which guards every connect, redirects included.
 
@@ -30,7 +33,7 @@ import os
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -279,25 +282,25 @@ def pull(request: dlt_sync_support.PullRequest, limits: Limits = Limits()) -> It
             try:
                 content_type = download(address, path, limits.urlMaxBytes, _session(credential), settings.get("params"))
                 kind = settings.get("format") or file_format(address, content_type)
-                yield from batches(path, {**settings, "format": kind}, limits)
+                yield from batches(path, {**settings, "format": kind}, limits, request.columns)
             except MemoryError:
                 raise StreamFailure("stream-too-large") from None
     finally:
         path.unlink(missing_ok=True)
 
 
-def batches(path: Path, settings: Mapping[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
+def batches(path: Path, settings: Mapping[str, Any], limits: Limits, declared: Collection[str] = ()) -> Iterator[pa.RecordBatch]:
     """The file's arrow batches, columns named by `_names`; decoded bytes past `limits.urlMaxBytes` are stream-too-large."""
     options = _options(settings)
     decoded = 0
-    for batch in _READERS[settings["format"]](path, options, limits):
+    for batch in _READERS[settings["format"]](path, options, limits, declared):
         decoded += batch.nbytes
         if decoded > limits.urlMaxBytes:
             raise StreamFailure("stream-too-large")
-        yield batch.rename_columns(_names(batch.schema.names))
+        yield batch.rename_columns(_names(batch.schema.names, declared))
 
 
-def _csv(path: Path, options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
+def _csv(path: Path, options: dict[str, Any], limits: Limits, _declared: Collection[str]) -> Iterator[pa.RecordBatch]:
     header, skip, delimiter = options["header"], options["skip"], options["delimiter"]
     if _csv_width(path, skip, delimiter) > limits.maxColumns:
         raise StreamFailure("stream-too-large")
@@ -423,7 +426,7 @@ def _csv_width(path: Path, skip: int, delimiter: str) -> int:
     return len(rows[0])
 
 
-def _parquet(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
+def _parquet(path: Path, _options: dict[str, Any], limits: Limits, _declared: Collection[str]) -> Iterator[pa.RecordBatch]:
     if _footer_bytes(path) > PARQUET_FOOTER_MAX_BYTES:
         raise StreamFailure("stream-too-large")
     file = pq.ParquetFile(path)
@@ -481,13 +484,13 @@ def _footer_bytes(path: Path) -> int:
     return int.from_bytes(tail[:4], "little") if tail[4:] == b"PAR1" else 0
 
 
-def _json(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
+def _json(path: Path, _options: dict[str, Any], limits: Limits, declared: Collection[str]) -> Iterator[pa.RecordBatch]:
     with open(path, "rb") as probe:
         head = probe.read(DOWNLOAD_CHUNK).removeprefix(codecs.BOM_UTF8).lstrip()
         while not head and (chunk := probe.read(DOWNLOAD_CHUNK)):
             head = chunk.lstrip()
     read = _array_rows if head.startswith(b"[") else _ndjson_rows
-    yield from _row_batches(lambda: read(path), limits.maxColumns)
+    yield from _row_batches(lambda: read(path), limits.maxColumns, declared)
 
 
 def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
@@ -639,15 +642,15 @@ def _column(values: list[Any], kind: pa.DataType, name: str = "") -> pa.Array:
     return pa.array(values, type=kind)
 
 
-def _row_batches(rows: Callable[[], Iterable[tuple[dict[str, Any], int]]], max_columns: int) -> Iterator[pa.RecordBatch]:
+def _row_batches(rows: Callable[[], Iterable[tuple[dict[str, Any], int]]], max_columns: int, declared: Collection[str]) -> Iterator[pa.RecordBatch]:
     """Batches of up to BATCH_ROWS rows or BATCH_BYTES of their sizes, each key typed over the whole file.
 
     `rows` is read twice, once to type the keys and check their count and once to build, so a row late in the file cannot change a column's type.
     """
     types = _key_types(rows(), max_columns)
+    named = dict(zip(types, _names(types, declared), strict=True))
     chunk: list[dict[str, Any]] = []
     size = 0
-    named: dict[str, str] = {}
     for row, nbytes in rows():
         chunk.append(row)
         size += nbytes
@@ -660,10 +663,10 @@ def _row_batches(rows: Callable[[], Iterable[tuple[dict[str, Any], int]]], max_c
 
 def _batch(rows: list[dict[str, Any]], named: dict[str, str], types: dict[str, pa.DataType]) -> pa.RecordBatch:
     keys = list(dict.fromkeys(key for row in rows for key in row))
-    return pa.RecordBatch.from_arrays([_column([row.get(key) for row in rows], types[key], key) for key in keys], names=_names(keys, named))
+    return pa.RecordBatch.from_arrays([_column([row.get(key) for row in rows], types[key], key) for key in keys], names=[named[key] for key in keys])
 
 
-def _xlsx(path: Path, options: dict[str, Any], limits: Limits) -> Iterator[pa.RecordBatch]:
+def _xlsx(path: Path, options: dict[str, Any], limits: Limits, declared: Collection[str]) -> Iterator[pa.RecordBatch]:
     import openpyxl
     from openpyxl.xml.constants import ARC_STYLE
 
@@ -677,10 +680,10 @@ def _xlsx(path: Path, options: dict[str, Any], limits: Limits) -> Iterator[pa.Re
         whole = _shared_strings_parts(archive) | {ARC_STYLE}
         if any(member.file_size > XLSX_PART_MAX_BYTES for member in members if member.filename in whole):
             raise StreamFailure("stream-too-large")
-    yield from _row_batches(lambda: _xlsx_rows(path, options), limits.maxColumns)
+    yield from _row_batches(lambda: _xlsx_rows(path, options, declared), limits.maxColumns, declared)
 
 
-def _xlsx_rows(path: Path, options: dict[str, Any]) -> Iterator[tuple[dict[str, Any], int]]:
+def _xlsx_rows(path: Path, options: dict[str, Any], declared: Collection[str]) -> Iterator[tuple[dict[str, Any], int]]:
     """The sheet's rows keyed by column name with their sizes; opened afresh by each caller, since a read-only workbook streams its sheet once."""
     import openpyxl
 
@@ -702,7 +705,7 @@ def _xlsx_rows(path: Path, options: dict[str, Any]) -> Iterator[tuple[dict[str, 
                 raise ValueError("the sheet has no rows")
             has_header = options["header"]
             header = list(first) if has_header else []
-            names = _names(header)
+            names = _names(header, declared)
             if not has_header:
                 rows = _chain(first, rows)
             for row in rows:
@@ -710,7 +713,7 @@ def _xlsx_rows(path: Path, options: dict[str, Any]) -> Iterator[tuple[dict[str, 
                 if past.count(None) != len(past):
                     # A value past the header (a blank header cell) is named by position, never dropped; a styled blank reads as None and is not one.
                     width = len(row) - next(i for i, cell in enumerate(reversed(row)) if cell is not None)
-                    names = _names(header + [None] * (width - len(header)))
+                    names = _names(header + [None] * (width - len(header)), declared)
                 yield dict(zip(names, row, strict=False)), _cells_bytes(row)
         finally:
             workbook.close()
@@ -756,28 +759,24 @@ def _chain(first: tuple[Any, ...], rest: Iterator[tuple[Any, ...]]) -> Iterator[
     yield from rest
 
 
-def _names(header: Iterable[Any], assigned: dict[str, str] | None = None) -> list[str]:
-    """Column names from a header row: a blank becomes column_N and a repeat, as dlt normalises names, gets a suffix.
+def _names(header: Iterable[Any], declared: Collection[str] = ()) -> list[str]:
+    """Column names from a header row or a file's keys: a blank becomes column_N and a repeat, as dlt normalises names, gets a suffix.
 
-    `assigned` maps a raw key to its name across calls, for a source that names by key (a JSON array's objects) and
-    must give one key one name in every batch; a header row, whose raw names may repeat, names by position.
+    Two fields that are one column of `declared` are refused.
     """
-    keyed = assigned is not None
-    assigned = assigned if assigned is not None else {}
-    taken = {_NAMING.normalize_identifier(name) for name in assigned.values()}
+    taken: dict[str, str] = {}  # each name as dlt normalises it, to the field as the file writes it
     names: list[str] = []
     for i, cell in enumerate(header):
         raw = "" if cell is None else str(cell)
-        if keyed and raw in assigned:
-            names.append(assigned[raw])
-            continue
         name = raw.strip() or f"column_{i}"
-        while (normal := _NAMING.normalize_identifier(name)) in taken:
+        normal = _NAMING.normalize_identifier(name)
+        if normal in taken and normal in declared:
+            raise dlt_sync_support.mismatch(f"rename one of two fields in the file, which are both the column {normal}: `{taken[normal]}` and `{raw}`")
+        while normal in taken:
             name = f"{name}_{i}"
-        taken.add(normal)
+            normal = _NAMING.normalize_identifier(name)
+        taken[normal] = raw
         names.append(name)
-        if keyed:
-            assigned[raw] = name
     return names
 
 

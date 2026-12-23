@@ -245,7 +245,7 @@ def nested_to_json(item: Any) -> Iterator[Any]:
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
-    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties, additionalProperties, valueKey and propertyNames), as text that names `path` and never quotes the value or a key the rule does not name."""
+    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties, additionalProperties, valueKey and propertyNames), as text that names `path` and the key at fault and never quotes a value."""
     kind = MANIFEST_TYPES.get(rule.get("type", ""))
     if kind and (not isinstance(value, kind) or (kind is not bool and isinstance(value, bool))):
         return f"{path} must be of type {rule['type']}"
@@ -273,7 +273,7 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
                 return fault
         if isinstance(others, Mapping):
             for name, item in value.items():
-                if name not in known and item is not None and (fault := rule_breach(others, item, f"a value of {path}")):
+                if name not in known and item is not None and (fault := rule_breach(others, item, f"{path}.{name}")):
                     return fault
     return None
 

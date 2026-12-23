@@ -5,6 +5,7 @@ import gzip
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -158,6 +159,21 @@ class _Session:
 
 def _read(path: Path, fmt: str, limits: Limits = LIMITS, **options) -> pa.Table:
     return pa.Table.from_batches(list(url.batches(path, {"format": fmt, "options": options}, limits)))
+
+
+def _named_file(directory: Path, fmt: str, names: list[str]) -> Path:
+    """A one-row file of the format whose fields are `names` as written, each holding its position."""
+    path, row = directory / f"named.{fmt}", list(range(len(names)))
+    if fmt == "csv":
+        path.write_text(f"{','.join(names)}\n{','.join(map(str, row))}\n")
+    elif fmt == "parquet":
+        pq.write_table(pa.Table.from_arrays([pa.array([value]) for value in row], names=names), path)
+    elif fmt == "xlsx":
+        _workbook(path, [names, row])
+    else:
+        fields = dict(zip(names, row, strict=True))
+        path.write_text(json.dumps([fields] if fmt == "array" else fields))
+    return path
 
 
 def _csv_column(first: str, rest: str, bom: bool = False) -> bytes:
@@ -907,6 +923,42 @@ class UrlSourceTests(Support):
         path.write_text(json.dumps([{"a": 1, "": 2, "A": 3}, {"": 4, "A": 5, "a": 6}]))
         names = [batch.schema.names for batch in url.batches(path, {"format": "json"}, LIMITS)]
         self.assertEqual(names, [["a", "column_1", "A_2"], ["column_1", "A_2", "a"]])
+
+    def pulled(self, path: Path, fmt: str, declared: list[str]):
+        """A pull of the file under a type of `declared`."""
+        self.monkeypatch().setattr(url, "download", lambda target, dest, max_bytes, session=None, params=None: shutil.copy(path, dest))
+        settings = _settings(format="json" if fmt in ("array", "ndjson") else fmt)
+        return url.pull(dlt_sync_support.PullRequest(settings, dict.fromkeys(declared, "number"), None), LIMITS)
+
+    @parametrize("fmt", ["csv", "parquet", "xlsx", "array", "ndjson"])
+    def test_two_fields_that_are_one_declared_column_are_refused_by_the_names_the_file_writes(self, fmt):
+        clashes = [(["a__b", "a_b"], "a_b"), (["Amount", "amount"], "amount")]
+        if fmt not in ("array", "ndjson"):  # a json object's repeated key is one key to its parser
+            clashes.append((["id", "id"], "id"))
+        for names, column in clashes:
+            with self.subTest(names=names):
+                path = _named_file(self.tmp_path(), fmt, names)
+                with self.assertRaises(dlt_sync.Refusal) as refused:
+                    next(self.pulled(path, fmt, [column]))
+                self.assertEqual(refused.exception.code, "type-mismatch")
+                self.assertEqual(str(refused.exception), f"rename one of two fields in the file, which are both the column {column}: `{names[0]}` and `{names[1]}`")
+                table = pa.Table.from_batches(list(self.pulled(path, fmt, ["other"])))  # a repeat the type does not declare loads
+                self.assertEqual(table.column_names, [names[0], f"{names[1]}_1"])
+
+    def test_a_suffix_that_holds_a_declared_column_is_a_second_field_of_it_and_one_passed_over_is_not(self):
+        path = _named_file(self.tmp_path(), "csv", ["x", "x", "x_1"])
+        with self.assertRaises(dlt_sync.Refusal):
+            next(self.pulled(path, "csv", ["x_1"]))
+        path = _named_file(self.tmp_path(), "csv", ["x_2", "x", "x"])
+        self.assertEqual(next(self.pulled(path, "csv", ["x_2"])).schema.names, ["x_2", "x", "x_2_2"])
+
+    def test_a_json_key_first_seen_in_a_later_batch_is_named_with_the_rest_before_any_row(self):
+        self.monkeypatch().setattr(url, "BATCH_ROWS", 1)
+        path = self.tmp_path() / "f.json"
+        path.write_text(json.dumps([{"Amount": 1}, {"amount": 2}]))
+        with self.assertRaises(dlt_sync.Refusal):
+            next(self.pulled(path, "array", ["amount"]))
+        self.assertEqual([batch.schema.names for batch in self.pulled(path, "array", ["other"])], [["Amount"], ["amount_1"]])
 
     @parametrize(
         ("text", "options", "names"),

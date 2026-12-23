@@ -805,8 +805,8 @@ class PartialItemTests(unittest.TestCase):
 
     def test_a_dict_keeps_its_undeclared_fields_and_converts_the_declared_ones(self):
         item = {"id": 1, "Total": "12.5", "note": {"a": 1}}
-        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE, True), {"id": 1, "total": 12.5, "note": {"a": 1}})
-        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE), {"total": 12.5})
+        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE, True), {"id": 1, "Total": 12.5, "note": {"a": 1}})
+        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE), {"Total": 12.5})
         with self.assertRaises(Refusal):
             dlt_sync.declared_item({"total": "ten"}, {"total": "number"}, self.NORMALIZE, True)
 
@@ -882,6 +882,26 @@ class RunTypeFlagTests(unittest.TestCase):
         columns, types = objects[0]
         self.assertEqual((types["seq"], columns["seq"]), ("int64", [1735711200, 1735711201, 1735711202]))  # Publisher refuses a DOUBLE cursor
         self.assertEqual(types["total"], "double")  # an ordinary number column is held to its type
+
+    def test_typing_a_column_moves_no_value_of_a_field_dlt_keeps_apart_into_it(self):
+        source = Path(self.tmp.name, "shapes.py")
+        source.write_text(
+            "import dlt\n\n"
+            "@dlt.source\n"
+            "def shapes():\n"
+            "    @dlt.resource(write_disposition='replace')\n"
+            "    def ids():\n"
+            "        yield [{'user__id': 1}, {'user__id': 2, 'user_id': 3}]\n"
+            "    @dlt.resource(write_disposition='replace')\n"
+            "    def sums():\n"
+            "        yield {'A_b': 2, 'a__b': 1}\n"
+            "    return ids, sums\n"
+        )
+        code, out, err = self.run_cli(f"{source}:shapes", "--type", "ids.user_id=number", "--type", "sums.a_b=number")
+        self.assertEqual(code, 0, out + err)
+        staged = {stream: objects[0][0] for stream, objects in self.publisher.columns_in_objects}
+        self.assertEqual(staged["ids"], {"user__id": [1.0, 2.0], "user_id": [None, 3.0]})
+        self.assertEqual(staged["sums"], {"a_b": [2.0], "a__b": [1.0]})
 
     def leaky_source(self):
         source = Path(self.tmp.name, "leaky.py")

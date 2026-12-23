@@ -1290,6 +1290,16 @@ class ChildContractTests(unittest.TestCase):
             path.unlink()
         return self.run_to_end(self.run_input("rest_api", streams=[self.column_stream("rows", columns, **stream)], settings=settings, **credential, **(run or {})))
 
+    def test_a_secret_used_as_a_column_name_or_path_of_the_settings_is_not_printed(self):
+        mock = self.api(lambda *_: (200, {}, {"items": []}))
+        secrets = {"token": "k3y 0123/+&=abc"}
+        sent = quote(secrets["token"], safe="")  # a form of it, since the harness keeps the value itself off stdin
+        for entry, said in (({sent: "a b"}, "settings.columns.*** is malformed"), ({"id": f"{sent} x"}, "settings.columns.id is malformed")):
+            with self.subTest(said):
+                events, stderr = self.rest_run(mock, {"columns": entry}, [("id", "number")], credential={"type": "bearer"}, secrets=secrets)
+                self.assertIn(said, stderr)
+                self.assert_not_said(stderr + json.dumps(events), secrets)
+
     def rows_and_codes(self, events):
         return self.rows_by_stream(events).get("rows", []), [e["code"] for e in events if e["type"] == "stream_failed"]
 
@@ -1770,11 +1780,20 @@ class ChildContractTests(unittest.TestCase):
             with self.subTest(fmt):
                 _, rows = self.url_preview_then_pull(body, fmt)
                 self.assertEqual(rows, [{"id": 1.0, "amount_c": 5.0}, {"id": 2.0, "amount_c": 6.0}])
-        # Two names that are one to dlt: the first is that name, and the second takes its position as a suffix.
+        # Two names that are one to dlt: a preview shows both, the second by its position, and a type that declares that column is refused.
         for fmt, body in self.as_each_format(pa.table({"id": [1], "a__b": [2], "a_b": [3]})).items():
-            with self.subTest("two of one name", fmt=fmt):
-                _, rows = self.url_preview_then_pull(body, fmt)
-                self.assertEqual(rows, [{"id": 1.0, "a_b": 2.0, "a_b_2": 3.0}])
+            mock = self.tls_mock(body)
+            for column, preview in (("id", True), ("a_b", True), ("a_b", False)):
+                with self.subTest("two of one name", fmt=fmt, column=column, preview=preview):
+                    for path in self.out.iterdir():
+                        path.unlink()
+                    events, stderr = self.run_to_end(self.url_input(mock, fmt, [(column, "number")], **({"preview": True} if preview else {})))
+                    if column == "id":
+                        self.assertEqual(self.previewed(events, stderr)[1], [{"id": 1.0, "a_b": 2.0, "a_b_2": 3.0}])
+                        continue
+                    self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
+                    self.assertIn("`a__b` and `a_b`", stderr)
+                    self.assertEqual(list(self.out.iterdir()), [])
 
     def test_a_preview_keeps_a_key_first_seen_in_a_later_batch(self):
         pad = "\\u0041" * 3400  # 20 KB of a line that decodes to 3.4 KB, so the second batch is under the preview's byte bound
@@ -2099,14 +2118,6 @@ class ArrowConversionTests(unittest.TestCase):
             self.refused(pa.array([{"a": 1}]), kind)
             self.refused(pa.array([[1]]), kind)
 
-
-def importable(name):
-    try:
-        __import__(name)
-    except ImportError:
-        return False
-    return True
-
     def test_a_nanosecond_time_is_text_as_python_writes_it_with_nine_digits_where_python_cannot_hold_it(self):
         import pyarrow as pa
 
@@ -2121,6 +2132,14 @@ def importable(name):
             with self.subTest(str(kind)):
                 ticks, texts = zip(*values, strict=True)
                 self.assertEqual(self.convert(pa.array(ticks, kind), "string").to_pylist(), list(texts))
+
+
+def importable(name):
+    try:
+        __import__(name)
+    except ImportError:
+        return False
+    return True
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
@@ -2147,24 +2166,16 @@ class ItemKindTests(unittest.TestCase):
         self.assert_mismatch([{"id": 1, "flag": True}, {"id": 2**53 + 1, "flag": True}])
         self.assert_mismatch(pa.table({"id": [1], "flag": [5]}))
 
-    def test_a_declared_field_is_given_its_columns_name(self):
+    def test_a_built_ins_arrow_column_is_given_its_columns_name_and_an_authors_is_not(self):
         import pyarrow as pa
 
-        normalize = dlt_sync.snake_case()
-        row, columns = {"Amount__c": 5, "Other__c": 1}, {"amount_c": "number"}
-        for partial, kept in ((False, {}), (True, {"Other__c": 1})):
+        normalize, columns = dlt_sync.snake_case(), {"amount_c": "number"}
+        item = pa.table({"Amount__c": [5]})
+        self.assertEqual(dlt_sync.declared_item(item, columns, normalize, builtin=True).to_pylist(), [{"amount_c": 5.0}])
+        for partial in (False, True):
             with self.subTest(partial=partial):
-                self.assertEqual(dlt_sync.declared_item(row, columns, normalize, partial), {"amount_c": 5.0, **kept})
-                self.assertEqual(dlt_sync.declared_item(pa.Table.from_pylist([row]), columns, normalize, partial).to_pylist(), [{"amount_c": 5.0, **kept}])
-                # A field that already has the column's name is the column; one that only normalises to it keeps its own, as an undeclared one does.
-                for two in ({"a__b": 1, "a_b": 2}, {"a_b": 2, "a__b": 1}):
-                    for item in (two, pa.Table.from_pylist([two])):
-                        out = dlt_sync.declared_item(item, {"a_b": "number"}, normalize, partial)
-                        out = out if isinstance(out, dict) else out.to_pylist()[0]
-                        self.assertEqual((out["a_b"], sorted(out)), (2.0, ["a__b", "a_b"]))
-                # Two columns that would both be renamed keep their names, so that dlt names the collision.
-                two = pa.table({"Amount": [1], "AMOUNT": [2]})
-                self.assertEqual(dlt_sync.declared_item(two, {"amount": "number"}, normalize, partial).schema.names, ["Amount", "AMOUNT"])
+                self.assertEqual(dlt_sync.declared_item(item, columns, normalize, partial).to_pylist(), [{"Amount__c": 5.0}])
+                self.assertEqual(dlt_sync.declared_item({"Amount__c": 5}, columns, normalize, partial), {"Amount__c": 5.0})
 
     @unittest.skipUnless(importable("pydantic"), "pydantic is not installed")
     def test_a_pydantic_model_and_a_list_of_them_are_converted_or_refused(self):

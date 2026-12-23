@@ -196,25 +196,6 @@ MANIFEST: dict[str, Any] = {
 _SETTINGS = MANIFEST["settings"]
 # dlt's default naming, which the child matches a declared column with too.
 _NAMING = NamingConvention()
-# What each path pattern takes, and how to write what it refuses.
-_PATHS = {
-    ROWS_PATH: ("takes `$`, keys and single indexes, with at most one [*]", "write a key with other characters as ['a b'], name a one-element wrapper by its index (results[0].hits[*]), or select the outer list and land the inner one as a column"),
-    FIELD_PATH: ("takes `$`, keys and single indexes", "write a key with other characters as ['a b']; to pick from a list, land the list as a column and pick the value in the model"),
-    BODY_PATH: ("takes keys of letters, digits, `_`, `@` and `-`, joined by dots", "name a nested key as page.after, with no index, bracket or `$`"),
-}
-
-
-def explain(setting: str, value: Any) -> None:
-    """Refuses a path its pattern does not take, naming the column or option at fault, which the manifest check's own message does not."""
-    rule = _SETTINGS[setting]
-    if isinstance(value, Mapping):
-        named = [(f"{setting}.{name}", item, rule.get("properties", {}).get(name) or rule.get("additionalProperties")) for name, item in value.items()]
-    else:
-        named = [(setting, value, rule)]
-    for name, item, inner in named:
-        said = _PATHS.get(inner.get("pattern")) if inner else None
-        if said and isinstance(item, str) and not re.fullmatch(inner["pattern"], item):
-            raise Refusal(f"{name} {said[0]}", said[1])
 
 
 def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
@@ -258,13 +239,14 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
     settings = request.settings
     credential = request.session or dlt_sync_credentials.CredentialSession()
     paginator = settings["paginator"]
+    columns = {column: path for column, path in settings.get("columns", {}).items() if path is not None}  # a null is unset
     if request.preview:  # its columns are what the author declares, so each must be a name the preview can give
-        unfit = next((c for c in settings.get("columns", {}) if not c.strip() or _NAMING.normalize_identifier(c) != c), None)
+        unfit = next((c for c in columns if not c.strip() or _NAMING.normalize_identifier(c) != c), None)
         if unfit is not None:
             use = _NAMING.normalize_identifier(unfit) if unfit.strip() else "a name with a letter or digit"
             raise dlt_sync_support.mismatch(f"columns.{unfit} is not a column name in snake_case: name it {use}")
     else:
-        undeclared = next((column for column in settings.get("columns", {}) if column not in request.columns), None)
+        undeclared = next((column for column in columns if column not in request.columns), None)
         if undeclared is not None:
             raise dlt_sync_support.mismatch(f"columns.{undeclared} is a column the stream's type does not declare")
     _refuse_what_the_credential_sends(settings, _paginator_options(paginator), credential.sends)
@@ -285,7 +267,7 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
         endpoint["json"] = _fill(settings["json"], text, typed)
     session = credential.open(dlt_requests.Client(raise_for_status=False).session, origin=settings["base_url"], page_max=PAGE_MAX_BYTES)
     (resource,) = rest_api_resources({"client": {"base_url": settings["base_url"], "session": session}, "resources": [{"name": "rows", "endpoint": endpoint}]})
-    paths = {column: _jsonpath(path, f"columns.{column}") for column, path in settings.get("columns", {}).items()}
+    paths = {column: _jsonpath(path, f"columns.{column}") for column, path in columns.items()}
     for row in resource:
         yield _columns(row, request.columns, paths, request.preview, credential.forms)
 
@@ -563,7 +545,7 @@ def _page_check(selector: Any, missing_is_empty: bool) -> Any:
         listed = [] if walked is None else [match.value for match in walked.find(body)]
         # So the paginator counts what the API pages: a missing match is a row short, and dlt takes a lone list match for the page.
         if listed and (not isinstance(listed[0], list) or len(found) != len(listed[0]) or any(isinstance(value, list) for value in found)):
-            raise Refusal("data_selector does not find one row in each element of a list", "end it at the list the API pages, and land a list inside a row as a column")
+            raise Refusal("data_selector does not find one row in each element of a list", "end it at the list the API pages, and land a list inside a row as a `string` column")
         empty = not found and (listed == [[]] or (missing_is_empty and _leaves_out_the_list(selector, body)))
         if found == [None] or not (found or empty):
             raise Refusal("data_selector finds nothing in a page, not even an empty list", "point it at the rows, or set missing_is_empty")
