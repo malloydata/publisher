@@ -659,11 +659,13 @@ def values_of(payload: Any) -> dict[str, Any]:
     value, the example or search text it matched], ...]}} for each field that came with any, in the order
     sent. `values` is always there, so an empty one says the response carried none, and a call stored
     without the key was stored before values were kept. Beside it, only when there is something to say:
-    `values_cut`, how many MAX_VALUES_KEPT left out; `values_not_checked`, the fields a warning says were
+    `values_cut`, how many MAX_VALUES_KEPT left out; `values_clipped`, the fields with a stored value longer
+    than MAX_VALUE_CHARS, kept by its start alone; `values_not_checked`, the fields a warning says were
     returned with their values not checked. That last is a note read off the server's words: no rule decides
     by it."""
     kept: dict[str, list[list[str]]] = {}
     unchecked: list[str] = []
+    clipped: list[str] = []
     cut = 0
     warned = [str(w) for w in (payload.get("warnings") if isinstance(payload, dict) else None) or []]
     for node in (payload.get("sources") if isinstance(payload, dict) else None) or []:
@@ -676,6 +678,8 @@ def values_of(payload: Any) -> dict[str, Any]:
             for v in ent.get("values") or []:
                 if not isinstance(v, dict) or v.get("value") is None:
                     continue
+                if len(str(v["value"])) > MAX_VALUE_CHARS and eid not in clipped:
+                    clipped.append(eid)
                 pair = [str(v["value"])[:MAX_VALUE_CHARS], str(v.get("search_text") or "")[:MAX_VALUE_CHARS]]
                 have = kept.setdefault(eid, [])
                 if pair in have:
@@ -689,6 +693,7 @@ def values_of(payload: Any) -> dict[str, Any]:
             if eid not in unchecked and any(w.startswith(starts) for w in warned):
                 unchecked.append(eid)
     return {"values": kept, **({"values_cut": cut} if cut else {}),
+            **({"values_clipped": clipped} if clipped else {}),
             **({"values_not_checked": unchecked} if unchecked else {})}
 
 

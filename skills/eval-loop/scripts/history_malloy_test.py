@@ -2573,6 +2573,20 @@ class AdHocJoins(Served):
         self.assertTrue(all(r["status"] for r in rows), rows)
 
 
+class TextLiterals(Served):
+    def test_a_quoted_text_is_read_as_the_server_reads_it(self):
+        """The scorer reads the stored values a route filters on off its query (score_rules.text_literal). It
+        dropped the backslash of every escape, so `\\u0047B` read as `u0047B` where the server reads `GB`."""
+        from boxes import score_rules
+        for text in (r"'\u0047B'", r"'O\'Hare'", r'"a\"b"', r"'a\\b'", r"'a\nb\tc\r\f\bz'", r"'\Gx\x41'",
+                     r"'\ud83d\ude00'", r"'\\u0047'"):
+            with self.subTest(text):
+                (row,) = SERVER.rows("done", f"run: answers -> {{ group_by: x is {text}; limit: 1 }}")
+                self.assertEqual(score_rules.text_literal(text), row["x"])
+        # Not whole: the server drops it in silence, so the scorer does not say what was meant.
+        self.assertIsNone(score_rules.text_literal(r"'\u00B'"))
+
+
 class StoredRecord(Served):
     """The local record as the model reads it: typed Parquet in the package's rows/, merged by key."""
 
