@@ -154,7 +154,7 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (under `?strict=true` with `loadErrors`, or, when
   [listener tokens](security-posture.md#bearer-token-authentication) are set and the request carries no valid one,
   `redacted: true` instead of the names) and no `reason`, and keeps that shape, except `POSTGRES_STORE_UNREACHABLE` while the
-  store's Postgres database (`store.postgresUrl`) cannot be reached, and `MEMORY_STUCK` while the memory
+  store's Postgres database (`store.postgresUrl`) cannot be reached or this server does not hold the store's lock, and `MEMORY_STUCK` while the memory
   governor is stuck on memory it cannot release. `/health/liveness` names its `reason`.
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
   one connection's database stayed busy for the whole wait. The message names the connection; the server's other
