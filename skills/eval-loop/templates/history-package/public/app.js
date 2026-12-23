@@ -2631,7 +2631,7 @@ const rightAnswer = (r, conventions = []) => (r ? [rightValue(r), isRefusal(r) ?
   r.status === 'repaired' && r.review_decision == null ? h('p', { class: 'missing', text: REPAIRED_NOTE }) : null]
   : missing('This question has no right answer recorded, so no answer to it could be scored.'))
 /**
- * How the right answer was worked out, folded: the two queries on the raw data (First way, Second way), what the judge
+ * How the right answer was worked out, folded: its query (and the second one a repair ran), what the agent that checked it ran, what the judge
  * accepts, and the golden's details. The judge compares an answer's result with the value, never its query.
  */
 /** What the judge accepts: the rubric's notes, the readings it takes as right, how close a figure must be, and the named wrong answers. */
@@ -2653,8 +2653,9 @@ function workedOut(r) {
     rows === undefined ? null : [h('p', { class: 'missing', text: 'It returned:' }), valueView(rows)])
   const rest = Object.fromEntries(Object.entries(g).filter(([k]) => !['verification', 'verifiedBy', 'evidence', 'rubric', 'mustState'].includes(k)))
   return more('How it was worked out',
-    h('p', { class: 'lead2__say', text: 'The right answer is fixed ahead of time. Where the data settles it, two different queries on the raw data, in a separate package and without the model, must agree. Where the model’s own definition, a person or a document settles it, the queries on the raw data only check it. The judge compares an answer’s result with this value; it never compares query text.' }),
-    r.canonical_query || r.verify_query ? h('div', { class: 'pair' }, way('First way', r.canonical_query, showRows ? rec.truthRows ?? null : undefined), way('Second way', r.verify_query, showRows ? rec.verifyRows ?? null : undefined)) : null,
+    h('p', { class: 'lead2__say', text: 'The right answer is fixed ahead of time. A query gives its value, on the model, on the raw data, or on both, and an agent that did not write it checks it with queries of its own. Where the model and the raw data disagree, a person decides. The judge compares an answer’s result with this value; it never compares query text.' }),
+    r.canonical_query || r.verify_query ? h('div', { class: 'pair' }, way(r.verify_query ? 'First way' : 'The query', r.canonical_query, showRows && rec.truthRows ? rec.truthRows : undefined), r.verify_query ? way('Second way', r.verify_query, showRows ? rec.verifyRows ?? null : undefined) : null) : null,
+    arr(rec.confirmation?.checks).length ? part('What the agent that checked it ran', h('ul', { class: 'story' }, arr(rec.confirmation.checks).map((c) => h('li', {}, h('pre', { class: 'text', text: String(c.query || '') }), h('p', { class: 'missing', text: `It shows: ${c.shows ?? ''}` }))))) : null,
     secondLost ? h('p', { class: 'missing', 'data-second-way': 'not-stored', text: SECOND_WAY_NOT_STORED }) : null,
     r.agreement_note ? h('p', { class: 'missing', text: `The comparison says: ${r.agreement_note}.` }) : null,
     arr(g.evidence).length ? part('Why the data cannot answer it', h('ul', { class: 'story' }, arr(g.evidence).map((e) => h('li', {}, h('pre', { class: 'text', text: String(e.query || '') }), h('p', { class: 'missing', text: `It returned: ${e.result ?? ''}` }))))) : null,

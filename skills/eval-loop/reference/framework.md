@@ -21,7 +21,7 @@ Every golden answers two questions before anything is scored.
 <!-- table: authorities -->
 | # | Authority | Example | Can raw data settle it? |
 |---|---|---|---|
-| T1 | The data | How many orders were placed in 2025? | Yes. Two independent derivations that agree are real verification. |
+| T1 | The data | How many orders were placed in 2025? | Yes. No word of the question needs a choice, so the data alone settles it. |
 | T2 | The model's definition | Revenue, where the model defines it | No. The definition is the truth. Raw data can only check the model for bugs. |
 | T3 | A business definition that is not in the model | "Summer is 4 June to 12 September". "A customer is someone we delivered to". | No. Someone has to attest it. It cannot be discovered from data. |
 | T4 | An attested value | "Sales were 100k in January" | No. The number is true and the logic behind it is unknown. An agent can guess the logic, but the guess is not verified until a person attests it or it is in the model. |
@@ -35,9 +35,9 @@ which. What verified takes, by authority (`verify_goldens.py --promote` asks `go
 <!-- table: verified -->
 | Authority | Verified when |
 |---|---|
-| The data (`data`) | Two derivations on the raw data, by different routes, agree. |
-| The model's definition (`model_definition`) | A route on the model gives the value and the raw data agrees. With no truth package: a route on a merged model gives it, the golden agent, which did not derive it, finds one field for each term (`settled`), and the golden says it rests on the model alone. |
-| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when), and two raw derivations under it agree; with no truth package, one over the model's fields. |
+| The data (`data`) | A query gives the value, on a model a person let in or on the raw data, and an agent that did not write the golden confirms it. |
+| The model's definition (`model_definition`) | A query on a model a person let in gives the value, and an agent that did not write the golden confirms it. No raw data query is needed. |
+| A business definition that is not in the model (`business_definition`) | Every definition it rests on that the model lacks is attested (a convention that names who or which document, and when). Then as for the data. |
 | An attested value (`attested_value`) | A person attests the value: --promote --attest '<who, when, how>'. The logic behind it is not checked. |
 | Nobody (`nobody`) | Its rubric states the readings it accepts, each with its value, or leaves the answer to the policy for an unclear question. |
 <!-- end table -->

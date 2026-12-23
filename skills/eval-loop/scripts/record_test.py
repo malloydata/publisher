@@ -5545,6 +5545,19 @@ class SearchFirstTest(Base):
                       f"a person found the golden or the question wrong (bad)", got[0])
         self.assertIn("too easy to drive improvement", got[1])
 
+    def test_a_score_says_what_its_goldens_rest_on(self):
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        by = golden_rules.VERIFIED_BY_CONFIRMED
+        for c, side in zip(cases, ("model", "model", "both")):
+            c["golden"]["verifiedBy"] = by[side]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        said = record.goldens_rest_on(argparse.Namespace(set_dir=self.set))
+        self.assertRegex(said, r"^2 of \d+ goldens rest on the model's definition\. For these the score shows the agent "
+                               r"uses the model, not that the model is right\. 1 of \d+ goldens rests on both")
+        self.baseline()
+        self.assertIn(said, self.err)                 # beside the check's score
+        self.assertIn(f"headline: {said}", self.R("show")[1])
+
     def test_the_first_search_count_is_a_headline_beside_answers_right_at_the_start_and_now(self):
         REPLAY = "the search phase's last replay of stored searches"
         self.baseline()
@@ -6707,10 +6720,42 @@ class StepsTest(Base):
         self.assertNotIn("--mcp-url", derive)
 
 
-class RoutesForKeysTest(Base):
+class ConfirmBase(Base):
+    """The real promotion (verify_goldens.py --promote), with a stand-in for the confirming agent."""
+
+    def confirming(self):
+        import confirm_golden
+        self.verdict, self.confirmed = "confirmed", []   # what the agent says; the question of each paid call
+
+        def agent(item, server, files, **kw):
+            self.confirmed.append(item["question"])
+            return {"reply": {"verdict": self.verdict, "why": "w", "checks": [{"n": 1, "shows": "s"}]}, "error": None,
+                    "ran": {1: {"query": "run: check", "rows": [{"n": 41907}], "outcome": "rows"}}, "costUsd": 0.25}
+        send, query = golden_routes.SEND, confirm_golden.verify_goldens.try_query
+        same = {"rows": [{"n": 41907}], "error": None, "path": None}
+        for p in (mock.patch.object(confirm_golden, "ask_agent", agent),
+                  mock.patch.object(golden_routes, "SEND", lambda *a: same if a[4] == "run: check" else send(*a)),
+                  mock.patch.object(confirm_golden.verify_goldens, "try_query",
+                                    lambda *a, **kw: (same["rows"], None) if a[-1] == "run: check" else query(*a, **kw)),
+                  mock.patch.object(confirm_golden, "raw_server", lambda a, givens: (a, {}, givens)),
+                  mock.patch.object(golden_routes.publisher_rest, "served_model_files", lambda *a: ({}, None))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def promote(self, words):
+        import verify_goldens
+        qids = {words[i + 1] for i, w in enumerate(words) if w == "--qid"}
+        truth = json.loads((self.set / "set.json").read_text()).get("truthPackage")
+        with contextlib.redirect_stdout(sys.stderr):
+            verify_goldens.verify(self.set, "http://truth" if truth else "", "e", promote=True, qids=qids,
+                                  minutes=float(words[words.index("--minutes") + 1]))
+        return 0, ""
+
+
+class RoutesForKeysTest(ConfirmBase):
     """`R sample-logs keys` has the routes of the new goldens that rest on the model's definition written and
-    run before it promotes: a route is the only thing that verifies one (golden_rules.verified_blocker). The
-    checks and the promotion are the real ones; the agent and the two servers are stood in for."""
+    run, and then every golden with a value confirmed. The checks and the promotion are the real ones; the
+    agents and the two servers are stood in for."""
 
     QUERY = "run: t -> { aggregate: n is secret_measure }"
 
@@ -6737,9 +6782,7 @@ class RoutesForKeysTest(Base):
 
         def call(words, env_file, capture=False):
             if len(words) > 1 and str(words[1]).endswith("verify_goldens.py"):
-                with contextlib.redirect_stdout(sys.stderr):
-                    verify_goldens.verify(self.set, "http://truth", "e", promote=True)
-                return 0, ""
+                return self.promote(words)
             got = self.fake(words, env_file, capture)
             if words[:2] == ["SCRIPT", "derive_keys.py"] and not got[0]:
                 (self.logs / "new_cases.jsonl").write_text("".join(
@@ -6757,6 +6800,7 @@ class RoutesForKeysTest(Base):
                   mock.patch.object(verify_goldens, "try_query", lambda *a, **kw: ([{"n": 41907}], None))):
             p.start()
             self.addCleanup(p.stop)
+        self.confirming()
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         self.logs, rows = self.tmp / "logs", self.tmp / "q.json"
         rows.write_text("[]")
@@ -6766,8 +6810,7 @@ class RoutesForKeysTest(Base):
     def case(qid, split):
         return {"qid": qid, "question": f"how many for {qid}?", "split": split, "state": "selected", "golden": {
             "authority": "model_definition", "kind": "scalar", "value": {"n": 41907}, "status": "provisional",
-            "canonicalQuery": "run: t -> { aggregate: n is count() }",
-            "verification": {"verifyQuery": "run: t -> { aggregate: n is sum(1) }"}}}
+            "canonicalQuery": "run: t -> { aggregate: n is count() }"}}
 
     def keys(self, *more):
         return self.R("sample-logs", "keys", "--logs", str(self.logs), *more)[0]
@@ -6793,25 +6836,47 @@ class RoutesForKeysTest(Base):
         self.assertNotIn("q-held", (self.set / "routes.jsonl").read_text())
         self.assertIn("q-held", (self.set / ledger_sealed() / "routes.jsonl").read_text())
         self.assertEqual([(r["what"], float(r["usd"])) for r in self.rows("opt_spend__")],
-                         [("derived_goldens", 0.75), ("golden_routes", 0.5)])
+                         [("derived_goldens", 0.75), ("golden_routes", 0.5), ("confirmed_goldens", 0.25),
+                          ("confirmed_goldens", 0.25)])
         self.assertIn({"step": "the golden agent's routes, for no one candidate", "usd": 0.5},
                       json.loads(self.R("show", "--json")[1])["spend"])
         # Run again, nothing is asked or stored twice.
         self.assertEqual(self.keys(), 0)
-        self.assertEqual((len(self.asked), len(self.rows("opt_golden__"))), (1, 2))
+        self.assertEqual((len(self.asked), len(self.confirmed), len(self.rows("opt_golden__"))), (1, 2, 2))
+        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_CONFIRMED["both"]})
+
+    def test_a_golden_the_agent_does_not_confirm_needs_a_person(self):
+        self.verdict = "wrong"
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
+
+    def test_a_budget_too_small_confirms_nothing_and_says_so(self):
+        with mock.patch.object(golden_rules, "CONFIRM_USD", 1e6):
+            self.R("begin", "--new", "--task", "sample-logs", "--target", TARGET, "--budget-usd", "50")
+            self.R("sample-logs", "pick", "--rows", str(self.tmp / "q.json"), "--logs", str(self.logs), "--until", "2026-12-01")
+            self.assertEqual(self.keys(), 0)
+        self.assertEqual((self.confirmed, set(self.stored().values())), ([], {("needs_review", "unchecked")}))
+        self.assertIn("2 golden(s) not confirmed, so not scored", self.err)
+
+    def test_goldens_left_when_the_turn_is_over_are_confirmed_by_the_next(self):
+        self.cases = [self.case(f"q-{i}", "dev") for i in range(6)]
+        real = self.promote
+        with mock.patch.object(self, "promote", lambda words: real([*words[:words.index("--minutes") + 1], "0",
+                                                                    *words[words.index("--minutes") + 2:]])):
+            self.assertEqual(self.keys(), 3)   # the routes are in time, and no time is left after them
+        self.assertEqual((len(self.confirmed), self.stored()), (4, {}))
+        self.assertIn("Run R sample-logs keys again", self.err)
+        self.assertEqual(self.keys(), 0)
+        self.assertEqual((len(self.confirmed), len(self.asked)), (6, 1))
+        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})
+        self.assertEqual(sum(float(r["usd"]) for r in self.rows("opt_spend__") if r["what"] == "confirmed_goldens"), 1.5)
 
     def test_a_set_with_no_truth_package_verifies_from_the_model_and_says_so(self):
         (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
         self.assertEqual(self.keys(), 0)
         self.assertEqual(self.stored(), {"q-dev": ("verified", ""), "q-held": ("verified", "")})
-        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_MODEL})
+        self.assertEqual({r["verified_by"] for r in self.rows("opt_golden__")}, {golden_rules.VERIFIED_BY_CONFIRMED["model"]})
         self.assertIn("2 verified (2 on the model alone, with no raw data check)", self.err)
-
-    def test_words_the_agent_did_not_settle_leave_a_golden_on_the_model_alone_unverified(self):
-        (self.set / "set.json").write_text(json.dumps({"name": "s", "targetModelPath": "m.malloy"}))
-        self.reply = {"questions": [{"qid": q, "routes": [{"query": self.QUERY}]} for q in ("q-dev", "q-held")]}
-        self.assertEqual(self.keys(), 0)
-        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
 
     def test_a_route_is_stored_when_it_is_made_and_a_pull_into_an_empty_folder_has_it(self):
         # No run has measured anything: a machine that starts from storage paid the golden agent for them again.
@@ -6908,11 +6973,13 @@ class RoutesForKeysTest(Base):
         self.assertEqual(len(self.asked), 1)
 
     def test_a_truth_server_checks_a_golden_on_a_model_that_is_not_merged(self):
+        """Not one the model defines: only a model a person let in says what its words mean."""
+        self.cases[1]["golden"]["authority"] = "data"
         with open(self.set / "eval.toml", "a") as f:
             f.write('[truth]\npublisher = "http://truth"\nenvironment = "e"\n')
         golden_routes.note_version(self.set, "hash-1", madeBy="w_c1")
         self.assertEqual(self.keys(), 0)
-        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})
+        self.assertEqual(self.stored(), {"q-dev": ("needs_review", "unchecked"), "q-held": ("verified", "")})
 
     def test_a_definition_the_model_lacks_is_said_and_needs_review(self):
         self.reply = {"questions": [{"qid": q, "routes": [], "missing": [{"term": "x", "why": "no such field"}]}
@@ -6921,61 +6988,51 @@ class RoutesForKeysTest(Base):
         self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
         self.assertIn("2 where the model lacks a definition, 0 could not be checked", self.err)
 
-    def test_a_stored_route_verifies_only_the_golden_and_the_model_it_was_run_on(self):
-        # A route from an earlier run gave 41906 on hash-0. It says nothing of a golden that holds 41907, nor
-        # of a model nobody has run it on. Nothing can be asked: the agent has no more to give.
+    def test_a_stored_route_is_only_a_query_to_run_again(self):
+        """What it gave once, on whatever version, verifies nothing: what it gives now does."""
+        import verify_goldens
         case = self.cases[0]
-        was = copy.deepcopy(case)
-        was["golden"]["value"]["n"] = 41906
-        # what is stored: the golden it was checked against, the model version, what is served now -> verified?
-        for why, golden, model, served, want in (
-                ("the answer changed", was, "hash-1", "hash-1", False),
-                ("the model changed", case, "hash-0", "hash-1", False),
-                ("the server is not reached", case, "hash-1", None, False),
-                ("both are the ones it was run on", case, "hash-1", "hash-1", True)):
+        for why, gives, served, want in (("it gives the value now", 41907, "hash-1", ["q-dev"]),
+                                         ("it gives another now", 41906, "hash-1", []),
+                                         ("the server is not reached", 41907, None, [])):
             with self.subTest(why):
                 (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-                (self.set / "routes.jsonl").write_text("")
-                golden_routes.write_line(self.set, golden, {
-                    "qid": "q-dev", "model": model, "goldenSha": golden_routes.golden_sha(self.set, golden),
+                golden_routes.write_line(self.set, case, {
+                    "qid": "q-dev", "model": "hash-0", "goldenSha": golden_routes.golden_sha(self.set, case),
                     "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
                     "routes": [{"state": "reproduces", "query": self.QUERY}]})
-                self.served = served
-                import verify_goldens
+                self.modelled, self.served = gives, served
                 got = verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)
-                self.assertEqual(got["promoted"], ["q-dev"] if want else [])
-                status = json.loads((self.set / "cases.jsonl").read_text())["golden"]["status"]
-                self.assertEqual(status, "verified" if want else "provisional")
+                self.assertEqual(got["promoted"], want)
 
-    def test_a_route_says_nothing_of_rows_changed_since_or_of_another_reading(self):
+    def test_a_route_of_another_reading_says_nothing_of_the_golden_s_value(self):
+        import verify_goldens
+        send = golden_routes.SEND
+        no = {"rows": None, "error": "HTTP 400: 't' is not defined", "path": None}
+        with mock.patch.object(golden_routes, "SEND", lambda *a: send(*a) if a[4] in (self.QUERY, "run: check") else no):
+            for reading, want in ((1, []), (0, ["q-dev"])):
+                (self.set / "cases.jsonl").write_text(json.dumps(self.cases[0]) + "\n")
+                golden_routes.write_line(self.set, self.cases[0], {
+                    "qid": "q-dev", "model": "hash-1", "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces",
+                    "missing": [], "goldenSha": sha_of(self.set, "q-dev"),
+                    "routes": [{"state": "reproduces", "query": self.QUERY, "reading": reading}]})
+                self.assertEqual(verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)["promoted"],
+                                 want)
+
+    def test_a_golden_whose_rows_file_changed_or_is_gone(self):
         import golden_rows
         import ledger
-        import verify_goldens
         case = copy.deepcopy(self.cases[0])
-        golden = case["golden"]
-
-        def promoted(line: dict) -> list:
-            golden["status"] = "provisional"
-            (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-            (self.set / "routes.jsonl").write_text(json.dumps(line) + "\n")
-            return verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)["promoted"]
-        line = lambda **r: {"qid": "q-dev", "model": "hash-1", "goldenSha": sha_of(self.set, "q-dev"),  # noqa: E731
-                            "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
-                            "routes": [{"state": "reproduces", "query": self.QUERY, **r}]}
-        # A route of the rubric's second reading gives that reading's value, not the golden's.
-        self.assertEqual([promoted(line(reading=n)) for n in (1, 0)], [[], ["q-dev"]])
-        # Rows kept in a file: the path is the same, and the golden is another once they change.
-        golden.update(kind="rows", path="key.csv")
-        del golden["value"]
+        case["golden"].update(kind="rows", path="key.csv")
+        del case["golden"]["value"]
         rows = self.set / "key.csv"
         rows.write_text("n\n41906\n")
         (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-        old, version = line(), ledger.dataset_sha(self.set)
+        old, version = sha_of(self.set, "q-dev"), ledger.dataset_sha(self.set)
         rows.write_text("n\n41907\n")
-        self.assertNotEqual(ledger.dataset_sha(self.set), version)
-        self.assertEqual(promoted(old), [])
-        self.assertEqual(promoted(line()), ["q-dev"])
-        # With the file gone no line counts, nothing is written or asked for, and the refusals say what to do.
+        # The path is the same, and the golden is another once its rows change.
+        self.assertNotEqual((sha_of(self.set, "q-dev"), ledger.dataset_sha(self.set)), (old, version))
+        # With the file gone nothing is written or asked for, and the refusals say what to do.
         rows.unlink()
         self.assertEqual(golden_routes.routes_for(self.set, "hash-1"), {})
         with self.assertRaises(golden_rows.GoldenRowsError):
@@ -7004,11 +7061,11 @@ class RoutesForKeysTest(Base):
         self.assertIn(f"golden_routes.py ask --set {self.set} --qid q-dev --held-out (one paid call)", self.err)
         self.assertNotIn("q-held", self.err[self.err.index("# routes for"):])
 
-    def test_an_agent_call_that_fails_still_stores_the_goldens(self):
+    def test_a_failed_call_for_routes_does_not_stop_the_confirming(self):
         with mock.patch.object(golden_routes, "SPAWN", side_effect=OSError("no claude")):
             self.assertEqual(self.keys(), 0)
-        self.assertEqual(set(self.stored().values()), {("needs_review", "unchecked")})
-        self.assertIn("not checked: no claude", self.err)
+        self.assertEqual({s for s, _ in self.stored().values()}, {"verified"})   # its own query runs on the model
+        self.assertIn("2 verified", self.err)
 
     def test_a_turn_with_too_little_time_left_waits_once_and_loses_nothing(self):
         # Deriving took 5 of the 7 minutes: the call waits for the next turn, with the cases kept to store.
@@ -7027,7 +7084,7 @@ class RoutesForKeysTest(Base):
         self.assertEqual((len(self.asked), {s for s, _ in self.stored().values()}), (1, {"verified"}))
 
 
-class FirstRoutesTest(Base):
+class FirstRoutesTest(ConfirmBase):
     """`R measure` has the routes of goldens that have none on the served model version written before run a
     of a baseline check. Without them the record held no route, every wrong answer's search outcome read
     `undecided`, and nothing could say whether search caused it. The agent, the model server and the answer
@@ -7074,6 +7131,9 @@ class FirstRoutesTest(Base):
                   mock.patch.object(record, "search_ready", lambda a, st: None)):
             x.start()
             self.addCleanup(x.stop)
+        self.confirming()
+        record.call = lambda words, env_file, capture=False: self.promote(words) if len(words) > 1 and str(
+            words[1]).endswith("verify_goldens.py") else self.fake(words, env_file, capture)
 
     def begin(self, *more):
         self.R("begin", "--task", "improve-quality", "--target", TARGET, *more)
@@ -7186,10 +7246,12 @@ class FirstRoutesTest(Base):
         self.assertEqual(self.asked[1:], [["q9"]])   # the rest carried over, free
         g = self.q9()
         self.assertEqual((g["authority"], g["value"], g["status"], g["verifiedBy"], g["repair"]["act"]),
-                         ("model_definition", {"n": 41907}, "verified", golden_rules.VERIFIED_BY_MODEL, "defined"))
+                         ("model_definition", {"n": 41907}, "verified", golden_rules.VERIFIED_BY_CONFIRMED["model"], "defined"))
         self.assertIn("now defined: q9", self.err)
         self.assertNotIn("41907", self.err)
-        self.assertIn("2", [r["revision"] for r in self.rows("opt_golden__") if r["qid"] == "q9"])
+        # Verified once an agent confirmed it, and stored so.
+        self.assertIn(("2", "verified"), [(r["revision"], r["status"]) for r in self.rows("opt_golden__") if r["qid"] == "q9"])
+        self.assertEqual(self.confirmed, ["how many q9?"])
         self.R("measure")
         self.assertEqual(len(self.asked), 2)
 

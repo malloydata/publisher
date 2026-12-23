@@ -133,7 +133,7 @@ test('a question that is not scored says why, and what to do', () => {
   const disagreed = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'disagreed' })
   assert.equal(disagreed.why, 'two ways of working out the answer give different values; both are kept until someone says which is right, and why')
   assert.match(disagreed.todo, /R review --accept/)
-  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, "no truth model checked it, or it rests on the model's definition and no route on the model gave its value")
+  assert.equal(notScored({ effective_status: 'needs_review' }, { needs_review_because: 'unchecked' }).why, 'no query gave its value where it could be checked, or the agent that checked it called it wrong or could not tell (`confirmation` in its gold/ record says why)')
   const held = notScored({ effective_status: 'needs_review' }, { needs_review_because: 'held', golden_json: JSON.stringify({ repair: { reason: 'two fair readings' } }) })
   assert.equal(held.why, 'the repair agent could not settle it during a run')
   assert.match(held.todo, /R repair --decide/)
@@ -2247,7 +2247,7 @@ test('under a right answer: who settles it, each definition a person gave with i
   const conventions = [{ id: 'summer', term: 'summer', means: '"Summer" means 25 May to 15 September', source: { by: 'the business', document: 'as-received/questions.md', when: '2026-09-21' } }]
   // The data settles it, or the golden states nobody: the two derivations are the whole story.
   assert.deepEqual(settledLines({ authority: 'data', agree: true }), ['Worked out two ways from the raw data, without the model. Both agree.'])
-  assert.deepEqual(settledLines({ authority: '', agree: null }), ['Worked out from the raw data, without the model.'])
+  assert.deepEqual(settledLines({ authority: '', agree: null }), ['Worked out with one query.'])
   // A business definition names its authority and its attested source, and never reads as raw data alone.
   const said = settledLines({ authority: 'business_definition', agree: true, golden_json: JSON.stringify({ definitions: [{ term: 'summer', source: 'attested', convention: 'summer' }, { term: 'sales', source: 'model', field: 'measure:order_items:total_sales' }] }) }, conventions)
   assert.equal(said[0], `Who settles it: ${FW.authorities.business_definition.replace(/^./, (c) => c.toLowerCase())}.`)
@@ -2259,13 +2259,22 @@ test('under a right answer: who settles it, each definition a person gave with i
   assert.deepEqual(nobody, [`Who settles it: ${FW.authorities.nobody.toLowerCase()}.`, `best: ${FW.rests_on.nobody}.`, 'A right answer says which reading it took.'])
 })
 
+test('a right answer another agent confirmed says what gave its value', async () => {
+  const { settledLines } = await import('./words.js')
+  for (const said of Object.values(FW.confirmed)) {
+    const line = `${said[0].toUpperCase()}${said.slice(1)}.`
+    assert.deepEqual(settledLines({ authority: 'data', agree: null, verified_by: said }), [line])
+    assert.equal(settledLines({ authority: 'model_definition', agree: null, verified_by: said }).at(-1), line)
+  }
+})
+
 test('a right answer says two ways agree only when the second query is stored', async () => {
   const { settledLines, agreeShown, SECOND_WAY_NOT_STORED } = await import('./words.js')
   // Paid run 7: the record said the two ways agreed, and the stored golden held no second query.
   const lost = { authority: 'business_definition', agree: true, canonical_query: 'run: a', verify_query: null, golden_json: '{}' }
   assert.equal(agreeShown(lost), null)
-  assert.deepEqual(settledLines(lost).slice(1), ['Under that definition, the value was worked out from the raw data, without the model.'])
-  assert.deepEqual(settledLines({ authority: 'data', agree: true, verify_query: '' }), ['Worked out from the raw data, without the model.'])
+  assert.deepEqual(settledLines(lost).slice(1), ['Under that definition, the value was worked out with one query.'])
+  assert.deepEqual(settledLines({ authority: 'data', agree: true, verify_query: '' }), ['Worked out with one query.'])
   assert.doesNotMatch(settledLines(lost).join(' ') + SECOND_WAY_NOT_STORED, /Both agree|two ways/)
   // With the second query stored, the two ways are said as before; a disagreement too.
   assert.equal(agreeShown({ agree: true, verify_query: 'run: b' }), true)

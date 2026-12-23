@@ -208,7 +208,7 @@ source: questions is duckdb.sql("""
   #(doc) One question's golden and how it was verified. Filter on qid.
   view: key is {
     group_by: qid, question, split, tags, golden_kind, golden_status, golden_value, must_state,
-      rubric, derived_first, derived_second, verify_note, canonical_query, verify_query
+      rubric, verify_note, canonical_query, verify_query
   }
 }
 

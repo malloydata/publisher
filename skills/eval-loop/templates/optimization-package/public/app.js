@@ -365,7 +365,7 @@ function qualityAnswer(root, run, qid) {
     rowsOr(body, r, "This question is not in the current eval set.", (rows) => {
       const x = rows[0];
       return facts([["Must say", x.must_state], ["Rubric", x.rubric], ["Key status", x.golden_status],
-        ["First derivation", x.derived_first], ["Second derivation", x.derived_second], ["Note", x.verify_note],
+        ["Note", x.verify_note],
         ["Key query", x.canonical_query ? el("pre", null, x.canonical_query) : null],
         ["Check query", x.verify_query ? el("pre", null, x.verify_query) : null]]);
     });
@@ -424,8 +424,8 @@ function questionDetail(root, qid) {
     rowsOr(body, r, "Not in the eval set.", (rows) => {
       const x = rows[0];
       return [el("h2", null, x.question), facts([["Split", x.split], ["Tags", x.tags], ["Must say", x.must_state],
-        ["Rubric", x.rubric], ["Key status", x.golden_status], ["First derivation", x.derived_first],
-        ["Second derivation", x.derived_second], ["Note", x.verify_note],
+        ["Rubric", x.rubric], ["Key status", x.golden_status],
+        ["Note", x.verify_note],
         ["Key query", x.canonical_query ? el("pre", null, x.canonical_query) : null],
         ["Check query", x.verify_query ? el("pre", null, x.verify_query) : null]])];
     });

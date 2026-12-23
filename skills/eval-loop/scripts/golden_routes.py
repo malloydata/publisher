@@ -44,9 +44,9 @@ values kept, and is not scored until someone says which is right and why
 (`resolve`).
 
 The agent also says which field each word of the question means, and which other
-published fields fit as well (`settled`). A golden that rests on the model is
-verified only from that and a route on a model a person let in (`unmerged`;
-verify_goldens.py --promote). When another field fits and gives another value, a
+published fields fit as well (`settled`). No route verifies a golden: another
+agent confirms it, on a model a person let in (`unmerged`; confirm_golden.py,
+which verify_goldens.py --promote runs). When another field fits and gives another value, a
 golden not yet verified becomes one nobody defines, with both readings. And when
 such a model defines a term a golden calls undefined, the golden takes the
 field's value (golden_rules.defined_blocker says when). Those two, and a
@@ -378,15 +378,12 @@ def unmerged(set_dir: pathlib.Path, server: Server) -> str | None:
             f"commit it, merge it there and git fetch, or check out and serve {branch}")
 
 
-def awaits_merge(set_dir: pathlib.Path, golden: dict[str, Any] | None) -> bool:
+def awaits_merge(golden: dict[str, Any] | None) -> bool:
     """Whether only a merged model (`unmerged`) can settle this golden: it calls a term undefined, or it is not
-    verified yet, rests on the model's definition, and the set names no truth server to check its value on."""
+    verified yet and rests on the model's definition."""
     g = golden or {}
-    if golden_rules.undefined_terms(g):
-        return True
-    cfg = config.load(set_dir)
-    return (golden_rules.status_of(g) == "provisional" and golden_rules.authority_of(g) == "model_definition"
-            and not (cfg.truth_publisher() and (cfg.set_meta or {}).get("truthPackage")))
+    return bool(golden_rules.undefined_terms(g)) or (
+        golden_rules.status_of(g) == "provisional" and golden_rules.authority_of(g) == "model_definition")
 
 
 def _git(repo: pathlib.Path, *args: str) -> str | None:
@@ -1162,8 +1159,8 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
                 **({golden_rules.STILL_UNDEFINED: still} if looked and still else {}),
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
-        # A golden that rests on the model's definition waits for this very check to be verified, so one not
-        # yet verified is marked too. Any other provisional golden is left to its own derivations. Every route
+        # A golden that rests on the model's definition is confirmed on its route, so one not yet verified is
+        # marked too. Any other provisional golden is left to confirm_golden.py. Every route
         # must give another value: one that does not run says nothing of the golden.
         waits_for_route = (golden_rules.status_of(g) == "provisional"
                            and golden_rules.authority_of(g) == "model_definition")
@@ -1249,7 +1246,8 @@ def mark_disagreed_in_set(set_dir: pathlib.Path, routes: dict[str, dict[str, Any
         rows = r.get("rows") or []
         cut = bool(r.get("rowsCapped")) or len(rows) > VALUE_ROWS
         changed[q] = golden_rules.mark_disagreed(
-            cases[q]["golden"], r, rows[:golden_rules.MODEL_VALUE_SHOWN] if cut else rows, now(), cut)
+            cases[q]["golden"], r.get("query"), at=now(), cut=cut,
+            model_value=rows[:golden_rules.MODEL_VALUE_SHOWN] if cut else rows)
     rewrite_cases(set_dir, changed)
 
 
@@ -1512,28 +1510,21 @@ def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str,
 
 def disagreements(set_dir: pathlib.Path, qids: Iterable[str] | None = None, values: bool = False,
                   held: Iterable[str] = ()) -> list[str]:
-    """Each golden whose two derivations disagree, for a person to say which is wrong
-    (golden_rules.disagreement_lines): the raw data against the model's route (`disagreement`), or a golden's
-    query against its second one (its derivation record). A `held` question is counted, and shown only with
+    """Each golden whose raw data and model give different values (`disagreement`), for a person to say which is
+    wrong (golden_rules.disagreement_lines). A `held` question is counted, and shown only with
     `values`, which a person asks for."""
     out, hidden, held = [], 0, set(held)
     for qid, c in cases_by_qid(set_dir).items():
         g = c.get("golden") or {}
         if (qids is not None and qid not in set(qids)) or golden_rules.scorable(g.get("status")):
             continue
-        d, rec = g.get("disagreement"), ledger.gold_record(set_dir, qid)
-        rec = json.loads(rec.read_text()) if rec.is_file() else {}
-        if isinstance(d, dict) and not d.get("resolved"):
-            sides = (("the golden's query, on the raw data", g.get("canonicalQuery"), d.get("rawValue")),
-                     ("the model's route", d.get("modelRoute"), d.get("modelValue")))
-            fix = (f"Settle it: golden_routes.py resolve --set {set_dir} --qid {qid} --side raw|model --by <who> "
-                   f"--why \"<sentence>\"")
-        elif (rec.get("agreement") or {}).get("agree") is False:
-            sides = (("the golden's query", rec.get("truthQuery"), rec.get("truthRows")),
-                     ("the second query", rec.get("verifyQuery"), rec.get("verifyRows")))
-            fix = "Correct that query in the set, then run verify_goldens.py --promote again"
-        else:
+        d = g.get("disagreement")
+        if not isinstance(d, dict) or d.get("resolved"):
             continue
+        sides = (("the golden's query, on the raw data", g.get("canonicalQuery"), d.get("rawValue")),
+                 ("the model's query", d.get("modelRoute"), d.get("modelValue")))
+        fix = (f"Settle it: golden_routes.py resolve --set {set_dir} --qid {qid} --side raw|model --by <who> "
+               f"--why \"<sentence>\"")
         if qid in held and not values:
             hidden += 1
             continue
@@ -1648,7 +1639,7 @@ def main(argv: list[str] | None = None) -> int:
     server = Server(a.set_dir, a.publisher)
     held = {q for q, c in cases_by_qid(a.set_dir).items() if ledger.is_held_out(c)}
     if a.cmd == "disagreements":
-        for line in disagreements(a.set_dir, a.qid, a.show_values, held) or ["no golden's two derivations disagree"]:
+        for line in disagreements(a.set_dir, a.qid, a.show_values, held) or ["no golden's raw data and model disagree"]:
             print(line)
         return 0
     if a.cmd in ("ask", "rewrite") and a.held_out:
@@ -1668,7 +1659,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "ask":
         work = a.out or (a.set_dir / ".golden-agent")
         cases = cases_by_qid(a.set_dir)
-        waits = [q for q in a.qid or cases if q in cases and awaits_merge(a.set_dir, cases[q].get("golden"))]
+        waits = [q for q in a.qid or cases if q in cases and awaits_merge(cases[q].get("golden"))]
         why = unmerged(a.set_dir, server) if waits else None
         if why:
             # Before the call: what it gave for these could settle nothing.

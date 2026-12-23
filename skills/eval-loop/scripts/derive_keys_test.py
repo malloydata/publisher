@@ -62,8 +62,13 @@ class ToCase(unittest.TestCase):
             self.assertEqual(outcome, "not_answerable")
             self.assertNotIn("golden", case)
 
-    def test_the_prompt_asks_for_matching_columns(self):
-        self.assertIn("SAME column names", derive_keys.PROMPT)
+    def test_a_golden_that_names_a_definition_never_rests_on_the_data(self):
+        for source, authority in (("model", "model_definition"), ("attested", "business_definition"), ("nobody", "data")):
+            g = {"kind": "scalar", "value": {"wins": 91}, "authority": "data", "definitions": [{"term": "win", "source": source}]}
+            self.assertEqual(derive_keys.to_case(C, {"golden": g}, "logs")[0]["golden"]["authority"], authority)
+
+    def test_the_prompt_asks_for_one_query(self):
+        self.assertNotIn("verifyQuery", derive_keys.PROMPT)
         # One hop to the rules, not a SKILL.md section that only points on.
         p = derive_keys.PROMPT.format(question="?")
         self.assertIn(f"Follow {derive_keys.agent_harness.SKILLS_DIR}/eval-import/reference/deriving-a-golden.md", p)

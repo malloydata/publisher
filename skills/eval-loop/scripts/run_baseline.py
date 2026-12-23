@@ -1173,7 +1173,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   queried: dict[str, int] | None = None,
                   by_tag: dict[str, tuple[int, int]] | None = None,
                   split: dict | None = None,
-                  not_scored: dict[str, str] | None = None,
+                  not_scored: dict[str, str] | None = None, rests_on: str = "",
                   conducted: bool = False, held: Iterable[str] = ()) -> list[str]:
     """The end-of-run report, in three layers. `held`: the held-out questions,
     counted in it and never named.
@@ -1185,7 +1185,8 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     says of it, which depends on the question's other tries.
 
     `not_scored`: {qid: golden status} for the questions with no scorable
-    golden, answered or not, named beside the score.
+    golden, answered or not, named beside the score. `rests_on`: what the
+    scored goldens rest on (golden_rules.rests_on_counts), under it.
 
     A run produces four different kinds of fact and they used to arrive in one
     flat stream, interleaved: the headline number, two alarms that are about
@@ -1255,6 +1256,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
              f"RESULTS  {out.name}  ({attempted} cases)",
              *found,
              f"  score         {score}{f'; {left}' if left else ''}{note}",
+             *([f"  goldens       {rests_on}"] if rests_on else []),
              *([f"  ! {easy}"] if easy and not incomplete else []),
              # On its own line rather than folded into `neither`: an
              # undecided case is a run result, and a case whose golden
@@ -1894,8 +1896,7 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
     broke the documented way to bootstrap a set.
 
     A set whose every case HOLDS an underived key is the other thing. No answer
-    this run produces can promote those -- only a re-derivation through the
-    truth package can -- so it spends in full to print "0 of 0 decided". The
+    this run produces can promote those, so it spends in full to print "0 of 0 decided". The
     caller warns (`say_unscorable`) and goes ahead: the answers and
     transcripts may still be what the run is for.
     """
@@ -1908,23 +1909,12 @@ def unscorable_preflight(cases: list[dict[str, Any]], set_name: str
         f"every one of the {len(cases)} goldens in {set_name} holds a golden "
         "nobody has established (provisional, invalid or ambiguous), so no "
         "case can take a verdict and no answer this run produces can change "
-        "that. Three ways forward, and they are different jobs:\n"
-        "  - Establish the goldens: re-derive them through the truth package and "
-        "promote what agrees --\n"
-        "      python3 verify_goldens.py --set <set> --publisher <truth> "
-        "--promote\n"
+        "that. Two ways forward, and they are different jobs:\n"
+        "  - Have an agent that did not write them confirm the goldens (paid: "
+        "one call for each that holds a value; no truth package needed) --\n"
+        "      python3 verify_goldens.py --set <set> --promote\n"
         "    (`--refresh` rewrites a drifted VALUE; it does not verify a "
         "golden.)\n"
-        "  - No truth package? Validate the definitions the goldens rest on "
-        "instead --\n"
-        "      python3 verify_definitions.py --model <model> --publisher "
-        "<server> --out <ledger>\n"
-        "      python3 verify_goldens.py --set <set> --definitions <ledger> "
-        "--promote\n"
-        "    A golden is trustworthy if it was derived independently OR if "
-        "every definition\n"
-        "    it tests is validated. Promotion still needs the golden's second "
-        "derivation.\n"
         "  - Measure what the model can express at all, which needs no goldens "
         "and no answerer --\n"
         "      python3 check_coverage.py --set <set> --model <package>\n"
@@ -3224,8 +3214,7 @@ def main(argv: list[str] | None = None) -> int:
     evidence = verify_definitions.evidence_basis(
         cases, def_ledger,
         verify_definitions.stale_ids(def_ledger,
-                                     snapshot if snapshot.exists() else None),
-        a.set_dir)
+                                     snapshot if snapshot.exists() else None))
 
     # Spent by this invocation: a reused verdict cost nothing now.
     judge_cost = sum((v.get("judge_cost_usd") or 0) for q, v in verdicts.items() if q not in reused)
@@ -3293,6 +3282,7 @@ def main(argv: list[str] | None = None) -> int:
             not_scored={**{q: w.removeprefix("golden_") for q, w in skipped_unscorable.items()},
                         **{q: v["reason"].removeprefix("golden_") for q, v in verdicts.items()
                            if (v.get("reason") or "").startswith("golden_")}},
+            rests_on=golden_rules.rests_on_counts(c.get("golden") for c in cases),
             answerer_cost=cost, judge_cost=judge_cost, conducted=a.conducted,
             held=held_out):
         print(line)

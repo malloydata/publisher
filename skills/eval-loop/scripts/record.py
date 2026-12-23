@@ -487,9 +487,10 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 # What a `spend` row is for (spend).
-SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens")
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe", "derived_goldens", "confirmed_goldens")
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
-SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd"}
+SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd", "derived_goldens": "derived_usd",
+             "confirmed_goldens": "confirmed_usd"}
 
 
 def spend_key(what: str, cid: str | None) -> str:
@@ -1097,7 +1098,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # that states none.
         ("authority", "varchar", (*golden_rules.AUTHORITY_OF_NAME, "")),
         ("value_json", "varchar", V), ("canonical_query", "varchar", V), ("verify_query", "varchar", V),
-        # Whether the two derivations returned the same rows on the truth model.
+        # Whether a repair's two queries returned the same rows (repair-agent.md). Empty for any other golden.
         ("agree", "boolean", V), ("agreement_note", "varchar", V),
         # As the derivation wrote it (a date or a time): text, so it comes back the same.
         ("derived_at", "varchar", V), ("data_as_of", "varchar", V), ("truth_package", "varchar", V),
@@ -1105,8 +1106,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # and how a golden came to be verified (golden_rules.VERIFIED_BY_*).
         ("needs_review_because", "varchar", (*golden_rules.NEEDS_REVIEW_BECAUSE, "")),
         ("verified_by", "varchar", V),
-        # The rest of the golden (rubric, mustState, evidence, ...), and both
-        # derivations' rows.
+        # The rest of the golden (rubric, mustState, evidence, ...), and its
+        # derivation record (gold/<qid>.json).
         ("golden_json", "varchar", V), ("record_json", "varchar", V),
         # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
@@ -5066,7 +5067,8 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
         for k, side, sc in (("start", "before", "base_scorecard_id"), ("now", "after", "current_scorecard_id"))}
     if not (start or now or search):
         return None
-    return {"answers": {"start": start, "now": now}, "search": search, "not_scored": not_scored(a)}
+    return {"answers": {"start": start, "now": now}, "search": search, "not_scored": not_scored(a),
+            "rests_on": goldens_rest_on(a)}
 
 
 def headline_lines(h: dict | None) -> list[str]:
@@ -5086,6 +5088,8 @@ def headline_lines(h: dict | None) -> list[str]:
         left = h.get("not_scored")
         out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}"
                    + (f"; {left}" if left else ""))
+        if h.get("rests_on"):
+            out.append(h["rests_on"])
         from boxes import loop_rules
         easy = loop_rules.too_easy_words((a1 or a0)["right"], (a1 or a0)["of"])
         if easy:
@@ -5123,7 +5127,8 @@ def standing_words(a, st: State) -> str:
             + (" Unstable, each a failure with a finding: "
                + ", ".join(f"{u['qid']} (finding {u['finding']}, {u['code']}, owner {u['owner']})"
                            for u in sd["unstable"]) + "."
-               if sd["unstable"] else "") + overfit_words(a, st))
+               if sd["unstable"] else "")
+            + (f" {rests}" if (rests := goldens_rest_on(a)) else "") + overfit_words(a, st))
 
 
 def overfit_notes(a, st: State) -> list[dict]:
@@ -7107,6 +7112,18 @@ def say_questions_at_fault(a) -> None:
         print(f"# {said}.", file=sys.stderr)
 
 
+def goldens_rest_on(a) -> str:
+    """What the set's working goldens rest on (golden_rules.rests_on_counts), said beside a score. Empty when none
+    says, or when the set cannot be read."""
+    import ledger
+    from boxes import golden_rules
+    try:
+        cases = ledger.read_cases(a.set_dir)
+    except (OSError, ValueError):
+        return ""
+    return golden_rules.rests_on_counts(c.get("golden") for c in cases if not ledger.is_held_out(c))
+
+
 def not_scored(a) -> str:
     """The working questions no run scores, and why (golden_rules.not_scored_words), said beside the count of
     right answers. Empty with none, or when the set cannot be read."""
@@ -7383,6 +7400,7 @@ def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tupl
     add("the search probe", float(st.get("probe_usd") or 0))
     add("the golden agent's routes, for no one candidate", float(st.get("routes_usd") or 0))
     add("deriving the sampled questions' goldens", float(st.get("derived_usd") or 0))
+    add("confirming goldens", float(st.get("confirmed_usd") or 0))
     return out
 
 
@@ -10583,6 +10601,8 @@ def cmd_check(a) -> int:
                   f"95% range: {ranges_line(p[side])}", file=sys.stderr)
     if tries_line([p["a"], p["b"]]):
         print(f"# check {p['n']}, its two tries: {tries_line([p['a'], p['b']])}", file=sys.stderr)
+    if goldens_rest_on(a):
+        print(f"# {goldens_rest_on(a)}", file=sys.stderr)
     held_out_failures(a.set_dir, [va, vb])
     repaired = repaired_keys(a.set_dir)
     if repaired:
@@ -14344,13 +14364,11 @@ def cmd_sample_logs(a) -> int:
         print("# exit 3: the goldens are derived, and too little of this turn is left to write their routes. "
               "Run R sample-logs keys again: nothing is derived or paid for twice.", file=sys.stderr)
         return 3
-    # The only writer of golden.status. It re-runs both derivations on the
-    # truth model the set's eval.toml [truth] names (the history package's truth/<target>/,
-    # often over REST) and marks a golden verified where they agree. A refusal key has
-    # no value to re-derive and is verified here. Exit 3 means no truth model:
-    # expected, and every golden with a value then needs a person's review.
-    call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
-          "--set", str(a.set_dir), "--promote"], a.env_file)
+    # An agent that wrote none of them confirms each golden with a value. One it cannot confirm needs a person.
+    if confirm_goldens(a, st, new, started):
+        print("# exit 3: too little of this turn is left to have every golden confirmed. Run R sample-logs keys "
+              "again: nothing is paid for twice.", file=sys.stderr)
+        return 3
     store_new_cases(a, st, new)
     for line in routes_for_keys_words(a, routes):
         print(f"# {line}", file=sys.stderr)
@@ -14359,9 +14377,55 @@ def cmd_sample_logs(a) -> int:
     return 0
 
 
+def confirm_goldens(a, st: State, qids: list[str], started: float, reserve_usd: float = 0.0) -> list[str]:
+    """Verify the goldens of `qids` the one way there is (verify_goldens.py --promote, a paid call for each that holds
+    a value) and charge the run for it. A golden asked about already, as it reads now, is not asked again. Returns
+    those there was no time left to ask about. With too little budget none is asked, and it says so: they stay
+    unverified. `reserve_usd` is what must be left in the run's budget after it."""
+    import confirm_golden
+    import golden_routes
+    from boxes import golden_rules
+    cases = {q: c for q, c in golden_routes.cases_by_qid(a.set_dir).items() if q in qids}
+
+    def found(q: str) -> dict:
+        f = golden_routes.ledger.gold_record(a.set_dir, q)
+        return (json.loads(f.read_text()).get("confirmation") or {}) if f.is_file() else {}
+
+    def charge() -> None:
+        # Read off what it kept, so a turn cut off before this is charged by the next one.
+        charged = st.setdefault("goldens_charged", [])
+        for q in cases:
+            c = found(q)
+            if "costUsd" in c and f"{q}@{c.get('at')}" not in charged:
+                charged.append(f"{q}@{c.get('at')}")
+                spend(a, st, "confirmed_goldens", c["costUsd"])
+        st.save()
+    charge()
+    waits = confirm_golden.awaiting(cases)
+    ask = [q for q in waits if found(q).get("goldenSha") != golden_routes.golden_sha(a.set_dir, cases[q])]
+    free = [q for q in cases if q not in waits]
+    try:
+        if ask:
+            budget_refusal(a, st, len(ask) * golden_rules.CONFIRM_USD + reserve_usd,
+                           f"confirming {len(ask)} golden(s)" + (", with the answers that follow," if reserve_usd else ""))
+    except Refused as exc:
+        print(f"# {len(ask)} golden(s) not confirmed, so not scored: {clip_line(str(exc))}", file=sys.stderr)
+        ask = []
+    if not ask and not free:
+        return []
+    left, before = max(0.0, a.minutes - (time.monotonic() - started) / 60), {q: found(q) for q in ask}
+    call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),
+          "--set", str(a.set_dir), "--promote", "--minutes", f"{left:.1f}",
+          *(w for q in [*ask, *free] for w in ("--qid", q))], a.env_file)
+    charge()
+    # With none of them looked at it was not the time: it refused, and said why.
+    unasked = [q for q in ask if found(q) == before[q]]
+    return unasked if len(unasked) < len(ask) else []
+
+
 def routes_for_keys(a, st: State, qids: list[str], started: float) -> dict | None:
     """Routes for the new goldens the model must be asked about: those that hold a value and rest on the
-    model's definition, which only a route can verify (golden_rules.verified_blocker), and those that call a
+    model's definition, which are confirmed on a query of the model's fields, and those that call a
     term undefined, whose deriver may have seen the raw data alone. One paid call for them all, and none when
     there are none. first_routes has it made; what it returns is this function's too."""
     from boxes import golden_rules
@@ -14418,7 +14482,7 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
 
         cases = golden_routes.cases_by_qid(a.set_dir)
         undefined = [q for q in want if q in cases and golden_rules.undefined_terms(cases[q].get("golden"))]
-        waiting = [q for q in want if q in cases and golden_routes.awaits_merge(a.set_dir, cases[q].get("golden"))]
+        waiting = [q for q in want if q in cases and golden_routes.awaits_merge(cases[q].get("golden"))]
         out["unmerged"] = golden_routes.unmerged(a.set_dir, server) if waiting else None
         if out["unmerged"]:
             out["waiting"], want = waiting, [q for q in want if q not in waiting]
@@ -14513,7 +14577,8 @@ def first_routes_later(a, res: dict, qids: list[str]) -> str:
 
 
 def routes_before_baseline(a, st: State, started: float) -> bool:
-    """Before run a of a baseline check: every scorable golden that holds a value, or calls a term undefined,
+    """Before run a of a baseline check: a golden the model now defines is confirmed (confirm_goldens), and
+    every scorable golden that holds a value, or calls a term undefined,
     has a routes line on the served model version (first_routes), or Score could not say how any try got its fields, and Diagnose
     could not say whether search caused a wrong answer. Done before the server's load and index are read
     (search_ready): the routes files are in the package's folder, and a server that watches it may load
@@ -14536,6 +14601,15 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
     if res["unmerged"]:
         print(f"# a term a golden calls undefined stays so on the model served: {res['unmerged']}, then measure",
               file=sys.stderr)
+    # One the model defines now, on this check or an earlier one that did not get to confirm it.
+    defined = [q for q, c in golden_routes.cases_by_qid(a.set_dir).items()
+               if golden_rules.status_of(c.get("golden")) == "provisional"
+               and ((c["golden"] or {}).get("repair") or {}).get("act") == "defined"] if res["model"] else []
+    if defined and confirm_goldens(a, st, defined, started,
+                                   reserve_usd=count_lines(a.set_dir / "cases.jsonl") * answer_cost(a)):
+        print("# exit 3: too little of this turn is left to have the goldens the model now defines confirmed before "
+              "the baseline is answered. Run the same command again: nothing is paid for twice.", file=sys.stderr)
+        return False
     want = res["want"]
     if not want or not (res["why"] or res["carried"] or res["reply"] or res["unsettled"]):
         return True   # every golden has its line on this version already
@@ -14560,7 +14634,7 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
           file=sys.stderr)
     if res["moved"]:
         print(f"#   now defined: {named_questions(a, res['moved'])}. The model defines a term the golden called undefined, so the "
-              f"golden takes the field's value"
+              f"golden takes the field's value, and is scored once an agent that did not write it confirmed it"
               + (f". Not scored until a person accepts it (R review): {named_questions(a, res['review'])}, because nothing kept "
                  f"shows the field is new" if res["review"] else ". Applied without a person"), file=sys.stderr)
     if by.get("disagreed"):
@@ -14628,7 +14702,7 @@ def routes_for_keys_words(a, res: dict) -> list[str]:
            + (f"{n('undefined')} with a term nobody defines, so each reading is kept, " if n("undefined") else "")
            + f"{n('disagreed')} disagreed (the model gives another value; both are kept), {n('missing')} where the "
            f"model lacks a definition, {n('unchecked')} could not be checked"
-           + (f", {n('held back')} with a route that gives the value but not promoted (verify_goldens.py says why "
+           + (f", {n('held back')} with a route that gives the value but not confirmed (verify_goldens.py says why "
               f"above)" if n("held back") else "")]
     if by.get("unchecked"):
         out += [f"not checked: {res['why'] or (UNSETTLED_WHY if res['unsettled'] else '') or 'no route the golden agent wrote runs on the served model'}",
@@ -14681,26 +14755,13 @@ def truth_flags(set_dir: pathlib.Path) -> list[str]:
 
 
 def golden_status_to_store(case: dict) -> str | None:
-    """A new golden is stored verified only when verify_goldens promoted it (both
-    derivations agreed on the truth model); any other golden needs a person's
-    review and is not scored until one accepts it."""
+    """A new golden is stored verified only when verify_goldens promoted it
+    (confirm_goldens); any other golden needs a person's review and is not
+    scored until one accepts it."""
     g = case.get("golden")
     if not isinstance(g, dict):
         return None
     return "verified" if g.get("status") == "verified" else "needs_review"
-
-
-def needs_review_because(set_dir: pathlib.Path, qid: str) -> str:
-    """Why a new golden needs a review (golden_rules.NEEDS_REVIEW_BECAUSE):
-    `disagreed` when its derivation record shows the two derivations
-    disagreeing, else `unchecked` (no truth model checked it)."""
-    import ledger
-    f = ledger.gold_record(set_dir, qid)
-    try:
-        agree = (json.loads(f.read_text()).get("agreement") or {}).get("agree") if f.is_file() else None
-    except (OSError, ValueError):
-        agree = None
-    return "disagreed" if agree is False else "unchecked"
 
 
 def store_new_cases(a, st: State, qids: list[str]) -> None:
@@ -14711,8 +14772,8 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
         return
     cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
-    # A golden its route marked says why itself (golden_rules.mark_disagreed).
-    because = {q: cases[q]["golden"].get("needsReviewBecause") or needs_review_because(a.set_dir, q)
+    # One the raw data and the model disagree on says so itself (golden_rules.mark_disagreed).
+    because = {q: cases[q]["golden"].get("needsReviewBecause") or "unchecked"
                for q, s in statuses.items() if s == "needs_review"}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
                                    meta=False, because=because)
@@ -16432,7 +16493,7 @@ def keyed_table(csv_name: str) -> tuple[str, str] | None:
 
 def duckdb(sql: str) -> None:
     """Run DuckDB SQL: the `duckdb` command where there is one (a laptop),
-    else `uv run --with duckdb` (a hosted machine has uv and no DuckDB).
+    else `uv run --with duckdb` (where there is no `duckdb` command).
     Parquet needs DuckDB to write and to read, so with neither it refuses."""
     import shutil
     if shutil.which("duckdb"):

@@ -553,6 +553,15 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         self.assertIn("unreadable    2", body)
         self.assertIn("cq-02, cq-07", body)   # sorted, so a diff is stable
 
+    def test_the_score_says_what_its_goldens_rest_on(self):
+        by = rb.golden_rules.VERIFIED_BY_CONFIRMED
+        goldens = [{"status": "verified", "verifiedBy": by[side]} for side in ["model"] * 9 + ["both"] * 6]
+        lines = self.summary(rests_on=rb.golden_rules.rests_on_counts(goldens)).splitlines()
+        at = next(i for i, x in enumerate(lines) if x.startswith("  score "))
+        self.assertIn("9 of 15 goldens rest on the model's definition. For these the score shows the agent uses the "
+                      "model, not that the model is right.", lines[at + 1])
+        self.assertNotIn("  goldens  ", self.summary())
+
     def test_a_clean_run_still_says_zero(self):
         # Printed even at zero, for the reason `unscorable` is: a reader must
         # not have to know the line exists to notice it is missing.

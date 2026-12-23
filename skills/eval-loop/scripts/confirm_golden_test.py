@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """confirm_golden.py: what the confirming agent is given, and what of its reply a golden is verified on. No agent
 and no server: both are stand-ins."""
+import argparse
 import contextlib
 import io
 import json
@@ -18,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import agent_harness  # noqa: E402
 import confirm_golden as cg  # noqa: E402
+import derive_keys  # noqa: E402
 import golden_routes as gr  # noqa: E402
 import history_server  # noqa: E402
 import ledger  # noqa: E402
@@ -65,9 +67,16 @@ class Confirm(Base):
         self.said = {"verdict": "confirmed", "why": "nothing is counted twice", "checks": [{"n": 1, "shows": "one line an id"}]}
         self.runs, self.prompts, self.calls, self.partial = [LINES], [], [], None
         self.after = lambda: None
+        # The truth package, when a test gives the set one: what each query gives there.
+        self.raw, self.on_raw = None, {}
         for patch in (mock.patch.object(cg, "SPAWN", self.agent),
                       mock.patch.object(gr, "SEND", lambda *a: self.answers[cg.bare_query(a[4])]),
-                      mock.patch.object(cg.publisher_rest, "timed_query", lambda *a, **kw: self.answers[a[4]]),
+                      mock.patch.object(cg.publisher_rest, "timed_query",
+                                        lambda *a, **kw: (self.on_raw if a[2] == "truth" else self.answers)[a[4]]),
+                      mock.patch.object(cg.verify_goldens, "truth_rows", lambda a, q, givens=None: (
+                          self.on_raw[cg.bare_query(q)]["rows"], self.on_raw[cg.bare_query(q)].get("error"))),
+                      mock.patch.object(derive_keys, "fetch_truth", self.fetch_truth),
+                      mock.patch.object(cg.publisher_rest, "givens_taken", lambda *a: a[4]),
                       mock.patch.object(cg.publisher_rest, "served_model_files",
                                         lambda *a: ({"m.malloy": "source: order_items"}, self.partial))):
             patch.start()
@@ -76,16 +85,29 @@ class Confirm(Base):
     def agent(self, prompt, **kw):
         self.prompts.append(prompt)
         self.calls.append(kw)
-        self.assertEqual((kw["cwd"] / "model" / "m.malloy").read_text(), "source: order_items")
+        [self.model_files] = [(kw["cwd"] / "model" / "m.malloy").read_text()]
         for q in self.runs:
             cg.run_query(q, kw["cwd"] / "model")
         self.after()
         text = self.said if isinstance(self.said, str) else json.dumps(self.said)
         return mock.Mock(text=text, cost_usd=0.2, wall_seconds=9, error=None)
 
+    @staticmethod
+    def fetch_truth(a, into):
+        (into / "m.malloy").write_text("source: raw_orders")
+        return ["m.malloy"]
+
+    def with_raw(self, got):
+        self.raw = argparse.Namespace(publisher="http://truth", environment="e", truth_package="truth",
+                                      truth_model="m.malloy", truth_version=None, rewrite=True)
+        self.on_raw = {Q: got, LINES: ok([{"lines": 7, "ids": 7}])}
+
+    def authority(self, name):
+        (self.set / "cases.jsonl").write_text(
+            json.dumps({**CASES[0], "golden": {**CASES[0]["golden"], "authority": name}}) + "\n")
+
     def confirm(self, *qids):
-        with contextlib.redirect_stdout(io.StringIO()):
-            return cg.confirm(self.set, self.server, list(qids) or ["rev"], parallel=1)
+        return cg.confirm(self.set, self.server, list(qids) or ["rev"], parallel=1, raw=self.raw)
 
     def golden(self, qid="rev"):
         return gr.cases_by_qid(self.set)[qid]["golden"]
@@ -183,7 +205,7 @@ class Confirm(Base):
                                      ("rev", Q, ok([{"revenue": 10.0}] * 2), "not_its_value"),
                                      ("rev", Q, {"rows": None, "error": "timed out"}, "unknown"),
                                      ("rev", Q, {"rows": None, "error": "HTTP 400: undefined", "httpStatus": 400},
-                                      "no_model_query"),
+                                      "no_query"),
                                      ("months", MONTHS, ok([{"m": 1}, {"m": 2}]), "not_its_value"),
                                      ("months", MONTHS, ok([*two, {"m": 3, "revenue": 1.0}]), "not_its_value")):
             with self.subTest(got=got):
@@ -192,7 +214,7 @@ class Confirm(Base):
         self.assertEqual(self.prompts, [])
 
     def test_no_agent_is_asked_what_only_a_person_can_settle(self):
-        for part, why in (({"authority": None}, "authority"), ({"authority": "attested_value"}, "attested"),
+        for part, why in (({"authority": None}, "authority"),
                           ({"definitions": [{"term": "active", "source": "nobody"}]}, "nobody defines active"),
                           ({"definitions": [{"term": "x", "source": "attested", "convention": "none"}]}, "convention")):
             with self.subTest(part=part):
@@ -202,6 +224,10 @@ class Confirm(Base):
                 self.assertEqual((done["outcome"], self.golden()["status"]), ("not_settled", "provisional"))
                 self.assertIn(why, done["why"])
         self.assertEqual(self.prompts, [])
+
+    def test_a_value_only_a_person_attests_is_no_agent_s(self):
+        self.authority("attested_value")
+        self.assertEqual((self.confirm(), self.prompts), ({}, []))
 
     def test_a_stored_route_stands_in_for_a_query_written_on_raw_tables(self):
         self.answers[Q] = {"rows": None, "error": "HTTP 400: no source", "httpStatus": 400}
@@ -213,19 +239,63 @@ class Confirm(Base):
                                        "routes": [{"query": route, "state": "reproduces"}]})
         self.assertEqual(self.confirm()["rev"]["query"], route)
 
-    def test_a_raw_query_only_changes_the_label_or_sends_it_to_a_person(self):
-        for raw, status, label in ((True, "verified", "both"), (None, "verified", "model"), (False, "needs_review", None)):
-            with self.subTest(raw=raw):
+    def test_raw_data_that_agrees_or_says_nothing_only_changes_the_label(self):
+        for got, label in ((ok([{"revenue": 10.0}]), "both"), ({"rows": None, "error": "timed out"}, "model"),
+                           ({"rows": None, "error": "HTTP 400: no source", "httpStatus": 400}, "model")):
+            with self.subTest(got=got):
                 Confirm.setUp(self)
-                with mock.patch.object(cg, "raw_says", return_value=raw):
-                    self.confirm()
-                self.assertEqual((self.golden()["status"], golden_rules.rests_on(self.golden())), (status, label))
+                self.with_raw(got)
+                self.confirm()
+                self.assertEqual((self.golden()["status"], golden_rules.rests_on(self.golden())), ("verified", label))
+                self.assertEqual(self.model_files, "source: order_items")   # the agent still checks it on the model
+
+    def test_a_raw_value_that_differs_goes_to_a_person_with_both_and_no_agent_is_asked(self):
+        self.with_raw(ok([{"revenue": 12.0}]))
+        self.assertEqual(self.confirm()["rev"]["outcome"], "disagreed")
+        g = self.golden()
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
+        self.assertEqual((g["disagreement"]["modelValue"], g["disagreement"]["rawValue"]),
+                         ({"revenue": 10.0}, [{"revenue": 12.0}]))
+        # And the other way round: the golden came from the raw data.
+        Confirm.setUp(self)
+        self.with_raw(ok([{"revenue": 10.0}]))
+        self.answers[Q] = ok([{"revenue": 12.0}])
+        self.assertEqual(self.confirm()["rev"]["outcome"], "disagreed")
+        self.assertEqual(self.golden()["disagreement"]["modelValue"], [{"revenue": 12.0}])
+        self.assertEqual(self.prompts, [])
+        said = " ".join(gr.disagreements(self.set, gr.cases_by_qid(self.set), {"held"}))
+        self.assertIn("rev", said)
+
+    def test_raw_data_stands_in_where_the_model_has_no_query_for_it(self):
+        self.authority("data")
+        self.with_raw(ok([{"revenue": 10.0}]))
+        self.answers[Q] = {"rows": None, "error": "HTTP 400: no source", "httpStatus": 400}
+        self.confirm()
+        self.assertEqual((self.golden()["status"], golden_rules.rests_on(self.golden())), ("verified", "raw"))
+        self.assertEqual(self.model_files, "source: raw_orders")
+        # Never for a golden the model defines: only the model says what its words mean.
+        Confirm.setUp(self)
+        self.with_raw(ok([{"revenue": 10.0}]))
+        self.answers[Q] = {"rows": None, "error": "HTTP 400: no source", "httpStatus": 400}
+        self.assertEqual((self.confirm()["rev"]["outcome"], self.prompts), ("no_query", []))
 
     def test_a_model_nobody_let_in_is_refused_before_any_call(self):
+        """An edit the loop made never approves itself."""
         gr.note_version(self.set, "hash-1", madeBy="loop")
         with self.assertRaisesRegex(SystemExit, "person let"):
             self.confirm()
         self.assertEqual(self.prompts, [])
+        # With raw data a golden the model does not define may still rest on that, and never on this model.
+        self.with_raw(ok([{"revenue": 10.0}]))
+        self.assertEqual(self.confirm()["rev"]["outcome"], "not_merged")
+        self.authority("data")
+        done = self.confirm()["rev"]
+        self.assertEqual((done["outcome"], done["restsOn"], "approval" in done), ("verified", "raw", False))
+
+    def test_no_call_starts_after_the_minutes_and_the_next_run_takes_the_rest(self):
+        first = cg.confirm(self.set, self.server, parallel=1, minutes=0)
+        self.assertEqual((list(first), len(self.prompts)), (["rev"], 1))
+        self.assertEqual(sorted(cg.confirm(self.set, self.server, parallel=1)), ["held", "months"])
 
     def test_an_agent_is_never_shown_part_of_the_model(self):
         self.partial = "1 of the package's files could not be read"
@@ -234,13 +304,12 @@ class Confirm(Base):
         self.assertEqual(self.prompts, [])
 
     def test_by_default_every_provisional_golden_with_a_value_and_no_other(self):
-        out = io.StringIO()
         self.said["modelFinding"] = {"field": "f", "what": "w"}
-        with contextlib.redirect_stdout(out):
-            rc = cg.main(["confirm", "--set", str(self.set), "--publisher", "http://model"])
-        self.assertEqual((rc, len(self.prompts)), (0, 3))
-        self.assertIn("verified: 3 (rev, months, 1 held out)", out.getvalue())
-        self.assertNotRegex(out.getvalue(), r"\bheld\b(?! out)|10\.0|order_items")
+        done = cg.confirm(self.set, self.server)
+        said = "\n".join(cg.outcome_lines(done, {"held"}))
+        self.assertEqual(len(self.prompts), 3)
+        self.assertIn("verified: 3 (rev, months, 1 held out)", said)
+        self.assertNotRegex(said, r"\bheld\b(?! out)|10\.0|order_items")
         # A held-out question's confirmation holds its query, so it is sealed with the golden.
         self.assertFalse((self.set / "gold" / "held.json").exists())
         self.assertTrue((self.set / ledger.SEALED / "gold" / "held.json").is_file())
@@ -313,7 +382,7 @@ class OnAServer(unittest.TestCase):
         with mock.patch.object(cg, "SPAWN", agent):
             done = cg.confirm(set_dir, gr.Server(set_dir, f"http://127.0.0.1:{served.port}"))
         self.assertEqual({q: d["outcome"] for q, d in done.items()},
-                         {"largest": "verified", "total": "wrong", "raw": "no_model_query"})
+                         {"largest": "verified", "total": "wrong", "raw": "no_query"})
         self.assertEqual({q: c["golden"]["status"] for q, c in gr.cases_by_qid(set_dir).items()},
                          {"largest": "verified", "total": "needs_review", "raw": "provisional"})
 

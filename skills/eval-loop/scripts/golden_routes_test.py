@@ -251,9 +251,9 @@ class Check(Base):
         raw = {c["qid"]: c for c in ledger.read_cases(self.set)}["rev"]["golden"].get("canonicalQuery")
         said = gr.disagreements(self.set)
         self.assertEqual(said[:5], [
-            "rev: two derivations of its golden disagree",
+            "rev: the raw data and the model give its golden different values",
             f"  the golden's query, on the raw data: {raw or 'no query kept'}", "    gave 1 row: revenue",
-            f"  the model's route: {q}", "    gave 1 row: revenue"])
+            f"  the model's query: {q}", "    gave 1 row: revenue"])
         self.assertIn("Which one is wrong?", said[5])
         self.assertIn("resolve --set", said[5])
         self.assertNotIn("12.75", " ".join(said))
@@ -415,7 +415,7 @@ class Undefined(UndefinedBase):
         self.hash = "hash-2"
         self.publish("order_count", "total_sales")
         self.assertEqual(self.look()["review"], [])
-        self.assertEqual((self.golden()["status"], self.golden()["value"]), ("verified", {"best": 7}))
+        self.assertEqual((self.golden()["status"], self.golden()["value"]), ("provisional", {"best": 7}))
 
     def test_a_field_that_was_there_already_moves_nothing(self):
         self.publish("order_count", "total_sales")
@@ -458,7 +458,7 @@ class Undefined(UndefinedBase):
     def test_a_new_golden_nobody_asked_the_model_about_moves_on_its_first_look(self):
         self.write("provisional")
         self.publish("total_sales")
-        self.assertEqual((self.look()["review"], self.golden()["status"]), ([], "verified"))
+        self.assertEqual((self.look()["review"], self.golden()["authority"]), ([], "model_definition"))
 
 
 class Unmerged(UndefinedBase):

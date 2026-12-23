@@ -72,7 +72,7 @@ GOLDEN_COLUMNS = {"needsReviewBecause": "needs_review_because", "verifiedBy": "v
 # are columns.
 CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # The derivation record's fields that have a column of their own, or are the
-# golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
+# golden's own queries. The rest (truthRows, verifyRows, confirmation) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
 # The golden statuses and the split rule are Golden's and Collect's

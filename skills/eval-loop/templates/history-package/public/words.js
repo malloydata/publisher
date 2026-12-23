@@ -2659,9 +2659,11 @@ export function rubricParts(rubric) {
   if (!notes && !readings.length && !traps.length && !tolerance) return null
   return { notes: notes || null, readings, tolerance: tolerance ? `A figure is right ${tolerance}.` : null, traps }
 }
+/** How an agent that did not write a right answer confirmed it, from `verified_by` (golden_rules.VERIFIED_BY_CONFIRMED). Null when none did. */
+const confirmedLine = (r) => (Object.values(RULES?.framework?.confirmed || {}).includes(r?.verified_by) ? `${r.verified_by[0].toUpperCase()}${r.verified_by.slice(1)}.` : null)
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
-  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out with one query.')
 /**
  * Whether a golden revision's two ways agreed, as a page may say it: true or false only when the second query is
  * stored with the revision, so "two ways ... Both agree" never stands above a second way with no query. A row that
@@ -2687,22 +2689,22 @@ export function askedAgainLine(targets) {
 // whether they agreed (true, false, or null when that is not stored).
 const CHECKED_BY_RAW = { true: 'Two queries on the raw data, without the model, check it. Both agree.', false: 'Two queries on the raw data, without the model, check it, and the two disagree.', null: '' }
 const UNDER_A_DEFINITION = { true: 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.',
-  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out from the raw data, without the model.' }
+  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out with one query.' }
 /**
  * Under a right answer's value: who settles it, each definition it rests on that the model does not hold with where it
- * comes from, and what the queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
+ * comes from, and how it was confirmed (confirmedLine), or what a repair's two queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
  * `golden_json`); `conventions` are the set's (set.json). The data settles a golden that states no authority, or the
- * data: then the two derivations are the whole story, in workedOutLine's words. Any other names its authority
+ * data: then how it was checked is the whole story. Any other names its authority
  * (golden_rules.AUTHORITIES) and, for a business definition, its attested source: it never reads as raw data alone.
  */
 export function settledLines(r, conventions = []) {
   const who = authorityWords(r?.authority)
-  if (!who || r.authority === 'data') return [workedOutLine(agreeShown(r))]
+  if (!who || r.authority === 'data') return [confirmedLine(r) ?? workedOutLine(agreeShown(r))]
   const golden = (typeof r.golden_json === 'string' ? parse(r.golden_json) : r.golden_json) || {}
   const given = (Array.isArray(golden.definitions) ? golden.definitions : []).filter((d) => d && d.term && d.source !== 'model')
   const terms = restsOn({ definitions: given }, [], conventions).map((t) => `${t.term}: ${t.text}`)
   const agree = String(agreeShown(r))
-  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree]
+  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : confirmedLine(r) ?? (r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree])
   return [`Who settles it: ${lowerFirst(who)}.`, ...terms, derived].filter(Boolean)
 }
 
