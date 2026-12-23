@@ -245,7 +245,7 @@ A **403 with `reason: INHERITED_FILTER_UNVERIFIED`** is not a gate's: a `where:`
 inherits could not be verified on it, or an `#(access_filter)` it inherits reads a field the model's
 own text moved, so the model needs fixing and givens do not help. The message names the reason class. Where the check
 only could not follow the `where:` on a stored table's answer, the query goes on to the next stored table, or live,
-(path report reason `ACCESS_UNPROVEN`). An index query on a source with its own stored table keeps the 403 when no other table answers.
+(path report reason `ACCESS_UNPROVEN`). An index query keeps the 403 when that table is the source's own.
 
 A query sent with **`queryClass: index`** (the class a dimensional-index build sets) on a source that
 declares a stored table of its own (`#(materialize)` on the source; an extension of

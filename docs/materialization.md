@@ -2072,8 +2072,10 @@ compiled again, and `publisher_query_answer_unproven_total{leg}` counts it.
 Every other refusal stands: a gate that does not admit the caller, a missing given, and a filter found
 to read another field are never answered another way. Live is not tried when the table the answer
 read, or a rollup's base, sets `freshness.fallback="refuse"` (for a stored view or query that is its
-own setting, not the one on the source it reads). Nor is it for an index query (`queryClass: index`) on
-a source that declares its own `#(materialize)`. When no other stored table answers, those keep the 403.
+own setting, not the one on the source it reads). Nor is it for an index query
+(`queryClass: index`) whose unproven table is the source's own `#(materialize)`; one whose own table is
+not ready gets the 409 `INDEX_SOURCE_UNBUILT`. When no other stored table answers, those keep the 403.
+When another does and its read fails, a `refuse` still holds: the query fails, and does not run live.
 
 | Fact                            | The rule                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

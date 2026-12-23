@@ -13254,9 +13254,9 @@ components:
         `ACCESS_UNPROVEN`, a filter the queried source inherits could not be
         proven on its answer, so the next stored table, or live, was tried, checked
         again in full, with a `materialization-answer-unproven` package
-        warning. A query sent with `queryClass: index`, on a source that
-        declares its own stored table, is not answered live: when no other
-        table answers, it keeps the 403 (`INHERITED_FILTER_UNVERIFIED`).
+        warning. A query sent with `queryClass: index` is not answered live
+        when the unproven table is the source's own: when no other table
+        answers, it keeps the 403 (`INHERITED_FILTER_UNVERIFIED`).
 
 
         A closed list to which codes may be added, so a client treats an

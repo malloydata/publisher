@@ -801,7 +801,7 @@ export class ModelServing {
             pinned,
             servedCopy,
          );
-         const { governed, unproven } = decided;
+         const { governed, unproven, refusesLive } = decided;
          answer = decided.answer;
          // After the gates, so a denied caller learns nothing of the target.
          if (ctx.viewCall && "refused" in ctx.viewCall) {
@@ -836,6 +836,7 @@ export class ModelServing {
                   prepared,
                   answer,
                   governed,
+                  refusesLive,
                }),
             );
          const ran: Ran = { ...executed, extractReads };
@@ -1676,7 +1677,9 @@ export class ModelServing {
     * Every other refusal of a stored answer stands, as does this one where
     * only live is left and live may not answer ({@link heldFromLive}).
     * `unproven` names the legs passed over, for {@link noteUnproven} once the
-    * query is answered.
+    * query is answered. `refusesLive` says one of them read a table refusing
+    * live, which holds for the answer that took its place too: if its run
+    * fails, live may not answer.
     */
    private async governOrLive(
       ctx: QueryContext,
@@ -1689,6 +1692,7 @@ export class ModelServing {
       governed: Governed;
       answer: Answer;
       unproven: readonly Unproven[];
+      refusesLive: boolean;
    }> {
       const unproven: Unproven[] = [];
       const refused: RoutedAnswer[] = [];
@@ -1708,7 +1712,14 @@ export class ModelServing {
                      unfollowedIsRetried: true,
                   },
                );
-               return { governed, answer, unproven };
+               return {
+                  governed,
+                  answer,
+                  unproven,
+                  refusesLive: refused.some((a) =>
+                     this.answerRefusesLive(a, pinned),
+                  ),
+               };
             } catch (error) {
                const reason =
                   error instanceof AccessDeniedError
@@ -1734,7 +1745,14 @@ export class ModelServing {
          }
          // Governed once more where live may not answer, now with nothing to
          // follow it: the refusal, counted.
-         const held = await this.heldFromLive(ctx, prepared, pinned, refused);
+         const held = await this.heldFromLive(
+            ctx,
+            prepared,
+            pinned,
+            servedCopy,
+            refused,
+         );
+         if (held) leg = held.leg;
          const standing = held ?? answer;
          return {
             governed: await this.govern(ctx, admitted, prepared, standing, {
@@ -1742,6 +1760,7 @@ export class ModelServing {
             }),
             answer: standing,
             unproven,
+            refusesLive: false,
          };
       } catch (error) {
          // The router's own count of the last leg it chose, since report()
@@ -1761,25 +1780,52 @@ export class ModelServing {
     * The unproven answer whose refusal stands because live may not answer in
     * its place, or undefined when live may: one that read a table refusing
     * live (`freshness.fallback="refuse"`); or, for an index query on a source
-    * that declares a stored table of its own, the last, since that table
-    * answers it or nothing does ({@link refuseUnbuiltIndexSource}).
+    * whose own stored table is ready, that table's. Where the table is not
+    * ready the query goes on to live, for {@link refuseUnbuiltIndexSource} to
+    * say so.
     */
    private async heldFromLive(
       ctx: QueryContext,
       prepared: Prepared,
       pinned: Pinned,
+      servedCopy: ServedCopyServe,
       refused: readonly RoutedAnswer[],
    ): Promise<RoutedAnswer | undefined> {
-      if (refused.length === 0) return undefined;
       const refusing = refused.find((a) => this.answerRefusesLive(a, pinned));
       if (refusing) return refusing;
-      const ownTableOnly =
-         ctx.request.queryMetadataInput?.queryClass === "index" &&
-         (await declaresOwnStoredTable(
+      if (ctx.request.queryMetadataInput?.queryClass !== "index") {
+         return undefined;
+      }
+      const own = refused.find((a) => a.leg === "served");
+      if (
+         !own ||
+         !(await declaresOwnStoredTable(
             prepared.liveRunnable,
             this.host.modelDef(),
-         ));
-      return ownTableOnly ? refused.at(-1) : undefined;
+         )) ||
+         (await this.unbuiltIndexSourceAt(prepared, pinned, servedCopy))
+      ) {
+         return undefined;
+      }
+      return own;
+   }
+
+   /** {@link unbuiltIndexSource} over this package's plan. */
+   private unbuiltIndexSourceAt(
+      prepared: Prepared,
+      pinned: Pinned,
+      servedCopy: ServedCopyServe,
+   ): ReturnType<typeof unbuiltIndexSource> {
+      const catalog = this.host.servingHost(servedCopy).materializedTables();
+      return unbuiltIndexSource({
+         runnable: prepared.liveRunnable,
+         modelDef: this.host.modelDef(),
+         pinned,
+         plan: catalog && {
+            plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
+            refused: (id) => catalog.refused?.has(id) ?? false,
+         },
+      });
    }
 
    /** The unproven answers since this model compiled, one per leg and name. */
@@ -2022,18 +2068,11 @@ export class ModelServing {
       // bound, whether or not it routes to one.
       const simulated = ctx.mode === "simulated";
       if (answer.leg !== "live" && !simulated) return;
-      const catalog = this.host
-         .servingHost(args.servedCopy)
-         .materializedTables();
-      const unbuilt = await unbuiltIndexSource({
-         runnable: prepared.liveRunnable,
-         modelDef: this.host.modelDef(),
-         pinned: simulated ? pinNothing(args.pinned.asOf) : args.pinned,
-         plan: catalog && {
-            plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
-            refused: (id) => catalog.refused?.has(id) ?? false,
-         },
-      });
+      const unbuilt = await this.unbuiltIndexSourceAt(
+         prepared,
+         simulated ? pinNothing(args.pinned.asOf) : args.pinned,
+         args.servedCopy,
+      );
       if (!unbuilt) return;
       try {
          // Binds the givens, a grafted gate's among them; no SQL runs. A
@@ -2094,6 +2133,8 @@ export class ModelServing {
          prepared: Prepared;
          answer: Answer;
          governed: Governed;
+         /** A stored answer passed over for this one refuses live. */
+         refusesLive: boolean;
       },
    ): Promise<Ran> {
       const { abortSignal, queryMetadataInput } = ctx.request;
@@ -2194,7 +2235,9 @@ export class ModelServing {
             !canDegradeToLive(failed, error, {
                hasLiveRunnable: !!prepared.liveRunnable,
                aborted: !!abortSignal?.aborted,
-               refusesLive: this.answerRefusesLive(failed, args.pinned),
+               refusesLive:
+                  args.refusesLive ||
+                  this.answerRefusesLive(failed, args.pinned),
             })
          ) {
             this.failQuery(ctx, governed, answer, error);

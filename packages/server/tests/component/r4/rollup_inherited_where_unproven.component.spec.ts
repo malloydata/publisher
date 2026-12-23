@@ -8,13 +8,17 @@
  *
  * The inherited-filter check cannot find the filter's declaration from the
  * stored answer's compile. That says nothing against the caller, whom live admits,
- * so the query is governed again as live and answered live, and says so.
+ * so the query goes on to its next stored table, then to live, each governed in
+ * full, and says so.
  * Before, building the rollup turned the query's answer into a 403.
  */
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { GivenValue } from "@malloydata/malloy";
-import { AccessDeniedError } from "../../../src/errors";
+import {
+   AccessDeniedError,
+   IndexSourceUnbuiltError,
+} from "../../../src/errors";
 import { logger } from "../../../src/logger";
 import { resetMaterializationTelemetryForTesting } from "../../../src/materialization_metrics";
 import { unrecordedAudit } from "../../../src/service/governance/access_record";
@@ -133,6 +137,23 @@ function scenario(files: Record<string, string>, query = QUERY) {
          fixture = await loader.bind({ includeRollups: true });
          expect(fixture.buildErrors).toEqual({});
          expect(fixture.built).toHaveLength(tables);
+      },
+      /** Run `sql` on each built table `named`, and bind again if asked. */
+      onTables: async (
+         named: RegExp,
+         sql: (table: string) => string,
+         rebind = false,
+      ) => {
+         const bound = fixture as LoadedFixture;
+         const connection = (await bound.pkg.getMalloyConnection(
+            "duckdb",
+         )) as unknown as { runSQL(sql: string): Promise<unknown> };
+         const tables = Object.values(bound.tables).filter((t) =>
+            named.test(t),
+         );
+         expect(tables).toHaveLength(1);
+         for (const table of tables) await connection.runSQL(sql(table));
+         if (rebind) await bound.rebind();
       },
       unproven: () =>
          (fixture?.pkg.getPackageMetadata().warnings ?? []).filter(
@@ -405,6 +426,63 @@ describe("the same rollup behind an #(access_filter)", () => {
       expect(admitted.rows).toEqual([{ region: "ON", birds: 11 }]);
       expect(admitted.path?.servedBy.kind).toBe("live");
       expect(unproven().map((w) => w.subject)).toEqual(["counts"]);
+   }, 600_000);
+});
+
+/** A materialized source with a view, over a base only its own file imports. */
+const ownTable = (measure: string, view: string) => ({
+   ...BASE,
+   "counts.malloy": `import "base.malloy"
+#(materialize)
+source: counts is base extend {
+  measure:
+    ${measure}
+    birds is how_many.sum()
+  ${view}
+  view: by_region is { group_by: region; aggregate: birds; order_by: region }
+}
+`,
+   "index.malloy": OPEN["index.malloy"],
+});
+
+describe('a stored view that refuses live (freshness.fallback="refuse"), on a source with its own table', () => {
+   const { run, build, onTables } = scenario(
+      ownTable("", '#(materialize) freshness.fallback="refuse"'),
+      "run: counts -> by_region",
+   );
+
+   it("is answered by the source's table, and never live when that table's read fails", async () => {
+      await build(2);
+      const { rows, path } = await run();
+      expect(rows).toHaveLength(2);
+      expect(path?.servedBy).toMatchObject({ via: "served_copy" });
+
+      await onTables(/^(?!.*by_region)/, (t) => `DROP TABLE ${t}`);
+      const failed = await run().then(
+         ({ path }) => path?.servedBy,
+         (error: unknown) => error,
+      );
+      expect(failed).toBeInstanceOf(Error);
+   }, 600_000);
+});
+
+describe("an index query, where the source's own table is not ready and its rollup is unproven", () => {
+   const { run, build, onTables } = scenario(
+      ownTable('#(rollup) grain=["region"]', ""),
+   );
+
+   it("is refused as not ready, the refusal a caller can retry", async () => {
+      await build(2);
+      await onTables(
+         /^(?!.*rollup)/,
+         (t) => `ALTER TABLE ${t} DROP COLUMN how_many`,
+         true,
+      );
+      await expect(run(undefined, "index")).rejects.toBeInstanceOf(
+         IndexSourceUnbuiltError,
+      );
+      // Any other query is answered live.
+      expect((await run()).path?.servedBy).toMatchObject({ kind: "live" });
    }, 600_000);
 });
 
