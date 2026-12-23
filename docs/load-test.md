@@ -266,7 +266,7 @@ D10b and S7 make a cgroup with `sudo`, so they are `not judged` where there is n
 The page cache fills any limit and is given back on demand, so they count what cannot be given back.
 D7's extract needs `--extract-postgres`, a Postgres to make the managed database in.
 
-What one run does not settle: a difference near a bar (a hosted runner varies by 10 to 20%, so repeat
+What one run does not settle: a difference near a bar (a CI runner varies by 10 to 20%, so repeat
 it), a leak slower than about 1% a minute (use `--duration 14400`), and a fault that shows once in
 thousands of queries.
 

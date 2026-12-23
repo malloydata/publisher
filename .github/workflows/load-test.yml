@@ -12,6 +12,11 @@
 #   needs (#2903 step 3, #1897), and turning one on is its repository variable
 #   (see nightly.yml), not a change here.
 
+# It runs on Credible's donated on-demand runners (CONTEXT.md), never GitHub's
+# hosted ones, which the whole organization shares: a run holds its machine for
+# hours. There is no fallback, and the machine is used again after the job, so
+# the last step takes away what the run made.
+
 name: load-test
 
 on:
@@ -79,7 +84,7 @@ concurrency:
 jobs:
   load-test:
     name: load test (${{ inputs.scenarios }}, ${{ inputs.size }})
-    runs-on: ubuntu-latest
+    runs-on: credible-ubuntu-24.04-ondemand
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -96,14 +101,6 @@ jobs:
         with:
           node-version: 24
 
-      - name: Cache Bun dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-${{ hashFiles('**/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-
-
       - name: Install dependencies
         run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
 
@@ -112,7 +109,7 @@ jobs:
 
       - name: Install the harness's own dependencies
         working-directory: packages/server/k6-tests
-        run: bun install
+        run: '"$GITHUB_WORKSPACE/scripts/ci-install-with-retry.sh" bun install'
 
       - name: Install k6
         run: |
@@ -129,6 +126,7 @@ jobs:
         if: ${{ (inputs.store_postgres && inputs.compare == '') || contains(inputs.scenarios, 'duckdb') }}
         run: |
           set -euo pipefail
+          docker rm -f -v loadtest-pg >/dev/null 2>&1 || true
           docker run -d --name loadtest-pg -p 127.0.0.1:55432:5432 \
             -e POSTGRES_USER=pf -e POSTGRES_PASSWORD=pf postgres:16 \
             -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=20000 \
@@ -187,3 +185,16 @@ jobs:
             packages/server/k6-tests/results/run
             !packages/server/k6-tests/results/run/data
           retention-days: 30
+
+      # The runner itself stops a process the run left, and empties RUNNER_TEMP.
+      - name: Leave nothing on the machine
+        if: ${{ always() }}
+        run: |
+          docker rm -f -v loadtest-pg >/dev/null 2>&1 || true
+          rm -rf packages/server/k6-tests/results
+          for dir in /sys/fs/cgroup/publisher-load-*; do
+            [ -d "$dir" ] || continue
+            echo 1 | sudo -n tee "$dir/cgroup.kill" >/dev/null || true
+            sleep 1
+            sudo -n rmdir "$dir" || true
+          done
