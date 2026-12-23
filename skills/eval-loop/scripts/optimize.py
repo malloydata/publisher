@@ -106,7 +106,7 @@ import record  # noqa: E402
 import record_schema  # noqa: E402
 import refusals  # noqa: E402
 import run_state  # noqa: E402
-from boxes import loop_rules, propose_rules  # noqa: E402
+from boxes import decide_rules, loop_rules, propose_rules  # noqa: E402
 
 EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
 
@@ -368,7 +368,16 @@ def after_search(run: Run, cid: str) -> None:
     refused check decided nothing: the refusal ends the run (decide)."""
     run.R("measure", "--search")
     c = next(x for x in run.st().cands().values() if x["id"] == cid)
-    run.say(f"{cid}: {(c.get('search') or {}).get('result')} at the search check, with no answer run")
+    waits = any(h["id"] == cid for h in record.held_edits(run.ns, run.st()))
+    run.say(f"{cid}: {'held for the answer phase' if waits else (c.get('search') or {}).get('result')} at the search "
+            f"check, with no answer run")
+
+
+def held_request(run: Run, st: record.State, h: dict) -> dict:
+    """An edit the search check left for answers to decide, as the conductor reads it beside those it held itself."""
+    f = record.held_patch(run.ns, st, h["id"])
+    return {"candidate": h["id"], **{k: h[k] for k in ("targets", "title", "what", "kind")},
+            "why_no_search": decide_rules.REASON_WORDS["answers_decide"], **({"patch": str(f)} if f else {})}
 
 
 def diagnose(run: Run) -> None:
@@ -449,7 +458,8 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             run.say(f"stop: {loop_rules.STOP_WORDS['all_right']}{record.first_search_left(run.ns, st)}")
             break
         # An unstable question is a failure with a finding of its own (record.unstable_findings).
-        if phase != "search" and rep.get("clusters") and "nothing_left" in loop_rules.stops(
+        waits = [] if phase == "search" else record.held_edits(run.ns, st)
+        if phase != "search" and not any(h["waits"] for h in waits) and rep.get("clusters") and "nothing_left" in loop_rules.stops(
                 tried=tried, findings=[{"owner": i.get("owner")} for i in rep["clusters"] if i.get("working")]
                 + [{"owner": u["owner"]} for u in rep.get("unstable") or []]):
             run.say(f"stop: {loop_rules.STOP_WORDS['nothing_left']}")
@@ -467,7 +477,8 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             work = {"aim": record.next_search_aim(run.ns, st, ph), "not_found_first": rep.get("not_found_first") or []} \
                 if phase == "search" else {}
             got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
-                                              "phase": phase or "answer", "held": [] if phase == "search" else held,
+                                              "phase": phase or "answer", "held": [] if phase == "search" else held + [
+                                                  held_request(run, st, h) for h in waits],
                                               **work,
                                               "procedure": "workflows/improve-quality.md, step 2"}, f"c{calls}")
             if got.get("action") != "edit" or not got.get("targets"):
@@ -940,7 +951,8 @@ PROMPTS = {
         'cannot see with "search": false and "why_no_search": "...", and it is held for the '
         'answer phase; "stop" there ends the search phase, and its "why" is stored as the reason the questions '
         'still not found are left. In the answer phase, the edits that need an answer '
-        'run, the request\'s `held` edits among them: in a first round, one edit with the fix for every failing '
+        'run, the request\'s `held` edits among them (`git apply` its `patch` where it names one, or make it again by '
+        'hand): in a first round, one edit with the fix for every failing '
         'question you can name a cause for, a target per question. Describe a field you add in the words the '
         'failing answers searched with: before any answer is paid for, a script sends those searches to your '
         'edit, and an edit whose new field they do not return is undone, with the field named in its note.'),

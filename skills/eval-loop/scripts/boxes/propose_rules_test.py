@@ -125,6 +125,34 @@ class CheckCandidate(unittest.TestCase):
         self.assertNotIn("golden_audit.audit(", record)
 
 
+class OnlyDescriptions(unittest.TestCase):
+    """What only_describes calls a change to nothing but descriptions, read from the model's text."""
+    BASE = "source: s is t extend {\n  #(doc) Old.\n  dimension: a is x\n  measure: n is count() { where: b = 'x -- y' }\n}\n"
+
+    def only(self, after, path="m.malloy", before=None):
+        return pr.only_describes([(path, before or self.BASE, after)])
+
+    def test_docs_and_comments_are_descriptions(self):
+        b = self.BASE
+        for after in (b.replace("Old.", "New // words 'and' more"), b.replace("  #(doc) Old.\n", ""),
+                      "##(doc) The file.\n// why\n" + b, b.replace("#(doc) Old.", '#" Old.'),
+                      b.replace("  #(doc) Old.\n", "  #|(doc)\n  where: a = 1, it's\n  |#\n"),
+                      b.replace("a is x", "a is x /* as\n written */")):
+            self.assertTrue(self.only(after), after)
+        self.assertTrue(self.only("new words", "skills/a/SKILL.md", "old words"))
+        self.assertTrue(pr.only_describes([("skills/new.md", None, "x")]))
+
+    def test_anything_else_is_more_than_a_description(self):
+        b = self.BASE
+        for after in (b.replace("a is x", "a is y"), b.replace("'x -- y'", "'x -- z'"), b.replace("n is", "m is"),
+                      b.replace("#(doc) Old.", "#(doc) Old.\n  #(index_values)"), "##! experimental.x\n" + b,
+                      b.replace("  dimension", "  # hidden\n  dimension"), b.replace("  dimension", "  // dimension"),
+                      b.replace("  #(doc) Old.\n", "  #|(authorize)\n  a\n  |#\n")):
+            self.assertFalse(self.only(after), after)
+        self.assertFalse(self.only('{"a": 2}', "publisher.json", '{"a": 1}'))
+        self.assertFalse(pr.only_describes([("new.malloy", None, "source: q is t\n")]))
+        self.assertFalse(pr.only_describes([]), "no change read is not a description")
+
 if __name__ == "__main__":
     unittest.main()
 

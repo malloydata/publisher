@@ -4912,7 +4912,7 @@ class SearchFirstTest(SearchFirstBase):
                       "questions stayed the same; no question's search outcome got worse", self.err)
         self.assertNotIn("q1", self.err.split("got better on questions it did not aim at")[1].split("\n")[0])
         d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
-        self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "4", "search_rule_held")])
+        self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "5", "search_rule_held")])
 
     def test_the_run_pins_the_search_mode_when_it_begins_and_refuses_an_answer_run_in_another(self):
         # The owner's case: a run began on a server whose model picks, and the server was started again
@@ -15108,6 +15108,120 @@ class UndoTest(ModelRepoBase, SearchFirstBase):
         self.R("measure", "--search")
         (row,) = self.rows("opt_model_edit__")
         self.assertIn("+source: s is t // worse", row["diff"])
+
+
+class HeldForAnswersTest(ModelRepoBase, SearchFirstBase):
+    """An edit that changes only descriptions, and that the replay of old searches cannot settle, waits for the
+    answer phase, and the questions it is found later for are asked in the answer run that decides it."""
+
+    def setUp(self):
+        super().setUp()
+        import run_baseline
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, "split": "holdout" if c["qid"] in ("q7", "q9") else "dev"}) + "\n" for c in cases))
+        write_routes(self.set, {q: [self.REGION if q in self.MISSING else self.CITY if q in self.MISSING_CITY
+                                    else self.TOTAL] for q in QIDS}, ["c0ffee", "hash-same", "hash-later", "hash-gone"])
+        self.fake.lists = tuple(QIDS)
+        self.fake.default = {**self.fake.default, "q0": "no_match"}
+        self.file = self.repo / "model" / "m.malloy"
+
+        def mcp_call(url, tool, args, timeout=None, headers=None):
+            """`later`: q8 and the held-out q9 get their field from the listing only. `gone`: they never do."""
+            words = [t["search_text"] for t in args.get("search_targets") or []]
+            hit = any(w.endswith(("q8", "q9")) for w in words)
+            lost = self.served == "later" and hit or self.served == "gone" and (hit or not words)
+            return search_response([] if lost else [self.TOTAL], args)
+        run_baseline.mcp_call = mcp_call
+        self.baseline()
+        self.R("measure", "--search")
+        self.assertIn("phase: search", self.err)
+
+    def try_edit(self, text, served, *extra, targets="q0"):
+        self.R("candidate", "--targets", targets, "--title", f"edit {served}", *extra)
+        self.file.write_text(text)
+        self.served = served
+        self.R("measure", "--search")
+        c = list(self.state()["candidates"].values())[-1]
+        d = [r for r in self.rows("opt_decision__") if r["candidate_id"] == c["id"]][-1]
+        return c, d
+
+    DOC = '#(doc) Species on one checklist: one row for each.\n-- a comment\nsource: s is t\n'
+
+    def test_a_description_found_later_for_one_question_is_held_and_not_dropped(self):
+        c, d = self.try_edit(self.DOC, "later")
+        self.assertEqual((c["last"], d["reason"], d["rule_version"]), ("undecided", "answers_decide", "5"), self.err)
+        self.assertIn("q8 (first_search -> listing) and 1 held out", self.err)
+        self.assertNotIn("q9", self.err)
+        self.assertNotIn("candidate(s) tried of up to 10 (0 kept, 1 dropped", self.err)
+
+    def test_one_that_no_longer_finds_a_question_s_fields_is_dropped(self):
+        c, d = self.try_edit(self.DOC, "gone")
+        self.assertEqual((c["last"], d["reason"]), ("dropped", "no_question_got_worse"))
+
+    def test_an_edit_called_describe_that_changes_more_keeps_the_rule_as_it_was(self):
+        for text in ("-- a comment\nsource: s is t extend { where: x = 1 }\n",
+                     '#(index_values)\n-- a comment\nsource: s is t\n'):
+            with self.subTest(text):
+                c, d = self.try_edit(text, "same")
+                self.assertEqual((c["last"], d["reason"]), ("dropped", "a_question_got_better"))
+                self.served = "base"
+                self.R("undo")
+
+    def test_another_kind_of_edit_that_changes_only_descriptions_keeps_the_rule_as_it_was(self):
+        c, d = self.try_edit(self.DOC, "same", "--edit-kind", "index")
+        self.assertEqual((c["last"], d["reason"]), ("dropped", "a_question_got_better"))
+
+    def held(self):
+        """Two held edits; the second is found later for q8 and q9."""
+        one, _ = self.try_edit(self.DOC, "same")
+        self.served = "base"
+        self.R("undo")
+        two, _ = self.try_edit(self.DOC.replace("one row for each", "count rows"), "later", targets="q1")
+        self.served = "base"
+        self.R("undo")
+        return one["id"], two["id"]
+
+    def test_the_answer_run_asks_every_question_a_held_edit_was_found_later_for(self):
+        one, two = self.held()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET, select="focus", workdir=self.work)
+        left = {x["qid"]: x["state"] for x in record.loop_phase(a, record.State.load(self.out))["not_found"]}
+        self.assertEqual((left["q0"], left["q1"], left["q2"]), ("left", "left", "open"))
+        shown = self.R("show")[1]
+        for cid in (one, two):
+            self.assertIn(f"{cid}.diff", shown)
+        self.assertEqual(self.file.read_text(), "-- a comment\nsource: s is t\n")
+        # The file named puts the edit back.
+        self.git("apply", str(self.out / "notes" / f"{two}.diff"))
+        self.assertEqual(self.file.read_text(), self.DOC.replace("one row for each", "count rows"))
+        self.git("checkout", "--", ".")
+        # q8 and q9 pass both base runs or not: either way the answer run asks them, in both runs.
+        with mock.patch.object(record, "count_lines", lambda f: 100), \
+                mock.patch.object(record, "side_verdicts", lambda *_: {q: "match" for q in ("q4", "q7")}):
+            self.R("candidate", "--targets", "q0,q1,q2", "--title", "both", "--skip-search", "answers decide",
+                   "--why", "the held edits")
+            self.assertEqual(list(self.state()["candidates"].values())[-1]["targets"], ["q0", "q1", "q2"])
+            sel = record.choose_selection(a, record.State.load(self.out), "candidate", 3)
+        self.assertEqual(sel["members"], ["q0", "q1", "q2", "q4", "q7", "q8", "q9"])
+        self.assertEqual(record.answer_checks(record.State.load(self.out)), 1, "a held edit costs no candidate")
+
+    def test_a_resume_from_the_rows_alone_still_holds_them(self):
+        one, two = self.held()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+        before = record.held_edits(a, record.State.load(self.out))
+        self.assertEqual([(h["id"], h["targets"], h["later"], h["waits"]) for h in before],
+                         [(one, ["q0"], [], True), (two, ["q1"], ["q8", "q9"], True)])
+        self.resume()
+        self.assertEqual(record.held_edits(a, record.State.load(self.out)), before)
+
+    def test_a_loss_names_the_held_edit_whose_searches_found_that_question_later(self):
+        one, two = self.held()
+        a = argparse.Namespace(out=self.out, set_dir=self.set, target=TARGET)
+        said = record.held_words(a, record.State.load(self.out), ["q8"])
+        self.assertIn(f"leave out {two} first", said)
+        self.assertNotIn(one, said)
+        self.assertNotIn("q9", said)
+        self.assertEqual(record.held_words(a, record.State.load(self.out), ["q4"]), "")
 
 
 class ReanswerServesKeptTest(unittest.TestCase):

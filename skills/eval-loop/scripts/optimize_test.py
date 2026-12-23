@@ -1556,6 +1556,30 @@ class GitOptimizeTest(GitOptimizeBase):
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["reason"], "blocked")
 
 
+class HeldDescriptionOptimizeTest(SearchOptimizeBase):
+    """Unattended: an edit held at its search check is handed to the conductor in the answer phase, as one it
+    marked itself is, and it is not one of the three candidates."""
+
+    def test_a_held_description_is_offered_again_in_the_answer_phase(self):
+        self.edits = [("region", ["q1"], {}), ("baseline2", ["q2"], {}), ("candidate", ["q2"], {})]
+        import run_baseline
+        ranked = run_baseline.mcp_call
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: record_test.search_response(
+            [self.TOTAL, self.REGION], args) if self.fake.serving == "baseline2" else ranked(url, tool, args)
+        record_test.write_routes(self.set, {q: self.NEED.get(q, [self.TOTAL]) for q in QIDS},
+                                 ["baseline", "region", "baseline2", "candidate"])
+        with mock.patch.object(record, "describes_only", lambda a, c: True):
+            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        c1, c2, c3 = (self.state()["candidates"][n] for n in ("1", "2", "3"))
+        self.assertEqual((c1["search"]["result"], c2["last"], c2["search"]["result"]), ("kept", "undecided", "undecided"))
+        (first, *_) = [r for r in self.agent_calls if r.get("task") == "candidate" and r["phase"] == "answer"]
+        (held,) = first["held"]
+        self.assertEqual((held["candidate"], held["targets"], held["title"], held["what"], held["kind"]),
+                         (c2["id"], ["q2"], "baseline2", "w", "describe"))
+        self.assertIn("held for the answer phase", self.err)
+        self.assertNotIn("search", c3)
+
+
 class UnkeptEditTest(GitOptimizeBase):
     """P1-5: an edit that was not kept never stays in the model's files, whichever way its candidate ended.
     The conductor writes "edit" into the model; after each exit below the files are the last kept tree

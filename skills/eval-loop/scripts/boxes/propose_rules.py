@@ -75,7 +75,7 @@ KIND_CHECKS = ("source_missing", "signoff_changed", "define_outside_model", "cur
 # candidate states one of these names (`edit_kind`), kept with it in the record.
 KINDS_OF_EDIT = {
     "K1": {"name": "describe", "words": "Describe", "does": "Says what exists, in more or better words",
-           "source": "No", "checks": "The search check"},
+           "source": "No", "checks": "The search check; one it cannot settle waits for the answer run"},
     "K2": {"name": "structure", "words": "Structure",
            "does": "Builds from defined pieces: a measure over existing fields, a rule moved into a source",
            "source": "No, unless the rule itself is new",
@@ -807,6 +807,29 @@ _SPANS_LINES = ("/*", "*/", "#|", "|#", '"""')
 def _code(text: str) -> str:
     """Malloy text with each string and quoted name as `x`, and no comment or annotation."""
     return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`@" else " ", text)
+
+
+# A block annotation (`#|(doc) ... |#`), then what _NOT_CODE reads.
+_BLOCK_OR_NOT_CODE = re.compile(r"^[ \t]*(?P<block>\#\#?)\|[^\n]*\n.*?^[ \t]*\|(?P=block)|" + _NOT_CODE.pattern, re.S | re.M)
+_DESCRIPTION = re.compile(r'\s*(?:##?\|?(?:\(doc\)|")|/\*|//|--)')
+
+
+def _undescribed(text: str) -> list[str]:
+    """The lines of a model file with no description (`#(doc)`, `#"`, for a field, a source or the file) and no
+    comment. Any other annotation stays: it can hide a field, index its values or say who may query it."""
+    left = _BLOCK_OR_NOT_CODE.sub(lambda m: " " if _DESCRIPTION.match(m.group(0)) else m.group(0), text)
+    return [x.strip() for x in left.splitlines() if x.strip()]
+
+
+def only_describes(changed: Iterable[tuple[str, str | None, str | None]]) -> bool:
+    """Whether an edit changed nothing but descriptions, read from the text and never from the kind it was given.
+    `changed` holds each file that differs: (path, its text before, its text after), None where there is none. A
+    `.md` file (a guide) is a description. A `.malloy` file is one change of descriptions when all else in it is as it was;
+    any other file is more than a description, and so is an edit no file of which could be read."""
+    changed = list(changed)
+    return bool(changed) and all(
+        p.endswith(".md") or p.endswith(".malloy") and before is not None and after is not None
+        and _undescribed(before) == _undescribed(after) for p, before, after in changed)
 
 
 def _outside_brackets(code: str) -> str | None:

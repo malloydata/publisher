@@ -196,11 +196,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       lists each with its search outcome, the cause Diagnose named for each
       field its first search lacked, with the row of the server's trace
       that shows it, and its state: aimed at by a change not decided yet;
-      left, when no cause of it is one a search change can act on (the
-      server's, or a fix the stored searches cannot show) or the phase was
-      ended with a written reason; or open. Once the change that aimed at
-      it is decided, kept or dropped, a question still not found is open
-      again: a kept change that helped another question did not settle it. The causes are one list
+      left, when no search change can act on a cause of it, an edit held
+      for the answer phase aims at it, or the phase was ended with a
+      written reason; or open. Once the change that aimed at it is
+      kept or dropped, a question still not found is open again. The causes are one list
       (`SEARCH_CAUSES` in `scripts/boxes/diagnose_rules.py`; eval-diagnose,
       "The cause of a search miss"), and each has one generic fix and kind
       of edit (eval-improve, "The fix for each cause of a search miss").
@@ -210,10 +209,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       large package. Each change is checked by `R measure
       --search`: kept when a question's search outcome got better and no
       question's got worse, whether or not the questions it aimed at
-      changed: if it helps, it is kept. A try's search outcome is how it
+      changed. A try's search outcome is how it
       got its fields, from best to worst: the first search, a later search,
-      a listing, never. When none of its aimed questions got better, the
-      decision says so and it stays kept. A published
+      a listing, never. An edit to descriptions alone (`R` reads the text)
+      is dropped only when a question found before is now never found. With
+      no gain, or one found later, it is held: `R undo`, then repeat it
+      in the answer phase. `R show` names it, and its answer run asks
+      every question it was found later for. A published
       source built on another published source is just another way to
       answer when the same query gives the golden's value there: a field
       found on it is found. When it gives another value, the field is a
@@ -364,10 +366,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       were written for (`git add` the set; a held-out question's routes go to
       the sealed folder, whose text git is told never to print, so `git
       diff` says only that the file differs). To undo an edit
-      that was not kept, `R undo`: it writes the run's starting model with
-      every edit kept since, from the text `R` stored. Not `git restore`: a
-      host that commits the draft has committed the edit. `R` stored the
-      edit's diff too. Never ask git
+      that was not kept, `R undo`: it writes the starting model with every
+      edit kept since, from the text `R` stored. Not `git restore`: a
+      host that commits the draft has committed the edit. Never ask git
       for the sealed folder's text (`--text`, or the file by name): the golden
       audit counts it as a read.
       Then, free and before any answer is paid for, `R measure` sends that

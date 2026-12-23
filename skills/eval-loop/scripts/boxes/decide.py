@@ -88,6 +88,18 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 
 # The search check's keep rule. Its version is stored with each decision.
 #
+# 5 (2026-12-23): an edit that changes only descriptions (`search_rule`, True)
+# is not dropped here for giving no question a better search outcome, or for
+# a question found later but still found. A description also changes what an
+# agent does with a field it already sees, and sending old searches again
+# cannot show that: a run dropped two such edits here, and the same text less
+# one description, once answered, fixed every question it aimed at. Such an
+# edit is undecided with the code `answers_decide`: it waits for the answer
+# phase, whose answer run asks every question it made later. It is never kept
+# for it. It is still dropped when a question whose fields were found is now
+# `never`. A question already `never` whose tries got worse waits too: it had
+# no fields to lose on its worst try. Every other edit is decided as before.
+#
 # 4 (2026-12-15, the owner's ruling: "if it helps, keep it"): an edit is kept
 # at the search check when ANY question's search outcome got better and no
 # question's got worse, whether or not the questions it aimed at changed.
@@ -109,7 +121,7 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 #
 # 2: a question search found before that is not found with the edit is lost,
 # whatever it became.
-SEARCH_RULE_VERSION = 4
+SEARCH_RULE_VERSION = 5
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",
@@ -123,6 +135,19 @@ SEARCH_RULE: dict[str, Any] = {
     ],
 }
 RULES = {"search": SEARCH_RULE}
+# The reason code of an edit only answers can decide (decide_rules.REASONS).
+ANSWERS_DECIDE = "answers_decide"
+
+
+def search_rule(only_descriptions: bool) -> dict[str, Any]:
+    """The search check's rule for an edit: for one that changes only descriptions (propose_rules.only_describes),
+    no gain and a question found later wait for answers."""
+    if not only_descriptions:
+        return SEARCH_RULE
+    return {**SEARCH_RULE, "conditions": [c if c["check"] == "all_judged" else {**c, "else": ANSWERS_DECIDE}
+                                          for c in SEARCH_RULE["conditions"]]}
+
+
 OPS = {"rose": (lambda a, b: b > a, "rose", "did not rise"),
        "held": (lambda a, b: b >= a, "held", "fell")}
 
@@ -182,7 +207,8 @@ def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tup
 
 
 def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: dict[str, Any] | None = None,
-             hidden: frozenset[str] | set[str] = frozenset()) -> tuple[bool | None, str]:
+             hidden: frozenset[str] | set[str] = frozenset()) -> tuple[bool | None, str] | tuple[bool | None, str, str]:
+    """(held, detail), and the reason code of a condition that has its own."""
     check = cond["check"]
     aside = [q for q in aims if any(i["qid"] == q and i["moved"] == "set_aside" for i in c.items)]
     aims = [q for q in aims if q not in aside]
@@ -237,7 +263,8 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
             # it: the decision says the check held nothing of it.
             said += f"; aimed at and not in the check, so nothing is known of it: {', '.join(absent)}"
         if not up:
-            return False, f"no question's search outcome got better{said}"
+            detail = f"no question's search outcome got better{said}"
+            return (None, detail, cond["else"]) if cond.get("else") else (False, detail)
         mine = [q for q in aims if q in up]
         if aims and not mine:
             # Kept all the same when nothing got worse: it helped. The decision says what it was kept on.
@@ -269,7 +296,11 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: 
         if hit:
             by = {i["qid"]: i for i in hit}
             which = decide_rules.names_of(list(by), hidden, lambda q: f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})")
-            return False, f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {which}"
+            detail = f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {which}"
+            from boxes import instruments
+            found = instruments.get(c.instrument).found
+            gone = [i for i in hit if i["base_status"] in found and i["candidate_status"] not in found]
+            return (None, detail, cond["else"]) if cond.get("else") and not gone else (False, detail)
         return True, said.get("held") or "no item got worse"
     if check == "total_above":
         x = c.candidate_totals.get(cond["total"])
@@ -442,9 +473,11 @@ def reason_code(d: values.Decision) -> str:
         return keep_answer.reason_code(d.conditions, final) or ""
     if d.rule.get("name") == SEARCH_RULE["name"] and d.result == "undecided":
         # A code names one result (decide_rules.REASONS). The rule's first condition is the only one whose
-        # code means undecided; any other condition left unread is the search check's general one.
+        # name means undecided; another left unread has a code of its own (ANSWERS_DECIDE) or the general one.
         first = SEARCH_RULE["conditions"][0]["name"]
-        return first if any(x["name"] == first and x["held"] is None for x in d.conditions) else "search_undecided"
+        unread = [x for x in d.conditions if x["held"] is None]
+        return first if any(x["name"] == first for x in unread) else \
+            next((x["code"] for x in unread if x.get("code")), "search_undecided")
     want = {"dropped": False, "undecided": None, "kept": True}.get(d.result, "")
     coded = next((x for x in d.conditions if "code" in x and x.get("held") is want), None) if want != "" else None
     if coded is not None:

@@ -4469,9 +4469,12 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
     seed = st.wf
     dev = sorted((q for q in passed_both if split.get(q) == "dev"),
                  key=lambda q: hashlib.sha256(f"{seed}|{q}".encode()).hexdigest())[:len(holdout)]
-    members = sorted(set(targets) | set(holdout) | set(dev))
+    # Every question a held edit was found later for is asked, in both runs, so harm shows in its answers.
+    later = {q for h in held_edits(a, st) for q in h["later"]} & set(split)
+    members = sorted(set(targets) | set(holdout) | set(dev) | later)
     params = {"requested": "focus", "seed": seed, "members": len(members), "targets": len(targets),
-              "holdout": len(holdout), "dev_sample": len(dev), "baseline_check": origin["check"]}
+              "holdout": len(holdout), "dev_sample": len(dev), "baseline_check": origin["check"],
+              **({"found_later": len(later)} if later else {})}
     return {"selection": "focus", "requested": "focus", "params": params, "members": members, "confirm": None}
 
 
@@ -6173,6 +6176,66 @@ def aimed_at(st: State) -> dict[str, list[str]]:
     return out
 
 
+def describes_only(a, c: dict) -> bool:
+    """Whether candidate c changed nothing but descriptions: it says so (its kind) and the model's text, before and
+    after, agrees (propose_rules.only_describes). False with no text to read, so the search check decides it."""
+    repo, trees = model_repo(a), (c.get("base_tree"), c.get("cand_tree"))
+    if c.get("edit_kind") != "describe" or not repo or not all(
+            t and model_text.revive(pathlib.Path(a.out), repo, t) for t in trees):
+        return False
+    names = git(repo, "diff-tree", "-r", "-z", "--name-only", *trees, "--", *model_paths(a, repo))
+
+    def text(tree: str, path: str) -> str | None:
+        return git(repo, "show", f"{tree}:{path}") if path.endswith(".malloy") else None
+    return propose_rules.only_describes(
+        (p, *(text(t, p) for t in trees)) for p in (names or "").split("\0") if p)
+
+
+def held_edits(a, st: State) -> list[dict]:
+    """The edits the search check left for answers to decide (decide.ANSWERS_DECIDE), oldest first: `id`, `targets`,
+    `title`, `what`, `kind`, `later` (every question found later with it, held out or not) and `waits` (no answer
+    candidate opened after it was kept, or is open). Read from the stored decisions, so a resume reads the same."""
+    from boxes import compare as compare_box, decide as decide_box, store as box_store
+    tried = sorted(((int(n), c) for n, c in st.cands().items()), key=lambda x: x[0])
+    mine = [(n, c) for n, c in tried if (c.get("search") or {}).get("result") == "undecided"]
+    if not mine:
+        return []
+    store = box_store.Store(a.out, st["target"], workflow_run_id=st.wf)
+    rows = {r["candidate_id"]: r for r in stored_rows(a, "candidate")}
+    return [{"id": c["id"], "targets": list(c.get("targets") or []), "title": rows.get(c["id"], {}).get("title") or "",
+             "what": rows.get(c["id"], {}).get("summary") or "", "kind": c.get("edit_kind") or "",
+             "later": compare_box.moves(store.comparison(c["search"]["comparison"]), "lost"),
+             "waits": not any(m > n and not x.get("search") and x.get("last") in (*KEPT_STATES, "open")
+                              for m, x in tried)}
+            for n, c in mine
+            if decide_box.reason_code(store.decision(c["search"]["decision"])) == decide_box.ANSWERS_DECIDE]
+
+
+def held_patch(a, st: State, cid: str) -> pathlib.Path | None:
+    """A file that makes a held edit again (`git apply`): its change from the model it started from, in the run's
+    notes. None when neither the run's folder nor git holds its text."""
+    f = pathlib.Path(a.out) / "notes" / f"{cid}.diff"
+    c, repo = next(x for x in st.cands().values() if x["id"] == cid), model_repo(a)
+    trees = (c.get("base_tree"), c.get("cand_tree"))
+    if not f.is_file():
+        if not repo or not all(t and model_text.revive(pathlib.Path(a.out), repo, t) for t in trees):
+            return None
+        diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--binary", *trees, "--", *model_paths(a, repo))
+        if not diff:
+            return None
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(diff)
+    return f
+
+
+def held_words(a, st: State, lost: list[str]) -> str:
+    """After an answer check dropped a candidate: the held edits whose searches found a question it lost later than
+    before. The first to leave out, not a proof: nothing measured which edit lost it. "" with none."""
+    said = [f"{h['id']}'s searches found {', '.join(q for q in lost if q in h['later'])} later: if that edit is in "
+            f"it, leave out {h['id']} first" for h in held_edits(a, st) if set(lost) & set(h["later"])]
+    return "; ".join(said) + (" (a hint: nothing measured which edit lost a question)" if said else "")
+
+
 def questions_not_found_first(a, st: State, acc: dict, ended: str = "") -> list[dict]:
     """The search phase's work (loop_rules.not_found_first): every working question that has a route and
     whose worst search outcome over its stored tries is not found by the first search, on the search
@@ -6191,12 +6254,13 @@ def questions_not_found_first(a, st: State, acc: dict, ended: str = "") -> list[
         for i in f.items:
             causes.setdefault(i["qid"], []).append({"finding": f.id, "need": f.need, "cause": f.cause,
                                                     "owner": f.owner, "said": i.get("said") or "", "cannot": cannot})
-    aimed = aimed_at(st)
+    aimed, waits = aimed_at(st), held_edits(a, st)
     out = []
     for v in loop_rules.not_found_first(sc.items, working):
         mine = causes.get(v["qid"], [])
         state, why = loop_rules.not_found_first_state(aimed_by=aimed.get(v["qid"], []),
-                                                      cannot=[c["cannot"] for c in mine], reason=ended)
+                                                      cannot=[c["cannot"] for c in mine], reason=ended,
+                                                      held=[h["id"] for h in waits if v["qid"] in h["targets"]])
         out.append({"qid": v["qid"], "outcome": v["status"], "causes": mine, "state": state, "why": why})
     return out
 
@@ -6369,7 +6433,9 @@ def loop_phase(a, st: State) -> dict:
     phase, why = loop_rules.search_phase(open_loop=bool(acc), next_step=(acc or {}).get("next", ""),
                                          next_why=(acc or {}).get("why", ""), not_found=len(listed),
                                          not_left=sum(1 for x in listed if x["state"] != "left"),
-                                         ended=ended, reconfirm=len(reconfirm))
+                                         ended=ended, reconfirm=len(reconfirm),
+                                         held=len({x["qid"] for x in listed}
+                                                  & {q for h in held_edits(a, st) for q in h["targets"]}) if acc else 0)
     # The answer phase diagnoses the base's newest valid check once, until an edit is kept.
     undiagnosed = undiagnosed_check(a, st) if phase == "answer" else None
     return {"phase": phase, "why": why, "open": [x for x in listed if x["state"] == "open"], "not_found": listed,
@@ -6880,7 +6946,9 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         return out + [f"the confirm check of the kept edits ({', '.join(due)}): R measure, R measure, R check, "
                       f"R decide"]
     n = base_check(st)[0]
-    targets = [] if right else diagnose_plan(a, st, n)["qids"]
+    waits = [] if right else [h for h in held_edits(a, st) if h["waits"]]
+    targets = [] if right else list(dict.fromkeys([*diagnose_plan(a, st, n)["qids"],
+                                                   *(q for h in waits for q in h["targets"])]))
     if targets:
         diag = undiagnosed_check(a, st)
         if diag:
@@ -6889,13 +6957,18 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         # No --skip-search by default: the script decides whether search can see the edit, from its kind
         # and whether the model's fields changed (propose_rules.search_reach). Only a describe, index or
         # curate edit opened while the search phase is open has to say that search cannot see it.
+        again = "; ".join(f"{h['id']} (aimed at {', '.join(h['targets'])})" + (
+            f": git -C {shlex.quote(str(model_repo(a)))} apply {shlex.quote(str(f))}"
+            if (f := held_patch(a, st, h["id"])) else "") for h in waits)
+        again = again and (f". Make again in it each edit held for this phase that still looks right, by hand where "
+                           f"its file no longer applies: {again}")
         guide = (" (an edit that changes only a guide or a convention: --skip-search \"<why search cannot see "
                  "it>\")" if phase == "search" else "")
         out.append(f"{lead}one answer candidate, a target per failing question{stacked_words(ph.get('waiting') or [])}"
                    f": R candidate{ended if searched else ''} --targets {','.join(targets)} --title \"<what the "
                    f"edits do>\" --edit-kind {KIND_WORDS} (a define edit: --attested-by \"<who or what says "
                    f"so>\"){guide}, edit, R measure (an edit that changed the model's fields is first sent the "
-                   f"searches already sent, with no answer run paid for), R measure, R check, R decide")
+                   f"searches already sent, with no answer run paid for), R measure, R check, R decide{again}")
     elif ph.get("waiting"):
         out.append(f"{lead}no question is left to fix: the answer check of the edits kept at search alone "
                    f"({', '.join(ph['waiting'])}): R measure{ended}, R measure, R check, R decide")
@@ -7223,13 +7296,15 @@ def measure_search(a, st: State) -> int:
     # A held-out question that moved is counted in the decision's reason and never named in it: R prints the
     # reason, and the agent running the loop reads it.
     held_out = {q for q, split in case_splits(a.set_dir).items() if split not in WORKING_SPLITS}
-    d = decide_box.decide(c, decide_box.SEARCH_RULE, cand.get("targets") or [], cid, at=now(), hidden=held_out)
+    if model_repo(a):
+        record_tree(a, st, cand)  # the edit as it was measured: what R undo leaves, or puts back over a later one
+    d = decide_box.decide(c, decide_box.search_rule(describes_only(a, cand)), cand.get("targets") or [], cid, at=now(),
+                          hidden=held_out)
     store.write_decision(d, c, loop=search_loop.bar(search_account(a, st, (d, c, sc)), d.result == "kept"))
     sr["decisions"].append([d.id, c.id])
     cand["search"] = {"result": d.result, "decision": d.id, "comparison": c.id, "scorecard": sc.id}
     moved = search_moves_words(a, c)
-    if model_repo(a):
-        record_tree(a, st, cand)  # the edit as it was measured: what R undo leaves, or puts back over a later one
+    held = decide_box.reason_code(d) == decide_box.ANSWERS_DECIDE
     if d.result == "dropped":
         event(a, st, cid, "dropped", reason=box_store.decision_reason(d))
         cand["last"] = "dropped"
@@ -7246,10 +7321,18 @@ def measure_search(a, st: State) -> int:
         # The reason is the Decision's own (decide.reason_code), as the row holds it.
         event(a, st, cid, "undecided", reason=box_store.decision_reason(d))
         cand["last"] = "undecided"
-        notes(a, cid, f"Undecided at the search check ({moved}): {d.reason}")
+        notes(a, cid, (f"Held for the answer phase: {decide_rules.REASON_WORDS[decide_box.ANSWERS_DECIDE]}"
+                       if held else "Undecided at the search check") + f" ({moved}): {d.reason}")
+        if held:
+            record_change(a, st, cand)
+            held_patch(a, st, cid)
     st.save()
     acc = search_account(a, st)
     print(f"# {cid}: {d.result} at the search check ({moved}): {d.reason}. {MOVES_WORDS}", file=sys.stderr)
+    if held:
+        print(f"# {cid} is held for the answer phase: {decide_rules.REASON_WORDS[decide_box.ANSWERS_DECIDE]}. Its "
+              f"answer run asks every question it was found later for. It is not one of the "
+              f"{MAX_TRIES} candidates that cost an answer check", file=sys.stderr)
     for line in search_loop.account_lines(acc):
         print(f"# {line}", file=sys.stderr)
     ph = loop_phase(a, st)
@@ -10846,6 +10929,11 @@ def candidate_checks(a, st: State, targets: list[str], base_runs: list[str],
                 raise void_refusal(a, st, "No candidate is opened.")
             raise Refused(r["said"], r["fix"])
         u = unstable.get(r.get("qid")) if r["check"] == "not_actionable" else None
+        waits = [h["id"] for h in held_edits(a, st) if r.get("qid") in h["targets"]] \
+            if r["check"] == "not_actionable" else []
+        if waits:
+            rule[r["qid"]] = f"{', '.join(waits)}, held for this phase, aims at it"
+            continue
         if u and u["owner"] in propose_rules.ACTIONABLE_OWNERS:
             rule[r["qid"]] = (f"unstable, right on {u['right']} of {u['tries']} tries: its own finding {u['finding']} "
                               f"is the model's, though no diagnose finding of it is")
@@ -11060,7 +11148,8 @@ def cmd_decide(a) -> int:
                               f"edit lost it.")
         else:
             notes(a, c["id"], f"Dropped by the keep rule: {', '.join(d['failed']) or d['reason']}.")
-        said = split_words(c, r)
+        lost = list((r.get("score") or {}).get("lost") or [])
+        said = " ".join(x for x in (split_words(c, r), held_words(a, st, lost)) if x)
         if said:
             print(f"# {said}", file=sys.stderr)
             notes(a, c["id"], said)
