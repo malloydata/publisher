@@ -1462,6 +1462,143 @@ class CrashTest(Base):
         self.assertIn("the host is down", [r["why"] for r in self.steps()])
 
 
+class DamagedStateTest(Base):
+    """A state.json that is there and cannot be read is refused, never read as no run: a command that took it
+    for a new folder would begin a run over the record of answers already paid for."""
+
+    DAMAGE = {"truncated": lambda t: t[:len(t) // 2], "empty": lambda t: "", "a list": lambda t: "[1, 2]"}
+
+    def damage(self, how="truncated") -> str:
+        f = self.out / "state.json"
+        f.write_text(self.DAMAGE[how](f.read_text()))
+        return f.read_text()
+
+    def files(self):
+        return {str(f.relative_to(self.tmp)): f.read_bytes() for f in sorted(self.tmp.rglob("*")) if f.is_file()}
+
+    def follow(self, message: str) -> None:
+        """Run every command of the Fix line, as it is printed."""
+        fix = message.split("Fix: ", 1)[1]
+        for line in re.findall(r"^  (.+)$", fix, re.M):
+            words = shlex.split(line)
+            if words[0] == "R":
+                self.assertEqual(self.R(*words[1:])[0], 0, line)
+            else:
+                subprocess.run(words, check=True)
+
+    def test_a_missing_state_is_a_new_run(self):
+        self.assertEqual(record.State.load(self.out), {})
+        self.assertIn("no workflow run is open here", self.refused("show"))
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertTrue(self.state()["workflow"])
+
+    def test_every_command_refuses_a_damaged_state_and_changes_and_pays_nothing(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("measure")
+        whole, wf = (self.out / "state.json").read_text(), self.state()["workflow"]
+        why = {"truncated": "is not valid JSON (", "empty": "is empty", "a list": "holds a JSON list, not an object"}
+        for how in self.DAMAGE:
+            (self.out / "state.json").write_text(whole)
+            self.damage(how)
+            before, calls = self.files(), len(self.fake.calls)
+            for argv in (("measure",), ("show",), ("show", "--json"), ("unlock",), ("push",), ("end",),
+                         ("exec", "--", "true"),
+                         ("begin", "--task", "improve-quality", "--target", TARGET),
+                         ("begin", "--task", "improve-quality", "--target", TARGET, "--new"),
+                         ("begin", "--mark"), ("begin", "--resume", wf, "--rows", str(self.out))):
+                with self.subTest(how=how, argv=argv):
+                    said = self.refused(*argv)
+                    self.assertIn(f"Refused: the run's state file {self.out / 'state.json'} {why[how]}", said)
+                    self.assertIn(f"R begin --resume {wf} --rows {self.out}", said)
+                    self.assertEqual(self.files(), before)
+                    self.assertEqual(len(self.fake.calls), calls)
+
+    def test_the_fix_it_prints_brings_the_run_back(self):
+        self.baseline()
+        before = self.state()
+        for how in self.DAMAGE:
+            with self.subTest(how=how):
+                damaged, calls = self.damage(how), len(self.fake.calls)
+                self.follow(self.refused("measure"))
+                after = self.state()
+                for k in ("workflow", "target", "step", "check_n", "baseline_check"):
+                    self.assertEqual(after.get(k), before.get(k), k)
+                self.assertEqual(len(self.fake.calls), calls)
+                self.assertIn(damaged, [f.read_text() for f in self.out.glob("state.json.damaged*")])
+                self.assertIn(before["workflow"], self.R("show")[1])
+
+    def test_a_run_resumed_from_rows_elsewhere_is_not_sent_to_this_folder_alone(self):
+        # The out folder holds only what was written since: a resume from it alone would lose the rest.
+        self.baseline()
+        elsewhere = self.tmp / "rows"
+        self.out.rename(elsewhere)
+        wf = json.loads((elsewhere / "state.json").read_text())["workflow"]
+        self.R("begin", "--resume", wf, "--rows", str(elsewhere), "--target", TARGET)
+        for how in self.DAMAGE:
+            with self.subTest(how=how):
+                whole = (self.out / "state.json").read_text()
+                self.damage(how)
+                said = self.refused("show")
+                self.assertNotIn(f"--rows {self.out}", said)
+                self.assertIn("--rows <dir>", said)
+                (self.out / "state.json").write_text(whole)
+
+    def test_a_folder_with_no_rows_says_how_to_begin_again(self):
+        self.out.mkdir()
+        (self.out / "state.json").write_text("")
+        said = self.refused("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertIn("When the run stored no rows, begin again once the file is moved", said)
+        subprocess.run(shlex.split(re.search(r"^  (mv .+)$", said, re.M).group(1)), check=True)
+        self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET)[0], 0)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads a file with no read permission")
+    def test_a_state_with_no_read_permission_is_refused_and_works_once_it_is_readable(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        f = self.out / "state.json"
+        f.chmod(0)
+        self.addCleanup(lambda: f.exists() and f.chmod(0o600))
+        said = self.refused("measure")
+        self.assertIn("cannot be read (Permission denied)", said)
+        self.assertEqual(self.fake.calls, [])
+        self.follow(said)
+        self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_crash_with_a_damaged_state_shows_the_crash_and_leaves_the_file(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+
+        def boom(a):
+            st = record.State.load(a.out)
+            record.write_step(a, st, st.next_seq(), "started", st.task(), command=True, label="x")  # rows to fill
+            self.damage()
+            raise TypeError("the first error")
+        with mock.patch.dict(record.VERBS, {"exec": boom}), self.assertRaisesRegex(TypeError, "the first error"):
+            self.R("exec", "--", "true")
+        self.assertIn("The error could not be stored", self.err)
+        with self.assertRaises(ValueError):
+            self.state()
+
+    def test_two_saves_at_once_leave_a_whole_state(self):
+        # Two commands of one run (R push beside R measure) shared one temp file: the second renamed the
+        # file the first was still writing, so state.json held a mix of both.
+        self.out.mkdir()
+        first, second = record.State(workflow="w", pad="x" * 9000), record.State(workflow="w", pad="y")
+        first.path = second.path = self.out / "state.json"
+        real = pathlib.Path.write_text
+
+        def halfway(path, text, *args, **kw):
+            with path.open("w") as f:
+                f.write(text[:4000])
+                f.flush()
+                with mock.patch.object(pathlib.Path, "write_text", real), mock.patch("os.getpid", lambda: 999999):
+                    second.save()
+                f.write(text[4000:8000])
+            raise KeyboardInterrupt  # and the first is killed before it ends
+        with mock.patch.object(pathlib.Path, "write_text", halfway), self.assertRaises(KeyboardInterrupt):
+            first.save()
+        self.assertEqual(self.state(), second)
+        self.assertEqual([f.name for f in self.out.iterdir()], ["state.json"])
+
+
 class ModelRepoBase(Base):
     """A model in a git repository, as eval.toml's [model] repo names it."""
 

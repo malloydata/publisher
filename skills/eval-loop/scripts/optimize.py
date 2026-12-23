@@ -796,6 +796,12 @@ def optimize(a) -> int:
         code, reason, status = EXIT_REFUSED, "crashed", "stopped"
         run.say(f"stopped on an error: {type(exc).__name__}: {exc}")
         traceback.print_exc()
+    try:
+        run.st()
+    except record.Refused as exc:
+        # Damaged since the run began: nothing can be ended or summed up from it. The run's rows are stored.
+        print(f"optimize: stopped: {exc}", file=sys.stderr)
+        return code if code == EXIT_SAFETY else EXIT_REFUSED
     breach, failed = finish(run, status, reason if status == "stopped" else "")
     if breach is not None:
         code, reason = breach.code, breach.reason

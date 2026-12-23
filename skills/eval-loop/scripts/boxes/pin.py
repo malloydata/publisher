@@ -404,15 +404,14 @@ def run_signoff(section: Any, out: pathlib.Path | str | None = None) -> tuple[di
     workflow run is open in R's out folder: then it is what that run began
     with (golden_rules.signoff_in_force), so a setting changed during a run
     turns nothing on. The out folder is `out`, else $R_OUT, which R sets for
-    everything it starts and the conductor's shell holds."""
+    everything it starts and the conductor's shell holds. A state there that
+    cannot be read is refused (run_state): who signs would be a guess."""
     import os
+    import run_state
     now, note = golden_rules.signoff(section)
     where = out or os.environ.get("R_OUT")
-    try:
-        st = json.loads((pathlib.Path(where) / "state.json").read_text()) if where else {}
-    except (OSError, ValueError):
-        st = {}
-    if not (isinstance(st, dict) and st.get("workflow") and st.get("step")):
+    st = run_state.read(where) if where else {}
+    if not (st.get("workflow") and st.get("step")):
         return now, note
     pinned = st.get("signoff") if isinstance(st.get("signoff"), dict) else None
     got = golden_rules.signoff_in_force(now, pinned, unknown=bool(st.get("signoff_unknown")))

@@ -263,6 +263,9 @@ answerer: `R measure` refuses otherwise.
   suffix. A step that went wrong: `R void --step <n> --why "<text>"`; the open
   step is refused, `R end` it first. Never redo a run by hand under its old
   label, and never edit `state.json`.
+- **A damaged `state.json`**: every `R` command refuses it, changes nothing and
+  pays for nothing, and prints the commands that move it aside and rebuild the
+  run from its stored rows. Never begin another run over it.
 
 Each workflow row names the skills commit it ran with (`harness_commit`, and
 `harness_dirty` when the skills differed).

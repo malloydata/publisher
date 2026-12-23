@@ -449,6 +449,7 @@ DIFF_CAP = 200_000
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
+import run_state  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
@@ -2009,19 +2010,24 @@ class State(dict):
 
     @classmethod
     def load(cls, out: pathlib.Path) -> "State":
-        p = out / "state.json"
+        """The run in this out folder; empty when there is none. A file that cannot be read is refused."""
         try:
-            s = cls(json.loads(p.read_text()))
-        except (OSError, ValueError):
-            s = cls()
-        s.path = p
+            s = cls(run_state.read(out))
+        except run_state.StateUnreadable as exc:
+            raise Refused(exc.why, exc.fix) from None
+        s.path = pathlib.Path(out) / run_state.NAME
         return s
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self, indent=1))
-        tmp.replace(self.path)
+        # A temp file of this process's own: two commands of one run may save at once, and with one name for
+        # both, one renamed into place the file the other was still writing.
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(self, indent=1))
+            tmp.replace(self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @property
     def wf(self) -> str:
@@ -2411,7 +2417,7 @@ def write_facts(a) -> None:
                 fill_facts(out, whole=True)
         else:
             fill_hosted_facts(out)
-    except (KeyError, ValueError, TypeError, OSError) as exc:
+    except (KeyError, ValueError, TypeError, OSError, Refused) as exc:  # Refused: State.load, a damaged state
         print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
               f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}" + ("" if local else " --run-only"),
               file=sys.stderr)
@@ -2421,7 +2427,7 @@ def write_facts(a) -> None:
                 with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
                     write_workflow_row(a, st, {"facts_pending": True})
                 st.save()
-        except (KeyError, ValueError, TypeError, OSError) as again:
+        except (KeyError, ValueError, TypeError, OSError, Refused) as again:
             print(f"# The run's row could not say its facts are pending ({type(again).__name__}: {again}).",
                   file=sys.stderr)
 
@@ -17329,7 +17335,7 @@ def record_crash(a, exc: Exception) -> None:
               f"--reason blocked --why '<the error and what you tried>', then store the rows (R flush or R push), so "
               f"the app shows it to a person.",
               file=sys.stderr)
-    except Exception as again:  # noqa: BLE001 -- the first error is the one to show
+    except (Exception, Refused) as again:  # noqa: BLE001 -- the first error is the one to show
         print(f"# The error could not be stored ({type(again).__name__}: {again}).", file=sys.stderr)
 
 

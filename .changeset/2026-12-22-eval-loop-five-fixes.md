@@ -19,3 +19,5 @@ Eval skills: a measurement started right after an edit is no longer paid for and
 **[fix] `R definitions` refuses files that changed after the newest confirmed edit.** Such a change went onto the branch of measured edits.
 
 **[fix] A proposed definition may add only `dimension:` and `measure:` statements.** One that also added a `where:` or a join could change what existing measures return, and nothing measured it.
+
+**[fix] A damaged `state.json` is refused, not taken for a new run.** When the file was cut short, empty or unreadable, `R begin` started another run over it, and the record of answers already paid for was lost from view. Every `R` command and `eval.py optimize` now stops before it writes or pays for anything, leaves the file as it is, and prints the commands that rebuild the run from its stored rows. Two commands of one run that saved at the same moment could damage the file; they no longer can.

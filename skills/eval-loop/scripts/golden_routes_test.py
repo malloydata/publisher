@@ -1055,6 +1055,19 @@ class Resolve(Base):
         (out / "state.json").write_text(json.dumps({**state, "step": None}))
         self.assertEqual(gr.resolve(self.set, "rev", "raw", "review_agent", why, out=out)["value"], {"revenue": 10.0})
 
+    def test_a_state_that_cannot_be_read_settles_nothing(self):
+        """Read as no open run, the set's setting as it is now would be in force."""
+        out = self.root / "opt"
+        out.mkdir()
+        with open(self.set / "eval.toml", "a") as f:
+            f.write('\n[signoff]\nby = "review_agent"\nturned_on_by = "Ana"\n')
+        (out / "state.json").write_text('{"workflow": "w1", "st')
+        before = (self.set / "cases.jsonl").read_bytes()
+        with self.assertRaises(SystemExit) as e:
+            gr.resolve(self.set, "rev", "raw", "review_agent", "the model sums a column the data lacks", out=out)
+        self.assertIn("is not valid JSON", str(e.exception))
+        self.assertEqual((self.set / "cases.jsonl").read_bytes(), before)
+
     def test_a_run_that_began_with_the_review_agent_on_lets_it_settle(self):
         out = self.root / "opt"
         out.mkdir()
