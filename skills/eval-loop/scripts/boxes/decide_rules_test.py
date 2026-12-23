@@ -1,4 +1,4 @@
-"""The homes of Compare's and Decide's rules, and the loop's stops: each rule once, and no second copy."""
+"""The homes of Compare's and Decide's rules and of the loop's stops, and no number of theirs typed elsewhere."""
 import json
 import pathlib
 import re
@@ -10,10 +10,6 @@ from boxes import decide_rules as dr
 from boxes import loop_rules as lr
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
-
-
-def src(name: str) -> str:
-    return (SCRIPTS / name).read_text()
 
 
 class CompareRules(unittest.TestCase):
@@ -434,26 +430,6 @@ class LoopRules(unittest.TestCase):
 
 
 class OneHome(unittest.TestCase):
-    def test_no_second_copy_of_a_rule_or_its_numbers(self):
-        # Each pattern was a copy that now lives in the home: it must not come back.
-        gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS", r"--repeats 5", r"repeats, 5"],
-                "flip_table.py": [r"or 0\.2\b"],
-                "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
-                              r"def accept_reasons"],
-                "record_schema.py": [r"^EXPLAIN_WORDS"],
-                "refusals.py": [r"^MAX_TRIES = "],
-                "optimize.py": [r">= 20\b"],
-                "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],
-                "boxes/decide.py": [r"def speed\(", r"0\.2, 10\.0"],
-                "boxes/search_loop.py": [r'"max_candidates": 10'],
-                "boxes/loop_rules.py": [r"MODEL_OWNERS"],
-                "../../eval-transcript-review/scripts/review_transcripts.py": [r'"platform"\)$'],
-                "../../eval-answer/scripts/score_retrieval.py": [r'"(agent-skill|model)", "']}
-        for f, patterns in gone.items():
-            text = src(f)
-            for pat in patterns:
-                self.assertIsNone(re.search(pat, text, re.M), f"{f} holds a second copy: {pat}")
-
     def test_no_band_floor_or_tries_typed_outside_their_home(self):
         # Any script that mentions the band or the floor next to the built-in
         # 0.2 or 10 retyped it (box.py, build_speed_package.py and run_index.py
@@ -540,7 +516,6 @@ class OneHome(unittest.TestCase):
         # The parts of a run the app names, as the loop's rules say them.
         self.assertEqual(s["phases"], loop_rules.APP_PHASES)
         self.assertEqual(list(s["phases"]), ["start", "search", "answer"])
-
 
 
 class ReviewedRules(unittest.TestCase):

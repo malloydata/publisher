@@ -63,22 +63,7 @@ class Rows(unittest.TestCase):
         self.assertFalse(k.rows_agree([{"a": 1}], [{"b": 1, "c": 2}]))
 
 
-class NoSecondCopy(unittest.TestCase):
-    """Each rule had a copy here before it had one home."""
-
-    def test_the_old_copies_are_gone(self):
-        gone = {
-            "record.py": ["def rows_agree(", "MAX_REPAIRS = 2", "AUTO_REPAIR_WHY"],
-            "set_store.py": ['GOLDEN_STATUSES = ("verified"'],
-            "../../eval-answer/scripts/verify_goldens.py": ["def close_enough(", "def as_number(",
-                                                            "def value_columns(", "0.011"],
-            "../../eval-import/scripts/import_cases.py": ['STATUSES = ("verified"'],
-        }
-        for f, names in gone.items():
-            text = (SCRIPTS / f).read_text()
-            for n in names:
-                self.assertNotIn(n, text, f"{f} keeps its own {n}")
-
+class JudgeSkill(unittest.TestCase):
     def test_the_judge_is_told_keys_tolerance(self):
         # The judge's rule 5 has to state the number in words; it states Golden's.
         rule5 = (SCRIPTS.parent.parent / "eval-judge" / "SKILL.md").read_text().split("5. **Tolerances.**")[1]

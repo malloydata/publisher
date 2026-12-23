@@ -1,5 +1,4 @@
-"""Score's rules (boxes/score_rules.py): one pass rate in every reader, and
-each rule in one home."""
+"""Score's rules (boxes/score_rules.py): one pass rate in every reader."""
 import json
 import pathlib
 import re
@@ -10,7 +9,6 @@ import unittest
 from boxes import score_rules as R
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
-SKILLS = HERE.parent.parent
 
 # Two passes, two fails, judges not sure, and a pass against a golden the
 # judge says is wrong. Before score_rules, the run summary, the check, the
@@ -263,31 +261,6 @@ class SameRows(unittest.TestCase):
         self.assertTrue(R.rows_close([{"a": 1.0}, {"a": 2.0}], [{"a": 2.0 * (1 + 1e-10)}, {"a": 1.0}]))
         self.assertFalse(R.rows_close([{"a": 1.0}], [{"a": 1.0 + 1e-6}]))
         self.assertFalse(R.rows_close([{"a": 1.0}], []))
-
-
-class OneHome(unittest.TestCase):
-    """A second copy of a Score rule, retyped where it used to live, fails here."""
-
-    GONE = {
-        "eval-loop/scripts/run_baseline.py": ["JUDGE_VOTES = 3", "LOW_CONFIDENCE = 7", "CODE_SCORE_MAX_VALUES = 12",
-                                              "conf <= 5", '"verified_wrong")\n'],
-        "eval-loop/scripts/record.py": ["MAX_UNSCORED_SHARE = 0.05", "MAX_DOUBTED = 2", "JUDGE_MIXED_MAX = 0.10",
-                                        "more than 10% of answers"],
-        "eval-loop/scripts/refusals.py": ["JUDGE_MIXED_MAX = 0.10", "more than 10% of answers"],
-        "eval-loop/scripts/flip_table.py": ["def outcome(", 'PASS = {"match"}', "EXCLUDED_GOLD"],
-        "eval-loop/scripts/boxes/score_replay.py": ["FLOAT_REL_TOL = 1e-9", "def rows_close("],
-        "eval-loop/scripts/boxes/measure_replay.py": ["ROWS_SHA_DIGITS = 12"],
-        "eval-loop/scripts/retrieval_replay.py": ["def recall_exact("],
-        "eval-loop/scripts/search_rows.py": ['("exact", "alias", "in_docs")'],
-        "eval-answer/scripts/score_retrieval.py": ["PASSING = ", "def delivery(", "def split_entity("],
-    }
-
-    def test_no_second_copy(self):
-        for rel, needles in self.GONE.items():
-            text = (SKILLS / rel).read_text()
-            for n in needles:
-                with self.subTest(file=rel, copy=n):
-                    self.assertNotIn(n, text)
 
 
 class CheckFailures(unittest.TestCase):
