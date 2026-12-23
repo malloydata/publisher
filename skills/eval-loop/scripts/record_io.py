@@ -182,7 +182,7 @@ def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: b
             why = row_mismatch(fields, r if strict else {**dict.fromkeys(fields), **r})
             if why:
                 raise SystemExit(f"Invalid {kind or table} row {i + 1} in batch {batch}: {why}. Fix: write every "
-                                 f"column of record.SCHEMA[{kind or table!r}], null where unknown, and no other.")
+                                 f"column of record_schema.SCHEMA[{kind or table!r}], null where unknown, and no other.")
     rows = ([as_stored(kind, check_row(kind, dict(r))) for r in rows] if kind
             else [check_row(table, dict(r), stored=True) for r in rows])
     out.mkdir(parents=True, exist_ok=True)

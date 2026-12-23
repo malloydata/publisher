@@ -2250,7 +2250,7 @@ function helped(c) {
   const on = isTrue(c.screened_on_focus) ? ' focus questions' : ''
   return d === 0 ? `No change ${on ? 'on its focus questions' : 'over the whole set'}${c.out_of == null ? '' : ` of ${c.out_of}`}` : `${d > 0 ? 'Helped' : 'Hurt'}: ${delta(d)}${c.out_of == null ? '' : ` of ${c.out_of}${on}`} right on every try`
 }
-// The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
+// The part a question played in the keep rule (record_schema.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
 const ROLE_WORDS = { target: 'Target', get unstable() { return `Set aside, ${unstableAtBaseWords()}` }, regression: 'Regression', held: 'Held for repair', set_aside: setAsideWords(null), other: 'Failed with the candidate' }
 const MOVED_WORDS = { gained: 'Gained', lost: 'Lost', same: 'Same' }
 // A decision row's result in words, with its reason when it was not kept.

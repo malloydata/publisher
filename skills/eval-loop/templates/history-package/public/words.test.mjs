@@ -498,14 +498,14 @@ test('no string the app shows says confirm', async () => {
 })
 // A candidate's status is said the way its mark on a chart says it: "tried, not kept", "not measured: the run was
 // voided", "kept". Never a stored state's name ("Rejected", "Void", "Refused"): not in the app's own strings, and not
-// in the labels the model reads from record.py's STATUS_LABEL or writes into a run's timeline.
+// in the labels the model reads from record_schema.STATUS_LABEL or writes into a run's timeline.
 test('a candidate status never reads Rejected, Void or Refused', async () => {
   const { readFileSync } = await import('node:fs')
   const banned = /\b(rejected|void|refused)\b/i
   const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-  // record.py's STATUS_LABEL: the label of every step and candidate status.
-  const block = read('../../../scripts/record.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
-  assert.ok(block, 'record.py has a STATUS_LABEL')
+  // record_schema.STATUS_LABEL: the label of every step and candidate status.
+  const block = read('../../../scripts/record_schema.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
+  assert.ok(block, 'record_schema.py has a STATUS_LABEL')
   const labels = [...block.matchAll(/"([a-z_]+)": "([^"]*)"/g)].map((m) => [m[1], m[2]])
   assert.ok(labels.length > 10)
   for (const [code, label] of labels) assert.doesNotMatch(label, banned, `STATUS_LABEL["${code}"] = "${label}"`)

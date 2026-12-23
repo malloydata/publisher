@@ -411,7 +411,7 @@ export const isTrue = (v) => v === true || v === 'true'
 /** Whether a search hit came back for none of the search's targets: its stored `matched`. */
 export const hitUnmatched = (h) => !isTrue(h?.matched)
 
-// The gates R candidate went past (record.py's CANDIDATE_GATES), in words, as rules.json says them (record.py GATE_WORDS).
+// The gates R candidate went past (refusals.CANDIDATE_GATES), in words, as rules.json says them (refusals.GATE_WORDS).
 export const GATE_WORDS = new Proxy({}, { get: (_, k) => RULES?.gates?.[k] })
 /** "1 of 3 tries, 1 neither right nor wrong": the tries a question was wrong, from a decision row's `fails` (wrong) and `failed` (every try
  * that did not pass, an unsure judge included, which is neither right nor wrong). */
@@ -1022,7 +1022,7 @@ export const settledWords = (at) => (at ? cap1(RULES?.search?.settled?.[at] || '
 export const KEPT_AT_SEARCH = 'search_gain_held'
 export const KEPT_BY_KEEP_RULE = 'keep_rule_held'
 export const KEPT_NOT_BY_SCORE = [KEPT_AT_SEARCH, 'search_rule_held', 'confirm_held']
-// What a trigger of the keep rule asked the conductor to judge (record.EXPLAIN_TRIGGERS).
+// What a trigger of the keep rule asked the conductor to judge (record_schema.EXPLAIN_TRIGGERS).
 /** Each trigger that asks for a written reason, in words, as rules.json says them. */
 export const TRIGGER_WORDS = new Proxy({}, { get: (_, k) => RULES?.triggers?.[k] })
 /**
@@ -1070,7 +1070,7 @@ export function groupTries(rows) {
 }
 /** "72 of 82 right, measured in 2 parts". */
 export const tryWords = (t) => `${of(t.passed, t.questions) ?? 'Not scored'}${t.passed == null ? '' : ' right'}, measured in ${plural(t.parts.length, 'part')}`
-/** Whether stored text was cut when it was stored (record.py's CUT mark). */
+/** Whether stored text was cut when it was stored (record_text.CUT). */
 export const wasCut = (text) => / \[…\]$/.test(String(text || ''))
 
 // ---- The three stories: traffic, quality over time, latency over time ----

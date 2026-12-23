@@ -123,7 +123,7 @@ def record_refs(form: str) -> tuple[str, dict[str, str]]:
     tables = record_tables(form)
     conns = {conn for _, conn, _ in tables.values()}
     if len(conns) != 1 or set(tables) != set(SCHEMA):
-        raise SystemExit(f"{record_schema.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
+        raise SystemExit(f"{record_schema.RECORD_FILES[form]} must read every table of record_schema.SCHEMA through one "
                          f"connection; it reads {sorted(tables)} through {sorted(conns)}.")
     return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref) for t, (_, _, ref) in tables.items()}
 
@@ -314,14 +314,14 @@ import "targets.malloy"
 import "boxes.malloy"
 
 // Every stored table as stored: the record file's own source for it, one source a table, exported under
-// stored_<table> (record.stored_source). A reader that rebuilds state in Python from rows reads these and no
+// stored_<table> (record_schema.stored_source). A reader that rebuilds state in Python from rows reads these and no
 // derived source: a resume from another machine (R begin --resume W --print-queries) and pull_set.py.
 import {{
 {stored}
 }} from "record.malloy"
 
 // What a resume reads of a stored table that also holds a golden's content: the named columns, each row as
-// stored (record.RESUME_COLUMNS). The rows of a resume's queries land in a folder the conductor's session
+// stored (record_schema.RESUME_COLUMNS). The rows of a resume's queries land in a folder the conductor's session
 // reads, so they never hold a golden's value, query or rows.
 {resume}
 
@@ -611,7 +611,7 @@ def build(form: str) -> str:
     static files' imports and the sources still written as SQL."""
     db, refs = record_refs(form)
     sql = sources(refs)
-    head = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.",
+    head = ["// Written by eval-loop/scripts/history_model.py from record_schema.SCHEMA.",
             f"// Do not edit: write it again. It reads the {form} record (record.{form}.malloy)."]
     named = record_sources(form)
     stored = ",\n".join(f"  {record_schema.stored_source(t)} is {named[t]}" for t in record_schema.SCHEMA)

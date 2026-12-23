@@ -510,9 +510,9 @@ nothing else. It takes:
    `decision_columns`, and
    `detail_out` and `detail_in` (how a verdict is written to
    `verdict.detail_json` and read back; the verdict whole by default).
-5. Its name in `instruments.NAMES` and in `record.BOX_INSTRUMENTS`. Its
-   verdicts go to the one `verdict` table. Give the history model a source
-   for any other table it adds; record_test fails until every stored column
+5. Its name in `instruments.NAMES` and in `record_schema.BOX_INSTRUMENTS`. Its
+   verdicts go to the `verdict` table. Give the history model a source
+   for any other table; record_test fails until every stored column
    reaches the model. Leave its rows out of the quality and latency pages
    until it replaces R's rows for its loop.
 

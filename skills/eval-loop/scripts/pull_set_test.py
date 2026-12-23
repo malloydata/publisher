@@ -90,7 +90,7 @@ class PullTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def unkeyed(self, table: str) -> list[dict]:
-        """The stored rows of `table` as a writer gives them to record.write: without `key`, which the
+        """The stored rows of `table` as a writer gives them to record_io.write: without `key`, which the
         write fills itself and refuses in a row wherever R_REFUSE_UNKNOWN_COLUMNS is 1."""
         return [{k: v for k, v in r.items() if k != "key"} for r in self.stored[table]]
 

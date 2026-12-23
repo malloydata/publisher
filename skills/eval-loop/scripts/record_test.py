@@ -1,4 +1,4 @@
-"""record.py's state machine and SCHEMA, checked on fake run folders.
+"""record.py's state machine and record_schema.SCHEMA, checked on fake run folders.
 
   cd skills/eval-loop/scripts && python3 -m unittest record_test
 
@@ -13646,7 +13646,7 @@ class StrictWriteTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             self.write(short)
         self.assertIn("missing: changed_by", str(e.exception))
-        self.assertIn("Fix: write every column of record.SCHEMA['target']", str(e.exception))
+        self.assertIn("Fix: write every column of record_schema.SCHEMA['target']", str(e.exception))
         self.assertFalse(list(self.out.glob("*.csv")))
 
     def test_loading_this_file_does_not_change_how_another_file_s_rows_are_written(self):

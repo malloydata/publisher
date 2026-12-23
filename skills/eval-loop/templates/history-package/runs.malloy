@@ -188,7 +188,7 @@ source: timeline_checks is check extend {
     verdict, first_run
 }
 
-#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record.py EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
+#(doc) Each candidate event in its outcome's order: a candidate may be decided more than once (record_schema.EVENTS), and the latest outcome is its status, so an earlier outcome a later one overturned says so.
 source: candidate_event_order is workflow_event -> {
   where: from_table = 'candidate_event'
   where: event != 'serve_owed' and event != 'owed_served'

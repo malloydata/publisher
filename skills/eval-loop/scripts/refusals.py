@@ -84,7 +84,7 @@ class Refused(SystemExit):
 
     def __init__(self, why: str, fix: str, reason: str = ""):
         if reason and reason not in REFUSAL_CODES:
-            raise ValueError(f"Invalid refusal reason code {reason!r}: expected one of record.REFUSAL_CODES. "
+            raise ValueError(f"Invalid refusal reason code {reason!r}: expected one of refusals.REFUSAL_CODES. "
                              f"Fix: add it to the list, with its test, or use one that is there.")
         super().__init__(f"Refused: {why}\nFix: {fix}" + (f"\nReason code: {reason}" if reason else ""))
         self.reason = reason

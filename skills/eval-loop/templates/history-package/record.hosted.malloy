@@ -214,7 +214,7 @@ source: route is eval_data.table('opt.route') extend {
 // to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.
 source: slots is eval_data.sql("""select 1 as slot union all select 2 union all select 3 union all select 4 union all select 5 union all select 6 union all select 7 union all select 8""")
 
-#(doc) Every stored workflow_event row: one thing a workflow run did or recorded. `from_table` says which kind (record.MERGED_INTO: step, spend, golden_pin, candidate_event, measurement_void, run_copy, answer_override, candidate_run, judge_check); `key` is the kind's key after its name, `kind_key` the kind's own key. A reader filters on from_table.
+#(doc) Every stored workflow_event row: one thing a workflow run did or recorded. `from_table` says which kind (record_schema.MERGED_INTO: step, spend, golden_pin, candidate_event, measurement_void, run_copy, answer_override, candidate_run, judge_check); `key` is the kind's key after its name, `kind_key` the kind's own key. A reader filters on from_table.
 source: workflow_event is eval_data.table('opt.workflow_event') extend {
   primary_key: `key`
 }

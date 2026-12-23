@@ -173,7 +173,7 @@ refusal (void_refusal), and `show` says the one thing to do next.
 Exit 0 done, 1 refused or failed, 3 when a command stopped for the turn and
 continues next turn (the step stays open).
 
-SCHEMA in this file is the only declaration of tables, columns, types, keys and
+record_schema.SCHEMA is the only declaration of tables, columns, types, keys and
 allowed values. The writers here and history_model.py both read it. A record
 written by an older eval-loop is never read or converted: nothing of an older
 record migrates (RECORD_SCHEMA_VERSION). Start a new record.
@@ -189,7 +189,7 @@ What is stored, and what is not:
   readers take the highest revision per key (`set_store.py`).
 - A run's rows hold ids, verdicts, timings, classes, numbers and versions,
   and the text a person needs to see why an answer got its verdict or why a
-  pull request holds what it does (STORED_TEXT below names every such
+  pull request holds what it does (record_text.STORED_TEXT names every such
   column and its length limit): per answer, the answerer's final query, its
   answer and the judge's one-line reason; per replayed query, its text; per
   candidate, its title and summary; per step, what it did and, when it
