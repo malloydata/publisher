@@ -3965,12 +3965,8 @@ class RoutesThatRestOnTheJudges(unittest.TestCase):
         self.assertEqual(record.attested_route_lines(none, "rt-1", set()), [])
 
 
-class SearchFirstTest(Base):
-    """The search check first (R measure --search): the base's searches
-    come from its check's runs; an edit dropped by search gets no answer run;
-    one kept waits, and the answer check of the kept edits runs once search
-    improved by the bar. The run goes in three phases: search edits, one
-    answer check of the ones kept, then the edits that need an answer run."""
+class SearchFirstBase(Base):
+    """A set whose searches a fake server answers by the model it serves (`self.served`)."""
     TOTAL, REGION, CITY = "measure:s:total", "dimension:s:region", "dimension:s:city"
     MISSING = ("q0", "q1", "q2")  # need the region: the base's search does not return it
     MISSING_CITY = ("q3",)  # needs the city: no model the fake serves returns it
@@ -4023,6 +4019,14 @@ class SearchFirstTest(Base):
 
     def answer_runs(self):
         return [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]
+
+
+class SearchFirstTest(SearchFirstBase):
+    """The search check first (R measure --search): the base's searches
+    come from its check's runs; an edit dropped by search gets no answer run;
+    one kept waits, and the answer check of the kept edits runs once search
+    improved by the bar. The run goes in three phases: search edits, one
+    answer check of the ones kept, then the edits that need an answer run."""
 
     # ---- paid run 9, item 7: `box.py diagnose`, which R show prints as the way to read a search check's
     # evidence, listed held-out questions with the searches their answerers sent and what came back.
@@ -14982,6 +14986,128 @@ class WriteTreeLinkTest(unittest.TestCase):
         self.assertTrue(record.write_tree(self.a, edit))
         self.assertEqual((self.repo / "models" / "a.malloy").read_text(), "in a folder\n")
         self.assertEqual(record.snapshot_tree(self.a), edit)
+
+
+class UndoTest(ModelRepoBase, SearchFirstBase):
+    """R undo: the model the run goes on from, from the text R kept. A host that commits the draft after each turn
+    leaves the edited text in every commit `git restore` reads, and one that rewrites the history removes the
+    commits and the trees R named."""
+    BASE = "-- a comment\nsource: s is t\n"
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.repo / "model" / "m.malloy"
+        self.baseline()
+        self.R("measure", "--search")
+
+    def edit(self, text, served):
+        """An edit, saved, and committed by the host at the end of the turn."""
+        self.file.write_text(text)
+        self.served = served
+        self.git("add", "-A")
+        self.git("commit", "-qm", "the turn")
+
+    def dropped(self, text="source: s is t // worse\n"):
+        self.R("candidate", "--targets", "q0", "--title", "worse")
+        self.edit(text, "bad")
+        self.R("measure", "--search")
+        self.assertEqual(list(self.state()["candidates"].values())[-1]["last"], "dropped")
+
+    def rewrite_history(self):
+        """One new commit of what the files hold: no earlier commit, tree or file text is left in git."""
+        shutil.rmtree(self.repo / ".git")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "the draft")
+
+    def test_a_dropped_edit_the_host_committed_is_undone(self):
+        self.dropped()
+        self.assertIn("undo the edit: R undo (it puts back the model this run started from, and reloads it)", self.err)
+        self.git("restore", "--", ".")   # what the procedure said: it brings the edit back
+        self.assertNotEqual(self.file.read_text(), self.BASE)
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual(self.file.read_text(), self.BASE)
+        self.assertNotIn("taken from git", self.err)
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertIn("the model's files hold the model this run started from already", self.err)
+
+    def test_it_needs_no_commit_and_no_tree_of_git(self):
+        (self.repo / "model" / "added.malloy").write_text("source: a is t\n")
+        self.dropped()
+        self.rewrite_history()
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual(self.file.read_text(), self.BASE)
+        self.assertFalse((self.repo / "model" / "added.malloy").exists())
+        self.assertEqual((self.repo / "notes.md").read_text(), "not the model\n")
+
+    def test_after_a_kept_edit_it_puts_back_the_kept_edit_and_not_the_start(self):
+        self.R("candidate", "--targets", "q0,q1", "--title", "better")
+        self.edit("source: s is t // better\n", "good")
+        self.R("measure", "--search")
+        wf = self.state()["workflow"]
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept", self.err)
+        self.R("candidate", "--targets", "q3", "--title", "worse")
+        self.edit("source: s is t // better, then worse\n", "bad")
+        self.R("measure", "--search")
+        self.assertIn(f"R undo (it puts back the model with {wf}_c1 kept", self.err)
+        self.rewrite_history()
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertEqual(self.file.read_text(), "source: s is t // better\n")
+
+    def test_a_candidate_does_not_start_from_an_edit_that_was_not_kept(self):
+        self.dropped()
+        self.git("restore", "--", ".")
+        said = self.refused("candidate", "--targets", "q1", "--title", "the next")
+        self.assertIn(f"the model's files still hold the edit of {self.state()['workflow']}_c1, which was not kept", said)
+        self.assertIn("R undo", said)
+        self.R("undo")
+        self.served = "base"
+        self.assertEqual(self.R("candidate", "--targets", "q1", "--title", "the next")[0], 0)
+        self.assertNotIn("the model's files are not", self.err)
+
+    def test_an_edit_made_before_its_candidate_is_opened_is_said_and_undone_all_the_same(self):
+        self.file.write_text("source: s is t // early\n")
+        self.R("candidate", "--targets", "q0", "--title", "early")
+        self.assertIn("they hold a change no candidate of this run recorded", self.err)
+        self.R("reject", "--reason", "other")
+        self.assertIn("R undo", self.err)
+        self.R("undo")
+        self.assertEqual(self.file.read_text(), self.BASE)
+
+    def test_an_open_candidate_is_not_undone(self):
+        self.R("candidate", "--targets", "q0", "--title", "open")
+        self.assertIn("is still open", self.refused("undo"))
+
+    def test_git_stands_in_where_the_text_was_not_kept_and_with_neither_it_is_refused(self):
+        self.dropped()
+        kept = self.out / "model_text" / "files"
+        shutil.rmtree(kept)
+        self.assertEqual(self.R("undo")[0], 0)
+        self.assertIn("taken from git, since the run's folder does not hold their text", self.err)
+        self.assertEqual(self.file.read_text(), self.BASE)
+        self.dropped("source: s is t // worse again\n")
+        shutil.rmtree(self.out / "model_text")
+        self.rewrite_history()
+        self.assertIn("is not back to", self.refused("undo"))
+        self.assertIn("nor git has model tree", self.err)
+        self.assertEqual(self.file.read_text(), "source: s is t // worse again\n")
+
+    def test_a_kept_text_that_was_changed_is_not_written(self):
+        self.dropped()
+        self.rewrite_history()
+        for f in (self.out / "model_text" / "files").iterdir():
+            f.write_text("changed\n")
+        self.refused("undo")
+        self.assertNotIn("changed", self.file.read_text())
+
+    def test_an_edit_measured_after_the_history_was_rewritten_still_has_its_change_read(self):
+        """The checks of an edit (a golden's answer written into the model among them) read its diff."""
+        self.R("candidate", "--targets", "q0", "--title", "worse")
+        self.edit("source: s is t // worse\n", "bad")
+        self.rewrite_history()
+        self.R("measure", "--search")
+        (row,) = self.rows("opt_model_edit__")
+        self.assertIn("+source: s is t // worse", row["diff"])
 
 
 class ReanswerServesKeptTest(unittest.TestCase):

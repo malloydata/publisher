@@ -224,7 +224,8 @@ older shape is refused, never read in part or converted: start a new record.
     commit and branch the edit starts from; `R decide`, `R predict` and
     `R reject` store the unified diff from there (to the new commit, or the
     working tree), leaving out the set's folder, cut at 200,000 bytes.
-    `R pr` adds the pull request.
+    The text of each version of the model `R` names is in `<out>/model_text/`
+    (files up to 1 MB), which is what `R undo` writes back. `R pr` adds the pull request.
   - Per step: a label R writes ("Baseline, run a of check 1"), never a
     command's arguments or output.
 

@@ -96,6 +96,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R predict --metric p95_ms|p50_ms|total_ms|usd_per_day --before X --after Y
             --basis exact|predicted|not_knowable          (latency)
   R reject --reason no_table_serves|worse_than_predicted|constraint|other [--note "..."]
+  R undo            after an edit that was not kept: the model's files are the
+                    model the run started from with every edit kept since, from
+                    the text R kept (no commit is needed), and reloaded
   R redact --target T --qid Q | --run R [--rows DIR]
                     store the answers again with their text blank
   R target --add PKG --environment E [--loops quality,latency] | --remove PKG --environment E
@@ -290,6 +293,7 @@ from record_text import clip  # noqa: E402
 from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
+import model_text  # noqa: E402
 import host_build_rows  # noqa: E402
 import domains  # noqa: E402
 # Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
@@ -1980,9 +1984,9 @@ def begin(a) -> int:
     st.update(workflow=wf, target=a.target, base_version=a.base_version, seq=1, last_task=a.task,
               started_at=now(),
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
-    if a.task == "improve-latency":
+    if a.task in ("improve-latency", "improve-quality"):
         # The model this run starts from, which every base replay measures
-        # until a candidate is kept (kept_tree).
+        # until a candidate is kept, and which R undo puts back (kept_tree).
         st["start_tree"] = snapshot_tree(a)
     import ledger
     harness = ledger.skills_git_sha(HERE.parent.parent) or ""
@@ -3228,7 +3232,8 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
     # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
     # stand. With a serve command the files are not what is served, and the command is asked as before.
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
-    if on_disk and on_disk not in recorded and not serve_command(a) and c.get("put_back_pending"):
+    known = any(same_model(a, on_disk, t) for t in recorded) if on_disk else True
+    if not known and not serve_command(a) and c.get("put_back_pending"):
         # R's own put-back stopped part way (a file written, the next not), or the files were changed after
         # it: either way they hold no model this run recorded, and the edit may still be served. The step
         # stays open rather than record a change whose edit nobody has put back.
@@ -3242,7 +3247,7 @@ def put_back_before_recording(a, st: State, c: dict, on_disk: str | None) -> Non
                       + (f" ({put_back_by_hand(a, on_disk, want)}, after putting aside any work of your own in them)"
                          if repo and want else "")
                       + ", then R end again: it serves that model and records the change undecided")
-    if on_disk and on_disk not in recorded and not serve_command(a):
+    if not known and not serve_command(a):
         print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
               f"they were changed after the edit was measured. They are left as they are, and nothing is put "
               f"back. They stand at git tree {on_disk[:12]} of the model's repository; the change's stored "
@@ -3998,7 +4003,7 @@ def pay_owed(a, st: State, then: str) -> None:
     now_tree = snapshot_tree(a)
     recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
     left = {owed.get("files"), tree, (st.get("unconfirmed_write") or {}).get("tree")} - {None}
-    if now_tree and not serve_command(a) and now_tree not in recorded | left:
+    if now_tree and not serve_command(a) and not any(same_model(a, now_tree, t) for t in recorded | left):
         again = f"then {then} again: R serves that model first"
         back = put_back_by_hand(a, now_tree, tree) if tree else ""
         if half_written(a, now_tree, left):
@@ -4028,6 +4033,8 @@ def pay_owed(a, st: State, then: str) -> None:
 def half_written(a, now_tree: str, trees: set[str]) -> bool:
     """Whether every file of `now_tree` is as one of `trees` has it, so a write of R's own that stopped between
     two files left it, and nobody's edit is in it."""
+    for t in trees:
+        model_text.revive(pathlib.Path(a.out), model_repo(a), t)
     files = lambda t: set((git(model_repo(a), "ls-tree", "-r", "-z", "--full-tree", t) or "").split("\0"))  # noqa: E731
     return files(now_tree) <= set().union(*map(files, trees))
 
@@ -4036,6 +4043,7 @@ def put_back_by_hand(a, now_tree: str, tree: str) -> str:
     """The command that makes the model's files those of `tree` again, from what `now_tree` holds."""
     repo = model_repo(a)
     paths = model_paths(a, repo)
+    model_text.revive(pathlib.Path(a.out), repo, tree)
     top = pathlib.Path((git(repo, "rev-parse", "--show-toplevel") or "").strip())
     # git restore leaves a file git does not track, so one the other model added is named to remove.
     extra = (git(repo, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=D", now_tree, tree, "--",
@@ -5589,6 +5597,8 @@ def cmd_measure(a) -> int:
     if kind == "quality" and role == "candidate" and not oc and not p and confirm_due(st):
         confirm_gate(a, st, cid)
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
+    if kind == "quality":
+        mark_start(a, st)
     if kind == "latency":
         return measure_latency(a, st, role, cand, cid, extra)
     # Run a of a baseline check, in either quality workflow: with no check begun and no baseline yet. An
@@ -7046,7 +7056,7 @@ def measure_search(a, st: State) -> int:
                       "R measure for its answer check")
     if oc and not sr.get("base"):
         raise Refused(f"there is no search check of the base to compare {oc[1]['id']} with.",
-                      "put the base back and reload it, R measure --search, then serve the edit again and R "
+                      f"{undo_words(a, st)}, R measure --search, then make the edit again and R "
                       "measure --search (the candidate stays open)")
     if not oc and sr.get("base") and not probing:
         raise Refused(f"the base's search check is measured (scorecard {sr['base']}).",
@@ -7057,6 +7067,7 @@ def measure_search(a, st: State) -> int:
                       ("this candidate's answer check: R measure, R measure, R check, R decide" if oc
                        else phase_next(a, st, ph)))
     served_guards(a, st, "candidate" if oc else "baseline")
+    mark_start(a, st)
     search_ready(a, st)
     try:
         server = pin.server_of(a.set_dir)
@@ -7217,6 +7228,8 @@ def measure_search(a, st: State) -> int:
     sr["decisions"].append([d.id, c.id])
     cand["search"] = {"result": d.result, "decision": d.id, "comparison": c.id, "scorecard": sc.id}
     moved = search_moves_words(a, c)
+    if model_repo(a):
+        record_tree(a, st, cand)  # the edit as it was measured: what R undo leaves, or puts back over a later one
     if d.result == "dropped":
         event(a, st, cid, "dropped", reason=box_store.decision_reason(d))
         cand["last"] = "dropped"
@@ -7241,7 +7254,7 @@ def measure_search(a, st: State) -> int:
         print(f"# {line}", file=sys.stderr)
     ph = loop_phase(a, st)
     print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + ". Next: "
-          + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
+          + (f"{undo_words(a, st)}, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
 
@@ -8597,10 +8610,23 @@ def replay_bounds(a, meta: dict) -> tuple[float, float]:
     return decide_rules.bounds_of(meta, config.load(a.set_dir) if (a.set_dir / "eval.toml").is_file() else None)
 
 
+def mark_start(a, st: State) -> None:
+    """Until a run opens a candidate, the model it measures is the one it starts from: files changed between R
+    begin and the base check are what R undo puts back (kept_tree)."""
+    if not st.cands():
+        st["start_tree"] = snapshot_tree(a) or st.get("start_tree")
+        st.save()
+
+
 def kept_tree(st: State) -> tuple[str | None, str]:
     """The model this run keeps now, as a git tree, and what it is: the
-    newest kept latency candidate's model, else the model the run started
-    from. None when no repository records it."""
+    newest kept candidate's model, else the model the run started from. None
+    when no repository records it."""
+    quality = kept_quality(st)
+    if quality:
+        c = quality[-1][1]
+        return c.get("cand_tree"), f"the model with {c['id']} kept" + (", on the edits kept before it"
+                                                                      if len(quality) > 1 else "")
     kept = [c for _, c in sorted(st.cands().items(), key=lambda x: int(x[0]))
             if c.get("kind") == "latency" and c.get("last") in KEPT_STATES and c.get("cand_tree")]
     if kept:
@@ -8615,7 +8641,7 @@ def kept_model_guard(a, st: State) -> None:
     with how to put the model back, unless --why gives a reason."""
     want, what = kept_tree(st)
     now_tree = snapshot_tree(a) if want else None
-    if not want or not now_tree or now_tree == want:
+    if not want or not now_tree or same_model(a, now_tree, want):
         return
     repo = model_repo(a)
     paths = model_paths(a, repo)
@@ -8627,7 +8653,8 @@ def kept_model_guard(a, st: State) -> None:
               f"the model's files are not the model this run keeps ({what}, tree {want[:12]})"
               + (f": the edit of {dropped[-1]} is still in them, and a base replay would measure it" if dropped
                  else "") + ".",
-              f"put the model back, then reload it (a watched package reloads on save): git -C {repo} restore "
+              f"R undo puts the model back and reloads it; or by hand (a watched package reloads on save): "
+              f"git -C {repo} restore "
               f"--source={want} --staged --worktree -- {' '.join(shlex.quote(x) for x in paths)}"
               + (f", and remove {', '.join(added)}" if added else "")
               + ". A dropped edit stays stored with its candidate (its model_edit diff), to apply again later")
@@ -9917,6 +9944,8 @@ def cmd_candidate(a) -> int:
     # A model R owes is served before the next edit starts from it, so its base is that model and no restore
     # later writes over the new edit (pay_owed refuses when the files changed).
     pay_owed(a, st, "R candidate")
+    if kind == "quality":
+        undone_guard(a, st)
     skip = (getattr(a, "skip_search", "") or "").strip()
     if skip and kind != "quality":
         raise Refused("--skip-search is for a quality candidate.", "drop --skip-search")
@@ -11064,8 +11093,11 @@ def cmd_decide(a) -> int:
                           f"({d['detail']}).")
     if sd is not None:
         decide_covered(a, st, c, covered, sd, r)
+    if not c.get("cand_tree") and model_repo(a):
+        record_tree(a, st, c)  # R served no other model since, so the files hold the edit
     st.save()
-    print(f"# {c['id']}: {c['last']}", file=sys.stderr)
+    print(f"# {c['id']}: {c['last']}" + ("" if c["last"] == "kept" or c.get("served_by_r") else
+                                        f". Next: {undo_words(a, st)}"), file=sys.stderr)
     if c.get("served_by_r"):
         # The next candidate starts from the base: the kept edit, the edits kept at search it stood on, or the
         # base again.
@@ -11148,7 +11180,7 @@ def decide_covered(a, st: State, c: dict, covered: list[dict], sd: dict, r: dict
     st["base_candidate"] = next((x["id"] for _, x in reversed(kept_quality(st))), "")
     print(f"# {c['id']}'s answer check also measured the edits kept at search ({', '.join(ids)}): {why} "
           f"({sd['detail']}). They are dropped" + (f", and {c['id']} with them" if c["id"] in together else "")
-          + "; put the base back and reload it.", file=sys.stderr)
+          + f"; {undo_words(a, st)}.", file=sys.stderr)
     if len(together) > 1:
         print(f"# {confirm_split_words(st, together, lost)}", file=sys.stderr)
 
@@ -11256,7 +11288,9 @@ def repair_held(a, cid: str) -> None:
 
 def snapshot_tree(a) -> str | None:
     """The git tree of the model's files as they are now, through a scratch
-    index (the repo's own index is never touched). None with no repo."""
+    index (the repo's own index is never touched). None with no repo. Its
+    text is kept in the run's folder (model_text.py), so no later command
+    needs git to have the tree still."""
     repo = model_repo(a)
     if not repo:
         return None
@@ -11266,16 +11300,37 @@ def snapshot_tree(a) -> str | None:
         if git(repo, "read-tree", "HEAD", env=env) is None or \
                 git(repo, "add", "-A", "--", *model_paths(a, repo), env=env) is None:
             return None
-        return (git(repo, "write-tree", env=env) or "").strip() or None
+        tree = (git(repo, "write-tree", env=env) or "").strip() or None
+    if tree and getattr(a, "out", None):
+        model_text.keep(pathlib.Path(a.out), repo, tree, model_paths(a, repo))
+    return tree
+
+
+def same_model(a, one: str | None, other: str | None) -> bool:
+    """Whether two trees hold the same model text. A tree's id also covers what is beside the model (the set, the
+    rest of the repository), which a commit changes with the model as it was."""
+    if one == other or not one or not other:
+        return one == other
+    repo = model_repo(a)
+    if not repo or not all(model_text.revive(pathlib.Path(a.out), repo, t) for t in (one, other)):
+        return False
+    return git(repo, "diff-tree", "-r", "--name-only", one, other, "--", *model_paths(a, repo)) == ""
 
 
 def write_tree(a, tree: str) -> bool:
     """Make the model's files those of `tree`: each file that differs is
     written from it, each it lacks removed. The set inside the repo is left
-    alone. Returns False when git cannot."""
+    alone. The text is the one kept in the run's folder (model_text.py), and
+    git's for a file whose text is not kept there, which is said. Returns
+    False when neither has it, or the files do not hold that text after."""
     repo = model_repo(a)
     now_tree = snapshot_tree(a)
     if not repo or not now_tree:
+        return False
+    out = pathlib.Path(a.out)
+    if not model_text.revive(out, repo, tree):
+        print(f"# neither the run's folder ({out / model_text.DIR}) nor git has model tree {tree[:12]}",
+              file=sys.stderr)
         return False
     if now_tree == tree:
         return True
@@ -11291,16 +11346,26 @@ def write_tree(a, tree: str) -> bool:
         return False
     fields = diff.split("\0")
     changes = [(meta.split()[-1], meta.split()[1], path) for meta, path in zip(fields[0::2], fields[1::2])]
+    blobs = {path: meta.split()[3] for meta, path in zip(fields[0::2], fields[1::2])}
+    from_git = []
     # Every blob is read before any file is written, so a failure leaves the
     # files as they were rather than half of each tree.
     bodies = {}
     for status, _, path in changes:
         if status.startswith("D"):
             continue
-        body = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{tree}:{path}"], capture_output=True)
-        if body.returncode != 0:
-            return False
-        bodies[path] = body.stdout
+        bodies[path] = model_text.text(out, blobs[path])
+        if bodies[path] is None:
+            body = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", blobs[path]], capture_output=True)
+            if body.returncode != 0:
+                print(f"# neither the run's folder nor git has the text of {path} in model tree {tree[:12]}",
+                      file=sys.stderr)
+                return False
+            bodies[path] = body.stdout
+            from_git.append(path)
+    if from_git:
+        print(f"# taken from git, since the run's folder does not hold their text: {some_paths(from_git)}",
+              file=sys.stderr)
     root = pathlib.Path(top)
 
     def prune(d: pathlib.Path) -> None:
@@ -11330,7 +11395,7 @@ def write_tree(a, tree: str) -> bool:
             os.symlink(os.fsdecode(bodies[path]), f)
         else:
             f.write_bytes(bodies[path])
-    return True
+    return same_model(a, snapshot_tree(a), tree)
 
 
 # How long R waits for a watching server to take up files R wrote, and between two looks.
@@ -12299,7 +12364,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
             st["base_candidate"] = next((c["id"] for _, c in reversed(kept_quality(st))), "")
         close_search_loop(st)
         ck = st["checks"][str(st["baseline_check"])]
-        print(f"# Next: {'' if cf['decided'] == 'kept' else 'put the base back and reload it; '}the answer phase: "
+        print(f"# Next: {'' if cf['decided'] == 'kept' else undo_words(a, st) + '; '}the answer phase: "
               f"diagnose again (R exec -- EVAL diagnose --set <set> --run {ck['a'][0]} --compare-run {ck['b'][0]} "
               f"--both-arms), then edits that need an answer run, each with its own answer check", file=sys.stderr)
     st.save()
@@ -12392,13 +12457,76 @@ def cmd_reject(a) -> int:
     oc = st.open_candidate()
     if not oc:
         raise Refused("no open candidate.", "nothing to drop")
+    if not oc[1].get("cand_tree") and model_repo(a):
+        record_tree(a, st, oc[1])
     state_decision(a, st, oc[1], "dropped", a.reason)
     event(a, st, oc[1]["id"], "dropped", reason=a.reason)
     oc[1]["last"] = "dropped"
     record_change(a, st, oc[1])
     notes(a, oc[1]["id"], f"Dropped ({a.reason}). {a.note or ''}")
     st.save()
+    print(f"# {oc[1]['id']}: dropped. Next: {undo_words(a, st)}", file=sys.stderr)
     return 0
+
+
+def undo_words(a, st: State) -> str:
+    """What puts the model back after an edit that was not kept: the command where R keeps the model's text."""
+    want, what = kept_tree(st)
+    return (f"undo the edit: R undo (it puts back {what}, and reloads it)" if want and model_repo(a) else
+            "undo the edit")
+
+
+def cmd_undo(a) -> int:
+    """Put the model's files back to the model the run goes on from (kept_tree): the one it started from with
+    every edit kept since. From the text R kept, so it needs no commit; then the model server reloads it. What the
+    files held is kept too, so nothing in them is lost."""
+    st = State.load(a.out)
+    st.wf
+    oc = st.open_candidate()
+    if oc:
+        raise Refused(f"{oc[1]['id']} is still open, so its edit is not decided.",
+                      "R measure --search or R decide decides it; R reject drops it. Then R undo")
+    want, what = kept_tree(st)
+    if not model_repo(a) or not want:
+        raise Refused("R holds no text of the model this run goes on from.",
+                      "undo the edit by hand and reload the model; with [model] repo in eval.toml naming the model's "
+                      "folder in a git repository, the next run keeps its text")
+    had = snapshot_tree(a)
+    if same_model(a, had, want):
+        print(f"# the model's files hold {what} already", file=sys.stderr)
+    else:
+        recorded = next((c["id"] for c in st.cands().values() if same_model(a, had, c.get("cand_tree"))), "")
+        print(f"# the files hold " + (f"the edit of {recorded}" if recorded else "text no candidate of this run "
+              "recorded") + f": kept in the run's folder as model tree {had[:12]}", file=sys.stderr)
+    # The files are what the next edit starts from, whoever serves the model.
+    ok = write_tree(a, want) if serve_command(a) else write_and_reload(a, st, want)
+    last = next((c for _, c in sorted(st.cands().items(), key=lambda x: -int(x[0])) if c.get("last") not in KEPT_STATES),
+                None)
+    if ok and serve_command(a) and last:
+        last.pop("serving", None)
+        ok = serve_before(a, st, last)
+    if not ok:
+        raise Refused(f"the model is not back to {what} (the line above says why).",
+                      "fix what the line above names, then R undo again")
+    print(f"# the model's files are {what} again, and the server serves it", file=sys.stderr)
+    return 0
+
+
+def undone_guard(a, st: State) -> None:
+    """Before a new candidate: the files are the model the run goes on from. Refused when they hold an edit of
+    this run that was not kept: the candidate's base would be that edit, and undoing it later would put it back.
+    Any other text is said, since it may be the new edit, made before its candidate was opened."""
+    want, what = kept_tree(st)
+    tree = getattr(a, "base_tree", None) or (snapshot_tree(a) if want else None)
+    if not want or not tree or serve_command(a) or same_model(a, tree, want):
+        return
+    left = next((c["id"] for c in st.cands().values() if c.get("last") not in (*KEPT_STATES, "open")
+                 and same_model(a, tree, c.get("cand_tree"))), "")
+    if left:
+        raise Refused(f"the model's files still hold the edit of {left}, which was not kept, so a new candidate "
+                      f"would start from it and not from {what}.", "R undo, then R candidate again")
+    print(f"# the model's files are not {what}: they hold a change no candidate of this run recorded. If it is not "
+          f"this candidate's edit, R reject it, R undo, and open it again", file=sys.stderr)
 
 
 def cmd_definitions(a) -> int:
@@ -12556,13 +12684,19 @@ def candidate_diff(a, repo: pathlib.Path, c: dict, head: dict) -> tuple[str | No
     when the model's files are clean, else to the working tree. None when git
     cannot diff."""
     paths = model_paths(a, repo)
+    start = c["base_commit"]
+    if git(repo, "cat-file", "-e", f"{start}^{{commit}}") is None and c.get("base_tree"):
+        # A host rewrote the history since: the text R kept when the candidate opened stands in for the commit.
+        model_text.revive(pathlib.Path(a.out), repo, c["base_tree"])
+        start = c["base_tree"]
     if c.get("cand_tree"):
-        diff = git(repo, "diff", "--no-color", "--no-ext-diff", c["base_commit"], c["cand_tree"], "--", *paths)
+        model_text.revive(pathlib.Path(a.out), repo, c["cand_tree"])
+        diff = git(repo, "diff", "--no-color", "--no-ext-diff", start, c["cand_tree"], "--", *paths)
         clean = bool(head["commit"]) and git(repo, "diff", "--quiet", head["commit"], c["cand_tree"],
                                              "--", *paths) == ""
         return diff, clean
     clean = git(repo, "status", "--porcelain", "--", *paths) == ""
-    return model_diff(a, repo, c["base_commit"], head["commit"] if clean else None), clean
+    return model_diff(a, repo, start, head["commit"] if clean else None), clean
 
 
 def record_change(a, st: State, c: dict) -> None:
@@ -15392,6 +15526,8 @@ def parser() -> argparse.ArgumentParser:
     rj.add_argument("--reason", required=True, choices=REJECT_REASONS)
     rj.add_argument("--note", default="", help="free text: kept in <out>/notes, never stored")
 
+    P("undo", "put the model back to the one the run goes on from: its start, with every edit kept since")
+
     P("definitions", "propose definitions for the terms nobody defined, after the last decision")
 
     p = P("pr", "the pull request of the kept or predicted candidate")
@@ -15556,7 +15692,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candidate": cmd_candidate,
-         "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
+         "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "undo": cmd_undo, "pr": cmd_pr,
          "definitions": cmd_definitions,
          "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,

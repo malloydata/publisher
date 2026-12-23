@@ -332,9 +332,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       checks (`scripts/boxes/propose_rules.py`); a refusal names its fix
       (`--target-ok`, `--why`).
    3. **Edit,** in an editable copy, starting from the base (the published
-      model plus every edit kept in this run; undo an edit that was not
-      kept). Follow the `eval-improve` skill: the smallest edit that fixes
-      the targeted failures, every claim about the data checked by a query
+      model plus every edit kept in this run; `R undo` puts it back). Follow
+      the `eval-improve` skill: the smallest edit that fixes the targeted
+      failures, every claim about the data checked by a query
       on the model server, no answer written into the model. Reload the copy
       and check the served model changed. You make the edit; `R measure` and
       `R decide` then check it by its kind and change nothing (a `curate`
@@ -345,7 +345,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       retrieval index to be ready and refuses when it stops making progress
       (`../reference/pinning-a-run.md`).
    4. (person-run) **Measure:** in the search phase, `R measure --search`
-      (no answer run is paid for it). Dropped: undo the edit and go back to 2.1; no answer run starts.
+      (no answer run is paid for it). Not kept: `R undo`, then back to 2.1; no answer run starts.
       Kept: commit it, then back to 2.1, until the phase ends; then the
       answer phase. In the answer
       phase: `R measure --select focus`, `R measure`, `R check`; use
@@ -363,9 +363,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       (one per question and model version): commit them with the edit they
       were written for (`git add` the set; a held-out question's routes go to
       the sealed folder, whose text git is told never to print, so `git
-      diff` says only that the file differs). To undo a dropped edit,
-      `git restore` the model files you edited, by name; to keep one, save
-      nothing, since `R` stored its diff when it was dropped. Never ask git
+      diff` says only that the file differs). To undo an edit
+      that was not kept, `R undo`: it writes the run's starting model with
+      every edit kept since, from the text `R` stored. Not `git restore`: a
+      host that commits the draft has committed the edit. `R` stored the
+      edit's diff too. Never ask git
       for the sealed folder's text (`--text`, or the file by name): the golden
       audit counts it as a read.
       Then, free and before any answer is paid for, `R measure` sends that
