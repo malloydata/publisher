@@ -231,8 +231,8 @@ class OneRule(unittest.TestCase):
                                           "routes_id": "rt-old"}])
             st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
                                           "routes_id": "rt-files"}])
-            # Score read routes from the set's files ("rt-files", never stored): the page reads the newest stored
-            # for the Subject, of any Workload.
+            # Score read routes from the set's files ("rt-files", never stored), and nothing says whether the stored
+            # ones are of the same questions and goldens: the page reads none (pin_rules.routes_read).
             for rid, wl, at in (("rt-old", "wl-1", "2030-01-01T00:00:00+00:00"),
                                 ("rt-new", "wl-2", "2030-01-02T00:00:00+00:00")):
                 st.put("routes", rid, [{"routes_id": rid, "target": "p", "workload_id": wl, "subject_id": "sj-1",
@@ -240,8 +240,7 @@ class OneRule(unittest.TestCase):
             got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
             self.assertEqual(got["scorecard_id"], st.run_scorecard_row("q-1a")["scorecard_id"])
             self.assertEqual(got["scorecard_id"], "sc-a")
-            self.assertEqual(got["routes_id"], st.routes_of(None, "sj-1").id)
-            self.assertEqual(got["routes_id"], "rt-new")
+            self.assertIsNone(got["routes_id"])
             # When the routes Score read are stored, they are the ones, not the newest.
             st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
                                           "routes_id": "rt-old"}])
