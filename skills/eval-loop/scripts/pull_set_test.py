@@ -477,7 +477,7 @@ class PullTest(unittest.TestCase):
         with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
             rc, counts = self.main("--target", "t", "--out", str(out), "--publisher", "https://d",
                                    "--environment", "demo", "--local", str(self.tmp / "none"))
-        self.assertEqual((rc, made, counts["version"]), (0, [("optimization", "history.malloy", "0.1.2")], "0.1.2"))
+        self.assertEqual((rc, made, counts["version"]), (0, [("optimization", "index.malloy", "0.1.2")], "0.1.2"))
         with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
             self.main("--target", "t", "--out", str(out), "--publisher", "https://d", "--environment", "demo",
                       "--answers", "w", "--rows-out", str(self.tmp / "rows"))

@@ -17,7 +17,7 @@
 The questions and goldens live in storage (record.py's `case`, `golden`,
 `review` and `set_meta` tables; eval.toml's [storage] says where), and Malloy
 is the only way in: this reads them through the history package's model
-(`optimization` by default, one per environment; `history.malloy`), over REST,
+(`optimization` by default, one per environment; `index.malloy`), over REST,
 with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN` when it is set. It reads
 each table's own source, rows as stored (`stored_case`, `stored_golden`,
 `stored_review`, `stored_set_meta`: record.stored_source), and makes the set
@@ -82,7 +82,7 @@ import ledger  # noqa: E402
 import set_store  # noqa: E402
 import record  # noqa: E402
 from boxes.collect_rules import may_move  # noqa: E402
-from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
+from record import HISTORY_INDEX, HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
 # Each stored table the set is made from, with its own source in the history model (rows as stored) and the
 # column a page of rows is ordered and cut by.
@@ -432,7 +432,7 @@ def main(argv: list[str]) -> int:
                     help="the Publisher serving the history package (a host's address, or a local one)")
     ap.add_argument("--environment", default=None, help="the environment the history package is in")
     ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE}")
-    ap.add_argument("--model", default="history.malloy")
+    ap.add_argument("--model", default=HISTORY_INDEX)
     # A version whose search index failed to build is served but never made
     # latest, so the newest history model can sit behind an older latest. Name it.
     ap.add_argument("--version", default=None,

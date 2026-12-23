@@ -145,7 +145,7 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 The prices a workflow run priced its options with (`R options`): the
 simulation's own objective in `options.json`, else the set's `[performance]`.
 They are columns of the run's `workflow` row: `price_card_at` (when) and
-`costmodel.PRICE_CARD`. Readers take the newest card per target. The history model's `prices` source gives every target a row: its
+`costmodel.PRICE_CARD`. Readers take the newest card per target. In the history model, `prices` gives every target a row: its
 newest card (`basis` `price_card`), or, with no card, BigQuery on demand's
 public list prices (`basis` `list_price`, `costmodel.LIST_PRICES`). The
 newest card decides even when it leaves a price unset: `R options` always

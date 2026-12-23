@@ -48,7 +48,8 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    `--record hosted` chooses it instead. It copies the template's static model
    files (`runs.malloy`, `questions.malloy`, `checks.malloy` and the rest),
    writes `history.malloy`, which imports them all and holds the few sources
-   still written as SQL, and copies the app in `public/` (with the data app kit from the
+   still written as SQL, writes `index.malloy`, which publishes the sources
+   something reads, and copies the app in `public/` (with the data app kit from the
    `malloy-html-data-apps` skill in `public/kit/`), names this run in
    `public/index.html`, and bumps the copy's version above its own and the
    highest published one (`--publisher` reads it, `--published-version` names
@@ -56,7 +57,8 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    nothing, when the local record names a set row it does not hold. Never
    edit the model or the page by hand; report what is wrong.
 
-3. Reload the copy and run every view the app runs on its own:
+3. Reload the copy and run every view the app runs on its own, with
+   `index.malloy` as the model:
    `targets -> picker` (every target, for the app's picker; the only view
    the app runs whole), then each of these with
    `+ { where: target = '<target>' }`, as the app runs them:

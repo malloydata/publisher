@@ -1,8 +1,14 @@
 # Query the record yourself
 
-The history app draws its pages from a Malloy model, `history.malloy`, in the
-history package. The same model answers a query of your own. Everything a
-page shows is a source you can read, filter and join.
+The history app draws its pages from the history package's published
+sources. The same sources answer a query of your own. Everything a page shows
+is a source you can read, filter and join.
+
+Query them through `index.malloy`. It publishes what the app, the scripts and
+these pages read, and nothing else (`history_model.PUBLISHED` is the list).
+Every other source is a building block. It is not listed, but it still
+answers when you name the file that declares it as the model, such as
+`cost.malloy` for the dollar estimates.
 
 This page is for a person. The conductor of a run does not query `answers`,
 `goldens` or `golden_history`: they hold the held-out goldens beside the
@@ -14,12 +20,12 @@ Ask the Publisher that serves the history package. With local files that is
 the truth server (`optimizing-locally.md`):
 
     curl -s -X POST \
-      http://localhost:<port>/api/v0/environments/<env>/packages/<package>/models/history.malloy/query \
+      http://localhost:<port>/api/v0/environments/<env>/packages/<package>/models/index.malloy/query \
       -H 'content-type: application/json' \
       -d '{"query": "run: answers -> { aggregate: tries is count() }", "compactJson": true}' | jq -r .result
 
 An agent connected to that Publisher's MCP endpoint runs the same text with
-`execute_query`, with `history.malloy` as the model.
+`execute_query`, with `index.malloy` as the model.
 
 ## The sources to start from
 
@@ -30,7 +36,7 @@ An agent connected to that Publisher's MCP endpoint runs the same text with
 | `questions` | a question of the set | its group, its golden's status, how often it was right |
 | `search_items` | a question at one search check | its search status, the searches sent, what came back first |
 | `candidate_status` | a change the loop tried | its title, whether it was kept and why |
-| `timing` | a query of one replay | how long it took and what answered it |
+| `timings` | a query of one replay | how long it took and what answered it |
 
 Each source's own description says what every field means. Any two of them
 join in a query of your own.
@@ -38,11 +44,12 @@ join in a query of your own.
 
 ## The stored tables
 
-Each stored table is a source of its own name (`recording.md` lists them).
+Each stored table is a source named `stored_<table>` (`recording.md` lists
+the tables). The one left out is `message`: read `messages`.
 Some tables hold rows of several kinds, and `from_table` says which: read one
 kind by filtering on it. A workflow run's steps (`<workflow>` is its id):
 
-    run: workflow_event -> {
+    run: stored_workflow_event -> {
       where: from_table = 'step' and workflow_run_id = '<workflow>'
       select: seq, event, task, status, reason
       order_by: seq, event

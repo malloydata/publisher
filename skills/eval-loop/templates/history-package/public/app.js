@@ -56,7 +56,7 @@ import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSame
 // Every query's rows, with a change's words added (withWords).
 const kitQuery = (q) => rawQuery(q).then(withWords)
 
-const MODEL = 'history.malloy'
+const MODEL = 'index.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
 // the part after #). The model holds every target's history, so every query is scoped to it. With no target named,
 // start() asks the model which targets there are and opens the most recently run one.
@@ -3446,7 +3446,7 @@ function draw() {
     entities: Object.fromEntries(Object.entries(ENTITIES).map(([key, [field, label, name]]) => [key, { field, label, name }])),
     defaults: { period: 'all', compare: 'none' },
     glossary: GLOSSARY.map((g) => ({ term: g.term, match: [g.term.toLowerCase(), ...(g.match || [])], plain: g.plain })),
-    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
+    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s index.malloy.' } },
     pages: [
       // How it works is first, so it is the page #/ opens: the story before any number.
       page(HOW_IT_WORKS, 'How it works', howPage), page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),

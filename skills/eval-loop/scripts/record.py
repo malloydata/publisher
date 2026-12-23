@@ -1630,6 +1630,8 @@ def as_kind(kind: str, row: dict) -> dict:
 # Defined in check_contamination.py, which voids an answer that names it.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from check_contamination import HISTORY_PACKAGE  # noqa: E402
+# The model file every reader of that package queries: its published surface (history_model.PUBLISHED).
+HISTORY_INDEX = "index.malloy"
 
 
 # The text columns of a run's rows, and the most characters each holds. A
@@ -4045,8 +4047,8 @@ def truthy(v) -> bool:
 
 
 # A stored table's own source in the history model: the record file's source for the table (one source a
-# table, its rows as stored: record.local.malloy, record.hosted.malloy), which history.malloy exports under
-# this name (history_model.MALLOY). A reader that rebuilds state in Python from rows (a resume, pull_set.py)
+# table, its rows as stored: record.local.malloy, record.hosted.malloy), which index.malloy publishes under
+# this name (history_model.PUBLISHED). A reader that rebuilds state in Python from rows (a resume, pull_set.py)
 # reads these and nothing else. A derived source of the model filters, groups or renames: `steps` is one row
 # a step with no `event`, `measurements` leaves the search measurements out, `decisions` leaves out the
 # confirm check's, `goldens` keeps a question's newest revision only.
@@ -4098,7 +4100,7 @@ RESUME_ROW_LIMIT = 100_000
 
 def print_resume_queries(wf: str) -> int:
     print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the {HISTORY_PACKAGE} "
-          f"package's history model, then: R begin --resume {wf} --rows <folder>. Each query reads a stored "
+          f"package's {HISTORY_INDEX}, then: R begin --resume {wf} --rows <folder>. Each query reads a stored "
           f"table as stored and sets its own limit ({RESUME_ROW_LIMIT:,} rows): a response that says it was cut "
           f"is not the table, and the resume refuses a file that long. No query returns a golden's value, "
           f"query or rows, or a judge's reason: run them as printed.", file=sys.stderr)
