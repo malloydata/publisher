@@ -125,7 +125,7 @@ credential without holding it.
 | Group | Tables | Keyed by | Notes |
 |---|---|---|---|
 | Registry | `environments` (:57), `packages` (:77), `versions` (:118), `connections` (:140), `storage_destinations` (:157), `materializations` (:180), `themes` (:267); retired: `incremental_ledger` (:220), unused since 0.27.0 | surrogate ids (`${Date.now()}-${base36}`, `rows.ts:9-11`), except `versions`, keyed by name | `connections.config` and `storage_destinations.config` hold the full API wire object, credentials in plain text (`environment_store.ts:1225-1229`). `materializations.metadata` holds trigger, mode, scope, versionId, writesTables, supersededTables and more, read with `json_extract_string` (`MaterializationRepository.ts:119`); `materializations.manifest` holds the whole build manifest, schema per entry included. |
-| Derived (retrieval) | `doc_parts`, `node_questions`, `source_summaries`, `catalog_embeddings`, `value_embeddings`, `dimension_value_reads`; retired: `entity_embeddings`, `entity_keyphrases` (:687-870), unused since 0.12.0, which 0.28.3 empties with `incremental_ledger` ([#2844](https://github.com/malloydata/publisher/issues/2844)); and `catalog_nodes`, `catalog_edges`, `dimension_values`, written and never read until 0.29.0 stops writing them and empties them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.31.0 drops all six | `(environment_name, package_name, …)` | Content hashes are reuse checks on a row already found by name, never the key, so two loaded versions of one package overwrite each other's rows (`retrieval/model/package_embedding.ts:91-98`). |
+| Derived (retrieval) | `doc_parts`, `node_questions`, `source_summaries`, `catalog_embeddings`, `value_embeddings`, `dimension_value_reads`; retired: `entity_embeddings`, `entity_keyphrases` (:687-870), unused since 0.12.0, which 0.28.3 empties with `incremental_ledger` ([#2844](https://github.com/malloydata/publisher/issues/2844)); and `catalog_nodes`, `catalog_edges`, `dimension_values`, written and never read until 0.29.0 stops writing them and empties them ([#2850](https://github.com/malloydata/publisher/issues/2850)). A 0.30.x patch drops all six | `(environment_name, package_name, …)` | Content hashes are reuse checks on a row already found by name, never the key, so two loaded versions of one package overwrite each other's rows (`retrieval/model/package_embedding.ts:91-98`). |
 
 No schema version is recorded. DDL is `CREATE TABLE IF NOT EXISTS`, then a column reconcile that builds the declared schema in a scratch in-memory DuckDB, diffs `duckdb_columns()`, adds unconstrained missing columns and swallows the rest (`schema.ts:372-441`); re-keyed tables are dropped by three hand-written pre-pass checks (`:601-660, 662-685`); `--init` drops a hand-maintained list (`:899-932`). Transactions exist only in `VersionRepository` (`commitPublish`, `setLatest`, `setArchiveStatus`, `delete`, `deletePackageIfNoVersions`); the seven-DELETE environment delete (`DuckDBRepository.ts:38-46`), the package delete (`:54-62`), the destination upsert and the connection prune run as separate statements behind the mutex.
 
@@ -774,19 +774,23 @@ Every step below keeps its own scope and acceptance; this table says when each s
 |---|---|
 | 0.29.0, 0.29.1 | No v1 routes and no track B work. Step 3's switch of readers to `owner` and the run columns (#2852) is planned for 0.29.0. |
 | Alongside 0.30.0 | No v1 routes. Step 3's work under #2512; B1's design and tests. 0.30.0 itself ships saved compiled models (B3's first change, #2744) and the loaded-version LRU (B2, #1396), and switches readers to `settings` and `secrets` (step 3, #2842). |
-| 0.31.0 | The breaking cleanups the 0.30.0 plan moves to it, listed below. |
+| 0.30.x patches | The drops of retired tables and columns (#2892, #2850, #2851) and the end of #2852's old copies, each approved by Kyle after the downstream consumer confirms (D49). |
+| 0.31.0 | Three breaking cleanups from the 0.30.0 plan, listed below. |
 | 0.31.x patches | B1's records, written beside the old ones and compared. v1's routes (step 4), at the earliest here. Both need [one rule change](#before-the-first-031x-patch-that-carries-this) first. |
-| 0.32.0 | B1's records are read, with the old ones still written so that a rollback finds them. `versions.host_owned` is dropped (#2852), and the annotation codes #2899 renamed leave the answers (D48). |
+| 0.32.0 | B1's records are read, with the old ones still written so that a rollback finds them. `versions.host_owned` is dropped (#2852). Moved here from 0.31.0 (D49): Malloy tests (#2447) in smaller pieces, with their server routes after the API review; `get_context` stops kicking index builds and B3's retrieval tables move into the derived store, then the keyphrase index (#2646); and the annotation code renames (#2899). |
 | 0.32.x patches, at the earliest (*proposed*) | Steps 5 and 6. Restart in place (#2749) ships in a patch only if it is additive, and otherwise waits for the next minor (D22). |
+| 0.33.0 | The old annotation codes #2899 renamed leave the answers (D49). |
 | The last 0.x minor (release R) | Step 7, which announces the 1.0.0 date once Credible has a dated plan. *Proposed:* the old records B1 replaced stop being written here, once B1 has run cleanly in production, and SD-H4 ([design/server-domain.md](design/server-domain.md#53-placement)) ships here at the latest. |
 | 1.0.0, at least 90 days after R | Step 8, with D3 (#1871), #1330 and the rest of #2142. |
 | May follow 1.0.0 (*proposed*) | B4, and B3's faster recompiles (#2745, #2747). What is decided is that they ship in patches when ready (D22). |
 
-**What 0.31.0 takes** from the 0.30.0 plan:
+**What 0.31.0 takes** from the 0.30.0 plan (its D49, which amends D22 and D48), in the [0.31.0 brief](plans/0.31.0-brief.md):
 
-- From its D22 and D24: the next steps of #2842 (secrets stop being written to `config`, and sealing on write), the DuckDB storage pin dropped, and the retired description forms refused.
-- `get_context` stops kicking index builds, and B3's retrieval tables move into the derived store.
-- Seven rows moved on 2026-12-22 (D48): Malloy tests (two rows), the annotation code renames (#2899), the `get_context` keyphrase index (#2646), the drops of retired tables and columns, the step of #2852 that stops writing the old copies, and the distillation follow-ups.
+- Secrets stop being written to `config`, and the ones there are cleared (#2842, step 3).
+- Secrets are sealed on write (#2890).
+- The retired description forms are refused.
+
+The distillation follow-ups ship as separate patches. DuckDB 2.0's full file format has no release: the v1.5.0 storage pin stays.
 
 **The order of v1's routes** (*proposed*; that the host slice comes ahead of the rest is decision A82). Every group is marked preview until all of v1 is served:
 
@@ -837,7 +841,7 @@ Acceptance: a package POST reads one row and loads one package (spec on the repo
 - v0 mappers: v0's routes are served from the new records, keeping their shapes, until the 1.0.0 release; each later track B step that replaces a record v0 reads (runs and manifests in B1) extends them. **Done in part** (#2544): the version and run mappers, with v0 answering as before.
 - A lint spec that nothing under `controller/` or `routes/` imports from `storage/`. (`server-old.ts` and the `/projects` aliases are removed at step 8, not here.) **Done** (#2544): lint rule R13, which allows `storage/mappers/`.
 
-**What of step 3 remains** (as of 2026-12-22; tracked in #2512): connection rows keep their `config` JSON until their readers use the new columns (environment and package rows lost theirs in migration 0024): 0.30.0 switches those readers, and 0.31.0 stops writing secrets into `config` (#2842); the switch of readers to `versions.owner` and the run columns is planned for 0.29.0, the old copies stop being written in 0.31.0, and `host_owned` is dropped in 0.32.0 (#2852); and the `service/` lint spec in the first bullet.
+**What of step 3 remains** (as of 2026-12-22; tracked in #2512): connection rows keep their `config` JSON until their readers use the new columns (environment and package rows lost theirs in migration 0024): 0.30.0 switches those readers, and 0.31.0 stops writing secrets into `config` (#2842); the switch of readers to `versions.owner` and the run columns is planned for 0.29.0, the old copies stop being written in a 0.30.x patch, and `host_owned` is dropped in 0.32.0 (#2852); and the `service/` lint spec in the first bullet.
 
 Acceptance: a connection write never reads or writes another resource (repository call log); the store from the previous release migrates in place with no row lost and a store too new is refused; the previous release still opens this release's store (downgrade test); `environments`, `connections`, `packages` rows carry no wire-shaped JSON; every v0 route answers as before over the new records (the existing contract and hammer suites, unchanged); the whole storage suite is green on the embedded DuckDB and on Postgres, and a server started with `store.backend=postgres` against an empty Postgres serves the example packages end to end.
 
@@ -1218,7 +1222,7 @@ Acceptance: the v0 package and version contract tests pass unchanged; hammer sce
 
 #### B3: derived state split out, compiled models cached
 
-Saved compiled models ship in 0.30.0 (#2744), with a derived store that holds only their table. In 0.31.0 `get_context` stops kicking builds and the retrieval tables move into the derived store, once their key is decided ([Package content](#package-content), decision 3). #2745 (bindings leave the compile) and #2747 (incremental recompile) ship in patches when ready, and may follow 1.0.0 (proposed).
+Saved compiled models ship in 0.30.0 (#2744), with a derived store that holds only their table. In 0.32.0 `get_context` stops kicking builds and the retrieval tables move into the derived store, once their key is decided ([Package content](#package-content), decision 3). #2745 (bindings leave the compile) and #2747 (incremental recompile) ship in patches when ready, and may follow 1.0.0 (proposed).
 
 - `publisher_derived.db`, `DerivedStore`, `derived_refs`; retrieval tables re-keyed; `catalog_nodes/edges` and the dead tables dropped; `dimension_values` with `fetched_at` and a TTL; `get_context` no longer kicks builds.
 - The compiled-model store behind `PUBLISHER_COMPILED_MODEL_CACHE`, measured first (encoded size of the example packages, the `gen` presets and the largest staging package; compression when over ~50 MiB); then bindings leave the compile; incremental recompile after the spike.
