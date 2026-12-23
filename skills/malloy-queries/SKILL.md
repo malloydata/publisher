@@ -287,7 +287,7 @@ where: lower(name) ~ '%alonso%'    -- contains, in any case
 
 Without a `%`, the pattern must match the whole value. `_` matches any one character; write `\\%` or `\\_` for the character itself. `!~` means "does not match", and keeps rows where the value is null.
 
-Only the `r'...'` form is a regular expression: `name ~ r'^Al(on|f)so'`. It takes no `%`. **SQL Server cannot run it**, so use it only when `%` cannot say what you need.
+Only the `r'...'` form is a regular expression: `name ~ r'^Al(on|f)so'`. There, `%` is plain text, not a wildcard. **SQL Server cannot run it**, so use it only when `%` cannot say what you need.
 
 **SQL Server has no true/false columns.** In `group_by:` or `select:`, turn a condition into a value: `is_match is pick 'yes' when name ~ '%Alonso%' else 'no'`. In `where:`, write the condition by itself, never `= true`. A stored `bit` column is a number there: `where: flag = 1`.
 
