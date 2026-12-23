@@ -14,7 +14,8 @@ step left open. `python3 record.py --help` lists every verb and flag.
 One command at a time works on a run. A second is refused at once and names
 the first; run it again when that one ends. Only `R show`, `R unlock` and `R
 judge-check` run beside another, and no run is ended or replaced while its
-judge check works. A command that was killed holds nothing.
+judge check works. `eval.py optimize` holds the run until it ends, `R
+judge-check` included. A command that was killed holds nothing.
 
 ## Where the rows go
 

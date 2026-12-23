@@ -58,7 +58,14 @@ and its rows are pushed, so the history shows why it stopped.
 
 A candidate ends kept, dropped or undecided (boxes/decide_rules.py). It is
 undecided, never dropped, when the keep rule asks for reruns that R cannot
-serve itself (no [optimize] serve, $R_SERVE or [model] repo).
+serve itself (no [optimize] serve, $R_SERVE or [model] repo). A refusal of
+R's is no verdict on a candidate: one no step here can clear ends the run. The
+two gates that stop an edit before its answer run (propose_rules.
+SEARCH_REACH_GATE, UNATTESTED_GATE) say what the edit lacks, so R stores that
+edit as dropped, with the refusal as its note.
+
+It holds the run for its whole length: any other command that would change the
+run is refused until it ends, `R judge-check` included.
 
 Each candidate runs inside one lifecycle (proposed_edit). The model's files
 before the conductor edits are remembered, and when the candidate is left any
@@ -98,6 +105,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import record  # noqa: E402
 import record_schema  # noqa: E402
 import refusals  # noqa: E402
+import run_state  # noqa: E402
 from boxes import loop_rules, propose_rules  # noqa: E402
 
 EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
@@ -113,6 +121,12 @@ class Refusal(str):
     """A refusal's words, with its reason code (refusals.Refused.reason): what
     this command acts on is the code."""
     reason = ""
+
+
+def refusal_of(exc: refusals.Refused) -> Refusal:
+    got = Refusal(str(exc))
+    got.reason = exc.reason
+    return got
 
 
 class Run:
@@ -144,9 +158,7 @@ class Run:
             self.R(verb, *argv)
             return None
         except refusals.Refused as exc:
-            got = Refusal(str(exc))
-            got.reason = exc.reason
-            return got
+            return refusal_of(exc)
 
     def st(self) -> record.State:
         return record.State.load(self.a.out)
@@ -266,13 +278,29 @@ def judge_check(run: Run) -> list[str]:
     return []
 
 
+def ask_for_reason(run: Run, *argv: str) -> Refusal | None:
+    """R decide: None when it ran, or the keep rule's question when it asks for a written reason. Any other
+    refusal is raised."""
+    try:
+        run.R("decide", *argv)
+        return None
+    except refusals.Refused as exc:
+        if exc.reason != "needs_reason":
+            raise
+        return refusal_of(exc)
+
+
 def decide(run: Run, cid: str) -> str:
     """R decide until the candidate is decided: the explanation the keep rule
     asks for comes from the conductor; after each decision the Golden step
     repairs the goldens it held (record.repair_held: Decide only decides), and
-    a candidate a repair reopened is decided again. Returns its last status."""
+    a candidate a repair reopened is decided again. Returns its last status.
+
+    What R stored on the candidate is the decision, never a refusal: a refusal
+    other than the keep rule asking for a reason is raised, and ends the run
+    with the candidate as it was."""
     for _ in range(6):
-        refused = run.try_R("decide")
+        refused = ask_for_reason(run)
         decided = not refused
         st = run.st()
         c = next(x for x in st.cands().values() if x["id"] == cid)
@@ -282,11 +310,11 @@ def decide(run: Run, cid: str) -> str:
             # can, so the candidate is undecided, never dropped for it.
             record.leave_undecided(run.ns, st, c, "reruns_not_served")
             return "undecided"
-        if refused and refused.reason == "needs_reason":
+        if refused:
             got = run.conductor("explain", {"candidate": cid, "message": refused, "show": record.show_report(run.ns, st)},
                                 f"{cid}-explain")
             if len(str(got.get("explain") or "").strip()) >= record.decide_rules.EXPLANATION_MIN_CHARS:
-                still = run.try_R("decide", "--explain", str(got["explain"]))
+                still = ask_for_reason(run, "--explain", str(got["explain"]))
                 if still:
                     # The reason did not answer what the trigger asks (a lot of
                     # movement wants each lost question defended): nobody else
@@ -297,14 +325,17 @@ def decide(run: Run, cid: str) -> str:
                                            "needs_reason")
                     return "undecided"
                 decided = True
-            else:
+            elif got.get("reject"):
                 run.R("reject", "--reason", "trade", "--note", str(got.get("why") or "the conductor judged it a trade"))
+            else:
+                # No reason and no verdict: a call that failed decides nothing.
+                run.say(f"{cid}: the conductor gave no reason and did not reject it")
+                st = run.st()
+                record.leave_undecided(run.ns, st, next(x for x in st.cands().values() if x["id"] == cid),
+                                       "needs_reason")
+                return "undecided"
             st = run.st()
             c = next(x for x in st.cands().values() if x["id"] == cid)
-        elif refused:
-            run.say(f"{cid}: R decide refused: {refused.splitlines()[0][:200]}")
-            run.R("reject", "--reason", "other", "--note", refused[:500])
-            return "dropped"
         if c.get("last") == "open":
             continue  # more runs: R decide ran them, or the conductor serves them below
         if decided:
@@ -333,14 +364,10 @@ def search_base(run: Run) -> bool:
 
 def after_search(run: Run, cid: str) -> None:
     """An edit's search check: no answer run starts for it. A dropped or
-    undecided edit is undone when its lifecycle ends (proposed_edit)."""
-    refused = run.try_R("measure", "--search")
-    st = run.st()
-    c = next(x for x in st.cands().values() if x["id"] == cid)
-    if refused:
-        run.say(f"{cid}: the search check was refused ({refused.splitlines()[0][:200]})")
-        run.R("reject", "--reason", "other", "--note", refused[:500])
-        return
+    undecided edit is undone when its lifecycle ends (proposed_edit). A
+    refused check decided nothing: the refusal ends the run (decide)."""
+    run.R("measure", "--search")
+    c = next(x for x in run.st().cands().values() if x["id"] == cid)
     run.say(f"{cid}: {(c.get('search') or {}).get('result')} at the search check, with no answer run")
 
 
@@ -850,8 +877,15 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.out is None:
         a.out = record.workdir(argparse.Namespace(workdir=a.workdir, set_dir=a.set_dir)) / "opt"
+    a.out.mkdir(parents=True, exist_ok=True)
     try:
-        return optimize(a)
+        # Its whole length, not each R command's alone: another command in between would change the run under it.
+        with record.hold_all(a.out, "eval.py optimize"):
+            return optimize(a)
+    except run_state.Busy as busy:
+        why, fix = record.busy_words(busy, "eval.py optimize")
+        print(f"optimize: could not start: {why}\nFix: {fix}", file=sys.stderr)
+        return EXIT_CANNOT
     except refusals.NoDuckDB as exc:  # its own exit code would be 1, a safety stop's
         print(f"optimize: stopped: {exc}", file=sys.stderr)
         return EXIT_REFUSED

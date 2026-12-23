@@ -9,6 +9,7 @@ and repair agent, and `record.serve_model` records which model is served.
 Every stop the paid runs hit (RUNLOG, 2026-12-10) is planted, and the run
 must reach a decision with nobody watching.
 """
+import argparse
 import contextlib
 from unittest import mock
 import datetime
@@ -16,7 +17,9 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
+import time
 import unittest
 
 sys.dont_write_bytecode = True
@@ -208,6 +211,99 @@ class OptimizeBase(record_test.Base):
         finally:
             self.err = err.getvalue()
         return rc
+
+
+class RefusalIsNoVerdictTest(OptimizeBase):
+    """Only a decision R stored drops or keeps a candidate: a refusal ends the run with the candidate undecided."""
+
+    def not_dropped(self, candidate="1"):
+        self.assertEqual(self.state()["candidates"][candidate]["last"], "undecided")
+        self.assertNotIn("dropped", [e["event"] for e in record_io.read_rows(self.out, "candidate_event")])
+
+    def r(self, *argv, **env):
+        """A real `python3 record.py` on this run, by another command than the one that holds it."""
+        return subprocess.run([sys.executable, "-B", str(HERE / "record.py"), argv[0], "--out", str(self.out), "--set",
+                               str(self.set), "--workdir", str(self.work), *argv[1:]], capture_output=True, text=True,
+                              env={**{k: v for k, v in os.environ.items() if k != "R_HELD"}, **env})
+
+    def test_a_command_running_as_r_decide_starts_decides_nothing(self):
+        for argv in (("begin", "--task", "improve-quality", "--target", TARGET), ("measure",), ("measure",), ("check",)):
+            self.R(*argv)
+        self.R("candidate", "--targets", "q1", "--title", "t", "--why", "a second command beside optimize")
+        self.fake.serving = "candidate"
+        self.R("measure"), self.R("measure"), self.R("check")
+        before = self.state()["candidates"]["1"]
+        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work,
+                                              env_file=pathlib.Path("/dev/null"), budget_usd=50))
+        held = self.tmp / "held"
+        p = subprocess.Popen([sys.executable, "-B", str(HERE / "record.py"), "exec", "--out", str(self.out), "--set",
+                              str(self.set), "--", sys.executable, "-c",
+                              f"import pathlib, sys; pathlib.Path({str(held)!r}).touch(); sys.stdin.read()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.communicate)
+        for _ in range(400):
+            if held.exists() or p.poll() is not None:
+                break
+            time.sleep(.05)
+        self.assertTrue(held.exists(), "the other command did not start")
+        end = lambda line: p.poll() is None and p.communicate()  # the other command ends as optimize says anything
+        for step in (optimize.decide, optimize.after_search):
+            with mock.patch.object(run, "say", end), self.assertRaises(refusals.Refused) as e, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                step(run, before["id"])
+            self.assertIn("R exec is running on this run", str(e.exception))
+            self.assertEqual(self.state()["candidates"]["1"], before)
+
+    def test_optimize_holds_the_run_from_its_first_command_to_its_last(self):
+        said, agent = {}, record.run_agent
+
+        def between(words):
+            if not said:
+                for verb in (("caveat", "--text", "x"), ("judge-check",), ("end",)):
+                    said[verb[0]] = self.r(*verb)
+                said["child"] = self.r("caveat", "--text", "by its own child", R_HELD=os.environ["R_HELD"])
+                said["show"] = self.r("show")
+            return agent(words)
+        record.run_agent = between
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        for verb in ("caveat", "judge-check", "end"):
+            self.assertEqual(said[verb].returncode, 1, said[verb].stderr)
+            self.assertIn(f"eval.py optimize is running on this run (process {os.getpid()}, since ", said[verb].stderr)
+        self.assertEqual([said[k].returncode for k in ("child", "show")], [0, 0], said)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
+        self.assertEqual(self.r("caveat", "--text", "after it").returncode, 0)  # and lets it go
+        with record.hold_all(self.out, "R measure"):
+            os.environ.pop("R_HELD")
+            self.assertEqual(self.optimize(), optimize.EXIT_CANNOT)
+            os.environ["R_HELD"] = "x"
+        self.assertIn("could not start: R measure is running on this run", self.err)
+
+    def refuse(self, *verb):
+        real = optimize.Run.R
+
+        def R(run, *argv):
+            if argv[:len(verb)] == verb and run.st().open_candidate():
+                raise refusals.Refused("eval.py accept could not check (exit 3); nothing recorded.", "read it")
+            return real(run, *argv)
+        return mock.patch.object(optimize.Run, "R", R)
+
+    def test_a_refused_r_decide_ends_the_run(self):
+        with self.refuse("decide"):
+            self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertIn("stopped on a refusal: Refused: eval.py accept could not check (exit 3)", self.err)
+        self.not_dropped()
+
+    def test_a_conductor_that_says_nothing_rejects_nothing(self):
+        self.fake.base_verdicts, self.fake.edit_verdicts = {"q2": "no_match"}, {"q3": "no_match"}
+        agent = record.run_agent
+        for reply, last in (({}, "undecided"), ({"reject": True, "why": "it moves the misses"}, "dropped")):
+            with self.subTest(last), mock.patch.object(record, "run_agent", lambda words: agent(words) if json.loads(
+                    pathlib.Path(words[words.index("--request") + 1]).read_text()).get("task") != "explain" else
+                    pathlib.Path(words[words.index("--response") + 1]).write_text(json.dumps(reply)) and 0):
+                self.agent_calls.clear()
+                self.fake.serving = "baseline"
+                self.optimize()
+                self.assertEqual(self.state()["candidates"]["1"]["last"], last, self.err)
 
 
 class SearchOptimizeBase(OptimizeBase):
@@ -1155,13 +1251,13 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         self.no_unconfirmed_edit_is_served()
 
     def test_the_search_check_of_the_next_edit_stops_the_run(self):
-        real = optimize.Run.try_R
+        real = optimize.Run.R
 
-        def try_R(run, verb, *argv):
+        def R(run, verb, *argv):
             if (verb, *argv) == ("measure", "--search") and run.st().open_candidate() and self.kept_at_search(run):
                 raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
             return real(run, verb, *argv)
-        with mock.patch.object(optimize.Run, "try_R", try_R):
+        with mock.patch.object(optimize.Run, "R", R):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.no_unconfirmed_edit_is_served()
 
@@ -1578,13 +1674,13 @@ class UnkeptSearchEditTest(SearchOptimizeBase):
     search check stops the run."""
 
     def test_a_stop_at_the_search_check_serves_the_base_again(self):
-        real = optimize.Run.try_R
+        real = optimize.Run.R
 
-        def try_R(run, verb, *argv):
+        def R(run, verb, *argv):
             if (verb, *argv) == ("measure", "--search") and run.st().open_candidate():
                 raise optimize.Stop(optimize.EXIT_BUDGET, "budget_reached", "planted")
             return real(run, verb, *argv)
-        with mock.patch.object(optimize.Run, "try_R", try_R):
+        with mock.patch.object(optimize.Run, "R", R):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.assertEqual(self.fake.serving, "baseline", self.err)
         served = [w[2].split()[1] for w in self.fake.calls if w[:2] == ["sh", "-c"] and w[2].startswith("serve ")]
