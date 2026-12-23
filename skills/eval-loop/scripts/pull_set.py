@@ -42,7 +42,8 @@ output (`edited_in_base`); any other gives way to the newest stored row. Its
 slices.json and its routes come too. Its set.json is used when none is stored.
 What the folder has differently and the pull does not apply (a question or a
 golden it lacks, a split, set.json) is named in `not_applied_from_base`, with
-what to do instead.
+what to do instead. The history package version its eval.toml pins ([truth] version) is read when `--out` pins
+none; `version_from` in the output says which one was used.
 
 The stored routes come too (`routes.jsonl`, a held-out question's in the sealed
 folder), each model version's newest, when they were checked against the golden
@@ -350,7 +351,7 @@ def main(argv: list[str]) -> int:
     # latest, so the newest history model can sit behind an older latest. Name it.
     ap.add_argument("--version", default=None,
                     help="the history package version to read (default: [truth] version in "
-                         "<out>/eval.toml, else its latest)")
+                         "<out>/eval.toml, then in <base>/eval.toml, else its latest)")
     ap.add_argument("--base", type=pathlib.Path, default=None,
                     help="a set folder to start from, such as the one a package ships")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
@@ -365,14 +366,18 @@ def main(argv: list[str]) -> int:
         ap.error("name one place to read from: --publisher URL --environment E, or --csv DIR")
     if a.publisher and not a.environment:
         ap.error("--publisher needs --environment")
-    version = a.version or eval_toml_version(a.out)
+    # A new --out has no eval.toml of its own: the base folder's pins the version then.
+    version, pinned_by = next(((v, by) for v, by in (
+        (a.version, "--version"), (eval_toml_version(a.out), f"{a.out}/eval.toml"),
+        (eval_toml_version(a.base) if a.base else None, f"{a.base}/eval.toml")) if v), (None, "its latest"))
     run = rest_runner(a.publisher, a.environment, a.package or HISTORY_PACKAGE, a.model,
                       version) if a.publisher else None
     if a.answers:
         if not run:
             ap.error("--answers reads through the history package's model: pass --publisher URL")
         n = write_answers(run, a.target, a.answers, a.rows_out)
-        print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest"}))
+        print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest",
+                          "version_from": pinned_by}))
         return 0
     every = {**SOURCES, **ROUTE_SOURCES}
     stored = from_model(run, a.target) if run else from_csv(a.csv, every)
@@ -390,7 +395,7 @@ def main(argv: list[str]) -> int:
         counts["edited_in_base"], counts["not_applied_from_base"] = edited, left
     counts["local_rows"] = sum(len(v) for v in local.values())
     if a.publisher:
-        counts["version"] = version or "latest"
+        counts["version"], counts["version_from"] = version or "latest", pinned_by
     print(json.dumps({"set": str(a.out), **counts}))
     return 0
 

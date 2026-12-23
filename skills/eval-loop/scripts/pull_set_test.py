@@ -327,6 +327,28 @@ class PullTest(unittest.TestCase):
         f.write_text(f.read_text().replace('"n": 3', '"n": 4'))
         self.assertNotEqual(sha("src"), sha("set"))
 
+    def test_the_version_the_base_folder_pins_is_read_when_out_pins_none(self):
+        import contextlib
+        import io
+        pin = lambda d, v: ((self.tmp / d).mkdir(exist_ok=True), (self.tmp / d / "eval.toml").write_text(  # noqa: E731
+            f'[truth]\nversion = "{v}"\n'))
+
+        def pull(*more):
+            out = io.StringIO()
+            with mock.patch.object(pull_set, "rest_runner", return_value=FakeModel(self.stored)) as runner, \
+                    contextlib.redirect_stdout(out):
+                pull_set.main(["--target", "t", "--out", str(self.tmp / "new"), "--base", str(self.tmp / "src"),
+                               "--publisher", "u", "--environment", "e", "--local", str(self.tmp / "none"), *more])
+            said = json.loads(out.getvalue())
+            self.assertEqual(runner.call_args.args[-1], None if said["version"] == "latest" else said["version"])
+            return said["version"], said["version_from"]
+        self.assertEqual(pull(), ("latest", "its latest"))
+        pin("src", "1.2.0")
+        self.assertEqual(pull(), ("1.2.0", f"{self.tmp / 'src'}/eval.toml"))
+        pin("new", "1.3.0")
+        self.assertEqual(pull(), ("1.3.0", f"{self.tmp / 'new'}/eval.toml"))
+        self.assertEqual(pull("--version", "1.4.0"), ("1.4.0", "--version"))
+
     def test_a_name_that_could_break_the_query_is_refused(self):
         with self.assertRaises(SystemExit):
             pull_set.from_model(FakeModel({}), "t' or 1=1 --")

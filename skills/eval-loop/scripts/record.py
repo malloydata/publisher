@@ -2807,6 +2807,22 @@ def without_held_out(text: str, held_out: set[str]) -> str:
     return " ".join(keep)
 
 
+def named_questions(a, qids) -> str:
+    """The working questions among `qids` by name, and how many held-out ones there are: a held-out question
+    is never named with what happened to it."""
+    import golden_routes
+    splits = case_splits(a.set_dir)
+    return golden_routes.named(qids, {q for q in qids if splits.get(q, "") not in WORKING_SPLITS})
+
+
+def qid_words(a, qids) -> str:
+    """The flags that hand `qids` to golden_routes.py ask or rewrite: `--held-out` for the held-out ones, which it
+    finds itself, so no command names one."""
+    splits = case_splits(a.set_dir)
+    may = [q for q in qids if splits.get(q, "") in WORKING_SPLITS]
+    return " ".join([*(f"--qid {q}" for q in may), *(["--held-out"] if len(may) < len(qids) else [])])
+
+
 def routes_words(a, r: dict | None) -> str:
     """What R show says of the routes the golden agent wrote again on an edit (routes_on_edit): how many,
     and the questions whose routes it did not write, whose route check reads "not checked" until it does."""
@@ -2814,11 +2830,11 @@ def routes_words(a, r: dict | None) -> str:
         return ""
     out = f"; the golden agent wrote the routes of {len(r.get('written') or {})} aimed question(s) again"
     if r.get("not_written"):
-        out += (f", and NOT those of {', '.join(r['not_written'])} (route check \"not checked\". R measure asks "
+        out += (f", and NOT those of {named_questions(a, r['not_written'])} (route check \"not checked\". R measure asks "
                 f"the golden agent again only when the edit's fields change; with the same fields it runs the "
                 f"routes it has and asks nobody. To have them written: R exec -- SCRIPT golden_routes.py "
                 f"rewrite --set "
-                f"{shlex.quote(str(a.set_dir))} " + " ".join(f"--qid {q}" for q in r["not_written"]) + ")")
+                f"{shlex.quote(str(a.set_dir))} " + qid_words(a, r["not_written"]) + ")")
     return out
 
 
@@ -3811,6 +3827,9 @@ def take_over(a) -> int:
                           f"{measured[:12]}: the model changed since the check ran, so the check is not of it.",
                           f"serve the model the run measured (undo any edit and reload) and R begin --take-over "
                           f"again; or {fresh}")
+        if not ledger.same_hashing(scored_on, set_now):
+            raise Refused(f"run {lab} was scored before {ledger.HASHING_CHANGED}, so nothing shows its check is of "
+                          f"this set.", fresh)
         if scored_on != set_now:
             raise Refused(f"the set changed since run {lab} was scored (its goldens and questions hashed "
                           f"{scored_on[:12]} then, {(set_now or 'unknown')[:12]} now), so the check is not of "
@@ -6257,7 +6276,10 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     if not sha:
         return {}
     if ledger.dataset_sha(a.set_dir) != sha:
-        print(f"# the set at {a.set_dir} is not the one this run scored; its version is not stored",
+        print(f"# the set at {a.set_dir} "
+              + ("is not the one this run scored" if ledger.same_hashing(sha, ledger.dataset_sha(a.set_dir)) else
+                 f"cannot be told from the one this run scored: the run is from before {ledger.HASHING_CHANGED}")
+              + "; its version is not stored",
               file=sys.stderr)
         return {}
     target, at = st["target"], now()
@@ -9180,24 +9202,30 @@ def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str,
           + ("; the edit changed the model's fields" if changed else "")
           + ("; its fields are the ones its routes were written for, so those routes were run again and none "
              "was asked of the golden agent" if again else ""), file=sys.stderr)
+    splits = case_splits(a.set_dir)
     if got:
         cost = "" if got.get("cost_usd") is None else f" (${float(got['cost_usd']):.2f})"
+        may = [q for q in got["written"] if splits.get(q, "") in WORKING_SPLITS]
         print(f"#   the golden agent wrote the routes of {len(got['written'])} of {len(got['asked'])} aimed "
               f"question(s) again{cost}, each checked to give its golden's value: "
-              + (", ".join(f"{q} ({state.replace('_', ' ')})" for q, state in got["written"].items()) or "none"),
+              + (", ".join([*(f"{q} ({got['written'][q].replace('_', ' ')})" for q in may),
+                            *([f"{len(got['written']) - len(may)} held out"] if len(may) < len(got["written"]) else [])])
+                 or "none"),
               file=sys.stderr)
         if got["not_written"]:
-            print(f"#   NOT written again: {', '.join(got['not_written'])}"
+            print(f"#   NOT written again: {named_questions(a, got['not_written'])}"
                   + (f" ({got['error']})" if got.get("error") else "")
                   + ". Their route check reads \"not checked\" on this edit. R measure asks the golden agent "
                     "again only when the edit's fields change; with the same fields it runs the routes it has "
                     "and asks nobody. To have them written: "
                     f"R exec -- SCRIPT golden_routes.py rewrite --set {shlex.quote(str(a.set_dir))} "
-                    + " ".join(f"--qid {q}" for q in got["not_written"]), file=sys.stderr)
-        for f in got["flagged"]:
-            print(f"#   {f}", file=sys.stderr)
-    for f in res["flagged"]:
+                    + qid_words(a, got["not_written"]), file=sys.stderr)
+    flags = [*(got or {}).get("flagged", []), *res["flagged"]]
+    may = [f for f in flags if splits.get(f.split(":", 1)[0], "") in WORKING_SPLITS]
+    for f in may:
         print(f"#   {f}", file=sys.stderr)
+    if len(may) < len(flags):
+        print(f"#   {len(flags) - len(may)} held-out question(s) with something to act on", file=sys.stderr)
     return res
 
 
@@ -13867,12 +13895,12 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
 
 
 def first_routes_later(a, res: dict, qids: list[str]) -> str:
-    """The command that has the routes of `qids` written or run later."""
+    """The command that has the routes of `qids` written or run later (qid_words)."""
     at = shlex.quote(str(a.set_dir))
     # A saved reply is already paid for: `check` runs it for free.
     return "R exec -- SCRIPT golden_routes.py " + (
         f"check --set {at} --reply {shlex.quote(str(res['reply']))}" if res["reply"] and res["why"] else
-        f"ask --set {at} " + " ".join(f"--qid {q}" for q in qids) + " (one paid call)")
+        f"ask --set {at} {qid_words(a, qids)} (one paid call)")
 
 
 def routes_before_baseline(a, st: State, started: float) -> bool:
@@ -13909,18 +13937,13 @@ def routes_before_baseline(a, st: State, started: float) -> bool:
                       "moved" if state == "differs" else "none", []).append(q)
     n = lambda k: len(by.get(k) or [])  # noqa: E731
     splits = case_splits(a.set_dir)
-
-    def named(qids: list[str]) -> str:
-        may = [q for q in qids if splits.get(q) in WORKING_SPLITS]
-        held = len(qids) - len(may)
-        return ", ".join([*may, *([f"{held} held out"] if held else [])])
     print(f"# routes of the {len(want)} scorable golden(s) with a value, before the baseline is answered: "
           f"{n('route')} have a route, {n('lacks')} rest on something the model or the data lacks, "
           f"{n('disagreed')} disagreed, {n('none')} have none"
           + (f"; {res['carried']} came from an earlier model version, free" if res["carried"] else ""),
           file=sys.stderr)
     if by.get("disagreed"):
-        print(f"#   disagreed: {named(by['disagreed'])}. The model's route gives another value than the golden, so "
+        print(f"#   disagreed: {named_questions(a, by['disagreed'])}. The model's route gives another value than the golden, so "
               f"it needs review and is not scored in this check. Both values are kept. A person settles it: "
               f"golden_routes.py resolve --set {shlex.quote(str(a.set_dir))} --qid <qid> --side raw|model --by "
               f"<who> --why \"<sentence>\"", file=sys.stderr)

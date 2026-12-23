@@ -2979,6 +2979,21 @@ class TakeOverTest(AuditFixtures, Base):
         self.assertIn("the set changed since run", msg)
         self.assertIn("start a new run", msg)
 
+    def test_a_run_from_before_sets_were_hashed_this_way_needs_a_new_run(self):
+        # The set is the same: saying it changed sends the person looking for an edit nobody made.
+        for f in (self.work / "runs").glob("*/run.json"):
+            meta = json.loads(f.read_text())
+            f.write_text(json.dumps({**meta, "datasetSha": "0" * 64}))
+        self.stopped()
+        for f in (self.work / "runs").glob("*/run.json"):
+            meta = json.loads(f.read_text())
+            f.write_text(json.dumps({**meta, "datasetSha": "0" * 64}))
+        with self.served():
+            msg = self.refused("begin", "--take-over")
+        self.assertIn("before the way sets are hashed changed", msg)
+        self.assertNotIn("the set changed", msg)
+        self.assertIn("start a new run", msg)
+
     def test_a_run_that_opened_a_candidate_is_not_taken_over(self):
         self.baseline()
         self.judged()
@@ -6431,7 +6446,8 @@ class RoutesForKeysTest(Base):
         self.assertEqual(self.keys(), 0)
         self.assertEqual((self.asked, set(self.stored().values())), ([], {("needs_review", "unchecked")}))
         self.assertIn("2 could not be checked", self.err)
-        self.assertIn(f"golden_routes.py ask --set {self.set} --qid q-dev --qid q-held", self.err)
+        self.assertIn(f"golden_routes.py ask --set {self.set} --qid q-dev --held-out (one paid call)", self.err)
+        self.assertNotIn("q-held", self.err[self.err.index("# routes for"):])
 
     def test_an_agent_call_that_fails_still_stores_the_goldens(self):
         with mock.patch.object(golden_routes, "SPAWN", side_effect=OSError("no claude")):

@@ -2,7 +2,7 @@
 """A golden's routes and needs on one model version (Golden, GO6 and GO7). Stdlib only.
 
   python3 golden_routes.py request --set <set> [--qid Q ...] --out <dir>   # the golden agent's request
-  python3 golden_routes.py ask     --set <set> [--qid Q ...]                # spawn it (one paid call)
+  python3 golden_routes.py ask     --set <set> [--qid Q ...]                # spawn it (one paid call); --held-out: those with none
   python3 golden_routes.py check   --set <set> --reply <reply.json>         # run each route, keep the result
   python3 golden_routes.py rerun   --set <set> [--aim Q ...] [--by loop|person]   # after a model change
   python3 golden_routes.py copies  --set <set> [--working]                  # each stored route on its copies (free)
@@ -1085,26 +1085,49 @@ def resolve(set_dir: pathlib.Path, qid: str, side: str, by: str, why: str,
 
 # ---------------------------------------------------------------- the command
 
-def print_result(res: dict[str, Any], held: set[str] | frozenset[str] = frozenset()) -> int:
-    """`held`: the held-out questions, whose routes and notes are never printed: only that there is
-    something to act on."""
+def named(qids: Iterable[str], held: Iterable[str]) -> str:
+    """The questions a line may name, then how many held-out ones there are: "q1, q2, 1 held out"."""
+    qids, held = list(qids), set(held)
+    n = sum(1 for q in qids if q in held)
+    return ", ".join([*(q for q in qids if q not in held), *([f"{n} held out"] if n else [])])
+
+
+def held_out_left(set_dir: pathlib.Path, model: str | None) -> list[str]:
+    """The held-out questions with a value to give and no routes line on model version `model` (--held-out)."""
+    have = routes_for(set_dir, model) if model else {}
+    return [q for q, c in cases_by_qid(set_dir).items() if ledger.is_held_out(c)
+            and (c.get("golden") or {}).get("value") is not None
+            and (q not in have or have[q].get("action") == golden_rules.AWAITING_REWRITE
+                 or have[q].get("state") not in (*golden_rules.ROUTE_STATES_READ, "nothing_to_find"))]
+
+
+def print_result(res: dict[str, Any], held: set[str] | frozenset[str]) -> int:
+    """`held`: the held-out questions, which are counted and never named: only that there is something to
+    act on."""
+    sealed = [q for q in res.get("questions") or [] if q["qid"] in held]
+    if sealed:
+        print(f"  {len(sealed)} held out: their routes are in {ledger.SEALED}/{ROUTES_FILE}, not shown")
     for q in res.get("questions") or []:
         if q["qid"] in held:
-            print(f"  {q['qid']:44s} held out: its routes are in {ledger.SEALED}/{ROUTES_FILE}, not shown")
             continue
         print(f"  {q['qid']:44s} {q['state']:16s} {q['routes']} route(s)"
               + (f"; missing: {', '.join(q['missing'])}" if q["missing"] else "")
               + (f"; derivation: {', '.join(q[golden_rules.DERIVATION])}" if q.get(golden_rules.DERIVATION) else ""))
     if res.get("carried") is not None:
         print(f"  carried over: {len(res['carried'])}; ask the golden agent again: "
-              f"{', '.join(res['ask']) or 'none'}")
+              f"{named(res['ask'], held) or 'none'}")
     if res.get("asked") is not None:
-        print(f"  written again: {', '.join(f'{q} ({s})' for q, s in res['written'].items()) or 'none'}; "
-              f"not written: {', '.join(res['not_written']) or 'none'}"
+        wrote = [f"{q} ({s})" for q, s in res["written"].items() if q not in held]
+        n = len(res["written"]) - len(wrote)
+        print(f"  written again: {', '.join([*wrote, *([f'{n} held out'] if n else [])]) or 'none'}; "
+              f"not written: {named(res['not_written'], held) or 'none'}"
               + ("" if res.get("cost_usd") is None else f"; the agent call cost ${res['cost_usd']:.2f}"))
+    act = [f for f in res.get("flagged") or [] if f.split(":", 1)[0] in held]
+    if act:
+        print(f"! {len(act)} held out: something to act on")
     for f in res.get("flagged") or []:
-        qid = f.split(":", 1)[0]
-        print(f"! {qid}: held out, something to act on" if qid in held else f"! {f}")
+        if f not in act:
+            print(f"! {f}")
     return 1 if res.get("flagged") or res.get("ask") or res.get("not_written") else 0
 
 
@@ -1116,10 +1139,12 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
         p.add_argument("--publisher", default=None, help="the model server (default: eval.toml's [model])")
         if name in ("request", "ask", "rewrite"):
-            p.add_argument("--qid", action="append", required=name == "rewrite")
+            p.add_argument("--qid", action="append")
             p.add_argument("--out", type=pathlib.Path, required=name == "request")
         if name in ("ask", "rewrite"):
             p.add_argument("--model", default="opus")
+            p.add_argument("--held-out", action="store_true", help="also the held-out questions that have no route "
+                           "on the served model version, which no output names")
         if name == "copies":
             p.add_argument("--working", action="store_true",
                            help="only the working questions' routes: the held-out questions' file is not written")
@@ -1146,6 +1171,17 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     server = Server(a.set_dir, a.publisher)
     held = {q for q, c in cases_by_qid(a.set_dir).items() if ledger.is_held_out(c)}
+    if a.cmd in ("ask", "rewrite") and a.held_out:
+        model = server.content_hash()
+        if not model:
+            ap.error("--held-out needs the model server: which held-out questions have a route on its model version "
+                     "is read by its content hash. Start it, then run this again")
+        a.qid = [*(a.qid or []), *held_out_left(a.set_dir, model)]
+        if not a.qid:
+            print("  every held-out question has its routes on this model version")
+            return 0
+    if a.cmd == "rewrite" and not a.qid:
+        ap.error("rewrite needs --qid or --held-out")
     if a.cmd == "request":
         print(request(a.set_dir, server, a.qid, a.out))
         return 0
@@ -1159,13 +1195,12 @@ def main(argv: list[str] | None = None) -> int:
                             held)
     if a.cmd == "rewrite":
         work = a.out or (a.set_dir / ".golden-agent")
-        return print_result(rewrite(a.set_dir, server, a.qid, work, model=a.model))
+        return print_result(rewrite(a.set_dir, server, a.qid, work, model=a.model), held)
     if a.cmd == "rerun":
-        return print_result(rerun(a.set_dir, server, aims=a.aim, changed_by=a.by, from_model=a.from_model))
+        return print_result(rerun(a.set_dir, server, aims=a.aim, changed_by=a.by, from_model=a.from_model), held)
     if a.cmd == "answers":
         res = add_answer_routes(a.set_dir, server, [x for run in a.run for x in right_answers(run)])
-        working = {q for q, c in cases_by_qid(a.set_dir).items() if not ledger.is_held_out(c)}
-        for line in answers_words(res, working) or ["no right answer read a source and fields that were not "
+        for line in answers_words(res, set(cases_by_qid(a.set_dir)) - held) or ["no right answer read a source and fields that were not "
                                                      "a route already"]:
             print(f"  {line}")
         return 0
@@ -1173,12 +1208,15 @@ def main(argv: list[str] | None = None) -> int:
         res = verify(a.set_dir, server)
         print(f"  {res['routes']} route(s) of {res['lines']} question(s) run on {str(res['model'])[:12]}: "
               f"{len(res['changed'])} no longer give what the routes file says")
-        for line in res["changed"][:20]:
+        may = [x for x in res["changed"] if x.split(":", 1)[0] not in held]
+        for line in may[:20]:
             print(f"! {line}")
+        if len(may) < len(res["changed"]):
+            print(f"! {len(res['changed']) - len(may)} on held-out questions")
         return 1 if res["changed"] else 0
     if a.cmd == "copies":
         res = fill_copies(a.set_dir, server, working_only=a.working)
-        for line in copies_words(res):
+        for line in copies_words(res, set(cases_by_qid(a.set_dir)) - held):
             print(f"  {line}")
         if not res["checked"]:
             print("  no route was run on a copy: no published source is built on a route's source, or every "

@@ -400,6 +400,18 @@ def filled(fields: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v not in (None, "", [], {})}
 
 
+# Starts every hash of a set, so one made another way (a bare hash: of the files' bytes) is told from the hash
+# of a set that changed. Change it when dataset_sha reads a set differently.
+SET_HASHING = "v2-"
+HASHING_CHANGED = "the way sets are hashed changed"
+
+
+def same_hashing(a: str | None, b: str | None) -> bool:
+    """Whether two set hashes were made the same way, so that a difference between them means the set changed.
+    A missing hash says nothing against it."""
+    return not a or not b or a.startswith(SET_HASHING) == b.startswith(SET_HASHING)
+
+
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
     """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
     held-out goldens read back in.
@@ -436,7 +448,7 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
         cases.append(case)
     cases.sort(key=lambda c: str(c.get("qid")))
     text = json.dumps([meta, cases], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest()
+    return SET_HASHING + hashlib.sha256(text.encode()).hexdigest()
 
 
 def now() -> str:
