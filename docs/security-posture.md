@@ -838,7 +838,8 @@ of two policies, chosen by what the instance legitimately needs
 | A build session, or an admin table load                                   | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
 
 An allowlist that holds a URL also holds one file, never its directory: the CA bundle DuckDB
-verifies HTTPS storage against ([`SSL_CERT_FILE`](configuration.md)).
+verifies HTTPS storage against ([`SSL_CERT_FILE`](configuration.md)). Model and caller SQL can read
+that file, so it must hold certificates only, never a private key.
 
 Under every policy: no file outside the allowlist (`..` and symlinks included), no ambient `AWS_*`
 credentials (httpfs's env-seeded settings are blanked and its global S3 fallback is off), no
