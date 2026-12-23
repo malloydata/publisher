@@ -4,7 +4,7 @@
 /**
  * One compiled model's annotation findings: the near-miss scan
  * (`annotationNearMisses`) over the notes its own file wrote
- * (`authoredNotes`), and a gate written before a `run:` statement
+ * (`authoredNotes`), and the notes on its `run:` statements
  * (`gateBeforeRunFindings`). The load worker runs it once per model and ships the
  * answer with the model (`SerializedModel.annotationFindings`), so the main
  * thread never walks the IR for it; the build plan reads the same answer.
@@ -23,6 +23,7 @@ import {
    authoredNotes,
    gateBeforeRunFindings,
    givenNotes,
+   runAccessFindings,
 } from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
 import { notePositionKey } from "../core/annotations/annotations";
@@ -61,10 +62,36 @@ export function modelAnnotationFindings(
          givenNotes(modelDef),
          notebook,
       );
-      // A gate before a `run:` is not a declaration's note, so it is
+      // A note on a `run:` is not a declaration's, so it is
       // judged off the query list, outside the notes' digest.
       if (run.length > 0) findings = [...findings, ...run];
       memo.set(modelDef, findings);
+   }
+   return findings;
+}
+
+/**
+ * A notebook's findings: its model's, and the access near misses on every
+ * cell's `run:` statements. The notebook's model keeps the last cell's
+ * `run:` only, so each cell's are read against its own cell's model.
+ */
+export function notebookAnnotationFindings(
+   modelDef: ModelDef,
+   cellModelDefs: readonly (ModelDef | undefined)[],
+): readonly AnnotationFinding[] {
+   const findings = [...modelAnnotationFindings(modelDef, { notebook: true })];
+   const placed = new Set(
+      findings.flatMap((f) => (f.at ? [notePositionKey(f.at)] : [])),
+   );
+   for (const cell of cellModelDefs) {
+      for (const finding of cell ? runAccessFindings(cell) : []) {
+         const key = finding.at && notePositionKey(finding.at);
+         if (key !== undefined) {
+            if (placed.has(key)) continue;
+            placed.add(key);
+         }
+         findings.push(finding);
+      }
    }
    return findings;
 }

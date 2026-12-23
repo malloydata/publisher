@@ -33,8 +33,8 @@ import {
    ANNOTATION_ACCESS_NEAR_MISS_CODE,
    ANNOTATION_NEAR_MISS_CODE,
    annotationNearMisses,
-   authoredNotes,
 } from "./annotation_near_miss";
+import { modelAnnotationFindings } from "./model_annotation_findings";
 
 const scan = (text: string) => annotationNearMisses([{ text }]);
 
@@ -256,7 +256,7 @@ describe("on a query's output", () => {
          ),
       });
       const model_ = await runtime.loadModel(new URL(url)).getModel();
-      return annotationNearMisses(authoredNotes(model_._modelDef));
+      return [...modelAnnotationFindings(model_._modelDef)];
    }
 
    const RAW = 'duckdb.sql("SELECT 1 AS a")';
@@ -370,6 +370,162 @@ describe("on a query's output", () => {
       },
    );
 
+   const S = `source: s is ${RAW} extend {\n  primary_key: a\n  view: v is { group_by: a }\n}\n`;
+   const dim = (note: string) => `\n  ${note}\n  dimension: b is a\n`;
+   const runs: [string, (note: string) => string][] = [
+      ["before a run:", (note) => `${note}\nrun: s -> v\n`],
+      ["after its keyword", (note) => `run:\n  ${note}\n  s -> v\n`],
+      [
+         "in its stage, before a statement",
+         (note) => `run: s -> {\n  ${note}\n  group_by: a\n}\n`,
+      ],
+      [
+         "in its stage, on a field",
+         (note) => `run: s -> {\n  group_by:\n    ${note}\n    b is a\n}\n`,
+      ],
+      [
+         "in its second stage",
+         (note) => `run: s -> v -> {\n  select:\n    ${note}\n    b is a\n}\n`,
+      ],
+      [
+         "in a view nested in it",
+         (note) =>
+            `run: s -> { nest: n is {\n  group_by:\n    ${note}\n    b is a\n} }\n`,
+      ],
+      [
+         "on a nested view",
+         (note) => `run: s -> {\n  ${note}\n  nest: n is { group_by: a }\n}\n`,
+      ],
+      [
+         "in a refinement of a view it runs",
+         (note) =>
+            `run: s -> v + {\n  aggregate:\n    ${note}\n    c is count()\n}\n`,
+      ],
+      [
+         "in the query it runs on",
+         (note) =>
+            `run: (s -> {\n  group_by:\n    ${note}\n    b is a\n}) -> { group_by: b }\n`,
+      ],
+   ];
+   for (const [where, model] of runs) {
+      it(`${where}, a listed word or a near miss warns once`, async () => {
+         for (const [note, rewrite] of [
+            ["#(private)", undefined],
+            [
+               '#(clasification) "x"',
+               "write `#(classification)` on the field it classifies, in the source, or remove it",
+            ],
+            [
+               '#(Classification) "x"',
+               "write `#(classification)` on the field it classifies, in the source, or remove it",
+            ],
+            ["#(secures)", "write `#(secure)` on a given, or remove it"],
+            [
+               "#(authorise) a = 1",
+               "write `#(authorize)` on a source, or remove it",
+            ],
+         ] as const) {
+            const found = await findings(S + model(note));
+            expect({
+               note,
+               found: found.map((f) => [f.codes, f.outcome]),
+            }).toEqual({ note, found: [[ACCESS_CODES, "unservable"]] });
+            expect(found[0].message).toContain(EVERY_LOAD);
+            if (rewrite) expect(found[0].rewrite).toBe(rewrite);
+         }
+         expect(await findings(S + model("#(docs) x"))).toEqual([]);
+         expect(await findings(S + model("#(acme/private)"))).toEqual([]);
+      });
+
+      it(`${where}, a gate spelled right is refused as before`, async () => {
+         const found = await findings(S + model("#(authorize) a = 1"));
+         expect(found.map((f) => [f.code, f.codes, f.outcome])).toEqual([
+            ["authorize-invalid", undefined, "malformed"],
+         ]);
+      });
+   }
+
+   it("says where before a run: and in its stage", async () => {
+      const [before] = await findings(S + runs[0][1]("#(secures)"));
+      expect(before.message).toContain(
+         "is not read as `#(secure)`, and is written before a `run:` statement, where `#(secure)` is not read, so it does nothing",
+      );
+      const [stage] = await findings(S + runs[2][1]("#(secures)"));
+      expect(stage.message).toContain(
+         "is written in a query stage (before `group_by:`), where",
+      );
+   });
+
+   // The parts of a query the walk of declarations does not reach.
+   const inside: [string, (note: string) => string][] = [
+      [
+         "the source a run: extends",
+         (note) => `${S}run: s extend {${dim(note)}} -> { group_by: b }\n`,
+      ],
+      [
+         "a view in the source a run: extends",
+         (note) =>
+            `${S}run: s extend { view: w is {\n  ${note}\n  group_by: a\n} } -> w\n`,
+      ],
+      [
+         "a run:'s stage's extend:",
+         (note) => `${S}run: s -> { extend: {${dim(note)}} group_by: b }\n`,
+      ],
+      [
+         "a view's stage's extend:",
+         (note) =>
+            `${S}source: t is s extend { view: w is { extend: {${dim(note)}} group_by: b } }\n`,
+      ],
+      [
+         "a named query's stage's extend:",
+         (note) =>
+            `${S}query: q is s -> { extend: {${dim(note)}} group_by: b }\n`,
+      ],
+      [
+         "a join in a stage's extend:",
+         (note) =>
+            `${S}run: s -> { extend: { join_one: j is s extend {${dim(note)}} with a } group_by: a }\n`,
+      ],
+      [
+         "the source a joined query extends",
+         (note) =>
+            `${S}source: t is s extend { join_one: j is (s extend {${dim(note)}} -> { group_by: b }) on j.b = a }\n`,
+      ],
+      [
+         "the source a query extends, in a file with no source",
+         (note) =>
+            `query: q is ${RAW} extend {${dim(note)}} -> { group_by: b }\n`,
+      ],
+   ];
+   for (const [where, model] of inside) {
+      it(`on ${where}, a listed word or a near miss warns once`, async () => {
+         for (const note of [
+            "#(private)",
+            '#(clasification) "x"',
+            "#(authorise) a = 1",
+         ]) {
+            const found = await findings(model(note));
+            expect({
+               note,
+               found: found.map((f) => [f.codes, f.outcome]),
+            }).toEqual({ note, found: [[ACCESS_CODES, "unservable"]] });
+         }
+         expect(await findings(model("#(docs) x"))).toEqual([]);
+      });
+   }
+
+   it("a note on what a run: reuses is reported once, on its declaration", async () => {
+      for (const model of [
+         `${S}query: q is s -> {\n  group_by:\n    #(private)\n    b is a\n}\nrun: q\nrun: q\n`,
+         `${S}#(private)\nquery: q is s -> v\nrun: q\n`,
+         `${S}source: t is s extend {${dim("#(private)")}}\nrun: t extend { dimension: c is 1 } -> { group_by: b }\n`,
+      ]) {
+         const found = await findings(model);
+         expect(found.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+         expect(found[0].subject).toBeDefined();
+      }
+   });
+
    it("a near miss of any other route there still does not warn", async () => {
       expect(await findings(shapes[2][1]("#(docs) x"))).toEqual([]);
       expect(await findings(shapes[3][1]("#(docs) x"))).toEqual([]);
@@ -384,14 +540,17 @@ describe("a loaded package", () => {
       }
    });
 
-   async function load(model: string) {
+   async function load(
+      model: string,
+      files: Readonly<Record<string, string>> = {},
+   ) {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "access-words-"));
       dirs.push(root);
       const envPath = path.join(root, "env");
       fs.mkdirSync(envPath, { recursive: true });
       writePackageFiles(
          path.join(envPath, "pkg"),
-         { "model.malloy": model },
+         { "model.malloy": model, ...files },
          { manifest: { name: "pkg", version: "1.0.0" } },
       );
       const env = await Environment.create("testEnv", envPath, []);
@@ -436,6 +595,47 @@ describe("a loaded package", () => {
             .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
             .map((w) => [w.subject, w.severity]),
       ).toEqual([["s.v.b", "warn"]]);
+   });
+
+   it("still loads a notebook with the notes on its run: statements", async () => {
+      const warnings = await load(`${RAW}source: s is raw\n`, {
+         "book.malloynb": `>>>malloy
+import "model.malloy"
+>>>malloy
+#(private)
+run: s -> { group_by: a }
+>>>malloy
+run: s -> {
+  #(authorise) a = 1
+  group_by: a
+}
+>>>malloy
+run: s -> { group_by: a }
+`,
+      });
+      expect(
+         warnings
+            .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
+            .map((w) => [
+               w.model,
+               w.severity,
+               /line \d+/.exec(w.message ?? "")?.[0],
+            ]),
+      ).toEqual([
+         ["book.malloynb", "warn", "line 4"],
+         ["book.malloynb", "warn", "line 8"],
+      ]);
+   });
+
+   it("still loads a model with the notes on its run: statements", async () => {
+      const warnings = await load(
+         `${RAW}source: s is raw\n#(private)\nrun: s extend {\n  #(authorise) a = 1\n  dimension: b is a\n} -> { group_by: b }\n`,
+      );
+      expect(
+         warnings
+            .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
+            .map((w) => w.severity),
+      ).toEqual(["warn", "warn"]);
    });
 
    it("still refuses a misspelled gate, with the words beside it or not", async () => {

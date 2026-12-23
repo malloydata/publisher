@@ -2223,6 +2223,7 @@ function appendedIndexProblems(
    if (region?.kind !== "span") return [];
    const appended = authoredNotes(modelDef).filter(
       (note) =>
+         !note.accessOnly &&
          note.at?.url === region.url &&
          note.at.range.start.line >= region.fromLine,
    );
@@ -2249,7 +2250,8 @@ function appendedIndexProblems(
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
    const gates: LogMessage[] = notes.flatMap((note) => {
-      const message = note.output ? undefined : gateNearMissOf(note.text);
+      const message =
+         note.output || note.accessOnly ? undefined : gateNearMissOf(note.text);
       return message === undefined
          ? []
          : [

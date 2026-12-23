@@ -234,6 +234,7 @@ import { type QueryTarget, queryTargetOf } from "../query/query_target";
 import {
    atFileLine,
    modelAnnotationFindings,
+   notebookAnnotationFindings,
 } from "../model/model_annotation_findings";
 import {
    authorSqlInventory,
@@ -1527,9 +1528,14 @@ export class Model {
          const findings =
             this.workerAnnotationFindings ??
             (this.modelDef
-               ? modelAnnotationFindings(this.modelDef, {
-                    notebook: this.isNotebook(),
-                 })
+               ? this.isNotebook()
+                  ? notebookAnnotationFindings(
+                       this.modelDef,
+                       (this.runnableNotebookCells ?? []).map(
+                          (cell) => cell.modelDef,
+                       ),
+                    )
+                  : modelAnnotationFindings(this.modelDef)
                : []);
          this.nearMissFindings = findings.map((finding) =>
             atFileLine(finding, this.runnableNotebookCells),
