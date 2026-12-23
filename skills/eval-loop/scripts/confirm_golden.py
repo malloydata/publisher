@@ -28,6 +28,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 from typing import Any, Callable, NamedTuple
@@ -48,8 +49,6 @@ TARGET_FILE = "query.json"   # in the agent's folder: where `query` sends
 RAN_DIR = "ran"              # in the agent's folder: one file per query it ran, with its rows
 MAX_ROWS = 200
 USABLE = (publisher_rest.ROWS, publisher_rest.EMPTY)
-# What one call may cost, and what one that reports no cost is counted at.
-CALL_USD = 1.0
 
 PROMPT = """Someone wrote this answer to a question about data. Find out whether it is right. You did not write
 it, and nobody will tell you how it was reached.
@@ -66,7 +65,8 @@ It prints a check number and the rows. A result over {max_rows} rows is cut and 
 You may define a source or a field inside the query. You cannot read a table the model does not declare.
 
 Decide two things. Does the query answer the question as it is asked? Is the value right for this data? The query
-gives this value now, so running it again shows nothing. Choose your own checks for what could make this answer
+gives this value now, so running it again shows nothing, nor does it with another limit, order or column name, nor
+does a query that reads no field and counts no rows. Choose your own checks for what could make this answer
 wrong: rows a join counts twice, duplicate rows, nulls, how a filter's value is spelled in the data, what a distinct
 count counts, the dates covered, whether the parts add up to the total. Try to prove the answer wrong before you
 accept it.
@@ -94,6 +94,44 @@ def bare_query(q: Any) -> str:
     kept = re.sub(r"""('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`[^`\n]*`)|/\*.*?\*/|(?://|--)[^\n]*|^[ \t]*\#[^\n]*""",
                   lambda m: m.group(1) or "", str(q or ""), flags=re.S | re.M)
     return "\n".join(line.rstrip() for line in kept.splitlines() if line.strip())
+
+
+WORD = re.compile(r"[A-Za-z_]\w*")
+CONSTANTS = ("true", "false", "null", "now", "not", "and", "or", "is", "pick", "when", "else")
+
+
+def asks(q: Any) -> list[str]:
+    """What a query asks, as its words and signs in order: without comments, formatting, limits, order, and the names
+    it gives its columns. Two queries with the same list are one. The same thing written another way (`count(id)` for
+    `total`, two columns the other way round) is another list, so it is taken for another query."""
+    said = re.findall(r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`[^`]*`|@[\w-]+|\w+|::|->|[^\s\w]""", bare_query(q))
+    said = [w.strip("`") if w.startswith("`") else w for w in said]
+    out, i = [], 0
+    while i < len(said):
+        if said[i] in ("limit", "top", "order_by") and said[i + 1:i + 2] == [":"]:
+            i += 2
+            while i < len(said) and said[i] not in (";", "}") and said[i + 1:i + 2] != [":"]:
+                i += 1
+        elif said[i + 1:i + 2] == ["is"] and said[i + 2:i + 3] not in (["not"], ["null"]):
+            i += 2
+        else:
+            out += [] if said[i] in (";", ",") else [said[i]]
+            i += 1
+    return out
+
+
+def reads_data(q: Any) -> bool:
+    """Whether a query names anything besides the source it runs on: a field, a view, a count. One that selects a
+    constant does not. A constant worked out by a function (`abs(1)`) or from a field (`id - id`) is not seen."""
+    said = asks(q)
+    for i, w in enumerate(said):
+        after, before = said[i + 1:i + 2], said[max(0, i - 2):i]
+        if w == "*" and after in ([], ["}"]):
+            return True
+        if WORD.fullmatch(w) and w not in CONSTANTS and after != [":"] and before[-1:] != ["::"] \
+                and not (before == ["run", ":"] and after):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- the agent's query command
@@ -132,12 +170,31 @@ def run_query(query: str, folder: pathlib.Path) -> int:
 SPAWN: Callable[..., Any] | None = None   # the agent, replaced in tests
 
 
+def ran_in(work: pathlib.Path) -> dict[int, dict[str, Any]]:
+    """{number: the query, its outcome and rows}. A file cut off while it was written is no check."""
+    ran = {}
+    for f in (work / RAN_DIR).glob("*.json"):
+        try:
+            one = json.loads(f.read_text())
+            ran[int(f.stem)] = {k: one[k] for k in ("query", "outcome", "rows")}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return ran
+
+
 def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, givens: Any = None, model: str = "opus",
-              max_usd: float = CALL_USD, timeout: int = 900, retries: int = 2,
-              transcript: pathlib.Path | None = None) -> dict[str, Any]:
-    """Ask about one golden: {"reply", "ran" ({number: the query, its outcome and rows}), "costUsd", "seconds",
-    "error"}. `item` is all it is told of the golden, and `files` the model's files. Its folder holds a golden's
-    value, so it is deleted."""
+              max_usd: float = golden_rules.CONFIRM_USD, timeout: int = 900, retries: int = 2, backoff: float = 20.0,
+              transcript: pathlib.Path | None = None, set_dir: pathlib.Path | None = None,
+              stop: threading.Event | None = None) -> dict[str, Any]:
+    """Ask about one golden: {"reply", "ran" (ran_in), "costUsd", "costEstimatedUsd", "seconds", "error"}. `item` is
+    all it is told of the golden, and `files` the model's files. Its folder holds a golden's value, so it is deleted.
+
+    Only a call that cost nothing (it never started) is made again, so `max_usd` is the limit for the golden. The CLI
+    stops after the turn that passes it. One that says no cost is counted at `max_usd`. None starts after `stop`.
+
+    It reads its own folder and its skills: no file tool is allowed beyond them, and a run with nobody to ask refuses
+    the rest. The CLI holds the shell to the one command, and to commands that only read those folders. `set_dir`,
+    where the goldens are, is refused by name as well."""
     import agent_harness
     work = pathlib.Path(tempfile.mkdtemp(prefix="confirm-"))
     try:
@@ -150,37 +207,38 @@ def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, given
             "path": golden_routes.route_path(server), "givens": publisher_rest.as_givens(givens),
             "version": getattr(server, "version", None)}))
         command = f"python3 {HERE} query"
-        r = (SPAWN or agent_harness.spawn_agent)(
-            PROMPT.format(skills_dir=agent_harness.SKILLS_DIR, command=command, max_rows=MAX_ROWS,
-                          item=json.dumps(item, indent=1, ensure_ascii=False, default=str)),
-            skills=[], files=agent_harness.role_files("confirmer"), skills_root=agent_harness.skills_roots(),
-            model=model, mcp_url=None, tools=("Read", "Grep", "Glob", f"Bash({command}:*)"),
-            builtins=("Read", "Grep", "Glob", "Bash"), blocked=agent_harness.NO_EDITS, cwd=work, turns=40,
-            timeout=timeout, retries=retries, save_transcript=transcript, estimate_usd=max_usd, max_usd=max_usd)
-        ran = {int(f.stem): json.loads(f.read_text()) for f in (work / RAN_DIR).glob("*.json")}
-        return {"reply": agent_harness.last_json_object(getattr(r, "text", "") or ""), "ran": ran,
-                "costUsd": getattr(r, "cost_usd", None), "seconds": getattr(r, "wall_seconds", None),
-                "error": getattr(r, "error", None)}
+        stop = stop or threading.Event()
+        for n in range(retries + 1):
+            r = (SPAWN or agent_harness.spawn_agent)(
+                PROMPT.format(skills_dir=agent_harness.SKILLS_DIR, command=command, max_rows=MAX_ROWS,
+                              item=json.dumps(item, indent=1, ensure_ascii=False, default=str)),
+                skills=[], files=agent_harness.role_files("confirmer"), skills_root=agent_harness.skills_roots(),
+                model=model, mcp_url=None, tools=(f"Bash({command}:*)",), builtins=("Read", "Grep", "Glob", "Bash"),
+                blocked=(*agent_harness.NO_EDITS, *agent_harness.set_denied(set_dir)), cwd=work, turns=40,
+                timeout=timeout, retries=0, save_transcript=transcript, estimate_usd=max_usd, max_usd=max_usd)
+            cost, guessed = r.cost_usd, r.cost_estimated_usd
+            if cost is None or (stop.is_set() and not cost):
+                cost = guessed = max_usd
+            if r.text or cost or n == retries or stop.wait(backoff * (n + 1)):
+                break
+        return {"reply": agent_harness.last_json_object(r.text or ""), "ran": ran_in(work), "costUsd": cost,
+                "costEstimatedUsd": guessed, "seconds": r.wall_seconds, "error": r.error}
     finally:
         shutil.rmtree(work, ignore_errors=True)
-
-
-def same_text(one: str, other: str) -> bool:
-    """Whether two queries are one, comments and spacing aside."""
-    return bare_query(one).split() == bare_query(other).split()
 
 
 def recheck(reply: dict[str, Any] | None, ran: dict[int, dict[str, Any]], golden_query: str,
             send: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
     """The reply's checks, each run again: [{"query", "shows", "rows", "again"}], `again` being a CHECK_ word. One
-    that cites no query the agent ran, says nothing, gave no usable rows, or is the golden's own query is no check."""
-    out = []
+    that cites no query the agent ran, says nothing, gave no usable rows, reads no data (reads_data), or asks what the
+    golden's own query does (asks) is no check."""
+    out, own = [], asks(golden_query)
     listed = reply.get("checks") if isinstance(reply, dict) else None
     for c in listed if isinstance(listed, list) else []:
         n = str(c.get("n")) if isinstance(c, dict) else ""
         was = ran.get(int(n)) if n.isdecimal() else None
         if not was or not str(c.get("shows") or "").strip() or was["outcome"] not in USABLE \
-                or same_text(golden_query, was["query"]):
+                or asks(was["query"]) == own or not reads_data(was["query"]):
             continue
         got = send(was["query"])
         again = (golden_rules.CHECK_UNKNOWN if publisher_rest.outcome(got) not in USABLE else
@@ -298,14 +356,17 @@ def told(case: dict[str, Any], set_dir: pathlib.Path, query: str, conventions: l
 
 
 def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conventions: list[Any],
-                **call: Any) -> dict[str, Any]:
+                asking: Callable[[dict[str, Any]], None] = lambda out: None, **call: Any) -> dict[str, Any]:
     """What came of one golden: the `confirmation` its derivation record keeps, with `outcome` one of
-    CONFIRM_OUTCOMES and, when verified, `restsOn`. A disagreement also has `apart`, for the golden. Writes nothing."""
+    CONFIRM_OUTCOMES and, when verified, `restsOn`. A disagreement also has `apart`, for the golden. Writes nothing.
+    `asking` is called with what is known so far just before the paid call."""
     g, givens, server = case["golden"], case.get("givens"), sides.model
     out = {"at": golden_routes.now(), "goldenSha": golden_routes.golden_sha(set_dir, case),
            **({"model": server.pinned} if server else {})}
     why = golden_rules.verified_blocker(g, attestation=None,
                                         definition_problems=verify_goldens.definition_problems(g, conventions))
+    if not why and not golden_rules.states_value(golden_rows.key_value(g, set_dir, case["qid"])):
+        why = golden_rules.STATES_NO_VALUE
     if server and not why and golden_rules.authority_of(g) == "model_definition":
         line = golden_routes.latest_routes(set_dir).get(case["qid"]) or {}
         lacks = [str(m.get("term")) for m in line.get("missing") or [] if line.get("model") == server.pinned]
@@ -331,30 +392,49 @@ def confirm_one(case: dict[str, Any], set_dir: pathlib.Path, sides: Sides, conve
         query, rests, send = str(g["canonicalQuery"]), "raw", raw_send(sides.raw, givens)
         asked, files, givens = raw_server(sides.raw, givens)
         query = verify_goldens.rewrite_table_refs(query) if sides.raw.rewrite else query
-    got = ask_agent(told(case, set_dir, query, conventions), asked, files, givens=givens, **call)
+    if rests == "raw":
+        out["model"] = None   # it is shown the raw data's files, so nothing it says is of the model
+    asking(out)
+    got = ask_agent(told(case, set_dir, query, conventions), asked, files, givens=givens, set_dir=set_dir, **call)
     reply = got["reply"] or {}
-    checks = recheck(reply, got["ran"], query, send)
-    what = golden_rules.confirm_outcome(reply, [c["again"] for c in checks])
-    if what == "verified" and not (still := gives_value(case, set_dir, send(query))):
-        what = "unknown" if still is None else "check_again"
-    return {**out, "outcome": what, "query": query, "checks": checks, "costUsd": got["costUsd"],
-            **{k: reply[k] for k in ("verdict", "why", "missing", "modelFinding") if reply.get(k)},
-            **({"error": got["error"]} if got["error"] else {}),
-            **({"restsOn": rests} if what == "verified" else {})}
+    out = {**out, "query": query, **{k: got[k] for k in ("costUsd", "costEstimatedUsd", "error") if got.get(k)},
+           **{k: reply[k] for k in ("verdict", "why", "missing", "modelFinding") if reply.get(k)}}
+    out.setdefault("costUsd", 0.0)
+    try:
+        checks = recheck(reply, got["ran"], query, send)
+        what = golden_rules.confirm_outcome(reply, [c["again"] for c in checks])
+        if what == "verified" and not (still := gives_value(case, set_dir, send(query))):
+            what = "unknown" if still is None else "check_again"
+    except (golden_rows.GoldenRowsError, OSError, ValueError) as exc:   # the call is paid for, whatever comes after it
+        return {**out, "outcome": "unknown", "error": str(exc)[:300]}
+    return {**out, "outcome": what, "checks": checks, **({"restsOn": rests} if what == "verified" else {})}
 
 
 # ---------------------------------------------------------------- a set
 
+def confirmation(set_dir: pathlib.Path, qid: str) -> dict[str, Any]:
+    """What the last pass over a golden kept in its derivation record; {} before the first."""
+    f = ledger.gold_record(set_dir, qid)
+    return (json.loads(f.read_text()).get("confirmation") or {}) if f.is_file() else {}
+
+
+def keep(set_dir: pathlib.Path, qid: str, c: dict[str, Any]) -> None:
+    """Keep a confirmation in the question's derivation record. `n` counts what was kept, so that a reader can tell a
+    new one from the one it saw before."""
+    f = ledger.gold_record(set_dir, qid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    had = json.loads(f.read_text()) if f.is_file() else {}
+    n = int((had.get("confirmation") or {}).get("n") or 0) + 1
+    f.write_text(json.dumps({**had, "confirmation": {**c, "n": n}}, indent=1, ensure_ascii=False, default=str) + "\n")
+
+
 def store(set_dir: pathlib.Path, cases: dict[str, dict[str, Any]], done: dict[str, dict[str, Any]]) -> None:
-    """Keep each confirmation in its question's derivation record, and set the status of the goldens it settles.
-    The golden says what it said, so its revision stays."""
+    """Keep each confirmation (keep), and set the status of the goldens it settles. The golden says what it said, so
+    its revision stays."""
     changed = {}
     for qid, c in done.items():
-        f = ledger.gold_record(set_dir, qid)
-        f.parent.mkdir(parents=True, exist_ok=True)
-        apart = c.pop("apart", None)
-        f.write_text(json.dumps({**(json.loads(f.read_text()) if f.is_file() else {}), "confirmation": c}, indent=1,
-                                ensure_ascii=False, default=str) + "\n")
+        apart = c.get("apart")
+        keep(set_dir, qid, {k: v for k, v in c.items() if k != "apart"})
         g = {k: v for k, v in cases[qid]["golden"].items() if k != "needsReviewBecause"}
         if c["outcome"] == "verified":
             changed[qid] = {**g, "status": "verified", "verifiedBy": golden_rules.VERIFIED_BY_CONFIRMED[c["restsOn"]]}
@@ -408,7 +488,10 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
             **call: Any) -> dict[str, dict[str, Any]]:
     """Confirm the goldens still `awaiting` it (of `qids`), and store what came of each. `raw`: the truth package
     (default: the set's own). No call starts after `minutes`, but the first `parallel` always do: those left out
-    are not in what is returned, and the next call takes them."""
+    are not in what is returned, and the next call takes them.
+
+    A stop (Ctrl-C, or an error that ends the pass) starts no more calls, keeps what finished, and is raised again. A
+    call is on disk at its full limit before it is made, so one that a stop of any kind cuts off is counted as spent."""
     cases = golden_routes.cases_by_qid(set_dir)
     for q in qids or []:
         if q not in cases:
@@ -420,23 +503,49 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
     conventions = json.loads((set_dir / "set.json").read_text()).get("conventions") or []
     approved = approval(set_dir, sides.model) if sides.model else None
     started, done = time.monotonic(), {}
+    usd = call.get("max_usd", golden_rules.CONFIRM_USD)
+    paying: dict[str, dict[str, Any]] = {}   # each golden an agent was asked about, as it is on disk until the reply
+    writing, stop = threading.Lock(), threading.Event()
 
     def one(n: int, q: str) -> dict[str, Any] | None:
-        if n >= parallel and minutes is not None and time.monotonic() - started > minutes * 60:
+        if stop.is_set() or n >= parallel and minutes is not None and time.monotonic() - started > minutes * 60:
             return None
-        return confirm_one(cases[q], set_dir, sides, conventions, **call)
+
+        def asking(out: dict[str, Any]) -> None:
+            if stop.is_set():
+                raise concurrent.futures.CancelledError
+            paying[q] = {**out, "outcome": "unknown", "costUsd": usd, "costEstimatedUsd": usd,
+                         "error": "stopped before the agent's reply was read"}
+            with writing:
+                keep(set_dir, q, paying[q])
+        return confirm_one(cases[q], set_dir, sides, conventions, asking, stop=stop, **call)
+
+    def take(f: concurrent.futures.Future, q: str) -> None:
+        # Stored one by one: a stop keeps the calls already paid for.
+        try:
+            came = f.result()
+        except (golden_rows.GoldenRowsError, OSError, ValueError) as exc:   # this one golden cannot be read
+            came = {"at": golden_routes.now(), **paying.get(q, {}), "outcome": "unknown", "error": str(exc)[:300]}
+        if came is None:
+            return
+        came = {**came, **({"approval": approved} if approved and came.get("restsOn") != "raw" else {})}
+        with writing:
+            store(set_dir, cases, {q: came})
+        done[q] = {k: v for k, v in came.items() if k != "apart"}
+    asked: dict[concurrent.futures.Future, str] = {}
     with concurrent.futures.ThreadPoolExecutor(parallel) as pool:
-        asked = {pool.submit(one, n, q): q for n, q in enumerate(chosen)}
-        for f in concurrent.futures.as_completed(asked):
-            # Stored one by one: a stop keeps the calls already paid for.
-            try:
-                came = f.result()
-            except (golden_rows.GoldenRowsError, OSError, ValueError) as exc:   # this one golden cannot be read
-                came = {"outcome": "unknown", "at": golden_routes.now(), "error": str(exc)[:300]}
-            if came is None:
-                continue
-            done[asked[f]] = {**came, **({"approval": approved} if approved and came.get("restsOn") != "raw" else {})}
-            store(set_dir, cases, {asked[f]: done[asked[f]]})
+        try:
+            for n, q in enumerate(chosen):
+                asked[pool.submit(one, n, q)] = q
+            for f in concurrent.futures.as_completed(asked):
+                take(f, asked[f])
+        except BaseException:
+            stop.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            for f, q in asked.items():
+                if q not in done and not f.cancelled() and f.exception() is None:
+                    take(f, q)
+            raise
     return {q: done[q] for q in chosen if q in done}
 
 
@@ -450,8 +559,8 @@ def outcome_lines(done: dict[str, dict[str, Any]], held: set[str]) -> list[str]:
             out.append(f"{what}: {len(of)} ({golden_routes.named(of, held)}): {words}{f' ({why})' if why else ''}")
     found = [q for q in done if done[q].get("modelFinding")]
     if found:
-        out.append(f"a mistake in the model: {len(found)} ({golden_routes.named(found, held)}). It moves no score; read "
-                   f"`confirmation.modelFinding` in the question's gold/ record")
+        out.append(f"a mistake in the model: {len(found)} ({golden_routes.named(found, held)}). It moves no score. "
+                   f"diagnose.py files it with the next run on this model (in gold/: `confirmation.modelFinding`)")
     if any(c.get("approval") == "unknown" for c in done.values()):
         out.append("approval unknown: nothing shows a person let this model in, because eval.toml has no [published] "
                    "and the model's repository no git remote")

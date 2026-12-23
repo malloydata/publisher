@@ -782,6 +782,19 @@ def settled_blocker(settled: Any) -> str | None:
     return None
 
 
+# What a golden's value says beside its answer: its unit and how it is rounded.
+NOT_AN_ANSWER = ("currency", "round", "unit")
+STATES_NO_VALUE = ("it states no value: at most a unit, a currency or a rounding, which any query would match. Fix: "
+                   "give the golden its value")
+
+
+def states_value(value: Any) -> bool:
+    """Whether a golden's value, or each of its rows, says anything a query could contradict. No rows at all does."""
+    if isinstance(value, list):
+        return all(states_value(row) for row in value)
+    return any(k not in NOT_AN_ANSWER for k in value) if isinstance(value, dict) else value is not None
+
+
 def verified_blocker(golden: dict[str, Any], *, attestation: str | None,
                      definition_problems: list[str]) -> str | None:
     """What a person must settle before a golden that holds a value may be `verified`, by its authority; None when
@@ -790,6 +803,8 @@ def verified_blocker(golden: dict[str, Any], *, attestation: str | None,
     a = authority_of(golden)
     if a is None:
         return NO_AUTHORITY
+    if golden.get("value") is not None and not states_value(golden["value"]):
+        return STATES_NO_VALUE
     if a == "attested_value":
         return None if attestation else ("its authority is an attested value, and nobody attested it. Fix: "
                                          "--promote --attest '<who, when, how it was checked>'")
@@ -826,8 +841,11 @@ CONFIRM_OUTCOMES = {
 }
 # Those that leave the golden for a person (needs_review). Any other but `verified` leaves it as it was.
 CONFIRM_FOR_A_PERSON = ("wrong", "cannot_tell", "disagreed")
-# What one confirming agent's call is expected to cost: the trial of 2026-12-22 paid about $0.20 a golden.
-CONFIRM_USD = 0.25
+# Those after which an agent is asked again, by another run: none of them is a word on the golden.
+CONFIRM_ASK_AGAIN = ("unknown", "check_again", "unreadable")
+# The most confirming one golden may cost, all its tries together, and so what a budget must have left for it. The
+# trial of 2026-12-22 paid about $0.20 a golden.
+CONFIRM_USD = 1.0
 
 
 def confirm_outcome(reply: dict[str, Any] | None, checks: list[str]) -> str:

@@ -108,6 +108,19 @@ NO_EDITS = ("Edit", "Write", "NotebookEdit")
 NO_SHELL = ("Bash",)
 
 
+def set_denied(set_dir: pathlib.Path | None) -> tuple[str, ...]:
+    """Permission rules that keep an agent out of the set's folder, where
+    every case's key is. A set usually sits under the model package, the
+    diagnosing agent's working directory, so Read over the model would
+    otherwise reach them. `//` marks an absolute path in a Claude Code
+    permission rule, and the CLI applies a Read rule to Grep and Glob too, and
+    to the shell commands it knows to read files. A program the shell may
+    run is not held by it."""
+    if set_dir is None:
+        return ()
+    return (f"Read(/{pathlib.Path(set_dir).resolve()}/**)",)
+
+
 HERE_SKILLS = pathlib.Path(__file__).resolve().parent.parent.parent
 HERE_REPO = HERE_SKILLS.parent
 

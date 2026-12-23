@@ -2,6 +2,7 @@
 """confirm_golden.py: what the confirming agent is given, and what of its reply a golden is verified on. No agent
 and no server: both are stand-ins."""
 import argparse
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -11,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -90,7 +92,7 @@ class Confirm(Base):
             cg.run_query(q, kw["cwd"] / "model")
         self.after()
         text = self.said if isinstance(self.said, str) else json.dumps(self.said)
-        return mock.Mock(text=text, cost_usd=0.2, wall_seconds=9, error=None)
+        return mock.Mock(text=text, cost_usd=0.2, cost_estimated_usd=0.0, wall_seconds=9, error=None)
 
     @staticmethod
     def fetch_truth(a, into):
@@ -134,8 +136,10 @@ class Confirm(Base):
         [kw] = self.calls
         self.assertFalse(kw["cwd"].exists())   # it held a golden's value
         self.assertEqual(kw["builtins"], ("Read", "Grep", "Glob", "Bash"))
-        self.assertTrue(kw["tools"][-1].startswith("Bash(python3 ") and kw["tools"][-1].endswith(" query:*)"))
-        self.assertEqual(kw["max_usd"], cg.CALL_USD)
+        [tool] = kw["tools"]   # no file tool is allowed beyond its own folder, so the CLI refuses the rest
+        self.assertTrue(tool.startswith("Bash(python3 ") and tool.endswith(" query:*)"))
+        self.assertIn(f"Read(/{self.set.resolve()}/**)", kw["blocked"])
+        self.assertEqual((kw["max_usd"], kw["retries"]), (golden_rules.CONFIRM_USD, 0))
 
     def test_a_comment_mark_inside_quotes_stays_in_the_query(self):
         q = "run: a -> { where: u = 'http://x', v = \"--y\", w = '#z' }"
@@ -150,6 +154,91 @@ class Confirm(Base):
                 self.said = {**self.said, "checks": checks}
                 self.assertEqual(self.confirm()["rev"]["outcome"], "no_check")
                 self.assertEqual(self.golden()["status"], "provisional")
+
+    def test_a_check_that_reads_nothing_or_repeats_the_query_is_none(self):
+        for q in ("run: order_items -> { select: one is 1; limit: 1 }", "run: order_items -> { select: t is true, d is @2025-Q1 }",
+                  "run: order_items -> { aggregate: revenue is total_sales limit: 1 }",
+                  "run: order_items -> { aggregate: total_sales; order_by: total_sales desc }",
+                  "run: order_items -> {\n  # currency\n  aggregate: x is total_sales, }"):
+            with self.subTest(q=q):
+                self.answers[q] = self.answers[cg.bare_query(q)] = ok([{"revenue": 10.0}])
+                self.runs = [q]
+                self.assertEqual((self.confirm()["rev"]["outcome"], self.golden()["status"]), ("no_check", "provisional"))
+        for q in ("run: order_items -> by_month", "run: total", "run: order_items -> { select: *; limit: 3 }",
+                  "run: order_items -> { aggregate: n is count() }",
+                  "run: order_items -> { where: id is null; aggregate: total_sales }"):
+            self.assertTrue(cg.reads_data(q) and cg.asks(q) != cg.asks(Q), q)
+
+    def test_a_golden_that_states_only_a_unit_is_never_verified(self):
+        for kind, value in (("scalar", {}), ("scalar", {"currency": "USD"}), ("scalar", {"round": 2, "unit": "days"}),
+                            ("rows", [{}]), ("rows", [{"revenue": 1}, {"currency": "USD"}])):
+            with self.subTest(value=value):
+                case = {**CASES[0], "golden": {**CASES[0]["golden"], "kind": kind, "value": value}}
+                (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+                done = self.confirm()["rev"]
+                self.assertEqual((done["outcome"], self.golden()["status"]), ("not_settled", "provisional"))
+                self.assertIn("states no value", done["why"])
+        self.assertEqual(self.prompts, [])
+
+    def test_a_stop_starts_no_more_calls_and_keeps_and_counts_those_made(self):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({**CASES[2], "qid": f"q{i}", "split": "dev"}) + "\n"
+                                                      for i in range(8)))
+        stopped, started, real = threading.Event(), [], concurrent.futures.as_completed
+
+        def agent(prompt, **kw):
+            started.append(1)
+            if len(started) == 1:
+                return self.agent(prompt, **kw)
+            stopped.wait(10)   # in progress when the stop comes; it prints nothing
+            return mock.Mock(text="", cost_usd=0.0, cost_estimated_usd=0.0, wall_seconds=1, error="killed")
+
+        def interrupted(futures):
+            yield next(real(futures))
+            threading.Timer(0.2, stopped.set).start()
+            raise KeyboardInterrupt
+        with mock.patch.object(cg, "SPAWN", agent), mock.patch.object(cg.concurrent.futures, "as_completed", interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            cg.confirm(self.set, self.server, parallel=2)
+        kept = [c for i in range(8) if (c := cg.confirmation(self.set, f"q{i}"))]
+        self.assertLessEqual(len(started), 3)
+        self.assertEqual(sorted(c["costUsd"] for c in kept), [0.2] + [golden_rules.CONFIRM_USD] * (len(started) - 1))
+        self.assertEqual([c["golden"]["status"] for c in gr.cases_by_qid(self.set).values()].count("verified"), 1)
+
+    def test_a_call_is_on_disk_as_spent_before_it_is_made(self):
+        """So a kill, which runs no code here, loses no charge."""
+        seen = []
+        self.after = lambda: seen.append(cg.confirmation(self.set, "rev"))
+        self.confirm()
+        self.assertEqual([(c["outcome"], c["costUsd"], c["costEstimatedUsd"]) for c in seen], [("unknown", 1.0, 1.0)])
+        self.assertEqual(cg.confirmation(self.set, "rev")["costUsd"], 0.2)
+
+    def test_the_limit_is_for_the_golden_and_not_for_each_try(self):
+        def replies(*costs):
+            calls = iter(costs)
+            return lambda prompt, **kw: made.append(kw) or mock.Mock(
+                text="", cost_usd=next(calls), cost_estimated_usd=0.0, wall_seconds=1, error="empty reply")
+        for costs, calls, cost in (((1.02, 1.02, 1.02), 1, 1.02), ((0.0, 0.3, 0.3), 2, 0.3), ((0.0, 0.0, 0.0), 3, 0.0),
+                                   ((None, 1), 1, 1.0)):
+            with self.subTest(costs=costs):
+                made = []
+                with mock.patch.object(cg, "SPAWN", replies(*costs)):
+                    done = cg.confirm(self.set, self.server, ["rev"], backoff=0)["rev"]
+                self.assertEqual((len(made), done["costUsd"], done["outcome"]), (calls, cost, "unreadable"))
+
+    def test_a_half_written_query_file_is_no_check_and_the_cost_is_kept(self):
+        for text in ('{"query": "ru', "[]", '{"query": "x"}'):
+            self.after = lambda: (self.calls[-1]["cwd"] / cg.RAN_DIR / "1.json").write_text(text)
+            done = self.confirm()["rev"]
+            self.assertEqual((done["outcome"], done["costUsd"]), ("no_check", 0.2), text)
+
+    def test_what_fails_after_the_reply_keeps_the_cost(self):
+        def gone(*a):
+            raise OSError("gone")
+        real = gr.SEND
+        self.addCleanup(setattr, gr, "SEND", real)
+        self.after = lambda: setattr(gr, "SEND", gone)
+        done = self.confirm()["rev"]
+        self.assertEqual((done["outcome"], done["costUsd"], done["error"]), ("unknown", 0.2, "gone"))
 
     def test_a_check_run_again_with_no_usable_answer_is_unknown(self):
         for got in ({"rows": None, "error": "timed out"}, {"rows": None, "error": "HTTP 403: no", "httpStatus": 403},
@@ -376,7 +465,7 @@ class OnAServer(unittest.TestCase):
             shown = subprocess.run([sys.executable, *command[1:], "run: payments -> { aggregate: n is count(), ids is count(id) }"],
                                    cwd=cwd, capture_output=True, text=True)
             self.assertIn('check 1: 1 row(s)\n[{"n": 3, "ids": 2}]', shown.stdout, shown.stderr)
-            return mock.Mock(cost_usd=0.1, wall_seconds=1, error=None, text=json.dumps({
+            return mock.Mock(cost_usd=0.1, cost_estimated_usd=0.0, wall_seconds=1, error=None, text=json.dumps({
                 "verdict": "wrong" if item["question"] == "total" else "confirmed", "why": "payment 2 is there twice",
                 "checks": [{"n": 1, "shows": "3 rows, 2 payments"}]}))
         with mock.patch.object(cg, "SPAWN", agent):
