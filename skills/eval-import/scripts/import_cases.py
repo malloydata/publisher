@@ -41,9 +41,9 @@ verified golden of any kind, and one that holds a value, back to
 WHAT IT REFUSES
 
 A golden holding a VALUE that claims `verified` without saying what verified
-it. `verified` means two differently shaped derivations agreed through the
-truth package, and an import has performed neither, so an imported value is
-`provisional` however confident its author was. A `criteria` golden holds no
+it. `verified` means an agent that did not write the golden checked its value
+(eval-loop's confirm_golden.py), and an import has asked none, so an imported
+value is `provisional` however confident its author was. A `criteria` golden holds no
 value and is exempt: the author's clauses are the golden, and there is nothing to
 re-derive.
 

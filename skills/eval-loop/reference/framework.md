@@ -28,7 +28,7 @@ Every golden answers two questions before anything is scored.
 | T5 | Nobody | "Who are our best customers?" | No. There is no single truth. |
 <!-- end table -->
 
-So a golden for "how many orders in 2025?" can be verified by two queries of the raw data that agree. A
+So a golden for "how many orders in 2025?" can be verified from the data alone. A
 golden for "summer sales" cannot: the summer dates come from a person or a document, and the golden says
 which. What verified takes, by authority (`verify_goldens.py --promote` asks `golden_rules.verified_blocker`):
 

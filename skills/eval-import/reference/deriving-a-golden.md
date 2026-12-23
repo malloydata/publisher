@@ -140,7 +140,8 @@ For a golden with a value it does this:
 3. An agent that did not write the golden checks it (`confirm_golden.py`; one paid call for each golden,
    capped by `--max-usd-each`). It is given the question, the value, the query and the model's files, and nothing
    the writer reasoned. It looks for what could make the value wrong and runs queries to find out.
-4. The script runs the agent's checks again. When they give the same rows and the agent says the value is
+4. The script runs the agent's checks again. One that reads no data, or that is the golden's query with another
+   limit, order or column name, does not count. When they give the same rows and the agent says the value is
    right, the golden is `verified`. When it says wrong or cannot tell, the golden goes to `needs_review`. What
    it found is in `gold/<qid>.json`, under `confirmation`.
 
