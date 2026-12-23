@@ -1139,9 +1139,9 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             checks,
             "D10b",
             { root, configPath, env },
-            async (s, onSample) => {
+            async (s) => {
                const c = new Client(s, ENV);
-               const watch = new Watch(s, c, 1000, onSample);
+               const watch = new Watch(s, c, 1000);
                const end = Date.now() + z.ceilingS * 1000;
                const again = [
                   ...jobs(c, "big", "parquet", questions("fact", parquet)),

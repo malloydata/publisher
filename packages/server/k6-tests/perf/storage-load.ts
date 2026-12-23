@@ -520,49 +520,40 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
    });
 
    await phase("S7", () =>
-      underCeiling(
-         x,
-         checks,
-         "S7",
-         { root, configPath },
-         async (server, onSample) => {
-            const client = new Client(server, ENV);
-            const watch = new Watch(server, client, 1000, onSample);
-            const end = Date.now() + z.ceilingS * 1000;
-            const refused: string[] = [];
-            let replaced = 0;
-            const r = await load(
-               z.clients,
-               (n) => {
-                  const all = versions.all(client);
-                  // A stride with no factor in common spreads the reads over every version.
-                  return all[(n * 7919) % all.length]!;
-               },
-               (async () => {
-                  while (Date.now() < end) {
-                     await versions
-                        .replaceOne(
-                           client,
-                           replaced % 2 ? "basefile" : "onefile",
-                        )
-                        .then(
-                           () => replaced++,
-                           (err: unknown) => refused.push(String(err)),
-                        );
-                     await sleep(1000);
-                  }
-               })(),
-            );
-            const loaded = await client.loaded().catch(() => NaN);
-            const last = (await watch.stop()).at(-1);
-            const bad = refused.filter((e) => !/ 503 /.test(e));
-            return {
-               load: r,
-               wrong: bad[0] ?? (replaced ? undefined : "nothing replaced"),
-               more: `${replaced} replaced, ${refused.length} replacements refused; ${loaded} loaded at the end; private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
-            };
-         },
-      ),
+      underCeiling(x, checks, "S7", { root, configPath }, async (server) => {
+         const client = new Client(server, ENV);
+         const watch = new Watch(server, client, 1000);
+         const end = Date.now() + z.ceilingS * 1000;
+         const refused: string[] = [];
+         let replaced = 0;
+         const r = await load(
+            z.clients,
+            (n) => {
+               const all = versions.all(client);
+               // A stride with no factor in common spreads the reads over every version.
+               return all[(n * 7919) % all.length]!;
+            },
+            (async () => {
+               while (Date.now() < end) {
+                  await versions
+                     .replaceOne(client, replaced % 2 ? "basefile" : "onefile")
+                     .then(
+                        () => replaced++,
+                        (err: unknown) => refused.push(String(err)),
+                     );
+                  await sleep(1000);
+               }
+            })(),
+         );
+         const loaded = await client.loaded().catch(() => NaN);
+         const last = (await watch.stop()).at(-1);
+         const bad = refused.filter((e) => !/ 503 /.test(e));
+         return {
+            load: r,
+            wrong: bad[0] ?? (replaced ? undefined : "nothing replaced"),
+            more: `${replaced} replaced, ${refused.length} replacements refused; ${loaded} loaded at the end; private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
+         };
+      }),
    );
    if (wants(x, "S7b")) {
       checks.pending(

@@ -609,7 +609,7 @@ export async function sampleMemory(
    const mainHeapBytes =
       heap === undefined ? undefined : heap - (workerHeapBytes ?? 0);
    const duckdbBytes = promSum(metrics, "publisher_duckdb_memory_bytes");
-   const proc = procSample(server.proc.pid);
+   const proc = server.limit?.last ?? procSample(server.proc.pid);
    return {
       s,
       ...proc,
@@ -663,12 +663,10 @@ export class Watch {
       private readonly server: Server,
       private readonly client: Client,
       everyMs: number,
-      private readonly each: () => void = () => {},
    ) {
       this.running = (async () => {
          while (!this.stopped) {
             try {
-               this.each();
                this.samples.push(
                   await sampleMemory(
                      this.server,

@@ -19,6 +19,7 @@
 import { spawnSync, type Subprocess } from "bun";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import path from "path";
+import type { MemoryLimit } from "./memory-limit.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..", "..");
 const SERVER_DIR = path.resolve(K6_DIR, "..");
@@ -109,8 +110,8 @@ export interface StartOptions {
    env: Record<string, string>;
    /** What runs the local build's server.mjs (default `bun run`). */
    runtime?: string[];
-   /** Put before the command, for one that runs it inside a memory limit (lib/proc.ts). */
-   wrap?: string[];
+   /** Runs it inside a memory limit (lib/memory-limit.ts). */
+   limit?: MemoryLimit;
    /** Give up on PUBLISHER_READY after this long. */
    readyTimeoutMs?: number;
 }
@@ -119,6 +120,8 @@ export interface Server {
    baseUrl: string;
    mcpUrl: string;
    proc: Subprocess;
+   /** Set when `proc` is not the server itself but what runs it in a container. */
+   limit?: MemoryLimit;
    /** Milliseconds from spawn to PUBLISHER_READY. */
    bootMs: number;
    stop(): Promise<void>;
@@ -201,9 +204,11 @@ export async function startServer(o: StartOptions): Promise<Server> {
    const baseUrl = `http://127.0.0.1:${o.port}`;
    const log = Bun.file(o.logFile).writer();
    const started = Date.now();
-   const proc = Bun.spawn([...(o.wrap ?? []), ...command(o)], {
+   const env = { NODE_ENV: "production", ...o.env };
+   const wrap = o.limit?.wrap(o.serverRoot, env) ?? [];
+   const proc = Bun.spawn([...wrap, ...command(o)], {
       cwd: o.serverRoot,
-      env: { ...process.env, NODE_ENV: "production", ...o.env },
+      env: { ...process.env, ...env },
       stdout: "pipe",
       stderr: "pipe",
    });
@@ -263,10 +268,12 @@ export async function startServer(o: StartOptions): Promise<Server> {
       await stop();
       throw new Error(`server printed PUBLISHER_INIT_FAILED; see ${o.logFile}`);
    }
+   o.limit?.watch();
    return {
       baseUrl,
       mcpUrl: `http://127.0.0.1:${o.mcpPort}/mcp`,
       proc,
+      limit: o.limit,
       bootMs: readyAt - started,
       stop,
    };

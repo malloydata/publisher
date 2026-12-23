@@ -82,6 +82,7 @@ import type { HeapProbe } from "./lib/heap-probe.ts";
 import { runDuckdb } from "./duckdb-load.ts";
 import { runStorage } from "./storage-load.ts";
 import { sleep, type Check } from "./lib/drive.ts";
+import type { MemoryLimit } from "./lib/memory-limit.ts";
 import {
    CHECK_IDS,
    LOAD_SIZES,
@@ -604,8 +605,8 @@ class Runner {
       extraEnv: Record<string, string> = {},
       {
          kind = this.o.server,
-         wrap,
-      }: { kind?: ServerKind; wrap?: string[] } = {},
+         limit,
+      }: { kind?: ServerKind; limit?: MemoryLimit } = {},
    ): Promise<Server> {
       if (this.interrupted) throw new Error("interrupted");
       mkdirSync(root, { recursive: true });
@@ -623,7 +624,7 @@ class Runner {
       }
       const server = await startServer({
          server: kind,
-         wrap,
+         limit,
          serverRoot: root,
          configPath,
          port: this.o.port,
@@ -680,7 +681,7 @@ class Runner {
                   BUN_OPTIONS: `--preload=${probe}`,
                   ...s.env,
                },
-               { kind: s.kind, wrap: s.limit?.wrap },
+               { kind: s.kind, limit: s.limit },
             ),
          stop: () => this.stop(),
          probe: async (what) => {

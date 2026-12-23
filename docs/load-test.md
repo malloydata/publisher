@@ -265,7 +265,9 @@ nothing.
 | S9        | Damaged saves, and a full disk                                                                          | pending saved compiled models (C2a, C2d)                                                                  |
 | S10       | A server root an earlier release made (`--upgrade-from`), opened by this build                          | every version answers right                                                                               |
 
-D10b and S7 make a cgroup with `sudo`, so their memory is `not measured` where there is no passwordless one.
+D10b and S7 run the server in a container to set the limit, so their memory is `not measured` without
+Docker on Linux with cgroup v2, and the outcome names what is missing. The container has the harness's
+version of Bun and the host's network, and its data, databases and spill files are on the host's disk.
 The page cache fills any limit and is given back on demand, so they count what cannot be given back.
 D7's extract needs `--extract-postgres`, a Postgres to make the managed database in.
 

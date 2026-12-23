@@ -5,7 +5,7 @@
 // start and stop the one server a scenario has at a time, and the size.
 
 import type { Server, ServerKind } from "./server.ts";
-import { MemoryLimit } from "./proc.ts";
+import { MemoryLimit } from "./memory-limit.ts";
 import { LIMITED, MIB, sleep, type Checks, type LoadResult } from "./drive.ts";
 
 export interface LoadSize {
@@ -189,19 +189,20 @@ export async function underCeiling(
    start: { root: string; configPath: string; env?: Record<string, string> },
    work: (
       server: Server,
-      onSample: () => void,
    ) => Promise<{ load: LoadResult; wrong?: string; more: string }>,
 ): Promise<void> {
    const mib = x.size.ceilingMib;
+   const missing =
+      x.server.kind === "npm" && x.server.runtime !== "bun"
+         ? "needs a server that runs under Bun"
+         : MemoryLimit.missing();
    for (const workers of [undefined, 4]) {
       const named = workers
          ? `${workers} load workers`
          : "default load workers";
-      const limit = MemoryLimit.create(mib * MIB);
-      let peak = 0;
-      const sample = (): void => {
-         if (limit) peak = Math.max(peak, limit.unreclaimableBytes());
-      };
+      const limit = missing
+         ? undefined
+         : MemoryLimit.create(mib * MIB, x.tmp, x.dataDir);
       try {
          const server = await x.start({
             ...start,
@@ -210,7 +211,7 @@ export async function underCeiling(
             env: { ...start.env, ...ceilingEnv(mib, workers) },
             limit,
          });
-         const { load, wrong, more } = await work(server, sample);
+         const { load, wrong, more } = await work(server);
          // A killed server's exit reaches us a moment after its sockets close.
          await sleep(500);
          const alive = server.proc.exitCode === null && !server.proc.killed;
@@ -224,18 +225,19 @@ export async function underCeiling(
                more,
             },
          );
-         const kills = limit?.kills() ?? 0;
+         const killed = limit?.killed() ?? false;
+         const peak = limit?.peakBytes ?? 0;
          checks.add(
             id,
             `the process stays under ${mib} MiB, ${named}`,
-            kills > 0 || !alive
+            killed || !alive
                ? false
                : peak > 0
                  ? peak < mib * MIB
                  : "not measured",
             limit
-               ? `most memory the kernel could not take back ${(peak / MIB).toFixed(0)} MiB, ${kills} killed for memory`
-               : "needs Linux and sudo, to make a memory limit",
+               ? `most memory the kernel could not take back ${(peak / MIB).toFixed(0)} MiB, ${killed ? "KILLED FOR MEMORY" : "nothing killed"}`
+               : `no memory limit made: ${missing}`,
             { [`${id} peak MiB, ${named}`]: peak > 0 ? peak / MIB : undefined },
          );
       } finally {
