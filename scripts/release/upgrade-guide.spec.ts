@@ -145,6 +145,7 @@ describe("--check", () => {
     }
   });
 
+  // Many git starts, which a Windows runner is slow at.
   it("reads a commit's own tree as it reads the working tree", () => {
     const root = tree({ "1.md": entry("authors", "one") });
     const git = (args: string[]) => {
@@ -167,7 +168,7 @@ describe("--check", () => {
     expect(problems(missing)).toContain("not assembled, and release/0.30 is landing");
     expect(problems(ready)).toBe("");
     expect(problems(stale)).toContain("differs from docs/upgrading/0.30/");
-  });
+  }, 30_000);
 
   it("ignores dotfiles and a byte-order mark", () => {
     const root = tree({ ".DS_Store": "x", "1.md": String.fromCharCode(0xfeff) + entry("authors", "one") });
