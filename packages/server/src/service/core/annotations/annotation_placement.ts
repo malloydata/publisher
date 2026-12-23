@@ -35,6 +35,7 @@ import {
    GIVEN_CONTROL_UNKNOWN_KEY_CODE,
    marksAgentHidden,
    nearestKey,
+   newPublishRefused,
    ownedTagsAt,
    ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
@@ -45,6 +46,7 @@ import {
    attachesToOf,
    type AnnotationFinding,
    type Placement,
+   type RouteSpec,
    routeGroup,
 } from "./annotation_reader";
 import { RETIRED_GIVEN_TAG_KEY } from "./description_note";
@@ -267,10 +269,24 @@ export function agentHiddenPlacementFinding(
       code: invalidCode(AGENT_HIDDEN_ROUTE),
       message:
          `\`${shownLine}\` is misplaced: it is on ` +
-         `${PLACEMENT_WORDS[placement]}, and it has no effect anywhere`,
+         `${PLACEMENT_WORDS[placement]}, and it has no effect anywhere` +
+         laterRelease(spec),
       rewrite: "remove it",
       ...whereOf(note),
    };
+}
+
+/**
+ * The code decision D3 names a deprecated mark by, second in `codes` until
+ * the release that refuses it. deprecation:agent-hidden-annotation
+ */
+const AGENT_HIDDEN_DEPRECATED_CODE = "agent-hidden-deprecated";
+
+/** What the release a deprecated route is refused in does with a note on it, or nothing. */
+function laterRelease(spec: RouteSpec | undefined): string {
+   return spec?.failsIn === undefined
+      ? ""
+      : `; ${newPublishRefused(spec.failsIn)}`;
 }
 
 /**
@@ -301,10 +317,13 @@ export function deprecatedRouteFinding(
       route,
       outcome: warns ? "deprecated" : "malformed",
       code: deprecatedRouteCode(route),
+      ...(route === AGENT_HIDDEN_ROUTE && warns
+         ? { codes: [deprecatedRouteCode(route), AGENT_HIDDEN_DEPRECATED_CODE] }
+         : {}),
       message: !warns
          ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
          : spec?.failsIn !== undefined
-           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and ${spec.failsIn} fails the load on it`
+           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored${laterRelease(spec)}`
            : spec?.ignored
              ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and a later release fails the load on it`
              : `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``,
@@ -468,7 +487,9 @@ export function misplacedRouteFindings(
             `\`${spelled}\` is misplaced: it is on ` +
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
             `it attaches to ${listed(attaches.placements)}` +
-            (warns ? "; 0.31.0 fails the load on it" : ""),
+            (warns
+               ? "; 0.31.0 fails the load on it"
+               : laterRelease(PUBLISHER_ROUTES[route])),
          rewrite:
             respelled !== undefined
                ? block

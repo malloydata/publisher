@@ -105,6 +105,7 @@ Each key's value type, and which keys a later check refuses, are listed under it
 
 ### `#(access_filter)`
 
+- **Governs:** access. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
 - **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `access-filter-invalid`, which fails the load.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
@@ -112,13 +113,14 @@ Each key's value type, and which keys a later check refuses, are listed under it
 
 ### `#(agent-hidden)`
 
-Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns until 0.31.0 fails the load on it; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
+Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which warns until 0.31.0 refuses a new publish with it, while a version already published keeps loading; nothing reads the route, with the rewrite: remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either.
 
 - **Attaches to:** The model file (`##`) or a source. Anywhere else: `agent-hidden-invalid`, which warns (the route's enforcement is `warn`).
-- **Payload:** Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.
+- **Payload:** Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 refuses a new publish with it (a version already published keeps loading), with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.
 
 ### `#(authorize)`
 
+- **Governs:** access. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
 - **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `authorize-invalid`, which fails the load.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
@@ -126,6 +128,7 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 
 ### `#(carries)`
 
+- **Governs:** classification. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
 - **Attaches to:** A source or a join. Anywhere else: `carries-invalid`, which fails the load.
 - **Payload:** A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.
 - **Keys:** None: the payload is not a tag.
@@ -133,6 +136,7 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 
 ### `#(classification)`
 
+- **Governs:** classification. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
 - **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load.
 - **Payload:** A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.
 - **Keys:** None: the payload is not a tag.
@@ -312,6 +316,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 
 ### `#(secure)`
 
+- **Governs:** access. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
 - **Attaches to:** A given. Anywhere else: `secure-invalid`, which fails the load.
 - **Payload:** None: the route alone marks the given secure.
 - **Keys:** None: the payload is not a tag.

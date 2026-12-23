@@ -9660,8 +9660,9 @@ components:
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn` through 0.30.x,
-            failing the load in 0.31.0). Its 0.29.0 code is
+            no effect and is ignored (one per mark; `warn`; 0.31.0 refuses
+            a new publish with it, and a version already published keeps
+            loading). Its 0.29.0 code is
             `agent-hidden-deprecated`, which follows it in `codes`; through
             0.30.x `code` stays `deprecated-agent-hidden`.
             `index.malloy` curation keeps a source from agents, and also
@@ -9912,7 +9913,17 @@ components:
             model still loads).
             `annotation-near-miss` and `annotation-malformed-route`: an
             annotation whose route or directive looks like a misspelled
-            one Publisher reads (`warn`); `annotation-gate-near-miss`: a
+            one Publisher reads (`warn`). `annotation-access-near-miss`
+            follows `annotation-near-miss` in `codes` when that route
+            governs access or classification (`#(authorize)`,
+            `#(access_filter)`, `#(secure)`, `#(classification)`,
+            `#(carries)`), or the annotation is a word that sounds like
+            one and Publisher reads nothing on it (`#(private)`,
+            `#(mask)`, `#(row_filter)`): 0.31.0 fails the load on it,
+            versions already published included. Any other
+            `annotation-near-miss` is refused on a new publish by 0.31.0,
+            and a version already published keeps loading.
+            `annotation-gate-near-miss`: a
             misspelled gate annotation (`#(authorise)`), which
             `compile_model` refuses.
             `incremental-no-merge-key`: an incremental source
@@ -10048,6 +10059,15 @@ components:
             curation findings (`report-on-surface`,
             `index-is-not-a-report`). The message wording may change; the
             code does not.
+        codes:
+          type: array
+          items:
+            type: string
+          description: >-
+            Every code of a finding that has more than one, `code` first
+            (`["annotation-near-miss", "annotation-access-near-miss"]`);
+            absent on a finding whose `code` is its only one. A client that
+            looks for a code named here reads this list, then `code`.
         reason:
           type: string
           description: >-

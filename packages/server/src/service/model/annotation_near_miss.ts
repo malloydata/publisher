@@ -9,7 +9,10 @@
  *
  * Every finding is a coded publish warning (`annotation-near-miss`), never a
  * refusal: a route that merely looks like one of ours may be another app's,
- * and the outcome rule warns on what it cannot be sure of. The one exception
+ * and the outcome rule warns on what it cannot be sure of. A near miss of a
+ * route that governs access or classification carries a second code
+ * (`annotation-access-near-miss`), and so does a word that sounds like one
+ * (`#(private)`, `accessWordAdvice`). The one exception
  * is a near miss of a materialization route or directive (`#(materialise)`,
  * `#(extrct)`, `#@ persits`), which fails the load (`materialization-near-miss`), as a
  * misspelled gate does. The gate spellings
@@ -57,14 +60,19 @@ import {
    isSourceDef,
 } from "@malloydata/malloy";
 import {
+   accessWordAdvice,
    deprecatedRouteCode,
    editDistance,
+   everyLoadRefused,
    foldRouteName,
    governanceRouteOf,
+   isGovernanceRoute,
    isIndexFamilyNote,
    marksAgentHidden,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
+   NEAR_MISS_ENFORCED_IN,
+   newPublishRefused,
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
@@ -104,7 +112,7 @@ import {
 } from "../core/annotations/annotations";
 import {
    authorizeAnnotationRoute,
-   collectAuthorizeNearMissesAllRoutes,
+   gateNearMissRoute,
 } from "../governance/authorize";
 import {
    invalidQueryMetadataProperties,
@@ -141,6 +149,20 @@ import { filterNoteFindings } from "../governance/filter";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
+
+/**
+ * The second code, after {@link ANNOTATION_NEAR_MISS_CODE} in `codes`, of a
+ * near miss of a route that governs access or classification, or of a word
+ * that sounds like one: its author may take the data for protected, so a scan
+ * tells it from a harmless near miss.
+ */
+export const ANNOTATION_ACCESS_NEAR_MISS_CODE = "annotation-access-near-miss";
+
+/** The codes of a near miss an author may take for protection. */
+const ACCESS_NEAR_MISS = {
+   code: ANNOTATION_NEAR_MISS_CODE,
+   codes: [ANNOTATION_NEAR_MISS_CODE, ANNOTATION_ACCESS_NEAR_MISS_CODE],
+};
 
 /**
  * The code of the load failure for a model whose annotation walk ran out of
@@ -245,7 +267,9 @@ interface ScannedNote extends PlacedNote {
    /**
     * On a query's or view's output field, where only the `#(column)` route,
     * a gate (`gateInStageFindings`), retired routes and bare route-word tags
-    * are checked: the scan of every other route stops at a source's fields.
+    * are checked, and, on a {@link sourceShaped} one, a near miss of a route
+    * that governs access or classification: the scan of every other route
+    * stops at a source's fields.
     */
    output?: true;
    /**
@@ -651,7 +675,26 @@ export function annotationNearMisses(
          if (misplaced) findings.push({ ...misplaced, ...where });
          continue;
       }
-      if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
+      const gate = gateNearMissRoute(note.text);
+      if (gate !== undefined) {
+         // The gate check refuses a misspelled gate everywhere but on an
+         // output field, which it does not read. No gate is read there
+         // however it is spelled, so the fix is to move it.
+         if (note.output && note.sourceShaped) {
+            findings.push({
+               route: gate,
+               outcome: "unservable",
+               ...ACCESS_NEAR_MISS,
+               message:
+                  `\`${shown(note.text)}\` is not read as \`#(${gate})\`, and is ` +
+                  `written on a query's output, where no gate is read, so it ` +
+                  `does nothing; ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`,
+               rewrite: `write \`#(${gate})\` on the \`source:\` statement it is for, or remove it`,
+               ...where,
+            });
+         }
+         continue;
+      }
       // A governance route spelled near (`#( classification )`,
       // `#(Secure)`) or a glued `#(secure)x`: read as the route, failing
       // closed (`governanceRouteOf`); the warning asks for the spelling
@@ -667,13 +710,33 @@ export function annotationNearMisses(
          findings.push({
             route: governance,
             outcome: "unservable",
-            code: ANNOTATION_NEAR_MISS_CODE,
+            ...ACCESS_NEAR_MISS,
             message:
                `\`${shown(note.text)}\` is read as \`#(${governance})\`, which ` +
-               `fails closed, but ${glued ? "nothing may be glued to the route" : "it is not spelled that way"}`,
+               `fails closed, but ${glued ? "nothing may be glued to the route" : "it is not spelled that way"}; ` +
+               everyLoadRefused(NEAR_MISS_ENFORCED_IN),
             rewrite: glued
                ? `put a space after \`#(${governance})\``
                : `write \`#(${governance})\``,
+            ...where,
+         });
+         continue;
+      }
+      // A word that sounds like an access rule and is no route
+      // (`#(private)`). A view's stage is left out, as for the near misses.
+      const advice =
+         note.output && !note.sourceShaped
+            ? undefined
+            : accessWordAdvice(note.text);
+      if (advice !== undefined) {
+         findings.push({
+            route: "",
+            outcome: "unservable",
+            ...ACCESS_NEAR_MISS,
+            message:
+               `\`${shown(note.text)}\` is not an annotation Publisher reads, ` +
+               `so it protects nothing; ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`,
+            rewrite: advice,
             ...where,
          });
          continue;
@@ -689,11 +752,15 @@ export function annotationNearMisses(
             : { ...meant, route: at, spelling: `#(${at})` };
       // On an output field, `#(column)`'s near misses and a bare tag named
       // for a route (`# dbt …`, `# doc …` in a view's stage) are checked:
-      // the bare tag does nothing there as anywhere else.
+      // the bare tag does nothing there as anywhere else. On the outputs of
+      // a query-shaped source or a named query, so is a near miss of a
+      // route that governs access or classification.
       if (
          note.output &&
          (intended === "malformed" ||
-            (intended.route !== "column" && !intended.bare))
+            (intended.route !== "column" &&
+               !intended.bare &&
+               !(note.sourceShaped && isGovernanceRoute(intended.route))))
       ) {
          continue;
       }
@@ -780,17 +847,26 @@ export function annotationNearMisses(
       const materialization =
          MATERIALIZATION_ROUTES.has(intended.route) &&
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
+      const governs = isGovernanceRoute(intended.route);
+      const later = materialization
+         ? ""
+         : `; ${(governs ? everyLoadRefused : newPublishRefused)(NEAR_MISS_ENFORCED_IN)}`;
       findings.push({
          route: intended.route,
          outcome: materialization ? "malformed" : "unservable",
-         code: materialization
-            ? MATERIALIZATION_NEAR_MISS_CODE
-            : ANNOTATION_NEAR_MISS_CODE,
-         message: intended.glued
-            ? `\`${written}\` is not read: nothing glued to ` +
-              `\`${intended.spelling}\` is, so it does nothing`
-            : `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
-              `nothing (did you mean \`${intended.spelling}\`?)`,
+         ...(governs
+            ? ACCESS_NEAR_MISS
+            : {
+                 code: materialization
+                    ? MATERIALIZATION_NEAR_MISS_CODE
+                    : ANNOTATION_NEAR_MISS_CODE,
+              }),
+         message:
+            (intended.glued
+               ? `\`${written}\` is not read: nothing glued to ` +
+                 `\`${intended.spelling}\` is, so it does nothing`
+               : `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
+                 `nothing (did you mean \`${intended.spelling}\`?)`) + later,
          rewrite: intended.glued
             ? `put a space after \`${intended.spelling}\``
             : nearMissRewrite(note.text, intended) + beforeEach(note),

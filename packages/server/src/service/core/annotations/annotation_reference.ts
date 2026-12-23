@@ -349,7 +349,7 @@ function routeSection(route: string, spec: RouteSpec): string {
       const deprecated =
          spec.deprecation === "warn"
             ? spec.failsIn !== undefined
-               ? `which warns until ${spec.failsIn} fails the load on it; nothing reads the route`
+               ? `which warns until ${spec.failsIn} refuses a new publish with it, while a version already published keeps loading; nothing reads the route`
                : spec.ignored
                  ? "which warns; nothing reads the route"
                  : "which warns while the route is still read"
@@ -371,6 +371,11 @@ function routeSection(route: string, spec: RouteSpec): string {
       lines.push(
          `An older spelling of \`#(${spec.aliasOf})\`, read as it is. Its codes are spelled \`${routeCodeWord(route)}-\`, and the near-miss scan never suggests it.`,
          "",
+      );
+   }
+   if (spec.governs !== "none") {
+      lines.push(
+         `- **Governs:** ${spec.governs}. A near miss of it that is not refused warns as ${code("annotation-near-miss")}, with ${code("annotation-access-near-miss")} after it in ${code("codes")}.`,
       );
    }
    lines.push(

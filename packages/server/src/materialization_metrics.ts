@@ -173,6 +173,8 @@ export const ANNOTATION_FINDING_CODES = [
    "deprecated-filters",
    "deprecated-filter",
    "annotation-near-miss",
+   "annotation-access-near-miss",
+   "agent-hidden-deprecated",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
    "annotation-old-key-form",
@@ -490,7 +492,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). A finding with more than one code is counted once under each. Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), severity ('error', which fails the load, or 'warn').",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -902,20 +904,26 @@ export function recordBuildReadBytes(
 
 /**
  * Count the coded annotation findings of one package accepted for serving,
- * one increment per finding: `code` is the warning's code, `severity` its
- * severity (`error` or `warn`). An `error` count can only come from a package
+ * one increment per finding and code: `code` is the warning's code, or each
+ * of its `codes` when it has more than one, and `severity` its severity (`error` or `warn`). An `error` count can only come from a package
  * published before its refusal existed, since publish refuses an invalid
  * finding before the package is served.
  */
 export function recordAnnotationFindings(
-   warnings: ReadonlyArray<{ code?: string; severity?: string }>,
+   warnings: ReadonlyArray<{
+      code?: string;
+      codes?: readonly string[];
+      severity?: string;
+   }>,
 ): void {
-   for (const { code, severity } of warnings) {
+   for (const { code, codes, severity } of warnings) {
       if (!code) continue;
-      annotationFindingsCounter().add(1, {
-         code: closedLabel(ANNOTATION_FINDING_CODES, code),
-         severity: severity === "error" ? "error" : "warn",
-      });
+      for (const each of codes ?? [code]) {
+         annotationFindingsCounter().add(1, {
+            code: closedLabel(ANNOTATION_FINDING_CODES, each),
+            severity: severity === "error" ? "error" : "warn",
+         });
+      }
    }
 }
 

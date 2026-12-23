@@ -5427,6 +5427,7 @@ export class Package implements LoadGatedPackage {
                ...(finding.subject ? { subject: finding.subject } : {}),
                message: `${line}${finding.message}; ${finding.rewrite}`,
                code: finding.code,
+               ...(finding.codes ? { codes: [...finding.codes] } : {}),
                severity: findingSeverity(finding),
             });
          }

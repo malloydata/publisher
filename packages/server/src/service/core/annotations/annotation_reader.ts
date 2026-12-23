@@ -316,15 +316,6 @@ function withoutBlockCloser(payload: string): string {
    return payload.replace(/\|##?\s*$/, "");
 }
 
-/** The routes that govern access, which a near-miss spelling never escapes. */
-const GOVERNANCE_ROUTES: ReadonlySet<string> = new Set([
-   "classification",
-   "carries",
-   "secure",
-   "authorize",
-   "access_filter",
-]);
-
 /**
  * A bracketed route word after the sigil, with any spacing or case:
  * `#( secure )`, `#(Secure)`, `# (classification)`, `#| [carries]`.
@@ -709,6 +700,16 @@ export const EVERY_PLACEMENT: readonly Placement[] = [
 export interface RouteSpec {
    payload: RoutePayload;
    /**
+    * What a note on the route protects. `access`: who may read what
+    * (`#(authorize)`, `#(access_filter)`, `#(secure)`). `classification`: what
+    * a field is and what a source may expose (`#(classification)`,
+    * `#(carries)`). Both are read wide, so they fail closed
+    * ({@link governanceRouteOf}), and a near miss of either warns with a code
+    * of its own (`annotation-access-near-miss`). Required, so a new route says
+    * which it is.
+    */
+   governs: "access" | "classification" | "none";
+   /**
     * Where the route may be written: the placements its reader reads it on.
     * A note on the route anywhere else does nothing, and fails the load as
     * `<route>-invalid` (`annotation_placement.ts`).
@@ -821,9 +822,9 @@ export interface RouteSpec {
     */
    ignored?: true;
    /**
-    * With `deprecation: "warn"`: the release that fails the load on a note
-    * on the route (annotation decision D1: a deprecated route still in use
-    * warns for one minor first). Its code stays the deprecated one until
+    * With `deprecation: "warn"`: the release that refuses a new publish with
+    * a note on the route, while a version already published keeps loading
+    * ({@link newPublishRefused}). Its code stays the deprecated one until
     * then. deprecation:agent-hidden-annotation
     */
    failsIn?: string;
@@ -1182,6 +1183,7 @@ export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
 /** A reserved route: owned, not read yet, so never checked. */
 const RESERVED: RouteSpec = {
    payload: "tag",
+   governs: "none",
    attachesTo: [],
    grammar:
       "Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.",
@@ -1196,6 +1198,7 @@ const RESERVED: RouteSpec = {
 function retiredForPipeline(tool: string): RouteSpec {
    return {
       payload: "tag",
+      governs: "none",
       attachesTo: [],
       grammar: `Retired: write \`#(pipeline) ${tool}=…\`.`,
       replacedBy: `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`,
@@ -1418,33 +1421,39 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // itself (`assertNoMisplacedAuthorizeAnnotations`).
    authorize: {
       payload: "expression",
+      governs: "access",
       attachesTo: ["source"],
       grammar: GATE_GRAMMAR,
    },
    access_filter: {
       payload: "expression",
+      governs: "access",
       attachesTo: ["source"],
       grammar: GATE_GRAMMAR,
    },
    classification: {
       payload: "list",
+      governs: "classification",
       attachesTo: FIELD_PLACEMENTS,
       grammar:
          'A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.',
    },
    carries: {
       payload: "list",
+      governs: "classification",
       attachesTo: ["source", "join"],
       grammar:
          'A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.',
    },
    secure: {
       payload: "none",
+      governs: "access",
       attachesTo: ["given"],
       grammar: "None: the route alone marks the given secure.",
    },
    index: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["dimension"],
       grammar:
          'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
@@ -1463,6 +1472,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // the load (service/core/annotations/index_note.ts) with the rewrite to `#(index)`.
    index_values: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["dimension"],
       grammar: "Retired: write `#(index)`.",
       keys: INDEX_KEYS,
@@ -1472,6 +1482,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    dbmeta: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["source", "query", ...FIELD_PLACEMENTS],
       grammar:
          "MOTLY tag properties. `description` a quoted string, the database's description of the table or column. A connection with `dbmeta` on writes it.",
@@ -1481,6 +1492,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    doc: {
       payload: "prose",
+      governs: "none",
       attachesTo: EVERY_PLACEMENT,
       grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.31.0 fails the load on them. A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
    },
@@ -1488,6 +1500,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // On a source, a query or a given it is no description: `#(doc)` is.
    markdown: {
       payload: "prose",
+      governs: "none",
       attachesTo: ["model"],
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.31.0 fails the load on it.`,
       misplacedAs: "doc",
@@ -1499,6 +1512,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // floating `##(text)` note. Retired: a note on it fails the load.
    text: {
       payload: "prose",
+      governs: "none",
       attachesTo: ["model"],
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
       aliasOf: "markdown",
@@ -1508,6 +1522,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    "@": {
       payload: "tag",
+      governs: "none",
       attachesTo: ["source", "query", "view", "measure"],
       directives: {
          persist: ["source", "query", "view"],
@@ -1531,6 +1546,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // does (`plan/materialize_result.ts`).
    materialize: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["source", "query", "view"],
       grammar:
          'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` and `fail` fail the load); `inline` a list of the source\'s joins; `storage` retired: on a source it fails the load as `storage-retired`, naming the `#(extract)` to write. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
@@ -1549,6 +1565,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // by the rollup planner itself (`rollup-not-a-measure`).
    rollup: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["measure"],
       grammar:
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
@@ -1569,6 +1586,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // (service/core/annotations/retired_preaggregate.ts) with the register's generic rewrite.
    preaggregate: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["measure"],
       grammar: "Retired: write `#(rollup)`.",
       keys: ROLLUP_ROUTE_KEYS,
@@ -1582,6 +1600,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // (`extract-invalid`).
    extract: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["source", "query", "view"],
       grammar:
          "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key`, `lookback` and `query_metadata` as on `#(materialize)`.",
@@ -1604,6 +1623,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // is misplaced; its own reader checks its keys and its parse.
    column: {
       payload: "tag",
+      governs: "none",
       attachesTo: FIELD_PLACEMENTS,
       grammar:
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
@@ -1614,12 +1634,13 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // Deprecated, and read by nothing: a marked source is served to agents
    // and retrieval like any other. Every spelling `marksAgentHidden` lists
    // warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`) in
-   // 0.30.x, and fails the load from 0.31.0 (annotation decision D1).
+   // 0.30.x; 0.31.0 refuses a new publish with it (annotation decision D1).
    "agent-hidden": {
       payload: "none",
+      governs: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
+         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 refuses a new publish with it (a version already published keeps loading), with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
@@ -1635,6 +1656,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // (filterNoteFindings).
    filter: {
       payload: "tag",
+      governs: "none",
       attachesTo: ["source"],
       grammar:
          'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter\'s name (the dimension\'s, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
@@ -1650,6 +1672,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // Publisher reads nothing on it.
    filters: {
       payload: "list",
+      governs: "none",
       attachesTo: ["model"],
       grammar:
          'Deprecated: a list of `"source.dimension"` names that configured a notebook\'s filter panel. Publisher reads nothing on it.',
@@ -1669,17 +1692,158 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    ingest: retiredForPipeline("dlt"),
    "!": {
       payload: "tag",
+      governs: "none",
       attachesTo: EVERY_PLACEMENT,
       grammar: "Malloy's compiler flags, MOTLY tag properties.",
    },
    "": {
       payload: "tag",
+      governs: "none",
       attachesTo: EVERY_PLACEMENT,
       grammar:
          "Malloy's MOTLY tags, read by the renderer, and the tags Publisher owns where they attach (below). On a given every key is Publisher's.",
       ownedTags: OWNED_TAGS,
    },
 };
+
+/** The routes that govern access or classification, which a near-miss spelling never escapes. */
+const GOVERNANCE_ROUTES: ReadonlySet<string> = new Set(
+   Object.entries(PUBLISHER_ROUTES)
+      .filter(([, spec]) => spec.governs !== "none")
+      .map(([route]) => route),
+);
+
+/** Whether `route` governs access or classification ({@link RouteSpec.governs}). */
+export function isGovernanceRoute(route: string): boolean {
+   return GOVERNANCE_ROUTES.has(route);
+}
+
+/** The release that acts on the spellings that only warn until then. */
+export const NEAR_MISS_ENFORCED_IN = "0.31.0";
+
+/** What `release` does with a harmless note: only a new publish is refused. */
+export function newPublishRefused(release: string): string {
+   return (
+      `${release} refuses a new publish with it, and a version already ` +
+      `published keeps loading, with this warning`
+   );
+}
+
+/** What `release` does with a note an author may take for protection. */
+export function everyLoadRefused(release: string): string {
+   return `${release} fails the load on it, versions already published included`;
+}
+
+/** What to use in place of a word that is no annotation, and what that does. */
+interface AccessWordPointer {
+   use: string;
+   does: string;
+}
+
+const USE_CLASSIFICATION: AccessWordPointer = {
+   use: "`#(classification)` on a field",
+   does: "says which class of data it holds",
+};
+const USE_CARRIES: AccessWordPointer = {
+   use: "`#(carries)` on a source",
+   does: "says which classes it may expose",
+};
+const USE_AUTHORIZE: AccessWordPointer = {
+   use: "`#(authorize)` on a source",
+   does: "decides whether a caller may query it",
+};
+const USE_ACCESS_FILTER: AccessWordPointer = {
+   use: "`#(access_filter)` on a source",
+   does: "decides which of its rows a caller sees",
+};
+const USE_SECURE: AccessWordPointer = {
+   use: "`#(secure)` on a given",
+   does: "marks a value the host must set from the verified caller",
+};
+const USE_INDEX_MODEL: AccessWordPointer = {
+   use: "the package's `index.malloy`",
+   does: "decides which sources are published",
+};
+
+/**
+ * Words that sound like an access rule and are no route of Publisher's, each
+ * with what to use instead. Most are too far from any route for the near-miss
+ * distances to find, so they are listed, folded ({@link foldRouteName}). A
+ * word here is never a route or a tag Publisher owns.
+ */
+const ACCESS_WORDS: Readonly<Record<string, readonly AccessWordPointer[]>> = {
+   // What a field is.
+   classify: [USE_CLASSIFICATION],
+   classified: [USE_CLASSIFICATION],
+   sensitive: [USE_CLASSIFICATION],
+   confidential: [USE_CLASSIFICATION],
+   pii: [USE_CLASSIFICATION],
+   phi: [USE_CLASSIFICATION],
+   // Who may query a source.
+   auth: [USE_AUTHORIZE],
+   authz: [USE_AUTHORIZE],
+   authorization: [USE_AUTHORIZE],
+   authorized: [USE_AUTHORIZE],
+   permission: [USE_AUTHORIZE],
+   permissions: [USE_AUTHORIZE],
+   // Which rows a caller sees.
+   rowfilter: [USE_ACCESS_FILTER],
+   rowaccess: [USE_ACCESS_FILTER],
+   rowlevelsecurity: [USE_ACCESS_FILTER],
+   rls: [USE_ACCESS_FILTER],
+   // Either.
+   access: [USE_AUTHORIZE, USE_ACCESS_FILTER],
+   allow: [USE_AUTHORIZE, USE_ACCESS_FILTER],
+   deny: [USE_AUTHORIZE, USE_ACCESS_FILTER],
+   restrict: [USE_AUTHORIZE, USE_ACCESS_FILTER],
+   restricted: [USE_AUTHORIZE, USE_ACCESS_FILTER],
+   security: [USE_AUTHORIZE, USE_ACCESS_FILTER, USE_CLASSIFICATION],
+   protected: [USE_AUTHORIZE, USE_ACCESS_FILTER, USE_CLASSIFICATION],
+   secured: [USE_SECURE, USE_AUTHORIZE, USE_ACCESS_FILTER],
+   private: [USE_INDEX_MODEL, USE_AUTHORIZE],
+   // Nothing in Publisher does this ({@link MASKING_WORDS}).
+   mask: [USE_CLASSIFICATION, USE_CARRIES],
+   masked: [USE_CLASSIFICATION, USE_CARRIES],
+   redact: [USE_CLASSIFICATION, USE_CARRIES],
+};
+
+/** The words that ask for a value to be hidden, which nothing here does. */
+const MASKING_WORDS: ReadonlySet<string> = new Set([
+   "mask",
+   "masked",
+   "redact",
+]);
+
+/**
+ * The advice for a note whose bracketed name is one of {@link ACCESS_WORDS},
+ * in any case or spacing, or `undefined`. A name with a `/`, `.` or `:`
+ * (`#(acme/private)`) is another tool's and never matches; nor does a bare tag
+ * (`# private`), which is the renderer's.
+ */
+export function accessWordAdvice(text: string): string | undefined {
+   const note = text.trimStart();
+   if (!BRACKETED_NOTE.test(note.replace(/^##/, "#"))) return undefined;
+   const opened = INDEX_ROUTE_WORD.exec(note);
+   const word = opened?.[1];
+   if (opened === null || word === undefined) return undefined;
+   const after = note.slice(opened[0].length);
+   if (/^[/.:]/.test(after)) return undefined;
+   // After a space (`# (private) …`) only a whole bracketed name is one, as
+   // the near-miss scan reads it, and `# { private }` is a tag's properties.
+   if (routeOfNote(note) === "" && !/^\s*[)\]>]/.test(after)) return undefined;
+   const folded = foldRouteName(word);
+   if (!Object.hasOwn(ACCESS_WORDS, folded)) return undefined;
+   const uses = ACCESS_WORDS[folded]
+      .map(({ use, does }) => `${use}, which ${does}`)
+      .join(", or ");
+   return (
+      (MASKING_WORDS.has(folded)
+         ? "nothing in Publisher masks a value: "
+         : "") +
+      `use ${uses}; for another tool's annotation, put the tool's name in ` +
+      `it, as in \`#(acme/${word})\``
+   );
+}
 
 /**
  * The word a route's codes are spelled with: `persist` for `#@`, the route
@@ -1827,6 +1991,8 @@ export interface AnnotationFinding {
    outcome: "malformed" | "unservable" | "deprecated";
    /** Stable, for counting and for clients: `persist-unknown-key`. */
    code: string;
+   /** Every code of a finding that has more than one, `code` first. */
+   codes?: readonly string[];
    /**
     * For an `unservable` finding that is a refusal: its bounded
     * `RefusedSource.reason` (`table_name_collision`), carried as the

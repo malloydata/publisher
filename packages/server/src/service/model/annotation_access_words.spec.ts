@@ -1,0 +1,381 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Notes an author may take for protection and Publisher does not read: words
+ * that sound like an access rule, and near misses of the routes that govern
+ * access or classification. Each warns with `annotation-access-near-miss` in
+ * its `codes` and says 0.31.0 fails the load on it; every other near miss
+ * says a published version keeps loading. Nothing here changes what loads.
+ */
+
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   FixedConnectionMap,
+   InMemoryURLReader,
+   Runtime,
+} from "@malloydata/malloy";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { testFileURL } from "../../test_helpers/test_file_url";
+import {
+   editDistance,
+   foldRouteName,
+   isGovernanceRoute,
+   PUBLISHER_ROUTES,
+} from "../core/annotations/annotation_reader";
+import { parsePackageName } from "../core/identity";
+import { Environment } from "../environment/environment";
+import {
+   ANNOTATION_ACCESS_NEAR_MISS_CODE,
+   ANNOTATION_NEAR_MISS_CODE,
+   annotationNearMisses,
+   authoredNotes,
+} from "./annotation_near_miss";
+
+const scan = (text: string) => annotationNearMisses([{ text }]);
+
+const ACCESS_CODES = [
+   ANNOTATION_NEAR_MISS_CODE,
+   ANNOTATION_ACCESS_NEAR_MISS_CODE,
+];
+const EVERY_LOAD =
+   "0.31.0 fails the load on it, versions already published included";
+const NEW_PUBLISH =
+   "0.31.0 refuses a new publish with it, and a version already published keeps loading, with this warning";
+
+/** Each word, and every annotation (or file) its warning names. */
+const WORDS: [string, string[]][] = [
+   ["classify", ["#(classification)"]],
+   ["classified", ["#(classification)"]],
+   ["sensitive", ["#(classification)"]],
+   ["confidential", ["#(classification)"]],
+   ["pii", ["#(classification)"]],
+   ["phi", ["#(classification)"]],
+   ["auth", ["#(authorize)"]],
+   ["authz", ["#(authorize)"]],
+   ["authorization", ["#(authorize)"]],
+   ["authorized", ["#(authorize)"]],
+   ["permission", ["#(authorize)"]],
+   ["permissions", ["#(authorize)"]],
+   ["row_filter", ["#(access_filter)"]],
+   ["row_access", ["#(access_filter)"]],
+   ["row_level_security", ["#(access_filter)"]],
+   ["rls", ["#(access_filter)"]],
+   ["access", ["#(authorize)", "#(access_filter)"]],
+   ["allow", ["#(authorize)", "#(access_filter)"]],
+   ["deny", ["#(authorize)", "#(access_filter)"]],
+   ["restrict", ["#(authorize)", "#(access_filter)"]],
+   ["restricted", ["#(authorize)", "#(access_filter)"]],
+   ["security", ["#(authorize)", "#(access_filter)", "#(classification)"]],
+   ["protected", ["#(authorize)", "#(access_filter)", "#(classification)"]],
+   ["secured", ["#(secure)", "#(authorize)", "#(access_filter)"]],
+   ["private", ["index.malloy", "#(authorize)"]],
+   ["mask", ["#(classification)", "#(carries)"]],
+   ["masked", ["#(classification)", "#(carries)"]],
+   ["redact", ["#(classification)", "#(carries)"]],
+];
+
+describe("a word that sounds like an access rule", () => {
+   for (const [word, names] of WORDS) {
+      for (const text of [`#(${word})`, `##(${word})`]) {
+         it(`${text} warns, naming ${names.join(" and ")}`, () => {
+            const findings = scan(text);
+            expect(findings).toHaveLength(1);
+            expect(findings[0]).toMatchObject({
+               code: ANNOTATION_NEAR_MISS_CODE,
+               codes: ACCESS_CODES,
+               outcome: "unservable",
+            });
+            expect(findings[0].message).toContain(EVERY_LOAD);
+            for (const name of names) {
+               expect(findings[0].rewrite).toContain(`${name}\``);
+            }
+            expect(findings[0].rewrite).toContain(`\`#(acme/${word})\``);
+         });
+      }
+
+      it(`#(acme/${word}) is another tool's, and never warns`, () => {
+         for (const text of [
+            `#(acme/${word}) x`,
+            `##(acme/${word})`,
+            `#(${word}/acme) x`,
+            `#(acme.${word})`,
+            `#(acme:${word})`,
+         ]) {
+            expect(scan(text)).toEqual([]);
+         }
+      });
+   }
+
+   it("is found in any case or spacing, with a payload or without", () => {
+      for (const text of [
+         "#(Private)",
+         "#(ROW-FILTER) region = $REGION",
+         "#(rowFilter)",
+         "#( mask )",
+         "# (mask) ssn",
+         "## (private)",
+         "#[private]",
+         "#(private)x",
+         '#(sensitive "ssn")',
+         "#|(private)\nnot for agents\n",
+      ]) {
+         expect({ text, codes: scan(text).map((f) => f.codes) }).toEqual({
+            text,
+            codes: [ACCESS_CODES],
+         });
+      }
+   });
+
+   it("is no route and no tag Publisher owns, and its bare tag is left alone", () => {
+      const owned = [
+         ...Object.keys(PUBLISHER_ROUTES),
+         ...Object.keys(PUBLISHER_ROUTES[""].ownedTags ?? {}),
+      ].map(foldRouteName);
+      for (const [word] of WORDS) {
+         expect(owned).not.toContain(foldRouteName(word));
+         expect(scan(`# ${word}`)).toEqual([]);
+         expect(scan(`# ${word}=1`)).toEqual([]);
+      }
+   });
+
+   it("leaves a render tag and a longer name alone", () => {
+      for (const text of [
+         "# private",
+         "# mask=1",
+         "# { private }",
+         "# {private=1}",
+         "#(private_label) x",
+         "#(masking) x",
+         "#(hidden)",
+         "#(internal)",
+         "#(class) x",
+      ]) {
+         expect(scan(text)).toEqual([]);
+      }
+   });
+});
+
+describe("a near miss", () => {
+   it("of a route that governs access or classification carries the access code", () => {
+      for (const [text, route] of [
+         ["#(authorizes) x", "authorize"],
+         ["#(access_filters) x", "access_filter"],
+         ["#(secures)", "secure"],
+         ["#(SECURE)", "secure"],
+         ["#(secure)x", "secure"],
+         ['#(clasification) "phi.x"', "classification"],
+         ['# (classification) "phi.x"', "classification"],
+         ['#(carry) ["none"]', "carries"],
+      ] as const) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({
+            route,
+            code: ANNOTATION_NEAR_MISS_CODE,
+            codes: ACCESS_CODES,
+            outcome: "unservable",
+         });
+         expect(findings[0].message).toContain(EVERY_LOAD);
+      }
+   });
+
+   it("of any other route does not, and says a published version keeps loading", () => {
+      for (const text of ["#(docs) x", "#(db_meta) description=x", "#(dbtt)"]) {
+         const [finding, ...rest] = scan(text);
+         expect(rest).toEqual([]);
+         expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
+         expect(finding.codes).toBeUndefined();
+         expect(finding.message).toContain(NEW_PUBLISH);
+      }
+   });
+
+   it("of a materialization route still fails the load, and promises nothing", () => {
+      const [finding] = scan('#(materialise) name="t"');
+      expect(finding).toMatchObject({
+         code: "materialization-near-miss",
+         outcome: "malformed",
+      });
+      expect(finding.message).not.toContain("0.31.0");
+   });
+});
+
+describe("the registry's `governs`", () => {
+   it("marks the five routes that govern access or classification", () => {
+      const governing = Object.entries(PUBLISHER_ROUTES)
+         .filter(([, spec]) => spec.governs !== "none")
+         .map(([route, spec]) => [route, spec.governs]);
+      expect(governing.sort()).toEqual([
+         ["access_filter", "access"],
+         ["authorize", "access"],
+         ["carries", "classification"],
+         ["classification", "classification"],
+         ["secure", "access"],
+      ]);
+   });
+
+   it("is never in doubt: no word is a near miss of a governing route and of another", () => {
+      // A near miss is within two edits, so two routes more than four apart
+      // share none.
+      const routes = Object.keys(PUBLISHER_ROUTES).filter((r) =>
+         /^[a-z]/.test(r),
+      );
+      const close = routes.filter(isGovernanceRoute).flatMap((governing) =>
+         routes
+            .filter((other) => !isGovernanceRoute(other))
+            .filter(
+               (other) =>
+                  editDistance(
+                     foldRouteName(governing),
+                     foldRouteName(other),
+                  ) <= 4,
+            )
+            .map((other) => [governing, other]),
+      );
+      expect(close).toEqual([]);
+   });
+});
+
+describe("on the output of a named query or a query-shaped source", () => {
+   const duckdb = new DuckDBConnection("duckdb");
+   afterAll(async () => {
+      await duckdb.close();
+   });
+
+   async function findings(model: string) {
+      const url = testFileURL("m.malloy");
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(new Map([[url, model]])),
+         connections: new FixedConnectionMap(
+            new Map([["duckdb", duckdb]]),
+            "duckdb",
+         ),
+      });
+      const model_ = await runtime.loadModel(new URL(url)).getModel();
+      return annotationNearMisses(authoredNotes(model_._modelDef));
+   }
+
+   const RAW = 'duckdb.sql("SELECT 1 AS a")';
+   const shapes: [string, (note: string) => string][] = [
+      [
+         "a source's output",
+         (note) =>
+            `source: s is ${RAW} -> {\n  group_by:\n    ${note}\n    b is a\n}\n`,
+      ],
+      [
+         "a source's earlier stage",
+         (note) =>
+            `source: s is ${RAW} -> {\n  group_by:\n    ${note}\n    b is a\n} -> { group_by: b }\n`,
+      ],
+      [
+         "a named query's output",
+         (note) =>
+            `query: q is ${RAW} -> {\n  group_by:\n    ${note}\n    b is a\n}\n`,
+      ],
+   ];
+   for (const [where, model] of shapes) {
+      for (const note of [
+         '#(clasification) "phi.x"',
+         '#(carry) ["none"]',
+         "#(secures)",
+         "#(authorizes) x",
+         "#(access_filters) x",
+         "#(private)",
+      ]) {
+         it(`${note} on ${where} warns`, async () => {
+            const found = await findings(model(note));
+            expect(found.map((f) => [f.codes, f.outcome])).toEqual([
+               [ACCESS_CODES, "unservable"],
+            ]);
+            expect(found[0].message).toContain(EVERY_LOAD);
+         });
+      }
+   }
+
+   it("a misspelled gate on a named query's output warns, saying to move it", async () => {
+      for (const [note, route] of [
+         ["#(authorise) a = 1", "authorize"],
+         ["#(acess_filter) a = 1", "access_filter"],
+      ]) {
+         const found = await findings(shapes[2][1](note));
+         expect(found.map((f) => [f.codes, f.outcome])).toEqual([
+            [ACCESS_CODES, "unservable"],
+         ]);
+         expect(found[0].message).toContain(EVERY_LOAD);
+         expect(found[0].rewrite).toBe(
+            `write \`#(${route})\` on the \`source:\` statement it is for, or remove it`,
+         );
+      }
+   });
+
+   it("a near miss of any other route there still does not warn", async () => {
+      expect(await findings(shapes[2][1]("#(docs) x"))).toEqual([]);
+   });
+});
+
+describe("a loaded package", () => {
+   const dirs: string[] = [];
+   afterEach(() => {
+      for (const dir of dirs.splice(0)) {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   async function load(model: string) {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "access-words-"));
+      dirs.push(root);
+      const envPath = path.join(root, "env");
+      fs.mkdirSync(envPath, { recursive: true });
+      writePackageFiles(
+         path.join(envPath, "pkg"),
+         { "model.malloy": model },
+         { manifest: { name: "pkg", version: "1.0.0" } },
+      );
+      const env = await Environment.create("testEnv", envPath, []);
+      await env.addPackage("pkg");
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      return pkg.getPackageMetadata().warnings ?? [];
+   }
+   const RAW = 'source: raw is duckdb.sql("SELECT 1 AS a")\n';
+
+   it("loads with the words, both codes on each warning", async () => {
+      const warnings = await load(
+         `##(restricted)\n${RAW}#(private)\nsource: s is raw\n`,
+      );
+      expect(
+         warnings
+            .filter((w) => w.code === ANNOTATION_NEAR_MISS_CODE)
+            .map((w) => [w.subject, w.codes, w.severity]),
+      ).toEqual([
+         [undefined, ACCESS_CODES, "warn"],
+         ["s", ACCESS_CODES, "warn"],
+      ]);
+   });
+
+   it("gives #(agent-hidden) both its codes, and says what 0.31.0 does", async () => {
+      const warnings = await load(`${RAW}#(agent-hidden)\nsource: s is raw\n`);
+      const [warning] = warnings.filter(
+         (w) => w.code === "deprecated-agent-hidden",
+      );
+      expect(warning?.codes).toEqual([
+         "deprecated-agent-hidden",
+         "agent-hidden-deprecated",
+      ]);
+      expect(warning?.message).toContain(NEW_PUBLISH);
+   });
+
+   it("still refuses a misspelled gate, with the words beside it or not", async () => {
+      for (const note of [
+         "#(authorise) a = 1",
+         "#(private)\n#(authorise) a = 1",
+      ]) {
+         await expect(
+            load(`${RAW}${note}\nsource: s is raw\n`),
+         ).rejects.toThrow("These annotations are never enforced");
+      }
+   });
+});

@@ -825,6 +825,12 @@ export function gateNearMissOf(text: string): string | undefined {
            `the model will not load until it is spelled as the gate it means`;
 }
 
+/** The gate route one near-miss spelling meant, or `undefined` when `text` is none. */
+export function gateNearMissRoute(text: string): string | undefined {
+   const [first] = collectAuthorizeNearMissesAllRoutes([text]);
+   return first === undefined ? undefined : guessedNearMissRoute(first);
+}
+
 export function assertNoAuthorizeNearMisses(found: readonly string[]): void {
    if (found.length === 0) return;
    const unique = [...new Set(found)];
