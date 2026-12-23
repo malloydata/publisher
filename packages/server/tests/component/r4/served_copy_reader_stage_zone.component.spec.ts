@@ -263,6 +263,7 @@ source: beside_nest is raw -> {
   group_by: id, visit_day is ts.day
   nest: n is { group_by: visit_week is ts.week }
 }
+source: visits_in_paris is visits extend { timezone: 'Europe/Paris' }
 #(materialize) name="tokyo_visits_t"
 source: tokyo_visits is visits extend {
   timezone: 'Asia/Tokyo'
@@ -346,6 +347,11 @@ const CASES: [string, string, Outcome][] = [
       "a stored day beside a nest, one zone in both",
       "run: beside_nest -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
       "table",
+   ],
+   [
+      "a query with an extend: block, over a source given the zone",
+      "run: visits_in_paris -> { extend: { dimension: two is 2 } group_by: id, visit_day }",
+      "live",
    ],
    [
       "a day read in a nest that runs in its source's zone",

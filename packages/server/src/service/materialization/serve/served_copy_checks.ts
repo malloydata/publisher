@@ -15,6 +15,7 @@
 import type { ModelDef } from "@malloydata/malloy";
 import { compileFacts, type CompileFacts } from "../../model/compile_facts";
 import {
+   fixedZoneOf,
    nestsOf,
    queryTimezoneOf,
    sameZone,
@@ -227,7 +228,8 @@ export function sourceZoneDiffers(
  * `ny is orders extend { timezone: … }`, which its text never names, else the
  * default); `set`, every zone its text sets, a later stage's or a nest's
  * included, with the source's when it nests (a nest that sets none runs in
- * the source's zone, whatever its stage sets); and `chain`, the `sourceID`s the source derives from. A joined
+ * the source's zone, whatever its stage sets) or has an `extend:` block (which
+ * sets that zone aside, so only a table built in both is read); and `chain`, the `sourceID`s the source derives from. A joined
  * source's own `timezone:` is not applied through the join, so a table read
  * through one is read in `read` too. `stage`: the zone the query's first
  * stage computes in on the served copy, as Malloy resolves it (its own
@@ -257,11 +259,8 @@ export function readZonesOf(
       const chain = map.chainOf(struct);
       const first = (
          Array.isArray(view.pipeline) ? view.pipeline[0] : undefined
-      ) as { queryTimezone?: unknown } | undefined;
-      const own =
-         typeof first?.queryTimezone === "string"
-            ? first.queryTimezone
-            : undefined;
+      ) as { extendSource?: unknown } | undefined;
+      const own = fixedZoneOf(first);
       // The author's source of the same name keeps a zone it inherits, which
       // its re-root in the copy can drop.
       const name = structRefName(view.structRef);
@@ -272,17 +271,18 @@ export function readZonesOf(
                  compiled.authorModelDef as never,
               )
             : undefined;
-      const sourceZone = chainZoneOf(map, struct);
+      const sourceZone =
+         chainZoneOf(map, struct) ??
+         (author !== undefined
+            ? chainZoneOf(SourceMap.of(compiled.authorModelDef), author)
+            : undefined);
+      const nestsOrExtends =
+         nestsOf(first).length > 0 || first?.extendSource !== undefined;
       return {
-         read:
-            own ??
-            sourceZone ??
-            (author !== undefined
-               ? chainZoneOf(SourceMap.of(compiled.authorModelDef), author)
-               : undefined),
+         read: own ?? sourceZone,
          set: [
             ...queryTimezones(view.query),
-            ...(sourceZone && nestsOf(first).length > 0 ? [sourceZone] : []),
+            ...(sourceZone && nestsOrExtends ? [sourceZone] : []),
          ],
          chain: new Set(chain),
          ...((struct as { query?: unknown }).query === undefined

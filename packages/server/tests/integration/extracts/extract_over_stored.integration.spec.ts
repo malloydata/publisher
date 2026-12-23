@@ -482,6 +482,21 @@ source: e_zm is credible.table('e_zm') extend { measure: n is count() }
    zoned_two_stages: {
       text: zonedPassed("Europe/Paris", " } -> { group_by: id, order_day"),
    },
+   unzoned_choice: {
+      text: `${H}source: d is pg.table('public.orders') -> { group_by: id, day_x is updated_at.day, day_y is updated_at.month } extend { primary_key: id }
+#(materialize) inline=["d"]
+source: chosen is pg.table('public.orders') extend {
+  primary_key: id
+  join_one: d on id = d.id
+  dimension: order_day is pick d.day_x when id > 1 else d.day_y
+}
+
+#(extract) into="credible.e_uc" freshness.window="1h"
+query: e_uc_extract is chosen -> { group_by: id, order_day }
+
+source: e_uc is credible.table('e_uc') extend { measure: n is count() }
+`,
+   },
    zoned_reader: {
       text: `${H}#(materialize)
 source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
@@ -1004,6 +1019,15 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          );
          expect([pkg, copy.rows]).toEqual([pkg, [{ order_day: day }] as never]);
       }
+
+      const chosen = await run("unzoned_choice");
+      expect(chosen.manifest?.failures ?? {}).toEqual({});
+      const days = (source: string) =>
+         query(
+            "unzoned_choice",
+            `run: ${source} -> { group_by: id, order_day; order_by: id }`,
+         );
+      expect((await days("e_uc")).rows).toEqual((await days("chosen")).rows);
 
       const built = await run("zoned_reader");
       const copied = await query(

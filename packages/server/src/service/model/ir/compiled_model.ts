@@ -198,6 +198,23 @@ export function queryStageZone(
    return joinsZonedQuery(def) ? undefined : ownStageZone(def);
 }
 
+/** The `timezone:` a compiled source or stage sets. */
+function zoneOf(node: unknown): string | undefined {
+   const zone = (node as { queryTimezone?: unknown } | null)?.queryTimezone;
+   return typeof zone === "string" && zone !== "" ? zone : undefined;
+}
+
+/**
+ * The zone a query's stage runs in whatever it reads: the one it sets, else
+ * UTC where it has an `extend:` block, which keeps Malloy from passing on
+ * the zone of what it reads. Undefined when it runs in that. A nest's
+ * `extend:` changes nothing.
+ */
+export function fixedZoneOf(stage: unknown): string | undefined {
+   const extended = (stage as { extendSource?: unknown } | null)?.extendSource;
+   return zoneOf(stage) ?? (extended === undefined ? undefined : "UTC");
+}
+
 /** {@link queryStageZone}, whatever a joined source's query computed in. */
 export function ownStageZone(
    def: unknown,
@@ -207,10 +224,6 @@ export function ownStageZone(
    )?.query;
    const stages = Array.isArray(query?.pipeline) ? query.pipeline : [];
    if (stages.length === 0) return undefined;
-   const zoneOf = (x: unknown) => {
-      const z = (x as { queryTimezone?: unknown } | null)?.queryTimezone;
-      return typeof z === "string" && z !== "" ? z : undefined;
-   };
    const base = query?.structRef as
       | { query?: unknown; type?: unknown }
       | null
@@ -223,7 +236,7 @@ export function ownStageZone(
    ) {
       return undefined;
    }
-   const own = stages.map(zoneOf);
+   const own = stages.map(fixedZoneOf);
    const zones = own.filter((z) => z !== undefined) as (string | undefined)[];
    if (own.some((z) => z === undefined)) zones.push(zoneOf(base));
    const [first, ...rest] = zones;
@@ -237,6 +250,8 @@ export function ownStageZone(
  * The rule: they have one zone only when every stage its query reads through
  * (its own, its base's, its joins', a nest's included) runs in the same one.
  * Where a day was cut is not traced: no stage could have cut it in another.
+ * Malloy keeps no stage's zone in the compiled model; day_cut_zone.spec.ts
+ * compares the ones derived here with the SQL it writes.
  */
 export function dayCutZone(
    def: unknown,
@@ -279,12 +294,10 @@ function stageZonesInto(zones: Set<string>, def: unknown, depth = 0): void {
       zones.add(NO_ONE_ZONE);
       return;
    }
-   const zoneOf = (x: unknown) =>
-      (x as { queryTimezone?: string } | null)?.queryTimezone || undefined;
    // The zone of what the stage reads: its base, or the stage before it.
    let input = zoneOf(base);
    for (const stage of stages) {
-      const zone = zoneOf(stage) ?? input;
+      const zone = fixedZoneOf(stage) ?? input;
       zones.add(zone ?? "UTC");
       for (const nest of nestsOf(stage)) {
          if (nest.length === 0) zones.add(NO_ONE_ZONE);
@@ -381,7 +394,7 @@ export function joinsZonedQuery(def: unknown, depth = 0): boolean {
 }
 
 /** The joins a query's own stages reach: every one, where a stage records none. */
-export function reachedJoins(query: {
+function reachedJoins(query: {
    structRef?: unknown;
    pipeline?: unknown;
 }): unknown[] {

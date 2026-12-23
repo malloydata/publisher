@@ -3047,6 +3047,8 @@ export function staleOnChain(
  * (`joinedTruncations`), and with no read checks is left out. A source with no zone
  * keeps its columns (`restated`), built in the source's own zone, and a
  * query that reads one in another zone is declined (`checkZonedColumns`).
+ * A truncation inside a nest is none of these: it is stored whole, in its
+ * array, and read back as it is, so it needs no zone.
  */
 function zonedTruncations(
    columns: readonly ServedColumn[],

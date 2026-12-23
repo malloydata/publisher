@@ -10,7 +10,11 @@
  * nothing here compiles.
  */
 
-import { dayCutZone, sameZone } from "../../model/ir/compiled_model";
+import {
+   anyTimezone,
+   dayCutZone,
+   sameZone,
+} from "../../model/ir/compiled_model";
 import { activeName } from "../../model/ir/fields";
 import { fieldPathsIn } from "../reads/gate_paths";
 
@@ -29,24 +33,43 @@ interface Field extends Source {
    timeframe?: unknown;
 }
 
-/** The expression nodes whose value comes only from the fields they name. */
+/** The expression nodes that give a value of a field they name, or none. */
 const READ_WHOLE: ReadonlySet<unknown> = new Set([
    "field",
    "trunc",
    "delta",
    "cast",
    "case",
+   "coalesce",
+   "()",
    "null",
    "timestampLiteral",
    "timestamptzLiteral",
    "dateLiteral",
+   // What a `pick` compares.
+   "=",
+   "!=",
+   ">",
+   "<",
+   ">=",
+   "<=",
+   "and",
+   "or",
+   "not",
+   "is-null",
+   "is-not-null",
+   "true",
+   "false",
+   "stringLiteral",
+   "numberLiteral",
 ]);
 
 /**
  * The zones the days `path` reads were cut in, from `source`: through its
  * joins and its dimensions, to each truncation a query-shaped source outputs.
  * Empty when it reads none: a day a source cuts in a dimension of its own is
- * cut in its reader's zone. What is not recognized has no one zone.
+ * cut in its reader's zone. What is not recognized has no one zone, unless
+ * nothing in reach sets one: then every day was cut in UTC.
  *
  * `cutBy` is the source whose query cut the days found here, null when the
  * caller reads those itself.
@@ -61,7 +84,9 @@ export function cutZonesOf(
    const field = (Array.isArray(fields) ? fields : []).find(
       (f) => activeName(f) === path[0],
    );
-   if (field === undefined || seen.has(field)) return [undefined];
+   if (field === undefined || seen.has(field)) {
+      return anyTimezone(source) ? [undefined] : [];
+   }
    const within = new Set([...seen, field]);
    if (field.join !== undefined) {
       const isRecord = field.type === "record" || field.type === "array";
@@ -69,7 +94,7 @@ export function cutZonesOf(
       return cutZonesOf(field, path.slice(1), by, within);
    }
    if (field.e !== undefined) {
-      if (!readWhole(field.e)) return [undefined];
+      if (!readWhole(field.e) && anyTimezone(source)) return [undefined];
       return fieldPathsIn(field.e).flatMap((p) =>
          cutZonesOf(source, p, cutBy, within),
       );
