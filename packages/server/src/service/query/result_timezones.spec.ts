@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { SingleConnectionRuntime } from "@malloydata/malloy";
+import { SingleConnectionRuntime, type Result } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import { buildQueryEnvelope } from "../../mcp/query_envelope";
 import type { ResultColumn } from "../../mcp/result_columns";
 import { serializeWithinCaps } from "./query_execution";
+import { resultTimezones } from "./result_timezones";
 
 // Real queries on DuckDB, through the wrap the server uses: Malloy's own
 // schema is what loses a nested zone, so a hand-written one proves nothing.
@@ -33,12 +34,14 @@ afterAll(() => connection.close());
 /** Each timestamp column of `query`, by dotted path: its value and zone. */
 async function timestamps(
    query: string,
+   stored = false,
 ): Promise<Record<string, { value: string; timezone?: string }>> {
    const result = await runtime.loadModel(MODEL).loadQuery(query).run();
    const { wrapped, timezones } = serializeWithinCaps(result, {
       maxRows: 100,
       maxBytes: 1_000_000,
       source: "model_query",
+      timezones: { stored },
    });
    const envelope = buildQueryEnvelope(
       result.data.value,
@@ -133,14 +136,13 @@ describe("the zone _columns gives a timestamp", () => {
    });
 
    it.each([
-      ["a pick that cuts each value", "pick ts.day when c = 'x' else ts.day"],
-      ["a pick with a null", "pick ts.day when (c = 'x' or c = 'y') else null"],
-      ["a fallback to another cut", "ts.day ?? ts.day"],
-      ["a day already cut, cut again", "greatest(dy.day, ts.day)"],
-      ["a computed instant", "(ts + 1 hour).day"],
+      ["a cut in an aggregate", "max(ts.day)"],
+      ["a cut in the other aggregate", "min(ts.day)"],
+      ["a quoted name", "`ts`.day"],
+      ["a day already cut, cut again", "dy.day"],
    ])("is the query's for %s", async (_what, expression) => {
       const found = await timestamps(
-         `run: paris_rows -> { timezone: 'America/Denver'; group_by: x is ${expression} }`,
+         `run: paris_rows -> { timezone: 'America/Denver'; ${/^m(ax|in)\(/.test(expression) ? "aggregate" : "group_by"}: x is ${expression} }`,
       );
       expect(found).toEqual({
          x: { value: DENVER_DAY, timezone: "America/Denver" },
@@ -188,6 +190,18 @@ describe("the zone _columns gives a timestamp", () => {
          "dy",
          PARIS_DAY,
       ],
+      [
+         "a choice between two cuts, which it does not follow",
+         "run: denver -> { group_by: x is pick ts.day when c = 'x' else null }",
+         "x",
+         DENVER_DAY,
+      ],
+      [
+         "a cut of a computed value, which it does not follow",
+         "run: denver -> { group_by: x is (ts + 1 hour).day }",
+         "x",
+         DENVER_DAY,
+      ],
       ...[
          "pick dy when c = 'x' else ts.day",
          "dy ?? ts.day",
@@ -207,4 +221,61 @@ describe("the zone _columns gives a timestamp", () => {
          expect(await timestamps(query)).toEqual({ [path]: { value } });
       });
    }
+
+   it("is worked out only when the caller asks, as MCP does and REST does not", async () => {
+      const result = await runtime
+         .loadModel(MODEL)
+         .loadQuery("run: denver -> { group_by: ts }")
+         .run();
+      const caps = {
+         maxRows: 100,
+         maxBytes: 1_000_000,
+         source: "model_query",
+      } as const;
+      expect(serializeWithinCaps(result, caps).timezones).toBeUndefined();
+   });
+
+   it("is left out for a value with no timeframe when a stored table answered", async () => {
+      // A stored nest's day has lost its timeframe, so it looks like `ts`.
+      const query = "run: denver -> { group_by: ts, dy is ts.day }";
+      const dy = { value: DENVER_DAY, timezone: "America/Denver" };
+      expect(await timestamps(query, true)).toEqual({
+         ts: { value: INSTANT },
+         dy,
+      });
+      expect(await timestamps(query)).toEqual({
+         ts: { value: INSTANT, timezone: "America/Denver" },
+         dy,
+      });
+   });
+
+   it("reads an expression of any length in time linear in it", () => {
+      const zoneOf = (sourceExpression: string) =>
+         resultTimezones(
+            {
+               _queryResult: {
+                  structs: [
+                     {
+                        fields: [
+                           {
+                              type: "timestamp",
+                              name: "x",
+                              timeframe: "day",
+                              resultMetadata: { sourceExpression },
+                           },
+                        ],
+                     },
+                  ],
+               },
+            } as unknown as Result,
+            { stored: false },
+         ).get("x")?.timezone;
+      expect(zoneOf(`${"t".repeat(90_000)}.day`)).toBe("UTC");
+      // At 90,000 characters these took 10 s; quadratic, a million would
+      // take twenty minutes, past any timeout.
+      for (const unit of ["t", "t.", ".day", "day.", "`", "max(", "ts.day "])
+         expect(zoneOf(`${unit.repeat(1_000_000 / unit.length)}!`)).toBe(
+            undefined,
+         );
+   });
 });

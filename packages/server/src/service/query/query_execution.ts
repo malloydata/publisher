@@ -283,15 +283,17 @@ export function serializeWithinCaps(
       maxBytes: number;
       source: QueryCapSource;
       compact?: boolean;
+      /** Work out the columns' zones; `stored`: a stored table answered. */
+      timezones?: { stored: boolean };
    },
 ): {
    wrapped: Malloy.Result;
    serialized: string;
-   timezones: ColumnTimezones;
+   timezones?: ColumnTimezones;
 } {
    assertWithinModelRowLimit(result.totalRows, caps.maxRows, caps.source);
    fillDeclaredRecordKeys(result);
-   const timezones = resultTimezones(result);
+   const timezones = caps.timezones && resultTimezones(result, caps.timezones);
    const wrapped = wrapResultShape(result);
    const serialized = stringifyQueryResponse(
       caps.compact ? result.data.value : wrapped,

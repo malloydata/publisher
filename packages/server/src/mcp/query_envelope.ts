@@ -159,7 +159,6 @@ export function buildQueryEnvelope(
 
    const envelope: QueryEnvelope = {
       rows,
-      _columns: resultColumns(result, timezones),
       _meta: {
          schema: result.schema,
          annotations: result.annotations ?? [],
@@ -191,11 +190,25 @@ export function buildQueryEnvelope(
          `This is not a complete result: add an explicit limit, aggregate, or filter rather than reporting these rows as the whole set.`;
    }
 
-   return fitToBudget(envelope, limit);
+   // `_columns` restates `_meta.schema`, so it goes before any row does: an
+   // answer already at the limit without it never builds it, which also bounds
+   // the annotations read to what fits an answer.
+   if (serializeEnvelope(envelope).length > limit) {
+      return fitToBudget(envelope, limit);
+   }
+   const { rows: sent, ...rest } = envelope;
+   const withColumns: QueryEnvelope = {
+      rows: sent,
+      _columns: resultColumns(result, timezones),
+      ...rest,
+   };
+   return serializeEnvelope(withColumns).length <= limit
+      ? withColumns
+      : envelope;
 }
 
 /**
- * Drop rows until the serialized envelope fits, by binary search on the row
+ * Drop rows until an envelope over the limit fits, by binary search on the row
  * count.
  *
  * The marker fields and warning are set BEFORE the search so their size counts
@@ -206,21 +219,10 @@ export function buildQueryEnvelope(
  * empty result. It is reachable: one row with a large text column passes the
  * upstream maxBytes ceiling. The search measures the longer of the two wordings.
  *
- * `_columns` restates `_meta.schema`, so it goes before any row does: an
- * envelope over the limit keeps the rows it would without it.
- *
- * When the envelope without rows or `_columns` already exceeds the limit (a
- * very wide schema), it is returned over-limit rather than emptied further.
+ * When the envelope without rows already exceeds the limit (a very wide
+ * schema), the result is returned over-limit rather than emptied further.
  */
 function fitToBudget(envelope: QueryEnvelope, limit: number): QueryEnvelope {
-   if (serializeEnvelope(envelope).length <= limit) return envelope;
-
-   if (envelope._columns !== undefined) {
-      const withoutColumns = { ...envelope };
-      delete withoutColumns._columns;
-      return fitToBudget(withoutColumns, limit);
-   }
-
    const rows = envelope.rows;
    if (!Array.isArray(rows) || rows.length === 0) return envelope;
    const total = rows.length;

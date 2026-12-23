@@ -410,6 +410,33 @@ describe("resultColumns", () => {
          expect(over._rows_truncated).toBeUndefined();
       });
 
+      it("reads no column of an answer already over the budget without them", () => {
+         let reads = 0;
+         const counted = (fields: number) =>
+            ({
+               connection_name: "duckdb",
+               schema: {
+                  fields: Array.from({ length: fields }, (_, i) =>
+                     // Not enumerable, so only `_columns` reads it.
+                     Object.defineProperty(
+                        {
+                           kind: "dimension",
+                           name: `c${i}`,
+                           type: { kind: "string_type" },
+                        },
+                        "annotations",
+                        { get: () => (reads++, []) },
+                     ),
+                  ),
+               },
+            }) as unknown as Malloy.Result;
+         expect(build(rows, counted(10))._columns).toHaveLength(10);
+         expect(reads).toBeGreaterThan(0);
+         reads = 0;
+         expect("_columns" in build(rows, counted(5_000))).toBe(false);
+         expect(reads).toBe(0);
+      });
+
       it("drops _columns when an answer with no rows fits only without it", () => {
          const labels = {
             connection_name: "duckdb",

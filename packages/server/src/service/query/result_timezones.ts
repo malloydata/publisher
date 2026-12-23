@@ -48,16 +48,22 @@ interface CompiledField {
  *   zone, and a later stage can set another or lose it;
  * - inside a nest an earlier stage built, which can lose its zone;
  * - a truncated value the query only passes on, from an earlier stage or a
- *   query source, which was cut in that stage's zone, or an expression that
- *   may pass one on.
+ *   query source, which was cut in that stage's zone, or any expression that
+ *   is more than one truncation of its own;
+ * - a value with no grain when a stored table answered (`stored`): the table
+ *   can lose the grain of a day inside a nest.
  */
-export function resultTimezones(result: Result): ColumnTimezones {
+export function resultTimezones(
+   result: Result,
+   { stored }: { stored: boolean },
+): ColumnTimezones {
    const root = resultRoot(result) as CompiledField | undefined;
    if (root === undefined) return new Map();
    return timezonesOf(
       root.fields,
       root.queryTimezone ?? "UTC",
       root.resultMetadata?.sourceField === LAST_STAGE,
+      stored,
    );
 }
 
@@ -65,12 +71,13 @@ function timezonesOf(
    fields: CompiledField[] | undefined,
    zone: string | undefined,
    laterStage: boolean,
+   stored: boolean,
 ): ColumnTimezones {
    const zones: ColumnTimezones = new Map();
    for (const field of fields ?? []) {
       const name = field.as ?? field.name;
       if (name !== undefined)
-         zones.set(name, timezoneOf(field, zone, laterStage));
+         zones.set(name, timezoneOf(field, zone, laterStage, stored));
    }
    return zones;
 }
@@ -79,10 +86,11 @@ function timezoneOf(
    field: CompiledField,
    zone: string | undefined,
    laterStage: boolean,
+   stored: boolean,
 ): ColumnTimezone {
    // An array of scalars or of arrays reads as its element does.
    if (field.elementTypeDef && field.elementTypeDef.type !== "record_element")
-      return timezoneOf(field.elementTypeDef, zone, laterStage);
+      return timezoneOf(field.elementTypeDef, zone, laterStage, stored);
    if (field.fields) {
       const nest = field.resultMetadata;
       // Without metadata it is a stored record, or in a later stage maybe a
@@ -94,61 +102,39 @@ function timezoneOf(
          : laterStage
            ? undefined
            : zone;
-      return { fields: timezonesOf(field.fields, inside, laterStage) };
+      return { fields: timezonesOf(field.fields, inside, laterStage, stored) };
    }
-   return zone === undefined || !cutHere(field) ? {} : { timezone: zone };
+   return zone === undefined || !cutHere(field, stored)
+      ? {}
+      : { timezone: zone };
 }
 
 /**
  * Whether the query itself cuts every truncated value the field can hold,
  * rather than passing on one already cut: Malloy says so by the truncation it
- * records, or the field's own expression does ({@link cutsEveryValue}). A
- * value with no grain is an instant, never cut.
+ * records, or the field's own expression does ({@link isOneCut}). A
+ * live value with no grain gets its query's zone, the one an instant reads
+ * in; a stored one may be a day whose grain the table lost.
  */
-function cutHere({ timeframe, resultMetadata }: CompiledField): boolean {
-   if (timeframe === undefined) return true;
+function cutHere(
+   { timeframe, resultMetadata }: CompiledField,
+   stored: boolean,
+): boolean {
+   if (timeframe === undefined) return !stored;
    return (
       resultMetadata?.drillExpression?.kind === "time_truncation" ||
-      cutsEveryValue(resultMetadata?.sourceExpression ?? "", timeframe)
+      isOneCut(resultMetadata?.sourceExpression ?? "", timeframe)
    );
 }
 
 /**
- * Whether an expression's value always comes from its own `.day`: it has one,
- * and names nothing else a value can come from. `pick dy when c = 'x' else
- * ts.day` can give a `dy` that another query cut in another zone, so no one
- * zone is right for it. It reads the text Malloy keeps, so it says no to
- * what it cannot follow, and the zone is then left out.
+ * Whether an expression is nothing but one truncation, `ts.day`, alone or in
+ * one `max(…)` or `min(…)`. Any other, such as
+ * `pick dy when c = 'x' else ts.day`, may give a value that another query cut
+ * in another zone. The caller writes the expression, so the pattern has to
+ * stay linear in its length.
  */
-function cutsEveryValue(expression: string, timeframe: string): boolean {
-   const cut = new RegExp(
-      `(?:\\w+\\s*\\.\\s*)*\\w+\\s*\\.\\s*${timeframe}\\b`,
-      "g",
-   );
-   const call = new RegExp(
-      `((?:\\w+\\.)*)\\w*\\(([^()]*)\\)(\\s*\\.\\s*${timeframe}\\b)?`,
-      "g",
-   );
-   // A quoted name is a name (`day` in quotes is a field), and a string,
-   // a `where:`, a `when` condition or a literal is no value of this one.
-   let rest = expression
-      .replace(/`[^`]*`/g, "name_")
-      .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\{[^{}]*\}/g, " ");
-   let cuts = false;
-   for (let before = ""; before !== rest; ) {
-      before = rest;
-      rest = rest.replace(call, (_, path: string, inner: string, own) => {
-         cuts ||= own !== undefined;
-         return own === undefined ? ` ${path} ${inner} ` : " ";
-      });
-   }
-   rest = rest
-      .replace(/\bwhen\b[\s\S]*?(?=\bpick\b|\belse\b|$)/g, " ")
-      .replace(cut, () => {
-         cuts = true;
-         return " ";
-      })
-      .replace(/@[\w:.-]+|\b\d+(?:\.\d+)?\s*[a-z]*/g, " ")
-      .replace(/\b(?:pick|else|null)\b/g, " ");
-   return cuts && !/\w/.test(rest);
+function isOneCut(expression: string, timeframe: string): boolean {
+   const cut = `(?:(?:\\w+|\`[^\`]*\`)\\.)+${timeframe}`;
+   return new RegExp(`^(?:${cut}|(?:max|min)\\(${cut}\\))$`).test(expression);
 }

@@ -20,7 +20,7 @@ import type { ModelQueryResults } from "../service/query/model_serving";
 import { routeOfNote } from "../service/core/annotations/annotation_reader";
 
 /** The zone each timestamp column of a result reads in, by column name. */
-export type ColumnTimezones = ModelQueryResults["timezones"];
+export type ColumnTimezones = NonNullable<ModelQueryResults["timezones"]>;
 type ColumnTimezone = NonNullable<ReturnType<ColumnTimezones["get"]>>;
 
 /** One column of a result, as `_columns` lists it. */

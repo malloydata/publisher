@@ -126,6 +126,8 @@ export async function runModelQuery(
                abortSignal,
                queryMetadataInput: request.queryMetadataInput,
                responseShape: request.shape,
+               // REST sends no zones, so none are worked out for it.
+               columnTimezones: request.surface === "mcp",
             },
             QueryPrivileges.of({
                bypassFilters: request.bypassFilters,

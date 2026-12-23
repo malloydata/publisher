@@ -251,8 +251,8 @@ export interface ModelQueryResults {
     */
    serializedResult: string;
    compactResult: QueryData;
-   /** The zone each timestamp column reads in, which `result` can lose. */
-   timezones: ColumnTimezones;
+   /** The zone each timestamp column reads in, which `result` can lose; only when the request asks. */
+   timezones?: ColumnTimezones;
    modelInfo: Malloy.ModelInfo;
    dataStyles: DataStyles;
    /** Row cap pushed into the SQL: the query's own LIMIT, else the default. */
@@ -2285,6 +2285,8 @@ export class ModelServing {
             ? await ctx.viewCall.live
             : undefined,
       );
+      const readExtracts = (ran.extractReads?.length ?? 0) > 0;
+      const servedFrom = servedFromOf(answer, readExtracts);
       let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
       try {
          serializedWithinCaps = serializeWithinCaps(queryResults, {
@@ -2292,6 +2294,13 @@ export class ModelServing {
             maxBytes: ran.maxBytes,
             source: "model_query",
             compact: (request.responseShape ?? "full") === "compact",
+            timezones: request.columnTimezones
+               ? {
+                    stored:
+                       servedFrom !== undefined &&
+                       servedFrom !== "live_fallback",
+                 }
+               : undefined,
          });
       } catch (err) {
          if (err instanceof PayloadTooLargeError) throw err;
@@ -2305,8 +2314,6 @@ export class ModelServing {
       // Emitted with this size just before report() returns, once nothing left
       // can fail the answer; runQuery's finally covers every earlier throw.
       const servedBytes = responseBytes(serializedResult);
-      const readExtracts = (ran.extractReads?.length ?? 0) > 0;
-      const servedFrom = servedFromOf(answer, readExtracts);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
          status: "success",
