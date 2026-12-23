@@ -20,8 +20,9 @@
 #   write credential beyond the label: the dispatch comes from
 #   merge-when-green's own `gh`.
 # - A push to a release branch (coalesced, one run per merge or fewer): the
-#   `push_select` job runs the same rule over the diff from the last push
-#   run's commit to the new tip, and the suite runs when it matches.
+#   `push_select` job runs the same rule over the diff from the commit of the
+#   last push run that passed to the new tip, and the suite runs when it
+#   matches, or when none has passed.
 # - `workflow_dispatch`, against whatever ref it is dispatched on.
 # - The schedule's `release_branches` job is paused (NIGHTLY_CROSS_PLATFORM)
 #   and on its way out (#2952); a landing's platform run is dispatched by hand.
@@ -170,23 +171,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      # Runs are coalesced, so this run covers every merge since the last push
-      # run that was not dropped: diff from that run's commit, or from the
-      # push's own base when there is none. A base git cannot read (a new
-      # branch, a force push) matches.
+      # This run covers every merge since the last push run that passed: diff
+      # from that run's commit, so a merge a dropped or a failed run covered is
+      # still tested. No such run (a new branch, or GitHub not answering) gives
+      # an empty base, which matches, as does one git cannot read (a force push).
       - id: diff
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
-          BEFORE: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           BASE=$(gh run list --repo "$REPO" --workflow cross-platform-nightly.yml --branch "$BRANCH" \
             --event push --limit 20 --json databaseId,headSha,conclusion \
-            --jq "[.[] | select(.databaseId != $RUN_ID and .conclusion != \"cancelled\")][0].headSha // empty" || true)
-          node scripts/ci/cross-platform-match.mjs --git "${BASE:-$BEFORE}" "$HEAD_SHA"
+            --jq "[.[] | select(.databaseId != $RUN_ID and .conclusion == \"success\")][0].headSha // empty" || true)
+          node scripts/ci/cross-platform-match.mjs --git "$BASE" "$HEAD_SHA"
 
   cross_platform_test:
     name: Cross Platform Tests

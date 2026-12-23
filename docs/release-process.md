@@ -688,9 +688,9 @@ DuckDB `ATTACH`, wall-clock limits; each rule names the release-gate failures it
   cancelled run included), and a pass at an older head counts for nothing. The label, the check's name and its verdict on one commit are `markers.mjs`'s
   (`PLATFORM_LABEL`, `PLATFORM_CHECK`, `platformAtHead`, through the shared `checksVerdict`). A
   fork's branch cannot be dispatched: push its head to a branch here first.
-- **A release branch.** A push run whose coalesced diff, from the last push run's commit, the rule
-  matches also runs the macOS and Windows suites. The landing's platform run on the tip is
-  dispatched by hand (section 3).
+- **A release branch.** A push run whose diff, from the commit of the last push run that passed, the
+  rule matches also runs the macOS and Windows suites, as does one with no passed run before it.
+  The landing's platform run on the tip is dispatched by hand (section 3).
 
 And the drift tier (`bun run test:drift`) runs `scripts/ci/windows-hazards.mjs` over `packages/*/src`
 and the specs. It flags a `path.relative`, `path.join`, `path.resolve`, `path.dirname` or
