@@ -334,6 +334,8 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       const client = new Client(server, ENV);
       const read = async () => {
          await x.probe("gc");
+         // Freed memory the allocator still holds is not a version's.
+         await x.probe("flush");
          return sampleMemory(server, await client.metrics());
       };
       // The first load pays for the worker and the runtime: not one version's cost.
@@ -361,18 +363,14 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
                ((after.mainHeapBytes ?? NaN) - (before.mainHeapBytes ?? NaN)) /
                MIB /
                more;
-            if (JUDGES_MEMORY) {
-               figures[`S5 private MiB a version, ${pkg}`] =
-                  ((held(after) ?? NaN) - (held(before) ?? NaN)) / MIB / more;
-            }
          }
          figures[`S5 disk KiB a version, ${pkg}`] =
             diskBytes(path.join(root, "publisher_data", ENV, pkg)) /
             1024 /
             versions.live.get(pkg)!.size;
       }
-      // Private memory moves in steps far larger than one version, so a
-      // package's own figure says less than all of them together.
+      // Private memory moves in steps of tens of MiB, so only a figure over
+      // every version means anything, and the more versions the better.
       const end = await read();
       if (JUDGES_MEMORY) {
          figures["S5 private MiB a version, all"] =
