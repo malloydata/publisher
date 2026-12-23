@@ -773,7 +773,11 @@ stays loaded, serving nothing, as when every source is refused. A failed `index.
 version whole (422 `VERSION_LOAD_REFUSED`, `load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
 what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
 that could not be found or answered, an error with no diagnostics) fails the load as before, so the
-next load tries again rather than serving a cached refusal. Built in 0.25.0. A
+next load tries again rather than serving a cached refusal. Built in 0.25.0. Since 0.30.0 a refused
+file stays refused until the version loads again: a manifest bind over the loaded copy keeps the
+refusal even once the file compiles, because it derives no build plan, and the one in force leaves the
+file out. Once its cause is gone, `POST …/versions/{v}/checks` with `mode: refused` loads the version
+again, as a restart does; Publisher's own timer does not follow a refused file. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 

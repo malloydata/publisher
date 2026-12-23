@@ -9829,7 +9829,9 @@ components:
           type: boolean
           description: True when the refused source's resolved `freshness.fallback` refuses a live answer, derived from that
             policy and never from its kind - a source declared `refuse`, and an extract (`#(extract)
-            into=`), which resolves to `refuse`. Its readers fail closed rather than answering live while it is refused.
+            into=`), which resolves to `refuse`. It states the declared policy, and does not prove that queries are
+            refused. That depends on whether the plan still holds the table in `sources`, whose fallback then decides, and
+            otherwise on `reason` and on what the source reads without it, live or a stored source that may itself refuse.
             Absent means false.
           readOnly: true
         extractFinding:

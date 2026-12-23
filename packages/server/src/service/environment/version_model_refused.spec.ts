@@ -174,4 +174,42 @@ describe("a version whose model file does not compile", () => {
          .catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ModelRefusedError);
    });
+
+   it("serves again from a versions check, which loads the version and derives its plan with the file", async () => {
+      const first = await boot();
+      const fixed = GOOD.replace("ok", "bad");
+      const published = await publish(first, {
+         "good.malloy": GOOD,
+         "broken.malloy": fixed,
+      });
+      const broken = path.join(
+         storage.envPath,
+         "pkg",
+         published.version.dirName,
+         "broken.malloy",
+      );
+      fs.writeFileSync(broken, BROKEN);
+      await first.closeAllConnections();
+
+      const env = await boot();
+      const refused = await env.getPackage(parsePackageName("pkg"), false);
+      expect([...refused.refusedModelPaths()]).toEqual(["broken.malloy"]);
+      expect(
+         new Set(refused.getBuildPlan()?.omittedFiles?.map((o) => o.reason)),
+      ).toEqual(new Set(["model_refused"]));
+
+      fs.writeFileSync(broken, fixed);
+      const checked = await env.recheckVersion("pkg", "1.0.0", "route");
+      expect(checked).not.toBe(refused);
+      expect([...checked.refusedModelPaths()]).toEqual([]);
+      expect(checked.getBuildPlan()?.omittedFiles ?? []).toEqual([]);
+      const rows = await checked
+         .getModel("broken.malloy")!
+         .runQuery(unrecordedAudit(), {
+            query: "run: bad -> { select: a }",
+            filterParams: {},
+            responseShape: "compact",
+         });
+      expect(rows.compactResult).toEqual([{ a: 1 }]);
+   });
 });

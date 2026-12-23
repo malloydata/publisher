@@ -25,6 +25,8 @@ const MODEL = `##! experimental.persistence
 source: t is lake.table('t')
 #(materialize) name="no_such_schema.by_k"
 source: missing is t -> { group_by: k }
+#(materialize) name="no_such_schema.never_live" freshness.window="1h" freshness.fallback="refuse"
+source: never_live is t -> { group_by: k }
 #(materialize) name="present.by_k"
 source: placed is t -> { group_by: k }
 `;
@@ -118,11 +120,14 @@ describe("a published version whose target schema does not exist", () => {
       });
       contract = first.getInputContract()!;
       expect(reads.length).toBeGreaterThan(0);
-      expect(planned(first)).toEqual(["missing", "placed"]);
+      expect(planned(first)).toEqual(["missing", "never_live", "placed"]);
       expect(refused(first)).toEqual([]);
       const warnings = targetWarnings(first);
-      expect(warnings.map((w) => [w.subject, w.reason, w.severity])).toEqual([
-         ["missing", "container_not_found", "warn"],
+      expect(
+         warnings.map((w) => [w.subject, w.reason, w.neverLive, w.severity]),
+      ).toEqual([
+         ["missing", "container_not_found", false, "warn"],
+         ["never_live", "container_not_found", true, "warn"],
       ]);
       expect(warnings[0].message).toContain('schema "no_such_schema"');
       expect(warnings[0].message).toContain("a run that builds it fails");
@@ -137,7 +142,7 @@ describe("a published version whose target schema does not exist", () => {
          expect(await again.refreshBuildPlan()).toBe(true);
       });
       expect(reads).toEqual([]);
-      expect(planned(again)).toEqual(["missing", "placed"]);
+      expect(planned(again)).toEqual(["missing", "never_live", "placed"]);
       expect(
          Object.values(again.getBuildPlan()!.sources!)
             .map((s) => s.sourceEntityId)
@@ -157,7 +162,7 @@ describe("a published version whose target schema does not exist", () => {
             Object.values(packagePlan.plan?.sources ?? {})
                .map((s) => s.name)
                .sort(),
-         ).toEqual(["missing", "placed"]);
+         ).toEqual(["missing", "never_live", "placed"]);
       });
       expect(reads).toEqual([]);
    });
@@ -167,12 +172,21 @@ describe("a published version whose target schema does not exist", () => {
          (s) => s.name === "missing",
       )!;
       first.noteRunOutcome([source.sourceEntityId!], {});
-      expect(targetWarnings(first)).toEqual([]);
+      expect(targetWarnings(first).map((w) => w.subject)).toEqual([
+         "never_live",
+      ]);
    });
 });
 
 it("an unversioned package still refuses the source at load", async () => {
    const pkg = await load(undefined);
    expect(planned(pkg)).toEqual(["placed"]);
-   expect(refused(pkg)).toEqual([["missing", "container_not_found"]]);
+   expect(refused(pkg)).toEqual([
+      ["missing", "container_not_found"],
+      ["never_live", "container_not_found"],
+   ]);
+   expect(targetWarnings(pkg).map((w) => [w.subject, w.neverLive])).toEqual([
+      ["missing", false],
+      ["never_live", true],
+   ]);
 });

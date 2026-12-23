@@ -542,7 +542,9 @@ describe("planStoresNothing", () => {
       expect(
          planStoresNothing(
             true,
-            plan({ omittedFiles: [{ file: "m.malloy" } as never] }),
+            plan({
+               omittedFiles: [{ file: testFileURL("p", "m.malloy") } as never],
+            }),
             [],
             {},
             false,

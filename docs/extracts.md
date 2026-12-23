@@ -960,7 +960,9 @@ and v1, absent meaning false) says a plan entry's table is the only answer its r
 host never plans or serves it with a live fallback. It is derived from the entry's resolved
 `freshness.fallback`, never from its kind: every extract's entry carries it, since an extract
 resolves to `refuse`, and so does every stored entry, planned or refused, whose declaration says
-`freshness.fallback="refuse"` (since 0.25.0). No entry that falls back live carries it.
+`freshness.fallback="refuse"` (since 0.25.0). No entry that falls back live carries it. A refusal's
+warning in `Package.warnings` always carries it too (since 0.30.0): `true` on `extract-refused`, and
+`null` on a stored source's warning when the plan could not resolve its freshness.
 
 ### Building a generation
 

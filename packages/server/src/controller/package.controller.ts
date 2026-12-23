@@ -547,7 +547,11 @@ export class PackageController {
       await environment.replanIfContainersAppeared(pkg, { bounded: true });
       if (pkg.isBuildPlanUnavailable()) {
          throw new BuildPlanUnavailableError(
-            `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
+            `The build plan of package ${packageName} could not be derived (at load, or after a connection change); the package's warnings say why. ` +
+               (pkg.getVersionId?.() !== undefined
+                  ? "A connection edit that fixes the cause derives it again; for any other cause, publish a new version. "
+                  : "Reload the package to derive it again. ") +
+               "Retrying the read does not.",
          );
       }
       return pkg.getBuildPlan();

@@ -89,6 +89,7 @@ describe("an extract refused at load, on the package's warnings", () => {
             subject: "geo_extract",
             code: "extract-refused",
             reason: "extract_type_unmapped",
+            neverLive: true,
             severity: "warn",
             message:
                'a.malloy:4: [extract-refused] geo_extract (into="lake.geo") is refused at load: extract-type-unmapped: geo_extract.geo is GEOGRAPHY on bq; no DuckDB type holds it exactly',

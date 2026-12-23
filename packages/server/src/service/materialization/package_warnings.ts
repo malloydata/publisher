@@ -85,11 +85,13 @@ const ROLLUP_JOIN_ONE_KEY_REPEATED_CODE = "rollup-join-one-key-repeated";
  * annotation not built here) is `warn`. A malformed one fails the load, so a
  * serving package carries none; it would be `error`. One on a table the plan
  * keeps though no run can build it (`plannedSourceID`) names each of
- * `extracts` that cannot be built for want of it.
+ * `extracts` that cannot be built for want of it, and says as a refusal does
+ * whether that table, in `sources`, is never answered live.
  */
 export function annotationFindingWarnings(
    findings: readonly PackageAnnotationFinding[],
    extracts: readonly PlannedExtract[] = [],
+   sources: BuildPlan["sources"] = {},
 ): ApiPackageWarning[] {
    const unbuildable = new Set(
       findings.flatMap((f) => f.plannedSourceID ?? []),
@@ -104,6 +106,14 @@ export function annotationFindingWarnings(
          extractsWithout(finding.plannedSourceID, unbuildable, extracts),
       code: finding.code,
       ...(finding.reason ? { reason: finding.reason } : {}),
+      ...(finding.plannedSourceID
+         ? {
+              neverLive:
+                 finding.plannedSourceID in sources
+                    ? sources[finding.plannedSourceID].neverLive === true
+                    : null,
+           }
+         : {}),
       severity: findingSeverity(finding),
    }));
 }
@@ -690,7 +700,8 @@ export function dataInliningWarnings(
  * compile-time gate's refusal is coded by its mechanism with the gate's
  * message verbatim: a rollup's {@link ROLLUP_NOT_BUILT_CODE}, naming
  * its base and grain, with its BASE source as `subject` (its own name is
- * generated). Each carries the record's `reason`.
+ * generated). Each carries the record's `reason`, and always `neverLive`:
+ * null when the plan could not tell, which the record's absence hides.
  */
 export function persistRefusalWarnings(
    plan: BuildPlan | null,
@@ -711,11 +722,16 @@ export function persistRefusalWarnings(
    } = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
+   /** The records whose freshness was not resolved (PackagePlan.neverLiveUnknown). */
+   neverLiveUnknown: ReadonlySet<string> = new Set(),
 ): ApiPackageWarning[] {
    const refused = plan?.refusedSources;
    if (!refused) return [];
    return Object.entries(refused).flatMap(([sourceID, source]) => {
       if (!only(sourceID)) return [];
+      const neverLive = neverLiveUnknown.has(sourceID)
+         ? null
+         : source.neverLive === true;
       const notice = notices[sourceID];
       if (notice) {
          return [
@@ -730,6 +746,7 @@ export function persistRefusalWarnings(
                      : source.message,
                code: notice.code,
                reason: source.reason,
+               neverLive,
                severity: "warn" as const,
             },
          ];
@@ -757,6 +774,7 @@ export function persistRefusalWarnings(
             : source.message,
          code,
          reason: source.reason,
+         neverLive,
          severity: "warn",
       };
       if (source.modelPath) warning.model = source.modelPath;
@@ -891,6 +909,8 @@ export function extractRefusalWarnings(
             subject: e.label ?? e.queryName,
             code: EXTRACT_REFUSED_WARNING_CODE,
             reason: refusal.code.replaceAll("-", "_"),
+            // An extract has no origin to answer from (EXTRACT_FALLBACK).
+            neverLive: true,
             severity: "warn",
             message:
                `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +

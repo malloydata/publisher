@@ -145,6 +145,7 @@ import {
    finishPackagePlan,
    mergeBuildPlanParts,
    newCrossFileCompanions,
+   reportPlanFailedOnModel,
    type BuildPlanParts,
    type CrossFileCompanions,
    type WirePackageMaterialization,
@@ -1565,7 +1566,7 @@ interface LoadContext {
     * collected. Earlier models keep collecting so the reported failure is the
     * one the main thread's model-by-model derivation would report.
     */
-   planError?: { order: number; message: string };
+   planError?: { order: number; modelPath: string; message: string };
    /** When the first model's plan collection started. */
    planStart?: number;
    /** A model reached its plan parts past the soft deadline; the main thread derives the plan. */
@@ -1879,6 +1880,7 @@ async function prepareForMainThread(
          if (!load.planError || order < load.planError.order) {
             load.planError = {
                order,
+               modelPath,
                message: `${modelPath}: ${errMessage(error)}`,
             };
          }
@@ -3104,7 +3106,13 @@ async function finishWorkerBuildPlan(
    // The models' findings, then the tail's.
    const diagnostics = load.planDiagnostics ?? [];
    try {
-      if (load.planError) throw new Error(load.planError.message);
+      if (load.planError) {
+         const { modelPath, message } = load.planError;
+         collectPlanDiagnostics(diagnostics, () =>
+            reportPlanFailedOnModel(modelPath),
+         );
+         throw new Error(message);
+      }
       const parts = emptyBuildPlanParts();
       for (const modelPath of modelPaths) {
          if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;

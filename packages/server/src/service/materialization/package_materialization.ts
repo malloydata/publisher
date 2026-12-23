@@ -1386,6 +1386,7 @@ export class PackageMaterialization {
             return !address || !this.builtSinceLoad.has(address);
          }),
          this.extractPlanSoFar(),
+         sources,
       );
    }
 
@@ -1517,6 +1518,7 @@ export class PackageMaterialization {
             persistedQueries: this.plan.persistedQueries,
          },
          only,
+         this.plan.neverLiveUnknown,
       );
    }
 

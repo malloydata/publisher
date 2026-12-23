@@ -9847,6 +9847,15 @@ components:
             the run's ledger entry nor the bound manifest records it;
             step reason `upstream_generation_skipped`) (`subject` the
             extension; `warn`).
+            `build-plan-unavailable` (`error`): the package's build plan could
+            not be derived, so what it stores is unknown, not empty; `model`
+            is the file it failed on, when it is one file's failure.
+            On a package with a published surface it never quotes the cause,
+            and sets `model` only when the file is published: the server log
+            names the file. `build-plan-incomplete` (`warn`): the build plan
+            leaves out the model files a published version refused, which
+            `omittedFiles` lists and `inputFindings` reports, and keeps the
+            rest. Neither refuses the package.
             `served-copy-not-served`: the served copy (the author's own
             files, each stored source re-rooted on its table) leaves a
             source as written, so it answers live, or serves it with a
@@ -10039,6 +10048,20 @@ components:
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
             `required_filter`, `restricted_mode`, `compile_error`). Always snake_case. An open
             string; absent on a finding that has none.
+        neverLive:
+          type: ["boolean", "null"]
+          description: >-
+            Set on every refusal warning (a `*-not-built` code,
+            `extract-refused`), also when the plan keeps the table but no run
+            can build it, and on no other finding: whether its
+            declared policy refuses a live answer. `true`: its resolved
+            `freshness.fallback` is `refuse`, as every extract's is. `false`:
+            it is not. `null`: not known, because its
+            freshness could not be resolved (it reads an extract whose
+            table could not be read, say); do not record it as `false`.
+            `true` does not prove that queries on it are refused:
+            `RefusedSource.reason` says what decides that. A refusal warning without the field comes from a server
+            before 0.30.0, and says nothing either.
         sourceEntityId:
           type: string
           description: >-
@@ -16388,7 +16411,8 @@ components:
             set aside); `materialize_companion_failed` (the generated
             `#(materialize)` companion did not plan or compile);
             `persisted_view_companion_failed` (the persisted-view companion
-            did not plan or compile).
+            did not plan or compile); `model_refused` (a published version
+            refused the model file, which did not compile; only on a file).
 
     OmittedFile:
       type: object
@@ -16420,7 +16444,7 @@ components:
         One valid materialization declaration Publisher does not build here,
         and why: the one refusal record for every mechanism (`#@ persist`,
         `#(materialize)`, a persisted view or named query, and a rollup). It
-        is answered live, and the package carries one `*-not-built` warning
+        has no table of its own to answer from (`reason` says what its queries get), and the package carries one `*-not-built` warning
         for it (`persist-not-built`, `materialize-not-built`,
         `persist-view-not-built`, `persist-query-not-built` or
         `rollup-not-built`) with this `message`. A `#@ persist`
@@ -16441,9 +16465,10 @@ components:
             True when the refused source's resolved `freshness.fallback`
             refuses a live answer, derived from that policy and never from
             its kind: a source declared `refuse`, and an extract (`#(extract) into=`), which resolves to `refuse`.
-            Its readers fail closed rather than answering live while it is
-            refused. Absent means false: the refused source answers live, as
-            every other refusal does.
+            It states the declared policy, and does not prove that queries
+            on the source are refused: `reason` says what decides that. A rollup over
+            a stored base takes its base's. Absent means false, except where
+            the package's `*-not-built` warning says `null`: not known.
         extractFinding:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
@@ -16537,6 +16562,27 @@ components:
             The bounded refusal reason; `message` says the specifics.
 
 
+            The reason alone does not say what a query on the source gets.
+            Two things decide it.
+
+
+            - Whether the plan still holds its table in `sources`. It does
+            for a published version's `container_not_found` or
+            `cross_connection_location`, and for a refusal only a run gives
+            (`managed_build_destination_ambiguous`, say). The table's
+            `freshness.fallback` then decides: `refuse` answers 409
+            `SOURCE_REFUSED` (`load-table-unbuilt`) until it is built.
+
+            - Otherwise, what the source reads without a table of its own. A
+            query is answered as if the declaration were not there: live, or
+            by the stored source or extract it reads, which may itself refuse.
+
+
+            Some reasons refuse with no table in the plan. Refused when this
+            entry's `freshness.fallback` is `refuse`: `address_unresolved`,
+            `upstream_unread`. Always refused: `extract_finding`.
+
+
             `column_name_case_collision`: a `#(materialize)` source that
             inherits a dimension named like one of its stored columns but for
             case (`scientific_name is SCIENTIFIC_NAME` declared in a source it
@@ -16552,7 +16598,8 @@ components:
             the storage destination over the same catalog; with two or more,
             Publisher picks one only when exactly one also states the
             connection's data path. `message` names the destinations. Only
-            that source is refused, never the run; it answers live until the
+            that source is refused, never the run. The plan still holds its
+            table, so its fallback decides what its queries get until the
             configuration leaves one destination over the catalog.
 
 
@@ -16657,8 +16704,8 @@ components:
             another file's import (its own model must import the upstream's
             file), or one whose upstream's table cannot be grouped from
             exactly. `message` names the upstream and
-            why. Terminal until the model changes; the declaration is
-            answered live).
+            why. Terminal until the model changes; its queries read the
+            upstream itself, whose own table may answer or refuse them).
             `container_not_found` (a database table whose `name=` places it
             in a container its warehouse does not hold: a BigQuery dataset
             that does not exist in the project the `name=` names, else the
