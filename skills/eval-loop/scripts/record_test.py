@@ -851,6 +851,18 @@ class ImproveQualityTest(Base):
         a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         self.assertEqual(record.spent_usd(a, record.State.load(self.out)), 7.66)
 
+    def test_the_spend_says_how_much_of_the_answers_and_the_judging_is_an_estimate(self):
+        """An answer cut off counted toward the budget at a guessed cost, and nothing said it was a guess."""
+        self.fake.attempt = {"cost_usd": 0.2, "cost_estimated_usd": 0.05,
+                             "recovered_from": {"cost_usd": 0.1, "cost_estimated_usd": 0.1}}
+        self.fake.score = {"judge_cost_usd": 0.1, "judge_cost_estimated_usd": 0.02}
+        self.baseline()
+        self.assertIn("$3.40 of it is an estimate", self.R("show")[1])   # 20 answers, each judged once
+        # A copy of a run paid for nothing again.
+        wf = self.state()["workflow"]
+        shutil.copytree(self.work / "runs" / f"q-{wf}-1b", self.work / "runs" / f"q-{wf}-1b-cl1")
+        self.assertIn("$3.40 of it is an estimate", self.R("show")[1])
+
     def test_r_check_says_what_the_flip_classifier_cost_and_the_spend_holds_it(self):
         """Paid run 9, item 12: R check printed no cost for the flip classifier, and R show's spend had no
         line for it."""

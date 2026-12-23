@@ -6926,9 +6926,9 @@ RUN_LABEL = re.compile(r"^q-(?P<wf>\d{12}_[0-9a-f]{6})-")
 COPY_OF = re.compile(r"^(?P<src>.+?)(?:-(?:cl|rp|ro|rq)\d+)+$")
 
 
-def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
+def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float, float]]:
     """Each paid call a run's events hold: ("answer" or "judge", what tells it from every other call, its
-    dollars). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
+    dollars, how many of them are an estimate). An answer is told by its question, try, cost, tokens, turns and seconds; a judgement by its
     question, try, cost and the judge's own words. A copy of a run holds the same events, so its calls
     have the same marks, whatever else the copy changed (a cleared doubt, fields derived again)."""
     from ledger import read_jsonl
@@ -6938,18 +6938,22 @@ def charged_calls(run: pathlib.Path) -> list[tuple[str, tuple, float]]:
     out = []
     for e in read_jsonl(f):
         if e.get("kind") == "attempt":
-            usd = float(e.get("cost_usd") or 0) + float((e.get("recovered_from") or {}).get("cost_usd") or 0)
+            first = e.get("recovered_from") or {}
+            usd = float(e.get("cost_usd") or 0) + float(first.get("cost_usd") or 0)
+            guess = float(e.get("cost_estimated_usd") or 0) + float(first.get("cost_estimated_usd") or 0)
             out.append(("answer", (e.get("qid"), e.get("sample"), usd, *(e.get(k) for k in (
                 "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "num_turns",
-                "wall_seconds"))), usd))
+                "wall_seconds"))), usd, guess))
         elif e.get("kind") == "score":
             usd = float(e.get("judge_cost_usd") or 0)
             said = hashlib.sha256(str(e.get("reason") or "").encode()).hexdigest()[:16]
-            out.append(("judge", (e.get("qid"), e.get("sample"), usd, said), usd))
+            out.append(("judge", (e.get("qid"), e.get("sample"), usd, said), usd,
+                        float(e.get("judge_cost_estimated_usd") or 0)))
     return out
 
 
-def run_costs(run: pathlib.Path, counted: dict | None = None) -> tuple[float, float, int]:
+def run_costs(run: pathlib.Path, counted: dict | None = None, guessed: list[float] | None = None
+              ) -> tuple[float, float, int]:
     """(answerer dollars, judge dollars, answers) a run paid for, from its own events.
 
     `counted` makes a sum over several runs count each paid call once (paid run 9, item 5: a run copied
@@ -6957,17 +6961,20 @@ def run_costs(run: pathlib.Path, counted: dict | None = None) -> tuple[float, fl
     charged, each with the runs it was charged to: a call is charged once to a run and its copies
     (COPY_OF), and a copy is never charged a call any run was charged before. So a copy adds only what
     was paid to make it: nothing for a cleared doubt, the new judgements of a run judged again. Give the
-    runs that are not copies first. With no `counted`, the run's own events are summed as they are."""
+    runs that are not copies first. With no `counted`, the run's own events are summed as they are.
+    `guessed` is given, for each call charged, how many of its dollars are an estimate."""
     m = COPY_OF.match(run.name)
     root = m["src"] if m else run.name
     ans = judge = 0.0
     n = 0
-    for kind, mark, usd in charged_calls(run):
+    for kind, mark, usd, guess in charged_calls(run):
         if counted is not None:
             by = counted.setdefault((kind, mark), set())
             if root in by or (m and by):
                 continue
             by.add(root)
+        if guessed is not None:
+            guessed.append(guess)
         if kind == "answer":
             ans, n = ans + usd, n + 1
         else:
@@ -7015,7 +7022,7 @@ def diagnose_spent(run: pathlib.Path) -> float:
         return 0.0
 
 
-def spend_by_step(a, st: State) -> list[tuple[str, float]]:
+def spend_by_step(a, st: State, guessed: list[float] | None = None) -> list[tuple[str, float]]:
     """What this workflow run has spent, by step, in the order the steps come,
     from what the scripts stored (paid run 7, item 11: the conductor kept the
     tally by hand). The model reading (read_model.py's note); each check's
@@ -7028,7 +7035,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     run again. Each paid call is counted once: a run
     R copied (R repair --clear, a run judged again) adds only what was paid
     to make the copy (run_costs). spent_usd is the sum, so the budget and
-    this list cannot disagree. A step that cost nothing is left out."""
+    this list cannot disagree. A step that cost nothing is left out. `guessed` is run_costs'."""
     import read_model
     out: list[tuple[str, float]] = []
     add = lambda label, usd: out.append((label, round(float(usd), 4))) if usd and usd > 0 else None  # noqa: E731
@@ -7050,7 +7057,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
         for lab in labels:
             if lab in mine and lab not in seen:
                 seen.add(lab)
-                x, j, _ = run_costs(mine[lab], counted)
+                x, j, _ = run_costs(mine[lab], counted, guessed)
                 ans, judge, diag = ans + x, judge + j, diag + diagnose_spent(mine[lab])
                 flips[0] += flips_spent(mine[lab])
         return ans, judge, diag
@@ -7094,7 +7101,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     if aside.is_dir() and st.get("workflow"):
         gone = [d for d in sorted(aside.iterdir())
                 if d.is_dir() and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st["workflow"]]
-        paid = [run_costs(d) for d in gone]
+        paid = [run_costs(d, guessed=guessed) for d in gone]
         add(f"runs set aside unfinished and run again ({len(gone)}): answers ${sum(x for x, _, _ in paid):.2f}, "
             f"judge ${sum(j for _, j, _ in paid):.2f}", sum(x + j for x, j, _ in paid))
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
@@ -7106,13 +7113,15 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
 
 def spend_words(a, st: State) -> str:
     """'$23.65 so far: the model reading $0.48; check 1 (the base): ... $6.64; ...' (spend_by_step)."""
-    steps = spend_by_step(a, st)
+    guessed: list[float] = []
+    steps = spend_by_step(a, st, guessed)
     if not steps:
         return ""
+    estimated = float(st.get("estimated_usd") or 0) + sum(guessed)
     return (f"${sum(u for _, u in steps):.2f} so far, by step, from what the scripts stored: "
             + "; ".join(f"{label} ${usd:.2f}" for label, usd in steps)
-            + (f". ${float(st['estimated_usd']):.2f} of it is an estimate, for agent calls that reported no cost and "
-               f"may have been billed" if st.get("estimated_usd") else ""))
+            + (f". ${estimated:.2f} of it is an estimate, for agent calls that reported no cost and "
+               f"may have been billed" if round(estimated, 2) else ""))
 
 
 def spent_usd(a, st: State) -> float:

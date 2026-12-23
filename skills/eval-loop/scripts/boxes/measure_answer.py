@@ -1544,6 +1544,7 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
         else:
             kept.mkdir()
         marker = {"reason": why, "cost_usd": first.get("cost_usd"),
+                  **({"cost_estimated_usd": first["cost_estimated_usd"]} if first.get("cost_estimated_usd") else {}),
                   "num_turns": first.get("num_turns"),
                   "breaches": first.get("breaches") or [],
                   "max_turns": b.max_turns}

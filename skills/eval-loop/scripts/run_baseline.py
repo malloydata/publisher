@@ -2905,6 +2905,9 @@ def main(argv: list[str] | None = None) -> int:
                       for e in (ledger.read_jsonl(a.out / "events.jsonl")
                                 if (a.out / "events.jsonl").exists() and not a.from_run else [])
                       if e.get("kind") == "score" and e.get("judge_cost_usd")}
+    old_judge_guess = {e.get("qid"): e.get("judge_cost_estimated_usd")
+                       for e in (ledger.read_jsonl(a.out / "events.jsonl") if old_judge_cost else [])
+                       if e.get("kind") == "score"}
 
     verdicts: dict[str, dict[str, Any]] = {}
     a.previous_outcomes = previous_outcomes(a, cases)
@@ -2931,9 +2934,12 @@ def main(argv: list[str] | None = None) -> int:
     # verdict cost is kept beside the judge's saved replies (score_answer.saved_judge_cost).
     for q in reused:
         if q in verdicts and not verdicts[q].get("judge_cost_usd"):
-            paid = old_judge_cost.get(q) or score_answer.saved_judge_cost(art / q)
+            paid, guess = ((old_judge_cost[q], old_judge_guess.get(q)) if old_judge_cost.get(q) else
+                           score_answer.saved_judge_costs(art / q))
             if paid:
                 verdicts[q]["judge_cost_usd"] = paid
+            if guess:
+                verdicts[q]["judge_cost_estimated_usd"] = guess
 
     events: list[dict[str, Any]] = []
     vetoed: list[tuple[str, list[str]]] = []

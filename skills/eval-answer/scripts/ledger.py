@@ -167,6 +167,8 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # was expensive -- and a case that spent its whole turn
                      # budget without producing a verdict is the one worth
                      # finding.
+                     # How much of it is an estimate (a judge call cut off).
+                     "judge_cost_estimated_usd",
                      "judge_cost_usd", "at",
                      # Which earlier messages of the conversation the question
                      # needs (1-based), when the case carried any.

@@ -1198,7 +1198,9 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
     out["judge_votes"] = ",".join(str(s) for s in seen)
     out["judge_agree"] = agree
     out["judge_cost_usd"] = sum((v.get("judge_cost_usd") or 0) for v in votes) or None
-    return out
+    out.pop("judge_cost_estimated_usd", None)
+    guess = sum((v.get("judge_cost_estimated_usd") or 0) for v in votes)
+    return {**out, "judge_cost_estimated_usd": guess} if guess else out
 
 
 def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
@@ -1378,9 +1380,10 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
                     if c.get("type") == "text":
                         text += c["text"]
         (art / case["qid"] / vote_file(n)).write_text(text)
-        paid, _ = agent_harness.cost_of(events)
-        keep_judge_cost(art / case["qid"], paid)
-        return {**parse_verdict(text), "judge_cost_usd": paid}
+        paid, guess = agent_harness.cost_of(events)
+        keep_judge_cost(art / case["qid"], paid, guess)
+        return {**parse_verdict(text), "judge_cost_usd": paid,
+                **({"judge_cost_estimated_usd": guess} if guess else {})}
 
     try:
         for stale in range(2, JUDGE_VOTES + 1):
@@ -1406,20 +1409,30 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
 JUDGE_COST_FILE = "judge_cost.json"
 
 
-def keep_judge_cost(case_dir: pathlib.Path, usd: Any) -> None:
-    """Add one vote's cost to what judging this answer cost."""
+def keep_judge_cost(case_dir: pathlib.Path, usd: Any, estimated: float = 0.0) -> None:
+    """Add one vote's cost, and how much of it is an estimate, to what judging this answer cost."""
     if not usd:
         return
-    total = (saved_judge_cost(case_dir) or 0) + float(usd)
-    (case_dir / JUDGE_COST_FILE).write_text(json.dumps({"judge_cost_usd": round(total, 6)}))
+    was, guess = saved_judge_costs(case_dir)
+    guess = (guess or 0) + estimated
+    (case_dir / JUDGE_COST_FILE).write_text(json.dumps({
+        "judge_cost_usd": round((was or 0) + float(usd), 6),
+        **({"judge_cost_estimated_usd": round(guess, 6)} if guess else {})}))
+
+
+def saved_judge_costs(case_dir: pathlib.Path) -> tuple[float | None, float | None]:
+    """(what judging this answer cost, how much of that is an estimate), as kept beside its saved replies; None
+    for each that was not kept."""
+    try:
+        kept = json.loads((case_dir / JUDGE_COST_FILE).read_text())
+        return float(kept["judge_cost_usd"]) or None, float(kept.get("judge_cost_estimated_usd") or 0) or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
 
 
 def saved_judge_cost(case_dir: pathlib.Path) -> float | None:
-    """What judging this answer cost, as kept beside its saved replies; None when none was kept."""
-    try:
-        return float(json.loads((case_dir / JUDGE_COST_FILE).read_text())["judge_cost_usd"]) or None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    """What judging this answer cost (saved_judge_costs)."""
+    return saved_judge_costs(case_dir)[0]
 
 
 def vote_file(n: int) -> str:
