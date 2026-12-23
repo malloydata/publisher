@@ -51,7 +51,7 @@ has ended too); no open failure cluster is owned by the model or a package
 skill; or the conductor says nothing is worth trying. It stops the whole run
 early for two reasons: the budget (`--budget-usd`, checked before every
 step that spends), or a safety stop: a refusal of R's whose reason code is
-in record.SAFETY_REFUSALS (a held-out golden read, the golden audit unable
+in refusals.SAFETY_REFUSALS (a held-out golden read, the golden audit unable
 to run, another conductor holding the lock, a lock that cannot be written).
 It reads the code, never the refusal's words. Either way the run is ended
 and its rows are pushed, so the history shows why it stopped.
@@ -96,6 +96,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import record  # noqa: E402
+import record_schema  # noqa: E402
+import refusals  # noqa: E402
 from boxes import loop_rules, propose_rules  # noqa: E402
 
 EXIT_DONE, EXIT_SAFETY, EXIT_BUDGET, EXIT_CANNOT, EXIT_REFUSED = 0, 1, 2, 3, 4
@@ -108,7 +110,7 @@ class Stop(Exception):
 
 
 class Refusal(str):
-    """A refusal's words, with its reason code (record.Refused.reason): what
+    """A refusal's words, with its reason code (refusals.Refused.reason): what
     this command acts on is the code."""
     reason = ""
 
@@ -125,12 +127,12 @@ class Run:
 
     def R(self, verb: str, *argv: str) -> int:
         """One R verb. A refusal is raised as Stop when it is a safety stop
-        (record.SAFETY_REFUSALS) or the budget, and raised as it is otherwise.
+        (refusals.SAFETY_REFUSALS) or the budget, and raised as it is otherwise.
         Which it is comes from the refusal's reason code, never its words."""
         try:
             return record.r_verb(self.ns, verb, *argv)
-        except record.Refused as exc:
-            if exc.reason in record.SAFETY_REFUSALS:
+        except refusals.Refused as exc:
+            if exc.reason in refusals.SAFETY_REFUSALS:
                 raise Stop(EXIT_SAFETY, exc.reason, str(exc)) from exc
             if exc.reason == "budget_reached":
                 raise Stop(EXIT_BUDGET, "budget_reached", str(exc)) from exc
@@ -141,7 +143,7 @@ class Run:
         try:
             self.R(verb, *argv)
             return None
-        except record.Refused as exc:
+        except refusals.Refused as exc:
             got = Refusal(str(exc))
             got.reason = exc.reason
             return got
@@ -478,7 +480,7 @@ def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> No
             tried += 1
             try:
                 check(run)
-            except record.Refused as exc:
+            except refusals.Refused as exc:
                 if exc.reason not in (propose_rules.SEARCH_REACH_GATE, propose_rules.UNATTESTED_GATE):
                     raise
                 # R measure stopped before the answer run, with none paid for: the searches already sent do not reach a
@@ -600,7 +602,7 @@ def proposed_edit(run: Run, origin_tree: str | None):
         c = next((x for x in st.cands().values() if x["id"] == edit.cid), None) if edit.cid else None
         if edit.to_origin:
             return restore_base(run, None, origin_tree)
-        if c is not None and c.get("last") in record.KEPT_STATES:
+        if c is not None and c.get("last") in record_schema.KEPT_STATES:
             return True
         if c is not None and c.get("last") == "open":
             if not c.get("cand_tree"):
@@ -739,7 +741,7 @@ def finish(run: Run, status: str, reason: str) -> tuple[Stop | None, list[str]]:
             continue
         try:
             rc = run.R(verb, *argv)
-        except record.Refused as exc:
+        except refusals.Refused as exc:
             # A refusal is a precondition said (no [storage], nothing to build): reported, not a failure to retry.
             run.say(f"R {verb}: {str(exc).splitlines()[0][:200]}")
             continue
@@ -773,7 +775,7 @@ def optimize(a) -> int:
     except Stop as stop:
         print(f"optimize: could not start: {stop}", file=sys.stderr)
         return EXIT_SAFETY
-    except record.Refused as exc:
+    except refusals.Refused as exc:
         print(f"optimize: could not start: {exc}", file=sys.stderr)
         return EXIT_CANNOT
     status, reason, code = "done", "", EXIT_DONE
@@ -798,7 +800,7 @@ def optimize(a) -> int:
         traceback.print_exc()
     try:
         run.st()
-    except record.Refused as exc:
+    except refusals.Refused as exc:
         # Damaged since the run began: nothing can be ended or summed up from it. The run's rows are stored.
         print(f"optimize: stopped: {exc}", file=sys.stderr)
         return code if code == EXIT_SAFETY else EXIT_REFUSED

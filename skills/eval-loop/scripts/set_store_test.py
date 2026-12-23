@@ -422,7 +422,7 @@ class ShippedSets(unittest.TestCase):
     alone: each caseSha and goldenSha stamp names the row the file makes."""
 
     def test_each_stamp_names_the_row_its_set_file_makes(self):
-        import record
+        import record_io
         root = pathlib.Path(__file__).resolve().parents[3] / "examples"
         sets = sorted(p.parent for p in root.glob("*/**/set.json") if (p.parent / "cases.jsonl").is_file())
         self.assertIn(root / "feederwatch-evals" / "quality", sets)
@@ -434,7 +434,7 @@ class ShippedSets(unittest.TestCase):
                 for r in rows[t]:
                     want = cases[r["qid"]].get(stamp)
                     n += bool(want)
-                    if want and want != record.content_sha(r):
+                    if want and want != record_io.content_sha(r):
                         stale.append(f"{d.name}/{r['qid']} {stamp}")
         self.assertEqual(stale, [])
         self.assertEqual(n, 6)

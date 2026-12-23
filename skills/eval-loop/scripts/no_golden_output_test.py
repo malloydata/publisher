@@ -35,7 +35,7 @@ sys.path.insert(0, str(ANSWER))
 import derive_keys  # noqa: E402
 import pull_set  # noqa: E402
 import pull_set_test  # noqa: E402
-import record  # noqa: E402
+import record_io  # noqa: E402
 import publisher_rest  # noqa: E402
 import verify_goldens  # noqa: E402
 
@@ -167,7 +167,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
         stored = pull_set.set_store.rows_from_set(src, "t", "w", "2026-12-03T00:00:00Z")
         for table, rows in stored.items():
             for r in rows:
-                record.check_row(table, r)  # gives each row its key, as a stored row has
+                record_io.check_row(table, r)  # gives each row its key, as a stored row has
         model = pull_set_test.FakeModel(stored)
         with mock.patch.object(pull_set, "rest_runner", lambda *a: model):
             rc, text = captured(lambda: pull_set.main(["--target", "t", "--out", str(self.tmp / "set"), "--publisher",

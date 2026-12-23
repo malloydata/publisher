@@ -211,7 +211,6 @@ measurement then waits while the server builds the target's retrieval index
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import csv
 import io
@@ -278,14 +277,19 @@ WILSON_Z = score_rules.WILSON_Z
 # The most bytes of a change's diff stored: a longer one is cut at a line.
 DIFF_CAP = 200_000
 import costmodel  # noqa: E402
-import rules  # noqa: E402
 import run_state  # noqa: E402
 from boxes.score_rules import answer_outcome  # noqa: E402
-import record_io  # noqa: E402
-from record_io import *  # noqa: E402,F401,F403
-from record_schema import *  # noqa: E402,F401,F403  (every name, until its callers are pointed there)
+import record_io  # noqa: E402  (its clock, reader and writer are called by the module's name: tests swap them there)
+from record_io import (  # noqa: E402
+    BATCHING, FLUSHED, WRITTEN, check_row, content_sha, digests, duckdb, host_of, load_line, name_order, now,
+    shipped, slug, sql_text, table_name, table_of, write_stored)
+from record_schema import (  # noqa: E402
+    ALL_ROWS, BASES, DRY_RUNS, FALLBACK_LABEL, FLIP_LABEL, FOCUS_MIN_SET, FOCUS_MIN_TARGETS, FROM_TABLE,
+    HISTORY_INDEX, KEPT_STATES, KIND_CODE, LOAD_KEYS, MERGED_INTO, METRICS, PREFIX, RECORD_SCHEMA_VERSION,
+    ROW_KINDS, SCHEMA, SERVE_EVENTS, SERVING_STATES, STEP_REASON_LABEL, TASK_KIND, TASK_LABEL, TEST_LABEL, as_kind,
+    as_stored, columns, hosted_database, kind_of, record_tables, resume_source, stored_table, table_columns)
 from record_text import clip  # noqa: E402
-from refusals import *  # noqa: E402,F401,F403
+from refusals import CANDIDATE_GATES, GATE_WORDS, REFUSAL_CODES, Refused  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
 import host_build_rows  # noqa: E402
@@ -593,7 +597,7 @@ def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> Non
     # A judgement of this run is keyed on its label, and the run made again takes the label: it would read as a
     # judgement of the new run's answers (Store.keep_replaced copies the run's own rows, not these).
     judged = [t for t in ("answer_override", "measurement_void", "judge_check")
-              if read_rows(pathlib.Path(a.out), t, run_id=run.name)]
+              if record_io.read_rows(pathlib.Path(a.out), t, run_id=run.name)]
     if judged:
         raise Refused(f"{run.name} ended {status!r} and would be measured again under the same label, but "
                       f"{' and '.join(judged)} row(s) name it. They judged this run's answers, and would be read as "
@@ -612,7 +616,7 @@ def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> Non
                       + (", ..." if len(stored) > 1 else "") + "). A stored row cannot be taken back, so any the "
                       "new run does not write again would read as the new run's.",
                       "R check --abandon drops this check; the next R measure measures under new labels")
-    steps = read_rows(out, "step", workflow_run_id=st.wf, run_id=run.name)
+    steps = record_io.read_rows(out, "step", workflow_run_id=st.wf, run_id=run.name)
     ended = {r["seq"] for r in steps if r["event"] != "started"}
     last = datetime.datetime.fromtimestamp(max(f.stat().st_mtime for f in run.rglob("*") if f.is_file()),
                                            datetime.timezone.utc).isoformat(timespec="seconds")
@@ -666,7 +670,7 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
         # Each row once, by its key: a stored row first, a row of the folder after it.
         if table not in seen:
             out: dict[object, dict] = {}
-            for r in [*(stored(table) if stored else []), *read_rows(rows_dir, table)]:
+            for r in [*(stored(table) if stored else []), *record_io.read_rows(rows_dir, table)]:
                 k = r.get("key") or tuple(str(r.get(c) or "") for c in kind_of(table)[0])
                 out.pop(k, None)
                 out[k] = r
@@ -719,9 +723,9 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
                                     or table_of(f) in MERGED_INTO.values()):
                     shutil.copy2(f, to / f.name)
             for table in fact_columns.COLUMNS:
-                write(to, table, "rebuilt", [filled(table, r) for r in read_rows(rows_dir, table)])
+                record_io.write(to, table, "rebuilt", [filled(table, r) for r in record_io.read_rows(rows_dir, table)])
             for kind, items in items_of.items():
-                write(to, kind, "rebuilt", items)
+                record_io.write(to, kind, "rebuilt", items)
                 changed[kind] = len(items)
             return changed
         for table in fact_columns.COLUMNS:
@@ -751,7 +755,7 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
                 rows = [filled(table, r) if last.get(r.get("key") or "") == f else
                         {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]} for r in rows]
                 if changed.get(table, 0) > before:
-                    write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
+                    record_io.write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
             # A row of the open run that no batch of R's here holds (a row a resume fetched): written when it
             # changed. A row of another run, or of none, is its owner's to write. A row with no key is no row of
             # the record (a host's marker row). A kind's row is keyed after its kind's name in its table (as_stored).
@@ -760,12 +764,12 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
                    and r.get("key") and r["key"] not in here
                    for x in [filled(table, r)] if any(cell(x[c]) != cell(r.get(c)) for c in x)]
             if new:
-                write(rows_dir, table, facts_batch(rows_dir, table), new)
+                record_io.write(rows_dir, table, facts_batch(rows_dir, table), new)
         for kind, items in items_of.items():
             was = merged(kind)
             if [{k: cell(v) for k, v in r.items()} for r in items] != [{k: r.get(k, "") for k in x} for r, x in zip(was, items)] \
                     or len(was) != len(items):
-                write(rows_dir, kind, "facts", items)
+                record_io.write(rows_dir, kind, "facts", items)
                 changed[kind] = len(items)
     return changed
 
@@ -847,14 +851,14 @@ def fill_hosted_facts(out: pathlib.Path) -> None:
     fetched = pathlib.Path(st["rows_dir"]) if st.get("rows_dir") else None
     if fetched and (not fetched.is_dir() or fetched.resolve().is_relative_to(out.resolve())):
         fetched = None  # gone, or inside `out`, where fill_facts reads it already
-    fill_facts(out, whole=False, stored=(lambda t: read_rows(fetched, t)) if fetched else None,
+    fill_facts(out, whole=False, stored=(lambda t: record_io.read_rows(fetched, t)) if fetched else None,
                run=st.get("workflow") or None)
 
 
 def holds_whole_record(out: pathlib.Path) -> bool:
     """Whether the out folder holds the target's whole record, so every fact can be worked out from it. A local
     record's does. A hosted run's holds its own rows only (write_facts)."""
-    return (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
+    return (record_io.read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
 
 
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
@@ -869,7 +873,7 @@ def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
 def write_step(a, st: State, seq: int, event: str, task: str, command: bool = False,
                status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "",
                at: str = "") -> None:
-    write(a.out, "step", step_batch(st.wf, seq, event, task, command), [{
+    record_io.write(a.out, "step", step_batch(st.wf, seq, event, task, command), [{
         **base_row(st), "seq": seq, "task": task, "kind": TASK_KIND[task], "event": event,
         "at": at or now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
         "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True),
@@ -1941,7 +1945,7 @@ def begin(a) -> int:
         st["objective"] = row["objective"]
     if getattr(a, "conductor", None) == "optimize":
         st["optimize"] = True
-    write(a.out, "workflow", wf, [row])
+    record_io.write(a.out, "workflow", wf, [row])
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
         pin_goldens(a, st)
@@ -2065,7 +2069,7 @@ def stored_baseline(rows_dir: pathlib.Path, target: str, set_dir: pathlib.Path) 
     newest of two with as many; with none there is no baseline. It may be of an earlier model version: parity
     compares the set's groups with each other within one check, never with the model as it is."""
     from boxes import pin, store as box_store
-    checks = [c for c in read_rows(rows_dir, "check", target=target)
+    checks = [c for c in record_io.read_rows(rows_dir, "check", target=target)
               if c.get("role") == "baseline" and c.get("result") == "valid"]
     if not checks:
         return None
@@ -2199,7 +2203,7 @@ def configured_retrieval(a) -> str | None:
 def previous_retrieval(rows_dir: pathlib.Path, target: str) -> str | None:
     """The search mode of the target's newest quality measurement that
     recorded one."""
-    ms = [m for m in read_rows(rows_dir, "measurement", target=target)
+    ms = [m for m in record_io.read_rows(rows_dir, "measurement", target=target)
           if m.get("kind") == "quality" and m.get("retrieval_mode")]
     return max(ms, key=lambda m: m.get("started_at") or "")["retrieval_mode"] if ms else None
 
@@ -2409,7 +2413,7 @@ def truthy(v) -> bool:
 RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
                  "log_sample", "option", "candidate_target", "scorecard", "comparison", "workload", "workload_item",
                  "subject")
-# The kinds of row a resume reads out of those tables (record.MERGED_INTO), each split off by its from_table.
+# The kinds of row a resume reads out of those tables (record_schema.MERGED_INTO), each split off by its from_table.
 RESUME_KINDS = ("golden_pin", "run_copy", "spend", "step", "candidate_run", "candidate_event", "measurement_void")
 # The limit each printed query sets. With none, Publisher cuts a query at its default (1,000 rows) and says so
 # only in the response. This is Publisher's default row cap (`query.maxRows`), and a server with a lower cap
@@ -2483,7 +2487,7 @@ def resume(a) -> int:
                       f"R begin --resume {wf} --print-queries says what to fetch; or pass the out folder "
                       f"or the local store's rows folder")
     rows_dir = pathlib.Path(a.rows).resolve()
-    R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in (*RESUME_TABLES, *RESUME_KINDS)}
+    R = {t: record_io.read_rows(rows_dir, t, workflow_run_id=wf) for t in (*RESUME_TABLES, *RESUME_KINDS)}
     cut = [t for t in RESUME_TABLES if len(R[t]) >= RESUME_ROW_LIMIT]
     if cut:
         raise Refused(f"{cut[0]} holds {len(R[cut[0]]):,} rows, the limit of its query, so rows may be missing"
@@ -2595,7 +2599,7 @@ def resume(a) -> int:
     # A voided measurement is no run of its check or round. Not in
     # RESUME_TABLES until the history model has a source for it, so only a
     # folder of rows that holds the table says so.
-    voided = measure_rules.voided_measurements(read_rows(rows_dir, "measurement_void", workflow_run_id=wf))
+    voided = measure_rules.voided_measurements(record_io.read_rows(rows_dir, "measurement_void", workflow_run_id=wf))
     confirm_reruns: dict[int, dict] = {}  # confirm check -> the reruns it paid for, and their rounds
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
         if r.get("kind") == "latency":
@@ -3054,7 +3058,7 @@ def rebuild_selection(a, st: State, p: dict, rows: pathlib.Path | None) -> None:
     mark = p.pop("mark", "")
     stored = {}
     for lab in [r["label"] for r in p["a"]][:1]:
-        found = read_rows(rows, "measurement", run_id=lab) if rows else []
+        found = record_io.read_rows(rows, "measurement", run_id=lab) if rows else []
         stored = found[-1] if found else {}
     try:
         params = json.loads(stored.get("selection_params") or "{}") or {}
@@ -3105,7 +3109,7 @@ def cmd_caveat(a) -> int:
     wf = st.get("workflow")
     if not wf:
         raise Refused("no workflow run is open.", "R begin --task <task> --target <target> --caveat \"...\"")
-    if not st.get("workflow_row") and not read_rows(a.out, "workflow", workflow_run_id=wf):
+    if not st.get("workflow_row") and not record_io.read_rows(a.out, "workflow", workflow_run_id=wf):
         raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
                       "begin the next run with R begin --caveat \"...\"")
     row = write_workflow_row(a, st, {"caveat": a.text.strip() or None})
@@ -4615,7 +4619,7 @@ def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, c
         if blank and t in cols:
             rows = [{**r, **{c: "" for c in cols[t]}} if (r.get("run_id"), r.get("qid")) in blank else r
                     for r in rows]
-        write(out, t, batch or rid, rows)
+        record_io.write(out, t, batch or rid, rows)
     return len(tables["tool_call"])
 
 
@@ -4626,7 +4630,7 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
     events = ledger.read_findings(run)
     status = propose_rules.statuses(events)
     issues = [e for e in events if e.get("kind") == "issue" and e.get("qids")]
-    write(a.out, "issue", batch, [{
+    record_io.write(a.out, "issue", batch, [{
         **base_row(st), "run_id": run.name, "finding_id": stored_issue_id(run.name, e.get("issue_id")),
         "code": diagnose_rules.stored_code(e.get("primary_code")),
         "owner": e.get("owner") if e.get("owner") in diagnose_rules.OWNERS else "",
@@ -4635,7 +4639,7 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
         "status": status.get(e.get("issue_id")) or "open",
         "failure_group": diagnose_rules.finding_group(diagnose_rules.stored_code(e.get("primary_code")))}
         for e in issues])
-    write(a.out, "finding_item", f"{batch}_is", [
+    record_io.write(a.out, "finding_item", f"{batch}_is", [
         {**base_row(st), "finding_id": stored_issue_id(run.name, e.get("issue_id")), "qid": q, "seq": n}
         for e in issues for n, q in enumerate(dict.fromkeys(e["qids"]), 1)])
 
@@ -4745,11 +4749,11 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         _, out["scorecard"] = chain.replay_run(
             box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf), run, base, bookkeeping=row,
             batch=measurement_batch(rid, role, cand))
-        write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
+        record_io.write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
         write_host_builds(a.out, base_row(st), rid, run, meta)
-        write(a.out, "source_size", rid, replay_sizes(st, run, meta))
+        record_io.write(a.out, "source_size", rid, replay_sizes(st, run, meta))
     if cid and (role in ("candidate", "confirm") or rerun):
-        write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{
+        record_io.write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{
             **base_row(st), "candidate_id": cid, "run_id": rid, "role": link_role or role}])
     return out
 
@@ -4761,10 +4765,10 @@ def write_host_builds(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path
     builds, units = host_build_rows.run_rows(run, meta.get("started"),
                                              meta.get("ended") or file_time(run / "run.json"))
     if builds:
-        write(out, "host_build", batch or rid, [{**base, "run_id": rid, **b,
+        record_io.write(out, "host_build", batch or rid, [{**base, "run_id": rid, **b,
                                                  "error": clip("host_build", "error", b.get("error"), one_line=True)}
                                                 for b in builds])
-        write(out, "host_build_unit", batch or rid,
+        record_io.write(out, "host_build_unit", batch or rid,
               [{**base, "run_id": rid, **u, "message": clip("host_build_unit", "message", u.get("message"))}
                for u in units])
     return len(builds)
@@ -4915,10 +4919,10 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
     seen.append(sha)
     batch = f"{st.wf}_s{len(seen)}{resumed_tag(st)}"
     splits = [m["split"] for m in members.values()]
-    write(a.out, "set_version", batch, [{
+    record_io.write(a.out, "set_version", batch, [{
         **base_row(st), "set_sha": sha, "at": at, "questions": len(members),
         **{s: splits.count(s) for s in ("dev", "holdout", "test")}}])
-    write(a.out, "set_member", batch, list(members.values()))
+    record_io.write(a.out, "set_member", batch, list(members.values()))
     # Every member's case and golden row goes in this run's batch, so its
     # rows alone resolve every hash its members and answers name. A row
     # storage holds is written again as stored (same key, same revision): a
@@ -4944,7 +4948,7 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
             else:
                 fresh.append(r)
         # Numbered from storage, never from the set file (new_revisions).
-        write(a.out, t, batch, again + new_revisions(t, fresh, stored, keep_stored=True)[0])
+        record_io.write(a.out, t, batch, again + new_revisions(t, fresh, stored, keep_stored=True)[0])
     if unread:
         print(f"# {len(unread)} row(s) the set was pulled from are not readable here, so this run's files do "
               f"not hold them (storage does): {', '.join(unread[:10])}{' ...' if len(unread) > 10 else ''}",
@@ -4995,12 +4999,12 @@ def write_workflow_row(a, st: State, cols: dict) -> dict:
     first batch may be loaded already, and a loaded batch never changes."""
     row = st.get("workflow_row")
     if not row:
-        got = read_rows(a.out, "workflow", workflow_run_id=st.wf)
+        got = record_io.read_rows(a.out, "workflow", workflow_run_id=st.wf)
         row = {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else \
             {"workflow_run_id": st.wf, "target": st.get("target")}
     row = {**row, **cols}
     n = int(st.get("workflow_n") or 0) + 1
-    write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [row])
+    record_io.write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [row])
     st["workflow_row"], st["workflow_n"] = row, n
     return row
 
@@ -5380,7 +5384,7 @@ def moved_run_guard(a, st: State, run: pathlib.Path, label: str, again: str) -> 
     if marked:
         take_checked(a, st, run, label, again)
         return
-    if any(r.get("run_id") == run.name for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)):
+    if any(r.get("run_id") == run.name for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)):
         return
     archive_moved(a, st, run, label, "R has no check that the model server held one model through it (R "
                   "stopped before checking it, or could not move it aside when the server moved under it)", again)
@@ -5781,7 +5785,7 @@ def spend(a, st: State, what: str, usd, cid: str = "", estimated=0.0) -> None:
     if st.get("workflow"):
         n = int(st.get("spend_n") or 0) + 1
         st["spend_n"] = n
-        write(a.out, "spend", f"{st.wf}_sp{n}{resumed_tag(st)}", [{
+        record_io.write(a.out, "spend", f"{st.wf}_sp{n}{resumed_tag(st)}", [{
             **base_row(st), "n": n, "what": what, "candidate_id": cid or None, "usd": round(usd, 4),
             "estimated_usd": round(estimated, 4), "at": now()}])
     st.save()
@@ -7342,7 +7346,7 @@ def pin_goldens(a, st: State) -> None:
         return
     st["first_pin"] = shas
     at = now()
-    write(a.out, "golden_pin", st.wf, [{**base_row(st), "qid": q, "pin": 1, "golden_sha": sha, "why": "begin",
+    record_io.write(a.out, "golden_pin", st.wf, [{**base_row(st), "qid": q, "pin": 1, "golden_sha": sha, "why": "begin",
                                         "at": at} for q, sha in sorted(shas.items())])
     first_pin(a, st)  # the file the keep rule reads
 
@@ -8047,7 +8051,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
                       + ".", "R decide: it says when more runs are needed, and which")
     side, i = nxt
     plan = c["plan"]
-    taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+    taken = {r["run_id"] for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)}
     label = rerun_label(st.wf, n, plan["round"], side, i, taken)
     run = run_dir(a, label)
     under = base_candidate_of(st, c) if side == "baseline" else None
@@ -8166,7 +8170,7 @@ def record_rows(a, table: str, wf: str) -> list[dict]:
     keys, out = kind_of(table)[0], {}
     for d in dirs:
         if pathlib.Path(d).is_dir():
-            for r in read_rows(pathlib.Path(d), table, workflow_run_id=wf):
+            for r in record_io.read_rows(pathlib.Path(d), table, workflow_run_id=wf):
                 out[tuple(r.get(k) for k in keys)] = r
     return list(out.values())
 
@@ -8238,7 +8242,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                                          if getattr(a, "rewritten", None) else workload, extra)
             if base is None:
                 return 1
-            write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
+            record_io.write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
                 **base_row(st), "candidate_id": cid, "run_id": base, "role": "beside_confirm",
                 "paired_with": label}])
     else:
@@ -9046,7 +9050,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
             raise Refused("no check to recover.", "R measure, R measure, R check")
         failed = ck.get("failed")
         if failed is None:  # a check stored before its tests were kept in state
-            rows = read_rows(a.out, "check", workflow_run_id=st.wf, check_n=str(n))
+            rows = record_io.read_rows(a.out, "check", workflow_run_id=st.wf, check_n=str(n))
             failed = [t for t in ((rows[-1].get("reasons") or "").split(",") if rows else []) if t]
         if ck.get("verdict") != "INVALID" or not failed or not set(failed) <= set(RECOVERABLE_TESTS):
             raise Refused(f"check {n} is {ck.get('verdict')}" + (f" ({', '.join(failed)})" if failed else "")
@@ -9094,7 +9098,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
             out[side] = [rerecord(a, st, label, role, cand, cid, n, side, None, p.get("selection") or "all",
                                   p.get("params")) for label in sides[side]]
         return out
-    meas = {r["run_id"]: r for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+    meas = {r["run_id"]: r for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)}
     first = meas.get(sides["a"][0]) or {}
     try:
         params = json.loads(first.get("selection_params") or "{}") or None
@@ -9119,7 +9123,7 @@ def rerecord(a, st: State, label: str, role: str, cand, cid: str, n: int, side: 
              selection: str = "all", params: dict | None = None) -> dict:
     """A run of a check recorded again after recovery: the same measurement
     (the same run id, so its rows are written over), with its new answers."""
-    row = row or (read_rows(a.out, "measurement", run_id=label) or [{}])[-1]
+    row = row or (record_io.read_rows(a.out, "measurement", run_id=label) or [{}])[-1]
     seq = int(row.get("seq") or 0) or st.next_seq()
     return record_measurement(a, st, run_dir(a, label), seq, "quality", role, cand, cid, n, side,
                               row.get("slice") or None, selection=row.get("selection") or selection,
@@ -9458,7 +9462,7 @@ def failing_searches(a, st: State, labels: list[str]) -> list[str]:
                    and compare_rules.series_try(r.get("try_outcome"), r.get("outcome")) is not None}
         if not failing:
             continue
-        rows = next((got for d in dirs if d.is_dir() for got in [read_rows(d, "search_target", run_id=label)] if got), [])
+        rows = next((got for d in dirs if d.is_dir() for got in [record_io.read_rows(d, "search_target", run_id=label)] if got), [])
         sent: dict[str, list[str]] = {q: [] for q in failing}
         for r in sorted(rows, key=lambda r: (int(r.get("attempt") or 0), int(r.get("seq") or 0),
                                              int(r.get("target_index") or 0))):
@@ -9734,7 +9738,7 @@ def notes(a, cid: str, text: str) -> None:
 
 def event(a, st: State, cid: str, ev: str, target: str | None = None, **cols) -> None:
     wf = re.fullmatch(r"(.+)_c\d+", cid)[1]
-    write(a.out, "candidate_event", f"{cid}_{EVENT_CODE[ev]}", [{
+    record_io.write(a.out, "candidate_event", f"{cid}_{EVENT_CODE[ev]}", [{
         "workflow_run_id": wf, "target": target or st.get("target"), "candidate_id": cid, "at": now(),
         "event": ev, **cols}])
 
@@ -9968,7 +9972,7 @@ def cmd_candidate(a) -> int:
     point = repo_point(repo) if repo else {}
     starts = {"base_commit": point.get("commit"), "branch": point.get("branch"),
               "base_tree": getattr(a, "base_tree", None) or snapshot_tree(a)} if repo else {}
-    write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind, "n": n,
+    record_io.write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind, "n": n,
                                      "base_commit": starts.get("base_commit") or None,
                                      "base_tree": starts.get("base_tree") or None,
                                      "base_version": st.get("base_version"), "option_id": a.option or "",
@@ -9981,7 +9985,7 @@ def cmd_candidate(a) -> int:
                                      "edit_kind": edit_kind,
                                      "attested_source": clip("candidate", "attested_source", attested,
                                                              one_line=True) if attested else ""}])
-    write(a.out, "candidate_target", cid, [{**base_row(st), "candidate_id": cid, "qid": q} for q in targets])
+    record_io.write(a.out, "candidate_target", cid, [{**base_row(st), "candidate_id": cid, "qid": q} for q in targets])
     event(a, st, cid, "open")
     if kind == "quality":
         ck = st["checks"][str(st["baseline_check"])]
@@ -9992,7 +9996,7 @@ def cmd_candidate(a) -> int:
         base_runs = base_check(st)[1]
     else:
         base_runs = [st["baseline_replay"]]
-    write(a.out, "candidate_run", f"{cid}_b", [{**base_row(st), "candidate_id": cid, "run_id": r,
+    record_io.write(a.out, "candidate_run", f"{cid}_b", [{**base_row(st), "candidate_id": cid, "run_id": r,
                                                 "role": "baseline"} for r in base_runs])
     st.cands()[str(n)] = {"id": cid, "kind": kind, "last": "open", "targets": targets,
                           "option": a.option or "", "baseline": base_runs[0], "base_labels": base_runs,
@@ -10303,10 +10307,10 @@ def candidate_update(a, cid: str, **cols) -> None:
     """Write a candidate's stored row again with some of its columns changed: the row as it was last
     written here (a batch already loaded is written again under a new name, and the newest is the row)."""
     rows = [{k: (v if v != "" else None) for k, v in r.items() if k in columns("candidate") and k != "key"}
-            for r in read_rows(a.out, "candidate", candidate_id=cid)[-1:]]
+            for r in record_io.read_rows(a.out, "candidate", candidate_id=cid)[-1:]]
     for r in rows:
         r.update(cols)
-    write(a.out, "candidate", cid, rows)
+    record_io.write(a.out, "candidate", cid, rows)
 
 
 def candidate_gate(a, cid: str, gate: str) -> None:
@@ -10320,7 +10324,7 @@ def candidate_gate(a, cid: str, gate: str) -> None:
         gates = [g for g in str(r.get("gates") or "").split(",") if g] + [gate]
         r.update(gates=",".join(g for g in CANDIDATE_GATES if g in gates),
                  why=clip("candidate", "why", "; ".join(x for x in (r.get("why"), why_given(a)) if x)))
-    write(a.out, "candidate", cid, rows)
+    record_io.write(a.out, "candidate", cid, rows)
 
 
 def base_pair(st: State) -> tuple[list[str], str]:
@@ -11742,7 +11746,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
         for i, qs in enumerate(plan, 1):
             served_guards(a, st, "rerun")
             search_ready(a, st)
-            taken = {r["run_id"] for r in read_rows(a.out, "measurement", workflow_run_id=st.wf)}
+            taken = {r["run_id"] for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)}
             label = confirm_rerun_label(st.wf, int(cf["check"]), round_, i, taken)
             run = run_dir(a, label)
             words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
@@ -12535,7 +12539,7 @@ def record_change(a, st: State, c: dict) -> None:
     if diff is None:
         print(f"# {c['id']}: git could not diff {repo}; its change is not stored", file=sys.stderr)
         return
-    write(a.out, "model_edit", c["id"], [change_row(
+    record_io.write(a.out, "model_edit", c["id"], [change_row(
         edit_id=c["id"], candidate_id=c["id"], workflow_run_id=st.wf, target=st.get("target"), diff=diff,
         base_commit=c["base_commit"], commit=head["commit"] if clean else None,
         branch=head["branch"] or c.get("branch"), pr_url=c.get("pr_url"))])
@@ -12569,7 +12573,7 @@ def record_commits(a, st: State) -> None:
             diff = model_diff(a, repo, c["base_commit"], x)
             if diff and cap_diff(diff)[0] == (rows[0].get("diff") or "") \
                     and str(len(diff.encode())) == str(rows[0].get("diff_bytes")):
-                write(a.out, "model_edit", c["id"], [{**r, "commit": x} for r in rows])
+                record_io.write(a.out, "model_edit", c["id"], [{**r, "commit": x} for r in rows])
                 print(f"# {c['id']}: kept, and committed since: stored its commit {x[:12]}", file=sys.stderr)
                 break
         else:
@@ -12586,7 +12590,7 @@ def with_pr_url(a, cid: str, url: str) -> None:
     with path.open(newline="") as f:
         rows = [{k: (v if v != "" else None) for k, v in r.items() if k != "key"} for r in csv.DictReader(f)]
     if rows:
-        write(a.out, "model_edit", cid, [{**r, "pr_url": url} for r in rows])
+        record_io.write(a.out, "model_edit", cid, [{**r, "pr_url": url} for r in rows])
 
 
 def cmd_model_edit(a) -> int:
@@ -12634,7 +12638,7 @@ def cmd_model_edit(a) -> int:
                 datetime.timezone.utc).isoformat(timespec="seconds")
         except ValueError as exc:
             raise Refused(f"--at {a.at!r} is not an ISO time.", "--at 2026-12-09T19:34:02+00:00") from exc
-    write(a.out, "model_edit", cid, [change_row(
+    record_io.write(a.out, "model_edit", cid, [change_row(
         edit_id=cid, candidate_id=a.candidate, workflow_run_id=wf, target=target, diff=diff,
         kind="planted" if a.planted else "candidate", base_commit=a.base, commit=a.commit, branch=a.branch,
         pr_url=a.pr_url, undoes=a.undoes, caveat=caveat, at=at)])
@@ -12697,7 +12701,7 @@ def cmd_sample_logs(a) -> int:
         sid = f"{st.wf}_ask_{until[:10].replace('-', '')}"
         st["sample_id"] = sid
         st.save()
-        write(a.out, "log_sample", sid, [{
+        record_io.write(a.out, "log_sample", sid, [{
             **base_row(st), "sample_id": sid, "log_kind": "questions", "question_source": "logs",
             "window_start": since, "window_end": until,
             **{k: sm.get(k) for k in ("texts_read", "asks", "question_groups", "asks_covered_by_set",
@@ -13125,7 +13129,7 @@ def write_covered_asks(a, st: State, sid: str) -> None:
         r["users"] = max(r["users"], int(g.get("users") or 0))
         r["first_seen"] = min(x for x in (r["first_seen"], g.get("first_seen")) if x) if g.get("first_seen") else r["first_seen"]
         r["last_seen"] = max(x for x in (r["last_seen"], g.get("last_seen")) if x) if g.get("last_seen") else r["last_seen"]
-    write(a.out, "case_ask", f"{sid}_cov", list(by.values()))
+    record_io.write(a.out, "case_ask", f"{sid}_cov", list(by.values()))
 
 
 def truth_flags(set_dir: pathlib.Path) -> list[str]:
@@ -13184,11 +13188,11 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
     n = int(st.get("set_rows_n", 0)) + 1
     st["set_rows_n"] = n
     st.save()
-    write(a.out, "case", f"{st.wf}_k{n}{resumed_tag(st)}", rows["case"])
-    write(a.out, "golden", f"{st.wf}_k{n}{resumed_tag(st)}", rows["golden"])
+    record_io.write(a.out, "case", f"{st.wf}_k{n}{resumed_tag(st)}", rows["case"])
+    record_io.write(a.out, "golden", f"{st.wf}_k{n}{resumed_tag(st)}", rows["golden"])
     from boxes.collect_rules import question_id
     asks = {question_id(c["question"]): c for c in set_store.read_jsonl(a.logs / "candidates.jsonl")}
-    write(a.out, "case_ask", f"{st.wf}_k{n}{resumed_tag(st)}", [{
+    record_io.write(a.out, "case_ask", f"{st.wf}_k{n}{resumed_tag(st)}", [{
         **base_row(st), "qid": q, "sample_id": st.get("sample_id") or "", "asks": asks[q].get("asks"),
         "users": asks[q].get("users"), "first_seen": asks[q].get("first_seen"),
         "last_seen": asks[q].get("last_seen")} for q in qids if q in asks])
@@ -13234,7 +13238,7 @@ def cmd_set_rows(a) -> int:
         return 0
     batch = a.batch or f"{slug(target)}_seed_{digest}"
     for t in ("case", "golden", "set_meta"):
-        write(a.out, t, batch, rows[t])
+        record_io.write(a.out, t, batch, rows[t])
     for t, qids in bumped.items():
         if qids:
             print(f"# {t}: {len(qids)} changed since stored, so stored as the next revision: "
@@ -13400,7 +13404,7 @@ def cmd_review(a) -> int:
     # A review names the revision storage gave the content the person saw;
     # a new case revision is one above every stored one (next_revision).
     goldens, stored_cases = stored_rows(a, "golden"), stored_rows(a, "case")
-    write(a.out, "review", batch, [
+    record_io.write(a.out, "review", batch, [
         {"target": target, "qid": q,
          "revision": stored_revision(goldens, target, q, measured[q].get("goldenSha"))
          or int(measured[q].get("goldenRevision") or 1),
@@ -13408,7 +13412,7 @@ def cmd_review(a) -> int:
          "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at,
          "signer": signer, "act": acts[q]}
         for d, qids in (("accept", accept), ("reject", reject)) for q in qids])
-    write(a.out, "case", batch, [
+    record_io.write(a.out, "case", batch, [
         set_store.case_row({**src[q], "caseRevision": next_revision(stored_cases, target, q,
                                                                     int(src[q].get("caseRevision") or 1))},
                            target, wf, at, state=state)
@@ -13442,7 +13446,7 @@ def cmd_target(a) -> int:
     row = {"environment": a.environment, "target": name, "revision": int(time.time()), "workflow_run_id": "",
            "at": now(), "quality": bool(a.add) and "quality" in loops, "latency": bool(a.add) and "latency" in loops,
            "removed": bool(a.remove), "changed_by": a.by or ""}
-    write(a.out, "target", target_batch(a.environment, name, row["revision"]), [row])
+    record_io.write(a.out, "target", target_batch(a.environment, name, row["revision"]), [row])
     what = "removed" if a.remove else "loops on: " + (", ".join(l for l in LOOPS if row[l]) or "none")
     print(f"# {a.environment}/{name}: {what}. R push stores it.", file=sys.stderr)
     return 0
@@ -13471,7 +13475,7 @@ def cmd_void(a) -> int:
         raise Refused("R void names one step or one measurement, and why it must not count.",
                       'R void --step <n> --why "<what was wrong>", or R void --run <run id> --why "<...>"')
     if a.step:
-        steps = read_rows(a.out, "step", workflow_run_id=st.wf, seq=str(a.step))
+        steps = record_io.read_rows(a.out, "step", workflow_run_id=st.wf, seq=str(a.step))
         began = [r for r in steps if r["event"] == "started"]
         if not began:
             raise Refused(f"workflow run {st.wf} has no step {a.step} recorded here.",
@@ -13485,10 +13489,10 @@ def cmd_void(a) -> int:
                    run_id=r.get("run_id") or "", label=r.get("label") or "", why=why)
         print(f"# step {a.step} voided: {why}", file=sys.stderr)
         return 0
-    if not read_rows(a.out, "measurement", workflow_run_id=st.wf, run_id=a.run):
+    if not record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf, run_id=a.run):
         raise Refused(f"workflow run {st.wf} has no measurement {a.run} recorded here.",
                       "name a run id from R show, or from the measurement rows")
-    if read_rows(a.out, "measurement_void", run_id=a.run):
+    if record_io.read_rows(a.out, "measurement_void", run_id=a.run):
         # A void stopped after its row and before the state: finish it now.
         if leave_reruns(a, st, a.run):
             st.save()
@@ -13519,7 +13523,7 @@ def cmd_void(a) -> int:
             raise Refused(f"{a.run} is a run of {what}, so voiding it would leave that decision reading it.",
                           "decide or R reject the open candidate first, or measure the model again as a new "
                           "check; then void it")
-    write(a.out, "measurement_void", f"{a.run}_v", [{
+    record_io.write(a.out, "measurement_void", f"{a.run}_v", [{
         **base_row(st), "run_id": a.run, "at": now(), "by": holder_name(),
         "why": clip("measurement_void", "why", why, one_line=True)}])
     if leave_reruns(a, st, a.run):
@@ -13539,7 +13543,7 @@ def leave_reruns(a, st: State, run: str) -> bool:
         if run in runs:
             runs.remove(run)
             left = True
-            row = read_rows(a.out, "measurement", run_id=run)[-1]
+            row = record_io.read_rows(a.out, "measurement", run_id=run)[-1]
             plan = c.get("plan") or {}
             if str(plan.get("round")) == row.get("rerun") and plan["done"][side] > 0:
                 plan["done"][side] -= 1
@@ -13567,8 +13571,8 @@ def cmd_override(a) -> int:
     # The answer's stored outcome is filled from this out folder's rows (write_facts). A hosted run's folder holds
     # its own runs only: an override of an earlier run would be stored and change nothing anyone reads.
     out = pathlib.Path(a.out)
-    if not holds_whole_record(out) and not read_rows(out, "measurement", run_id=a.run):
-        mine = sorted({m["run_id"] for m in read_rows(out, "measurement")})
+    if not holds_whole_record(out) and not record_io.read_rows(out, "measurement", run_id=a.run):
+        mine = sorted({m["run_id"] for m in record_io.read_rows(out, "measurement")})
         raise Refused(f"run {a.run} was not measured by this workflow run, and on a hosted record R fills an "
                       f"answer's stored outcome from this run's own rows. The override would be stored, but "
                       f"{a.run}'s answers, counts and page would not change.",
@@ -13578,7 +13582,7 @@ def cmd_override(a) -> int:
     n = int(st.get("override_n", 0)) + 1
     st["override_n"] = n
     st.save()
-    write(a.out, "answer_override", f"{st.wf}_ov{n}{resumed_tag(st)}", [{
+    record_io.write(a.out, "answer_override", f"{st.wf}_ov{n}{resumed_tag(st)}", [{
         **base_row(st), "run_id": a.run, "qid": a.qid, "attempt": a.attempt, "at": now(),
         "outcome": outcome, "reviewer": a.reviewer, "try_outcome": tried, "wrong_tag": tag,
         "reason": clip("answer_override", "reason", a.why, one_line=True)}])
@@ -13618,23 +13622,23 @@ def cmd_redact(a) -> int:
     told = []
     for table, cols in REDACTED:
         rows = [{**{k: v for k, v in r.items() if k not in ("key", "content_sha")}, **{c: "" for c in cols}}
-                for r in read_rows(rows_dir, table, **where)]
+                for r in record_io.read_rows(rows_dir, table, **where)]
         # One batch per run, named after the run's own: it sorts after it, so
         # a reader that takes the later batch takes the blank row.
         for run in sorted({r["run_id"] for r in rows}):
-            write(a.out, table, f"{run}_rd{n}", [r for r in rows if r["run_id"] == run])
+            record_io.write(a.out, table, f"{run}_rd{n}", [r for r in rows if r["run_id"] == run])
         told.append(f"{len(rows)} {table}")
-    items = read_rows(rows_dir, "measurement_item", **where)
+    items = record_io.read_rows(rows_dir, "measurement_item", **where)
     for r in items:
         e = json.loads(r.get("event_json") or "null") or {}
         r["event_json"] = json.dumps({k: (None if k in REDACTED_EVENT else v) for k, v in e.items()}, sort_keys=True)
     for run in sorted({r["run_id"] for r in items}):
-        write(a.out, "measurement_item", f"{run}_rd{n}",
+        record_io.write(a.out, "measurement_item", f"{run}_rd{n}",
               [{k: v for k, v in r.items() if k != "key"} for r in items if r["run_id"] == run])
     told.append(f"{len(items)} measurement_item")
-    runs = {m["measurement_id"] for m in read_rows(rows_dir, "measurement", target=a.target,
+    runs = {m["measurement_id"] for m in record_io.read_rows(rows_dir, "measurement", target=a.target,
                                                    **({"run_id": a.run} if a.run else {})) if m.get("measurement_id")}
-    verdicts = [v for v in read_rows(rows_dir, "verdict", target=a.target, **({"qid": a.qid} if a.qid else {}))
+    verdicts = [v for v in record_io.read_rows(rows_dir, "verdict", target=a.target, **({"qid": a.qid} if a.qid else {}))
                 if v.get("measurement_id") in runs]
     for v in verdicts:
         d = json.loads(v.get("detail_json") or "{}")
@@ -13643,7 +13647,7 @@ def cmd_redact(a) -> int:
                       for k, x in (d.get("judge") or {}).items()}
         v["detail_json"] = json.dumps(d, sort_keys=True, ensure_ascii=False)
     for sc in sorted({v["scorecard_id"] for v in verdicts}):
-        write(a.out, "verdict", f"{sc}_rd{n}",
+        record_io.write(a.out, "verdict", f"{sc}_rd{n}",
               [{k: x for k, x in v.items() if k != "key"} for v in verdicts if v["scorecard_id"] == sc])
     told.append(f"{len(verdicts)} verdict")
     st["redact_n"] = n
@@ -13678,7 +13682,7 @@ def cmd_backfill(a) -> int:
     # The replays the workflow named: a measurement of the replay instrument
     # whose name is not its id.
     stored: dict[str, dict] = {}
-    for r in read_rows(rows_dir, "measurement", target=a.target):
+    for r in record_io.read_rows(rows_dir, "measurement", target=a.target):
         if r.get("instrument") == "replay" and r.get("measurement_id") not in (None, "", r["run_id"]):
             stored[r["run_id"]] = r
     n = int(st.get("backfill_n", 0)) + 1
@@ -13687,7 +13691,7 @@ def cmd_backfill(a) -> int:
     # An answer `R redact` blanked: its pair's text stays blank here, or the
     # run folder would put it back.
     redacted: set[tuple[str, str]] = set()
-    for r in read_rows(rows_dir, "measurement_item", target=a.target):
+    for r in record_io.read_rows(rows_dir, "measurement_item", target=a.target):
         e = json.loads(r.get("event_json") or "null") or {}
         if "answer_text" not in e:
             continue  # an item of another instrument
@@ -13807,7 +13811,7 @@ def cmd_judge_check(a) -> int:
         raise Refused(f"check_judge.py exited {rc}" + ("" if report.is_file() else " and wrote no report") + ".",
                       "read its output above, fix, run again")
     r = json.loads(report.read_text())
-    write(a.out, "judge_check", label, [{
+    record_io.write(a.out, "judge_check", label, [{
         **base_row(st), "run_id": label, "set_sha": sha, "judge_version": judge_version_of(meta), "at": now(),
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
@@ -14189,9 +14193,9 @@ def cmd_repair(a) -> int:
     st["repair_rows"] = k
     st.save()
     if rows_golden:
-        write(a.out, "golden", f"{wf}_rp{k}{resumed_tag(st)}", rows_golden)
+        record_io.write(a.out, "golden", f"{wf}_rp{k}{resumed_tag(st)}", rows_golden)
     if rows_case:
-        write(a.out, "case", f"{wf}_rp{k}{resumed_tag(st)}", rows_case)
+        record_io.write(a.out, "case", f"{wf}_rp{k}{resumed_tag(st)}", rows_case)
     if a.retire:
         path.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases if c.get("qid") != a.qid))
         with (a.set_dir / set_store.NOT_SELECTED).open("a") as f:
@@ -14285,7 +14289,7 @@ def repin(a, st: State, qid: str) -> None:
         st.setdefault("pin_n", {})[qid] = n
         st["repin_n"] = k
         st.save()
-        write(a.out, "golden_pin", f"{st.wf}_p{k}{resumed_tag(st)}",
+        record_io.write(a.out, "golden_pin", f"{st.wf}_p{k}{resumed_tag(st)}",
               [{**base_row(st), "qid": qid, "pin": n, "golden_sha": now_[qid] or "", "why": "rename", "at": now()}])
         first_pin(a, st)
 
@@ -14508,7 +14512,7 @@ def map_copies(a, st: State, m: dict[str, str], qids: list[str]) -> None:
         return
     k = int(st.get("copy_n") or 0) + 1
     st["copy_n"] = k
-    write(a.out, "run_copy", f"{st.wf}_cp{k}{resumed_tag(st)}", [{
+    record_io.write(a.out, "run_copy", f"{st.wf}_cp{k}{resumed_tag(st)}", [{
         **base_row(st), "run_id": src, "copy_run_id": new, "qids": ",".join(qids), "at": now(),
         "why": COPY_WHY.get((re.search(r"-(cl|rp|ro|rq)\d+$", new) or ["", ""])[1], "rejudged")}
         for src, new in fresh.items()])
@@ -14805,7 +14809,7 @@ def cmd_options(a) -> int:
               or st.get("baseline_replay") or "")
     keep = [c for c, _, _ in SCHEMA["option"][1]]
     simulated_at = now()
-    write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
+    record_io.write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
         **{k: r.get(k) for k in keep}, "infeasible_because": r.get("why_not"), **base_row(st), "run_id": replay,
         "simulation_id": a.simulation.name, "simulated_at": simulated_at} for r in rows])
     # Each option's forecast for each workload row, when the simulation wrote
@@ -14813,7 +14817,7 @@ def cmd_options(a) -> int:
     preds = a.simulation / "predictions.csv"
     if preds.is_file():
         with preds.open() as f:
-            write(a.out, "option_query", f"{st.wf}_oq{st['option_n']}{resumed_tag(st)}", [{
+            record_io.write(a.out, "option_query", f"{st.wf}_oq{st['option_n']}{resumed_tag(st)}", [{
                 **base_row(st), "run_id": replay,
                 "simulation_id": a.simulation.name, "option": p.get("option"), "query_id": p.get("qid"),
                 "source_name": p.get("source"), "times_run": p.get("count") or None,
@@ -14830,7 +14834,7 @@ def cmd_options(a) -> int:
         yes = {"yes": True, "no": False}
         num = lambda v: v if v not in (None, "") else None  # noqa: E731
         with doms.open() as f:
-            write(a.out, "domain_result", f"{st.wf}_dr{st['option_n']}{resumed_tag(st)}", [{
+            record_io.write(a.out, "domain_result", f"{st.wf}_dr{st['option_n']}{resumed_tag(st)}", [{
                 **base_row(st), "run_id": replay, "simulation_id": a.simulation.name,
                 "recorded_from": "forecast", "simulated_at": simulated_at,
                 **{c: num(d.get(c)) for c in ("option", "domain", "serving", "freshness_hours", "tail_ms",
@@ -14841,7 +14845,7 @@ def cmd_options(a) -> int:
                 "target_missed_because": num(d.get("why_not")),
                 **{c: yes.get(d.get(c)) for c in ("meets", "closest", "chosen")}}
                 for d in csv.DictReader(f) if d.get("option") and d.get("domain")])
-    write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
+    record_io.write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
     write_workflow_row(a, st, {"price_card_at": now(), **costmodel.price_card(priced_with(a))})
     st.save()
     names = [r.get("option") or "?" for r in rows]
@@ -14924,7 +14928,7 @@ def write_parquet(jobs: list[tuple[str, list[pathlib.Path], pathlib.Path | None,
 
 
 def missing_columns(stored: list[tuple[str, pathlib.Path]]) -> dict[str, list[str]]:
-    """{table: the columns record.SCHEMA names that its stored Parquet file does not have}, for the files
+    """{table: the columns record_schema.SCHEMA names that its stored Parquet file does not have}, for the files
     that lack one: a store written before a column was added. One DuckDB run reads every file's own
     schema; the merge then adds the columns (merge_sql), so a push into an older store still lands."""
     if not stored:
@@ -15211,9 +15215,9 @@ def local_load(store: pathlib.Path, files: list[pathlib.Path], out: pathlib.Path
 
 def runs_elsewhere(store: pathlib.Path, out: pathlib.Path) -> bool:
     """Whether the local store holds a workflow run of `out`'s targets that `out` does not hold."""
-    mine = read_rows(out, "workflow")
+    mine = record_io.read_rows(out, "workflow")
     targets = {r.get("target") for r in mine}
-    return bool({r["workflow_run_id"] for r in read_rows(store, "workflow") if r.get("target") in targets}
+    return bool({r["workflow_run_id"] for r in record_io.read_rows(store, "workflow") if r.get("target") in targets}
                 - {r["workflow_run_id"] for r in mine})
 
 
@@ -15733,7 +15737,7 @@ def crash_passed(a, stored: bool) -> None:
     if a.command == "begin" and a.resume:
         # The state a resume rebuilt holds no crash: the run's step rows do.
         rows = list({(r["seq"], r["event"]): r for d in ([st["rows_dir"]] if st.get("rows_dir") else []) + [a.out]
-                     for r in read_rows(pathlib.Path(d), "step", workflow_run_id=st.wf)}.values())
+                     for r in record_io.read_rows(pathlib.Path(d), "step", workflow_run_id=st.wf)}.values())
         read = loop_rules.step_readings(rows)
         st["crashed"] = [{"command": r["label"].removeprefix("R "), "label": r["label"], "why": r.get("why") or ""}
                          for r in rows if r.get("reason") == loop_rules.CRASHED and read[int(r["seq"])] == "stopped"]

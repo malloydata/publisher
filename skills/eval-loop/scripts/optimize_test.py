@@ -28,6 +28,8 @@ from record_test import QIDS, TARGET, FakeEval  # noqa: E402
 import optimize  # noqa: E402
 import read_model  # noqa: E402
 import record  # noqa: E402
+import record_io  # noqa: E402
+import refusals  # noqa: E402
 
 GOLD = {"authority": "data", "kind": "scalar", "status": "verified", "value": {"n": 1}, "canonicalQuery": "run: t -> n"}
 
@@ -431,7 +433,7 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
             if not raised and run.st().open_candidate():  # the answer edit's check, not the base's
                 raised.append(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]))
                 # As R measure's gate raises it (record.past_gate): read by its reason code, not its words.
-                raise record.Refused(f"c, before its answer run: {propose_rules.UNREACHED_WORDS}. q2: "
+                raise refusals.Refused(f"c, before its answer run: {propose_rules.UNREACHED_WORDS}. q2: "
                                      f"dimension:s:season did not come back.", "make those words reach the field",
                                      reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
@@ -451,7 +453,7 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
 
         def check(run, *select):
             if run.st().open_candidate():
-                raise record.Refused("something else went wrong.", "fix it")
+                raise refusals.Refused("something else went wrong.", "fix it")
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
             self.assertNotEqual(self.optimize(), optimize.EXIT_DONE)
@@ -623,13 +625,13 @@ class OptimizeTest(OptimizeBase):
     def test_the_whole_flow_reaches_a_decision_unattended(self):
         # A second conductor holds the lock: refused, and told who.
         self.out.mkdir(parents=True)
-        lock = {"holder": "conductor-2", "workflow": "261210000000_aaaaaa", "out": str(self.out), "at": record.now()}
+        lock = {"holder": "conductor-2", "workflow": "261210000000_aaaaaa", "out": str(self.out), "at": record_io.now()}
         (self.out / record.LOCK_NAME).write_text(json.dumps(lock))
         self.assertEqual(self.optimize(), optimize.EXIT_SAFETY)
         self.assertIn("conductor-2", self.err)
         self.assertFalse((self.out / "state.json").exists())
         # Gone for three hours: the lock is stale, taken over, and the run goes on.
-        old = (record.utcnow() - datetime.timedelta(hours=3)).isoformat()
+        old = (record_io.utcnow() - datetime.timedelta(hours=3)).isoformat()
         (self.out / record.LOCK_NAME).write_text(json.dumps({**lock, "at": old}))
         self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         self.assertIn("took over a stale lock of conductor-2", self.err)
@@ -881,7 +883,7 @@ class OptimizeTest(OptimizeBase):
 
     def test_a_refused_begin_cannot_start_and_leaves_no_lock(self):
         def gaps(a):
-            raise record.Refused("the set audit found gaps.", "fix each gap")
+            raise refusals.Refused("the set audit found gaps.", "fix each gap")
         record.run_set_audit = gaps
         self.assertEqual(self.optimize(), optimize.EXIT_CANNOT, self.err)
         self.assertIn("could not start", self.err)
@@ -909,7 +911,7 @@ class OptimizeTest(OptimizeBase):
         def gaps(a):
             seen.append(a.skip_set_audit)
             if not a.skip_set_audit:
-                raise record.Refused("the set audit found gaps.", "fix each gap")
+                raise refusals.Refused("the set audit found gaps.", "fix each gap")
             return None
         record.run_set_audit = gaps
         self.assertEqual(self.optimize("--skip-set-audit", "a pilot on a small set"), optimize.EXIT_DONE, self.err)
@@ -964,7 +966,7 @@ class UnconfirmedEditsTest(SearchRetryOptimizeTest):
             if words[:2] == ["EVAL", "run"] and words[words.index("--label") + 1].endswith("-k"):
                 # A run says when it started, which the fake leaves out: the confirm check came after the keeps.
                 run = pathlib.Path(words[words.index("--out") + 1]) / "run.json"
-                later = (record.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
+                later = (record_io.utcnow() + datetime.timedelta(hours=1)).isoformat(timespec="seconds")
                 run.write_text(json.dumps({**json.loads(run.read_text()), "started": later}))
             return got
         record.call = call
@@ -1087,9 +1089,9 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         # never "open" with no decision (paid run 10's c3).
         st = record.State.load(self.out)
         self.assertEqual([c["id"] for c in st.cands().values() if c.get("last") == "open"], [])
-        ended = [e for e in record.read_rows(self.out, "candidate_event") if e.get("reason") == "run_ended"]
+        ended = [e for e in record_io.read_rows(self.out, "candidate_event") if e.get("reason") == "run_ended"]
         self.assertEqual([e["event"] for e in ended], ["undecided"])
-        self.assertTrue([d for d in record.read_rows(self.out, "decision")
+        self.assertTrue([d for d in record_io.read_rows(self.out, "decision")
                          if d["candidate_id"] == ended[0]["candidate_id"] and d["reason"] == "run_ended"])
 
     def test_a_refusal_between_two_candidates(self):
@@ -1097,7 +1099,7 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
 
         def show_report(a, st, *args, **kw):
             if record.confirm_due(st):
-                raise record.Refused("the model server is not the one the run began on.", "serve it again")
+                raise refusals.Refused("the model server is not the one the run began on.", "serve it again")
             return real(a, st, *args, **kw)
         with mock.patch.object(record, "show_report", show_report):
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
@@ -1164,7 +1166,7 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
 
         def check(run, *select):
             if self.kept_at_search(run) and not run.st().open_candidate():
-                raise record.Refused("the searches do not reach the field.", "say why",
+                raise refusals.Refused("the searches do not reach the field.", "say why",
                                      reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
@@ -1213,7 +1215,7 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
 
         def check(run, *select):
             if run.st().open_candidate():
-                raise record.Refused("the searches do not reach the field.", "say why",
+                raise refusals.Refused("the searches do not reach the field.", "say why",
                                      reason=propose_rules.SEARCH_REACH_GATE)
             return real(run, *select)
         with mock.patch.object(optimize, "check", check):
@@ -1255,7 +1257,7 @@ class UnconfirmedAtEveryExitFilesTest(UnconfirmedAtEveryExitTest):
 
 class SafetyStopTest(OptimizeBase):
     """P2-e: the unattended run stops for safety by a refusal's code, never its words. Each refusal of
-    record.SAFETY_REFUSALS is raised here through R's own code, and the run returns its safety exit."""
+    refusals.SAFETY_REFUSALS is raised here through R's own code, and the run returns its safety exit."""
 
     def stopped_for(self, code: str, started: bool = True):
         self.assertEqual(self.rc, optimize.EXIT_SAFETY, self.err)
@@ -1266,7 +1268,7 @@ class SafetyStopTest(OptimizeBase):
 
     def another_conductor(self):
         (self.out / record.LOCK_NAME).write_text(json.dumps(
-            {"holder": "conductor-2", "workflow": "w", "out": str(self.out), "at": record.now(), "pid": 1}))
+            {"holder": "conductor-2", "workflow": "w", "out": str(self.out), "at": record_io.now(), "pid": 1}))
 
     def no_audit(self, verbs: tuple[str, ...]):
         """The golden audit cannot find the conductor's transcript, at each of these verbs."""
@@ -1306,7 +1308,7 @@ class SafetyStopTest(OptimizeBase):
         self.stopped_for("lock_unwritable", started=False)
         (self.out / record.LOCK_NAME).rmdir()
         # Every code of the list was raised here: a new one needs its case above.
-        self.assertEqual(self.seen, set(record.SAFETY_REFUSALS))
+        self.assertEqual(self.seen, set(refusals.SAFETY_REFUSALS))
 
     def test_an_audit_that_cannot_run_when_the_run_ends_is_a_safety_stop(self):
         """The reviewer's case: only the final audit fails. The run matched words R no longer printed
@@ -1332,7 +1334,7 @@ class SafetyStopTest(OptimizeBase):
         st = record.State()
         st.update(budget_usd=1.0)
         a = record_test.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
-        with self.assertRaises(record.Refused) as e:
+        with self.assertRaises(refusals.Refused) as e:
             record.budget_refusal(a, st, 5.0, "a check")
         self.assertEqual(e.exception.reason, "budget_reached")
         self.assertIn("Reason code: budget_reached", str(e.exception))
@@ -1343,7 +1345,7 @@ class SafetyStopTest(OptimizeBase):
                 run.R("measure")
         self.assertEqual((stop.exception.code, stop.exception.reason), (optimize.EXIT_BUDGET, "budget_reached"))
         # Words alone stop nothing: a refusal that only talks like a safety stop is an ordinary refusal.
-        talk = record.Refused("another conductor holds this run's lock, read a held-out golden, budget "
+        talk = refusals.Refused("another conductor holds this run's lock, read a held-out golden, budget "
                               "budget_reached, asks for your judgement.", "nothing")
         with mock.patch.object(record, "r_verb", side_effect=talk):
             got = run.try_R("decide")
@@ -1494,7 +1496,7 @@ class UnkeptEditTest(GitOptimizeTest):
         self.assertFalse((self.out / record.LOCK_NAME).exists())
 
     def test_a_refusal_the_loop_did_not_expect(self):
-        with self.after_the_candidate_opened("check", record.Refused("the model server is not the one the run "
+        with self.after_the_candidate_opened("check", refusals.Refused("the model server is not the one the run "
                                                                      "began on.", "serve it again")):
             self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
         self.back_at_base()
@@ -1713,7 +1715,7 @@ class PiecesTest(record_test.Base):
         # Both begins found no lock (three reads: held before, held by another, this
         # place); the other one wrote its lock first.
         self.out.mkdir(parents=True)
-        (self.out / record.LOCK_NAME).write_text(json.dumps({"holder": "other", "at": record.now()}))
+        (self.out / record.LOCK_NAME).write_text(json.dumps({"holder": "other", "at": record_io.now()}))
         old, seen = record.read_lock, []
         record.read_lock = lambda place, name=record.LOCK_NAME: seen.append(place) or (
             old(place, name) if len(seen) > 3 else None)

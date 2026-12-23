@@ -466,7 +466,7 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
                  joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 
-# What search delivered, as an answer verdict's columns (record.SCHEMA["verdict"]).
+# What search delivered, as an answer verdict's columns (record_schema.SCHEMA["verdict"]).
 SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retrieval_recall",
                   "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "stale_routes")
 # The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.

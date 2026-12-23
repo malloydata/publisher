@@ -75,8 +75,8 @@ import sys
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import record  # noqa: E402
-from record import SCHEMA, RECORD_OF_KIND, record_tables  # noqa: E402
+import record_schema  # noqa: E402
+from record_schema import SCHEMA, RECORD_OF_KIND, record_tables  # noqa: E402
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 from ledger import HELD_OUT_SPLITS  # noqa: E402
 
@@ -98,17 +98,17 @@ KIT = next((d / "malloy-html-data-apps" / "assets" / "data-app" / "kit"
 
 def table_sql(table: str, ref: str, every_revision: bool = False, every_content: bool = False) -> str:
     """One stored table as its sources read it. The writer keeps one row per
-    key (record.LOAD_KEYS), typed, so a table with no revision is read as
+    key (record_schema.LOAD_KEYS), typed, so a table with no revision is read as
     stored. A revisioned table keeps every revision: its newest revision per
     declared key is read (the newest written at that revision breaks a tie),
     `every_revision` keeps one row per key and revision (a golden's history),
     and `every_content` one per key and content hash (the set's tables,
-    record.CONTENT_TABLES): every content ever stored, for a reader that finds a
+    record_io.CONTENT_TABLES): every content ever stored, for a reader that finds a
     row by the hash another row names."""
-    names = {c for c, _, _ in record.kind_of(table)[1]}
+    names = {c for c, _, _ in record_schema.kind_of(table)[1]}
     if "revision" not in names:
         return f"select * from {ref}"
-    part = ", ".join(f'"{k}"' for k in record.kind_of(table)[0])
+    part = ", ".join(f'"{k}"' for k in record_schema.kind_of(table)[0])
     order = '"revision" desc nulls last' + (', "at" desc nulls last' if "at" in names else "")
     return (f"select * from {ref}\n    qualify row_number() over (partition by {part}"
             + (', "revision"' if every_revision else "") + (', "content_sha"' if every_content else "")
@@ -119,21 +119,21 @@ def record_refs(form: str) -> tuple[str, dict[str, str]]:
     """The connection the record file of `form` reads, and each stored table
     as the SQL sources name it: a Parquet file's path as a quoted string
     (DuckDB reads the file), a database table by its name. Read from the
-    record file (record.record_tables), so where a table is lives in one place."""
+    record file (record_schema.record_tables), so where a table is lives in one place."""
     tables = record_tables(form)
     conns = {conn for _, conn, _ in tables.values()}
     if len(conns) != 1 or set(tables) != set(SCHEMA):
-        raise SystemExit(f"{record.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
+        raise SystemExit(f"{record_schema.RECORD_FILES[form]} must read every table of record.SCHEMA through one "
                          f"connection; it reads {sorted(tables)} through {sorted(conns)}.")
     return conns.pop(), {t: ("'" + ref + "'" if ref.endswith(".parquet") else ref) for t, (_, _, ref) in tables.items()}
 
 
 def kind_refs(refs: dict[str, str]) -> dict[str, str]:
-    """`refs` (each stored table as the SQL reads it) with each kind of a shared table (record.ROW_KINDS) as
+    """`refs` (each stored table as the SQL reads it) with each kind of a shared table (record_schema.ROW_KINDS) as
     that table's rows of the kind, as the kind holds them."""
     out = dict(refs)
-    for k, t in record.MERGED_INTO.items():
-        cols = ", ".join(f'"{c}"' for c, _, _ in record.ROW_KINDS[k][1])
+    for k, t in record_schema.MERGED_INTO.items():
+        cols = ", ".join(f'"{c}"' for c, _, _ in record_schema.ROW_KINDS[k][1])
         out[k] = f"(select kind_key as \"key\", {cols} from {refs[t]} where from_table = '{k}')"
     return out
 
@@ -208,7 +208,7 @@ ANSWER_COUNTED = """select a.* from ({answer}) a
     where a.run_id not in (select run_id from ({measurement_void}))"""
 
 
-# An answer is scored when its outcome is pass or fail (record.ANSWER_OUTCOMES):
+# An answer is scored when its outcome is pass or fail (score_rules.ANSWER_OUTCOMES):
 # the pass rate is passes over these, as score_rules.pass_rate says. "Judges
 # not sure" (`unsure`) and an answer whose golden the judge says is wrong
 # (`not_counted`) are neither. Every count of scored answers here
@@ -493,7 +493,7 @@ FILTER_RULE = ("a where: is never written inside an inline `X extend { ... }` th
 
 
 # What index.malloy publishes: every source a reader names, and no other. This is the list's one home. A reader
-# queries the package through index.malloy (record.HISTORY_INDEX), so a source it starts to read is added here;
+# queries the package through index.malloy (record_schema.HISTORY_INDEX), so a source it starts to read is added here;
 # history_index_test.py reads the app, the scripts and the pages and names one that is missing, and one that
 # nothing reads any more.
 #
@@ -515,8 +515,8 @@ PAGE_SOURCES = (
 # The stored tables no reader reads as stored (the transcripts are read through `messages`). Every other one is
 # published as stored_<table>: a run that resumes on another machine reads each of its rows back.
 UNREAD_TABLES = ("message",)
-PUBLISHED = (*APP_SOURCES, *PAGE_SOURCES, *record.RESUME_SOURCES.values(),
-             *(record.stored_source(t) for t in record.SCHEMA if t not in UNREAD_TABLES))
+PUBLISHED = (*APP_SOURCES, *PAGE_SOURCES, *record_schema.RESUME_SOURCES.values(),
+             *(record_schema.stored_source(t) for t in record_schema.SCHEMA if t not in UNREAD_TABLES))
 
 
 def index_text(form: str) -> str:
@@ -526,7 +526,7 @@ def index_text(form: str) -> str:
     homes = {s: n for n, text in ((HISTORY, build(form)),
                                   *((n, (PACKAGE_TEMPLATE / n).read_text()) for n in STATIC_MODELS))
              for s in re.findall(r"^source: (\w+) is", text, re.M)}
-    stored = {record.stored_source(t): s for t, s in record_sources(form).items()}
+    stored = {record_schema.stored_source(t): s for t, s in record_sources(form).items()}
     takes: dict[str, list[str]] = {}
     for s in PUBLISHED:
         if s in stored:
@@ -597,9 +597,9 @@ def inline_filters(text: str) -> list[tuple[int, str]]:
 def record_sources(form: str) -> dict[str, str]:
     """The record file's source for each stored table, by table: named for the table, except where the
     table's name is a word Malloy keeps (`case` is `case_row`). Read from the file's own table lines."""
-    text = record.RECORD_FILES[form].read_text()
+    text = record_schema.RECORD_FILES[form].read_text()
     named = {t: s for s, t in re.findall(r"^source: (\w+) is \w+\.table\('(?:rows/|\w+\.)(\w+?)(?:\.parquet)?'\)", text, re.M)}
-    missing = [t for t in record.SCHEMA if t not in named]
+    missing = [t for t in record_schema.SCHEMA if t not in named]
     if missing:
         raise ValueError(f"record.{form}.malloy has no source for the stored table(s) {', '.join(missing)}. "
                          f"Fix: add one source a table, as the file's other tables have.")
@@ -614,15 +614,15 @@ def build(form: str) -> str:
     head = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.",
             f"// Do not edit: write it again. It reads the {form} record (record.{form}.malloy)."]
     named = record_sources(form)
-    stored = ",\n".join(f"  {record.stored_source(t)} is {named[t]}" for t in record.SCHEMA)
-    resume = "\n".join(f"source: {record.resume_source(t)} is {record.stored_source(t)} -> {{ select: {', '.join(cols)} }}"
-                       for t, cols in record.RESUME_COLUMNS.items())
+    stored = ",\n".join(f"  {record_schema.stored_source(t)} is {named[t]}" for t in record_schema.SCHEMA)
+    resume = "\n".join(f"source: {record_schema.resume_source(t)} is {record_schema.stored_source(t)} -> {{ select: {', '.join(cols)} }}"
+                       for t, cols in record_schema.RESUME_COLUMNS.items())
     body = MALLOY.format(db=db, stored=stored, resume=resume, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     return "\n".join(head) + "\n" + body
 
 
 def form_of(set_dir: pathlib.Path | None) -> str | None:
-    """The record form a set's [storage] kind reads (record.RECORD_OF_KIND), or None when it names none."""
+    """The record form a set's [storage] kind reads (record_schema.RECORD_OF_KIND), or None when it names none."""
     if not set_dir:
         return None
     import config
@@ -632,22 +632,22 @@ def form_of(set_dir: pathlib.Path | None) -> str | None:
 
 def place_record(home: pathlib.Path, form: str) -> str:
     """Lay the record file of `form` down as <home>/record.malloy. Returns what it says."""
-    shutil.copyfile(record.RECORD_FILES[form], home / "record.malloy")
+    shutil.copyfile(record_schema.RECORD_FILES[form], home / "record.malloy")
     return (f"record.malloy: the {form} record, " + ("each table a Parquet file in rows/" if form == "local"
-            else f"each table a keyed table in the hosted database {record.hosted_database()}"))
+            else f"each table a keyed table in the hosted database {record_schema.hosted_database()}"))
 
 
 def model_text(form: str = "local") -> str:
     """Every model file of the package, one after another: history.malloy,
     the record file and the template's static files. What a test reads when it
     looks for a source or a column by name."""
-    return "\n".join([build(form), record.RECORD_FILES[form].read_text(),
+    return "\n".join([build(form), record_schema.RECORD_FILES[form].read_text(),
                       *((PACKAGE_TEMPLATE / n).read_text() for n in STATIC_MODELS)])
 
 
 def place_models(home: pathlib.Path, form: str) -> str:
     """Beside history.malloy: record.malloy in `form`, the template's static model files, and index.malloy."""
-    (home / record.HISTORY_INDEX).write_text(index_text(form))
+    (home / record_schema.HISTORY_INDEX).write_text(index_text(form))
     for name in STATIC_MODELS:
         shutil.copyfile(PACKAGE_TEMPLATE / name, home / name)
     return place_record(home, form)
@@ -664,7 +664,7 @@ def sources(refs: dict[str, str]) -> dict[str, str]:
     and the parts below it select from that name. `refs` names each stored
     table as the SQL reads it (record_refs)."""
     refs = kind_refs(refs)
-    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in (*SCHEMA, *record.ROW_KINDS)}
+    body: dict[str, str] = {t: table_sql(t, refs[t]) for t in (*SCHEMA, *record_schema.ROW_KINDS)}
     body["measurement_stored"], body["candidate_stored"] = body["measurement"], body["candidate"]
     for t in ("tool_call", "search_target", "search_hit"):
         body[f"{t}_stored"] = body[t]
@@ -935,6 +935,7 @@ def main(argv: list[str]) -> int:
                           f"record.malloy reads {rows}: a run's new rows will not show here until they are "
                           f"stored there", file=sys.stderr)
         # Every table the model reads is a file, an empty one where nothing is stored yet.
+        import record  # here: only this path writes a store
         record.local_load(rows, [])
     refuse_dangling(rows if form == "local" else None, a.target)
     published = a.published_version
@@ -946,7 +947,7 @@ def main(argv: list[str]) -> int:
     a.out.write_text(build(form))
     said = place_models(home, form)
     print(f"{a.out}: over the {form} record")
-    print(f"{record.HISTORY_INDEX}: publishes {len(PUBLISHED)} sources")
+    print(f"{record_schema.HISTORY_INDEX}: publishes {len(PUBLISHED)} sources")
     print(said)
     if a.package:
         cfg = None

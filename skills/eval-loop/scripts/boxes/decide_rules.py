@@ -428,7 +428,7 @@ SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged"
 SETTLED_WORDS = {"search": "at the search check, with no answer run paid for", "answer": "at its answer check"}
 
 # The triggers that ask for a written reason before a quality candidate is
-# kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
+# kept (record_schema.EXPLAIN_TRIGGERS stores their codes), in words.
 TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net, so the reason "
                              "defends each lost question by its id",
                  "easy_lost": "it lost a question that passed every try before",
@@ -771,26 +771,26 @@ def _owner_words() -> dict[str, str]:
 
 def _gate_words() -> dict[str, str]:
     """Each gate R candidate or R repair goes past with a reason, in words
-    (record.py GATE_WORDS, where the gates are)."""
-    import record  # here: record imports this module
-    return dict(record.GATE_WORDS)
+    (refusals.GATE_WORDS, where the gates are)."""
+    import refusals  # here: refusals imports the boxes
+    return dict(refusals.GATE_WORDS)
 
 
 def _record_words(name: str) -> dict[str, str]:
-    """A code's words record.py keeps: why a check is not a quality number
+    """A code's words record_schema.py keeps: why a check is not a quality number
     (TEST_LABEL), a flip's class (FLIP_LABEL), a status, why a step stopped,
     a workflow's task, a measurement's selection and why it fell back."""
-    import record  # here: record imports this module
-    return dict(getattr(record, name))
+    import record_schema  # here: record_schema imports this module
+    return dict(getattr(record_schema, name))
 
 
 def _kinds() -> list[dict[str, Any]]:
     """The kinds of work a run does, in the runs table's column order, with
-    their words and whether the runs table gives each a column (record.KINDS,
+    their words and whether the runs table gives each a column (record_schema.KINDS,
     KIND_LABEL, KINDS_NO_COLUMN)."""
-    import record  # here: record imports this module
-    return [{"kind": k, "kind_label": record.KIND_LABEL[k], "ord": i, "is_column": k not in record.KINDS_NO_COLUMN}
-            for i, k in enumerate(record.KINDS)]
+    import record_schema  # here: record_schema imports this module
+    return [{"kind": k, "kind_label": record_schema.KIND_LABEL[k], "ord": i, "is_column": k not in
+             record_schema.KINDS_NO_COLUMN} for i, k in enumerate(record_schema.KINDS)]
 
 
 def _loop_numbers() -> dict[str, Any]:

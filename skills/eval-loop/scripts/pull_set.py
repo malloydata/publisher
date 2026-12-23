@@ -20,7 +20,7 @@ is the only way in: this reads them through the history package's model
 (`optimization` by default, one per environment; `index.malloy`), over REST,
 with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN` when it is set. It reads
 each table's own source, rows as stored (`stored_case`, `stored_golden`,
-`stored_review`, `stored_set_meta`: record.stored_source), and makes the set
+`stored_review`, `stored_set_meta`: record_schema.stored_source), and makes the set
 from them with the same code the offline `--csv` path uses
 (set_store.write_set). It never reads a derived source of the model: the
 model's `questions` is the set the latest run MEASURED (the members of the
@@ -80,16 +80,19 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import set_store  # noqa: E402
-import record  # noqa: E402
+import record_io  # noqa: E402
+import record_schema  # noqa: E402
 from boxes.collect_rules import may_move  # noqa: E402
-from record import HISTORY_INDEX, HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
+from check_contamination import HISTORY_PACKAGE  # noqa: E402
+from record_io import slug  # noqa: E402
+from record_schema import HISTORY_INDEX, PREFIX, columns  # noqa: E402
 
 # Each stored table the set is made from, with its own source in the history model (rows as stored) and the
 # column a page of rows is ordered and cut by.
-SOURCES = {t: (record.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
+SOURCES = {t: (record_schema.stored_source(t), by) for t, by in (("case", "qid"), ("golden", "qid"), ("review", "key"),
                                                           ("set_meta", "key"))}
 # The stored routes, read the same way: each Routes value and its rows.
-ROUTE_SOURCES = {"routes": (record.stored_source("routes"), "key"), "route": (record.stored_source("route"), "key")}
+ROUTE_SOURCES = {"routes": (record_schema.stored_source("routes"), "key"), "route": (record_schema.stored_source("route"), "key")}
 PAGE = 500  # under the server's default row limit (1000)
 SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
 
@@ -362,11 +365,11 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
-            if t in record.ROW_KINDS:
-                # A kind of a shared table (record.ROW_KINDS): that table's rows of the kind, as the kind holds them.
+            if t in record_schema.ROW_KINDS:
+                # A kind of a shared table (record_schema.ROW_KINDS): that table's rows of the kind, as the kind holds them.
                 # A kind may share its table's name (`finding`), so the table is read as stored, never as a kind.
-                out[t] += [record.as_kind(t, r) for r in stored_table_rows(d, record.MERGED_INTO[t])
-                           if r.get(record.FROM_TABLE) == t]
+                out[t] += [record_schema.as_kind(t, r) for r in stored_table_rows(d, record_schema.MERGED_INTO[t])
+                           if r.get(record_schema.FROM_TABLE) == t]
                 continue
             out[t] += stored_table_rows(d, t)
     return out
@@ -377,7 +380,7 @@ def stored_table_rows(d: pathlib.Path, t: str) -> list[dict]:
     CSV batches."""
     rows: list[dict] = []
     if (d / f"{t}.parquet").is_file():
-        rows += record.parquet_rows(d / f"{t}.parquet")
+        rows += record_io.parquet_rows(d / f"{t}.parquet")
     for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
         with f.open(newline="") as fh:
             rows += list(csv.DictReader(fh))
@@ -401,10 +404,10 @@ def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, 
     measurement rows, the Scorecards it made of them and their verdicts,
     which is what record.stored_answers reads. Returns the verdicts read."""
     where = f"target = {literal(target)} and workflow_run_id = {literal(workflow)}"
-    # Each table's own source, rows as stored (record.stored_source), never a derived one.
-    got = {"measurement": paged(run, record.stored_source("measurement"), where + " and instrument = 'answer'", "run_id"),
-           "scorecard": paged(run, record.stored_source("scorecard"), where + " and instrument = 'answer'", "scorecard_id"),
-           "verdict": paged(run, record.stored_source("verdict"), where + " and instrument = 'answer'", "key")}
+    # Each table's own source, rows as stored (record_schema.stored_source), never a derived one.
+    got = {"measurement": paged(run, record_schema.stored_source("measurement"), where + " and instrument = 'answer'", "run_id"),
+           "scorecard": paged(run, record_schema.stored_source("scorecard"), where + " and instrument = 'answer'", "scorecard_id"),
+           "verdict": paged(run, record_schema.stored_source("verdict"), where + " and instrument = 'answer'", "key")}
     rows_out.mkdir(parents=True, exist_ok=True)
     for table, rows in got.items():
         if not rows:

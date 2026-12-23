@@ -192,7 +192,7 @@ def num(v: Any) -> float | None:
 
 def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) -> dict[str, dict[tuple, dict[str, Any]]]:
     """Every fact of a record, from its stored rows: table -> the row's key -> its fact columns. `read`
-    gives a table's stored rows (record.read_rows). `now` is the time to read an unfinished step at."""
+    gives a table's stored rows (record_io.read_rows). `now` is the time to read an unfinished step at."""
     out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, *ITEM_KINDS, OWN_ROUTES)}
 
     def put(table: str, key: tuple, **cols: Any) -> None:

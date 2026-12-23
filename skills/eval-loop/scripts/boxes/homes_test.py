@@ -7,9 +7,12 @@ thing (`counts`, `moved`, `outcome`) is left out of the table rather than
 excused: the table lists the names that mean the rule."""
 import ast
 import pathlib
+import subprocess
+import sys
 import unittest
 
 SKILLS = pathlib.Path(__file__).resolve().parents[3]
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 
 HOMES = {
     "collect_rules": ["GROUPS", "HELD_OUT", "TWO_GROUPS_FROM", "RELIABILITY_FROM", "TWO_GROUP_SHARES",
@@ -190,10 +193,10 @@ class Homes(unittest.TestCase):
             self.assertEqual([n for n in names if n not in have], [], home)
 
 
-# The boxes that still import the executable, and how many times. A box takes what it needs from the module
-# that owns it: record.py imports the boxes, so the import is a circle, and when record.py is running as
-# __main__ it loads a second copy of it. Lower a number or drop a line here; never add one.
-IMPORT_THE_EXECUTABLE = {"decide_rules.py": 3, "store.py": 1}
+# No box imports the executable, inside a function either. A box takes what it needs from the module that owns
+# it: record.py imports the boxes, so the import is a circle, and when record.py is running as __main__ it loads
+# a second copy of it. The list held the boxes that did, and is empty: never add one.
+IMPORT_THE_EXECUTABLE: dict[str, int] = {}
 
 
 def imports_of(tree: ast.Module, module: str) -> list[int]:
@@ -230,6 +233,62 @@ class NoBoxImportsTheExecutable(unittest.TestCase):
                      "__import__('record')"):
             self.assertEqual(len(imports_of(ast.parse(text), "record")), 1, text)
         self.assertEqual(imports_of(ast.parse("import record_text\nfrom record_text import clip"), "record"), [])
+
+    def test_the_record_s_own_modules_load_without_it(self):
+        # In a process of its own: here another test has loaded record.py already.
+        for module in ("record_text", "record_schema", "record_io", "refusals", "boxes.store", "history_model",
+                       "pull_set", "set_store"):
+            code = f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import {module}; print('record' in sys.modules)"
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "False"), f"{module}: {r.stderr[-500:]}")
+
+
+# The modules record.py was split into, whose names a test may swap for a stand-in.
+SWAPPED = ("record", "record_io", "record_schema", "record_text", "refusals")
+
+
+def swaps(tree: ast.Module) -> list[tuple[str, str, int]]:
+    """(module, name, line) of each name of SWAPPED a test replaces: `patch.object(record_io, "now", ...)`, or
+    `record_io.utcnow = ...`."""
+    alias = {a.asname or a.name: a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+             for a in n.names if a.name in SWAPPED}
+    out = []
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and isinstance(n.value, ast.Name)
+                and n.value.id in alias):
+            out.append((alias[n.value.id], n.attr, n.lineno))
+        elif (isinstance(n, ast.Call) and ast.unparse(n.func).endswith("patch.object") and len(n.args) > 1
+              and getattr(n.args[0], "id", "") in alias and isinstance(n.args[1], ast.Constant)):
+            out.append((alias[n.args[0].id], n.args[1].value, n.lineno))
+    return out
+
+
+class ASwapReachesItsCallers(unittest.TestCase):
+    """A test that swaps a name somewhere its callers do not read it swaps nothing, and still passes. So a name
+    is swapped in the module that defines it, and every file calls it there (`record_io.write(...)`): one that
+    took it with `from record_io import write` would keep the real one."""
+
+    def test_a_swapped_name_is_read_where_it_is_swapped(self):
+        files = [f for f in sorted(SKILLS.glob("eval-*/**/*.py")) if "node_modules" not in f.parts]
+        trees = {f.relative_to(SKILLS).as_posix(): ast.parse(f.read_text()) for f in files}
+        have = {m: {n for n, _ in defined(trees[f"eval-loop/scripts/{m}.py"], set())} for m in SWAPPED}
+        taken: dict[tuple[str, str], list[str]] = {}
+        for rel, tree in trees.items():
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ImportFrom) and n.module in SWAPPED:
+                    for a in n.names:
+                        taken.setdefault((n.module, a.name), []).append(rel)
+        found, seen = [], 0
+        for rel, tree in trees.items():
+            for module, name, line in swaps(tree) if rel.endswith("_test.py") else []:
+                seen += 1
+                if name not in have[module]:
+                    found.append(f"{rel}:{line} swaps {module}.{name}, which {module}.py does not define")
+                elif taken.get((module, name)):
+                    found.append(f"{rel}:{line} swaps {module}.{name}, and {', '.join(taken[module, name])} imported "
+                                 f"the real one by name")
+        self.assertGreater(seen, 200)
+        self.assertEqual(found, [], "swap it in the module that defines it, and call it as <module>.<name>")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import definitions  # noqa: E402
 import optimize  # noqa: E402
 import optimize_test  # noqa: E402
 import record  # noqa: E402
+import refusals  # noqa: E402
 
 VALUE = "4711931"           # a working golden's value, and no one may show it
 HELD = "how many are zz-held-out?"
@@ -178,7 +179,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.killed("checked")
         (self.repo / "m.malloy").write_text("source: s\n// mine\n")   # an edit made since: never written over
         begin = ("begin", "--task", "improve-quality", "--target", optimize_test.TARGET, "--new")
-        with self.assertRaises(record.Refused) as e:
+        with self.assertRaises(refusals.Refused) as e:
             self.R(*begin)
         self.assertIn("the model's files have changed since", str(e.exception))
         self.git("checkout", "--", "m.malloy")
@@ -333,14 +334,14 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
             with self.subTest(name):
                 was = (self.repo / name).read_text() if (self.repo / name).exists() else None
                 (self.repo / name).write_text(text)
-                with self.assertRaises(record.Refused) as e:
+                with self.assertRaises(refusals.Refused) as e:
                     model()
                 self.assertIn(name, str(e.exception))
                 self.assertIn("no answer check confirmed", str(e.exception))
                 # Committed, it is still a change nothing measured.
                 self.git("add", "-A")
                 self.git("commit", "-qm", "later")
-                self.assertRaises(record.Refused, model)
+                self.assertRaises(refusals.Refused, model)
                 self.git("reset", "-q", "--soft", "HEAD~1")
                 self.git("reset", "-q")
                 (self.repo / name).unlink() if was is None else (self.repo / name).write_text(was)
@@ -378,7 +379,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         with mock.patch.object(record, "confirm_due", lambda st: []):
             self.assertEqual(model_now(), ("candidate", "c1"))
             (model / "n.malloy").write_text("source: n\n")
-            with self.assertRaises(record.Refused) as e:
+            with self.assertRaises(refusals.Refused) as e:
                 model_now()
             self.assertIn("n.malloy", str(e.exception))
 

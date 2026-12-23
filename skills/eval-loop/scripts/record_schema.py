@@ -774,7 +774,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("family", "varchar", V), ("patterns", "varchar", V), ("tags", "varchar", V),
         # Every other case field (paraphrases, weight, context, ...).
         ("extra_json", "varchar", V),
-        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
+        # A hash of the row's content (record_io.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
         ("content_sha", "varchar", V)]),
     "golden": (("target", "qid"), [
@@ -796,7 +796,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The rest of the golden (rubric, mustState, evidence, ...), and its
         # derivation record (gold/<qid>.json).
         ("golden_json", "varchar", V), ("record_json", "varchar", V),
-        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
+        # A hash of the row's content (record_io.CONTENT_SKIP left out), in its key: a load
         # never replaces different content that shares a revision.
         ("content_sha", "varchar", V)]),
     # A person's decision on one revision of a golden that needs review.
@@ -1272,7 +1272,7 @@ STORAGE_END = "<!-- end of the stored tables -->"
 
 
 def storage_reference() -> str:
-    """The table of stored tables recording.md shows: each table of record.SCHEMA, its key, how many columns
+    """The table of stored tables recording.md shows: each table of record_schema.SCHEMA, its key, how many columns
     it has, and the kinds of row it holds (MERGED_INTO). Written from SCHEMA, so it is never stale
     (record_test checks)."""
     lines = [STORAGE_BEGIN, "", "| Table | One row a | Columns | Kinds of row (`from_table`) |", "|---|---|---|---|"]
