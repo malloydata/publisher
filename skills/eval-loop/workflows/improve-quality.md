@@ -258,7 +258,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
 
    1. **Diagnose and choose.**
       - (person-run) Read the dropped candidates for this target (the
-        history's `rejected_candidates` view and `<out>/notes/`). The search
+        history's `dropped_candidates` view and `<out>/notes/`). The search
         phase reads only the findings `R measure --search` wrote.
         Once in the answer phase (phase 2 above), run the one paid diagnose
         command `R show` prints for the newest valid check of the base

@@ -54,8 +54,8 @@ replay warns when a declared table is not built.
 
 The same state carries what each built table cost (`builds`: rows, build time,
 bytes scanned). A replay prints the build cost under the query times, with the
-baseline's beside it (`summary.json` `build`). Read the two together: 3
-seconds saved for a 40 second build each night is a trade, not a win. A
+baseline's beside it (`summary.json` `build`). Build time is a limit a day's
+builds must fit, never netted against the time saved (`latency-concepts.md`). A
 number the server did not report is null, never zero. After a replay each
 built table's rows and bytes are read once from the package's table stats
 route.
@@ -143,13 +143,13 @@ Three are forms of "slow", and each is read only by what its row names.
 | Setting | Default | What it does |
 |---|---|---|
 | `budget_ms` | unset | A query whose median is over it is marked slow in a replay's findings (`SLOW-QUERY`). Unset, the replay only reports times |
-| `slow_query_ms` | 1000 | The simulator's slow run, one a person waits for: the default objective lowers the share of runs over it first |
+| `slow_query_ms` | 1000 | The simulator's slow run, one a person waits for: `objective = "latency"` lowers the share of runs over it first |
 | `tail_ms` | 1000 | A domain's target for its slowest 5% of runs, tiles and reports (below) |
 | `freshness_hours` | 24 | How old a domain's stored data may be (`max_staleness_hours` is its older name) |
 | `max_build_ms_per_day` | 1 hour | Warehouse time a day may spend building tables. A limit, never netted against time saved |
 | `max_usd_per_day` | unset | The most an option may cost a day |
 | `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
-| `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target, fast first and then cheap |
+| `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target. `latency`: the lowest share of runs over `slow_query_ms`, then the p95, then the p50. Also `weighted_ms` and `p95_ms` |
 | `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both, and by more than its measured noise when it ran live (`latency-concepts.md`, "The keep rule"). The band is a share of the old time, at most 1. 100 ms suits a warehouse |
 | `min_table_gain` | 0.2 | How much worse the objective must be without a table for it to earn its place in `fastest`. Its own number: widening `latency_band` does not change it |
 | `repeats` | 3 | Timed calls per query in a replay, after one warm-up |
@@ -160,8 +160,8 @@ not constraints (`../../eval-answer/scripts/config.py` lists each).
 
 A latency candidate names the queries it is meant to speed up (`R candidate
 --targets`, or by default the ones its option is forecast to answer from a
-stored table). That is narrower than any setting above: the keep rule asks a
-stored table to answer those queries.
+stored table). That is narrower than any setting above: the keep rule asks for a
+measured gain on one of those queries (`latency-concepts.md`, "The keep rule").
 
 ```toml
 [performance]

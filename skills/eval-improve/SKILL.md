@@ -337,8 +337,10 @@ and the access-filter cases where no table may be added.
 
 You write the annotation into the model yourself, then compile-check it
 (`compile_model`) and load it without building (`eval.py simulate --candidate
-<copy dir>`), and fix any error either reports. The acceptance check then
-requires the targeted queries to be answered by your table.
+<copy dir>`), and fix any error either reports. The latency keep rule then
+needs a measured gain on a query you aimed at: being answered by your table is
+not enough (the eval-loop skill's `reference/latency-concepts.md`, "The keep
+rule").
 
 Which annotation to write, for each `[performance] serving` mode, is one rule:
 the eval-loop skill's `reference/latency-concepts.md`, "Which table to propose".

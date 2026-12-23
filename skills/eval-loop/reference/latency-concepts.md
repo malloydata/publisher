@@ -4,10 +4,11 @@ Read `../workflows/concepts.md` first; this file uses its words. This file is
 the home of the latency keep rule, its band and its floor.
 
 **The goal is lower latency for every query a person runs, with every answer
-unchanged.** Three numbers say it, each query counted as often as the
-workload runs it: the typical query (p50), the slowest 5% (p95), and the
-share of runs over 1 second (`slow_query_ms`). The simulator lowers the share
-over 1 second first, then the p95, then the p50.
+unchanged.** Three numbers say it, each query counted as often as the workload
+runs it: the typical query (p50), the slowest 5% (p95), and the share of runs
+over 1 second (`slow_query_ms`). With `objective = "latency"` the simulator
+lowers the share over 1 second first, then the p95, then the p50. The default
+objective is `targets` (`query-performance.md`, "2. What counts as slow").
 
 **Build time is a limit, not a cost to net against the time saved.** A table
 is built once a day and serves every run of every query it answers. Never

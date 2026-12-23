@@ -147,7 +147,7 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Golden | Derive a golden: query and value | Agent (`derive_keys.py`, or the importer by hand) | What a question means is judgement. |
 | Golden | Compare a golden's value with what its queries give, on the model and on the raw data | Script (`confirm_golden.py`, `golden_rules.rows_disagreement`) | Row comparison. Where the two differ, a person decides. |
 | Golden | Verify a golden's value | Agent that did not write it (`confirm_golden.py`); script runs its checks again | What could make an answer wrong is judgement. Whether a check still gives its rows is not. |
-| Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable`, `run_baseline.expected_entity_lint`) | The agent types what the golden query already names. |
+| Golden | What search must find (`expectedEntities`) | Agent writes it; script checks it against the compiled model (`check_findable.py`, `verify_goldens.py --model`) | The agent types what the golden query already names. |
 | Golden | Search targets (`searchTargets`) | Agent (the importer); or a script copies one blind run's searches (`targets_from_run.py`) | How a question splits into searches is judgement. The copy is a replay fixture only. |
 | Golden | Re-derive values, find drift, check rubric numbers and names | Script (`verify_goldens.py`) | Row and text checks. |
 | Golden | Check a figure quoted in a prose golden | Agent, when asked (`eval.py verify --verify-figures`, the figure model) | The figure carries no query, so something must read the prose. |

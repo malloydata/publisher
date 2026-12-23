@@ -33,8 +33,8 @@ Then the improve workflow (`workflows/improve-quality.md`) climbs on the set.
 
 - A Malloy package with a `publisher.json`, in a git repository (git pins the
   measured model and rolls back a dropped edit).
-- Python 3.11+ and Node.js 20+. With no built Publisher clone, `serve` runs
-  the published server through npx at the release `[paths]
+- Python 3.11+ and Node.js 24 or newer. With no built Publisher clone, `serve`
+  runs the published server through npx at the release `[paths]
   publisher_version` pins; pin it. A built clone (`bun install && bun run
   build`) is used when there is one.
 - `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` exported, for semantic retrieval.
@@ -157,7 +157,7 @@ repo        = "<path to the model package>"   # relative to this file
 port        = 4811
 mcp_port    = 4812
 
-versioning  = true     # the server's default; false installs edits in place
+versioning  = true     # only a server older than 0.18.8 reads this; later ones always publish versions
 
 [truth]                  # only with a truth package; an empty [truth] takes 4881/4882
 environment = "truth"
@@ -174,11 +174,11 @@ publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/serv
 path = "<a shared folder outside the repository>"
 ```
 
-With versioning on, the package is published as the version its
-`publisher.json` names, and `eval.py versions` lines runs up by it. An edit is
-then a version bump and `eval.py publish`. `versioning = false`
-installs each publish in place and records the version as "unpublished".
-`[store]` is in `sharing-runs.md`.
+The package is published as the version its `publisher.json` names, and
+`eval.py versions` lines runs up by it. An edit is then a version bump and
+`eval.py publish`. A package the server watches (`--watch-env`) is read from
+your files instead, and its version is recorded as "unpublished". `[store]` is
+in `sharing-runs.md`.
 
 `package` here and `targetPackage` in `set.json` must agree; `check` refuses
 the set until they do.

@@ -104,7 +104,7 @@ failures", where "None." is the point).
 
 <coverage N of M; entity recall N%; then the cascade block the run printed>
 
-## Search targets          <-- only when the set has golden `searchTargets`
+## Search targets          <-- only when a retrieval replay ran (the eval-loop skill's `reference/retrieval-replay.md`)
 
 ## Model failures
 

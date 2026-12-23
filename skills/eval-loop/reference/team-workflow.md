@@ -67,8 +67,8 @@ $E routine --kind quality --set <set> # check, verify, run, diagnose, package, s
 $E routine --kind speed --set <set>   # time the stored queries, diagnose, package, share
 ```
 
-`publish` publishes the package (with `versioning = true`, as the version its
-publisher.json names), confirms it loaded, and builds what it persists.
+`publish` publishes the package as the version its publisher.json names,
+confirms it loaded, and builds what it persists.
 
 `--kind quality` answers and scores the whole set; its number is the pass rate.
 `--kind speed` times the stored queries against the last record replay; its
