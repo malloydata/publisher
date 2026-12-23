@@ -608,7 +608,8 @@ cut until it lands.
   merge is one commit there) and takes the newest commit whose checks finished: all passed is
   green, any failed is red, and a failed check being re-run still counts as failed. A cancelled or
   skipped check is no verdict, and `CodeRabbit` and the quarantined `(not required)` job never
-  decide.
+  decide. Nor do a pull request's runs: the open landing PR's head is the branch's tip, so its runs
+  report on the same commit, and one fails there by design until the upgrade guide is assembled.
 - **On red it names the culprit.** For the failed checks it finds the newest older commit where
   those same checks passed. When every merge between is accounted for, the oldest failing one is
   the culprit. When the red run covered several untested merges, it bisects them automatically,

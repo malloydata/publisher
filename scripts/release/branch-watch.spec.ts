@@ -190,16 +190,18 @@ describe("branchState", () => {
     );
   });
   it("does not count a landing dry run still going as a pending fix", () => {
+    const dry = JSON.stringify({ name: LANDING_DRY_RUN, event: "push" });
+    const ci = JSON.stringify({ name: "CI", event: "push" });
     const runs = (args: string[]) =>
       args[2].includes("status=queued")
-        ? `${LANDING_DRY_RUN}\n`
+        ? `${dry}\n`
         : args[2].includes("status=in_progress")
-          ? `${LANDING_DRY_RUN}\nCI\n`
+          ? `${dry}\n${ci}\n`
           : "";
     expect(branchApi(runs).activeRuns("abc")).toBe(1);
     expect(
       branchApi((args: string[]) =>
-        args[2].includes("status=queued") ? LANDING_DRY_RUN : "",
+        args[2].includes("status=queued") ? dry : "",
       ).activeRuns("abc"),
     ).toBe(0);
   });
@@ -598,6 +600,190 @@ describe("branchApi", () => {
         .firstParents("release/0.29", 10)
         .map((c) => c.sha),
     ).toEqual(["m", "s2", "s1"]);
+  });
+});
+
+describe("a pull request's runs on the branch's commits", () => {
+  // The open landing PR's head is the branch's tip, so its runs land there too.
+  const DOCS = "Docs checks";
+  const PLATFORM =
+    "Cross Platform Tests / Platform: (windows-latest) server (1/4)";
+  const NIGHTLY = "cross-platform-nightly.yml";
+  type Run = {
+    id: number;
+    event: string;
+    branch?: string;
+    status?: string;
+  };
+  const PUSH: Run = { id: 1, event: "push" };
+  const LANDING: Run = { id: 2, event: "pull_request" };
+  /** A check run of workflow run `suite` (its suite has the same id here), or of an App with none. */
+  const check = (
+    name: string,
+    conclusion: string,
+    suite: number,
+    at = "2026-12-20T10:00:00Z",
+  ) => ({
+    name,
+    status: "completed",
+    conclusion,
+    started_at: at,
+    completed_at: at,
+    check_suite: { id: suite },
+    html_url: `https://github.com/o/r/actions/runs/${suite}/job/1`,
+  });
+  type Commit = {
+    sha: string;
+    title?: string;
+    parents?: string[];
+    checks: ReturnType<typeof check>[];
+    runs: Run[];
+  };
+  /** A fake `gh` over commits, newest first, and the nightly's failed push runs. */
+  const gh =
+    (commits: Commit[], failed: { sha: string; id: number }[] = []) =>
+    (args: string[]) => {
+      const url = args.find((a) => a.startsWith("repos/"))!;
+      const of = commits.find((c) => url.includes(c.sha));
+      const out = (rows: unknown[]) =>
+        rows.map((r) => JSON.stringify(r)).join("\n");
+      if (url.includes("/check-runs")) return out(of!.checks);
+      if (url.includes("/statuses")) return "";
+      if (url.includes("/actions/runs?head_sha=")) {
+        const status = /status=(\w+)/.exec(url)?.[1];
+        return out(
+          of!.runs
+            .filter((r) => !status || r.status === status)
+            .map((r) => ({
+              name: "build",
+              suite: r.id,
+              event: r.event,
+              branch: r.branch ?? "release/0.30",
+            })),
+        );
+      }
+      if (url.includes(`/workflows/${NIGHTLY}/runs`))
+        return out(
+          failed.map((f) => ({
+            sha: f.sha,
+            run: f.id,
+            attempt: 1,
+            event: "push",
+            status: "completed",
+            conclusion: "failure",
+          })),
+        );
+      if (url.includes("/workflows/")) return "";
+      return out(
+        commits.map((c, i) => ({
+          sha: c.sha,
+          title: c.title ?? `feat: x (#${i + 1})`,
+          date: "2026-12-20T09:00:00Z",
+          parents: c.parents ?? (commits[i + 1] ? [commits[i + 1].sha] : []),
+        })),
+      );
+    };
+  const stateOf = (commits: Commit[], failed?: { sha: string; id: number }[]) =>
+    branchState({
+      branch: "release/0.30",
+      api: branchApi(gh(commits, failed)),
+      now: NOW,
+    });
+
+  it("does not read a landing PR's failure as the branch's", () => {
+    expect(
+      stateOf([
+        {
+          sha: "tip",
+          checks: [
+            check(DOCS, "success", 1),
+            check(DOCS, "failure", 2, "2026-12-20T11:00:00Z"),
+            check("only on the PR", "failure", 2),
+          ],
+          runs: [PUSH, LANDING],
+        },
+      ]),
+    ).toMatchObject({ state: "green", at: "tip" });
+  });
+  it("keeps a push run's failure red when the PR's later run of that check passed", () => {
+    expect(
+      stateOf([
+        {
+          sha: "tip",
+          checks: [
+            check(DOCS, "failure", 1),
+            check(DOCS, "success", 2, "2026-12-20T11:00:00Z"),
+          ],
+          runs: [PUSH, LANDING],
+        },
+      ]),
+    ).toMatchObject({ state: "red", checks: [DOCS] });
+  });
+  it("counts every other check on a squash or a sync merge: a dispatch, the merge queue, CodeQL on the branch, an App", () => {
+    const failing: [string, Run[]][] = [
+      ["a dispatch", [PUSH, { id: 3, event: "workflow_dispatch" }]],
+      ["the merge queue", [PUSH, { id: 3, event: "merge_group" }]],
+      ["CodeQL on the branch", [PUSH, { id: 3, event: "dynamic" }]],
+      ["an App, with no workflow run", [PUSH]],
+    ];
+    for (const parents of [["old"], ["old", "main1"]])
+      for (const [name, runs] of failing)
+        expect(
+          stateOf([
+            {
+              sha: "tip",
+              parents,
+              checks: [check(DOCS, "success", 1), check(name, "failure", 3)],
+              runs: [...runs, LANDING],
+            },
+          ]),
+        ).toMatchObject({ state: "red", checks: [name] });
+  });
+  it("leaves out CodeQL's run on a PR, whose event is `dynamic`", () => {
+    expect(
+      stateOf([
+        {
+          sha: "tip",
+          checks: [check(DOCS, "success", 1), check("Analyze", "failure", 4)],
+          runs: [PUSH, { id: 4, event: "dynamic", branch: "refs/pull/7/head" }],
+        },
+      ]).state,
+    ).toBe("green");
+  });
+  it("still carries a platform failure onto a tip whose push run skipped the suite, whatever the PR's run says", () => {
+    const s = stateOf(
+      [
+        {
+          sha: "tip",
+          checks: [
+            check(DOCS, "success", 1),
+            check(DOCS, "failure", 2),
+            check(PLATFORM, "success", 2, "2026-12-20T12:00:00Z"),
+          ],
+          runs: [PUSH, LANDING],
+        },
+        {
+          sha: "old",
+          checks: [check(DOCS, "success", 5), check(PLATFORM, "failure", 6)],
+          runs: [
+            { id: 5, event: "push" },
+            { id: 6, event: "push" },
+          ],
+        },
+      ],
+      [{ sha: "old", id: 6 }],
+    );
+    expect(s).toMatchObject({
+      state: "red",
+      failingAt: "tip",
+      checks: [PLATFORM],
+    });
+  });
+  it("does not count a PR's run still going as a pending fix", () => {
+    const active = (r: Run) =>
+      branchApi(gh([{ sha: "tip", checks: [], runs: [r] }])).activeRuns("tip");
+    expect(active({ ...LANDING, status: "in_progress" })).toBe(0);
+    expect(active({ ...PUSH, status: "in_progress" })).toBe(1);
   });
 });
 

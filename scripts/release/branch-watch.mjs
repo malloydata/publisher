@@ -227,6 +227,17 @@ export function withFirstFailure(runs) {
   }));
 }
 
+/**
+ * Whether a workflow run belongs to a pull request, not to the branch. The open
+ * landing PR's head is the branch's tip, so the PR's runs report on the same
+ * commit, and some fail there by design (build.yml, "The upgrade guide
+ * entries"). CodeQL's default setup runs on a PR with the event `dynamic`, on
+ * the PR's ref.
+ */
+const isPullRequestRun = (r) =>
+  String(r.event ?? "").startsWith("pull_request") ||
+  String(r.branch ?? "").startsWith("refs/pull/");
+
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
   return {
@@ -260,19 +271,38 @@ export function branchApi(gh = defaultGh) {
         `${branch}: the first-parent line did not fit in ${maxPages} pages of commits`,
       );
     },
+    // Every check on the commit but those of a pull request's runs, left out
+    // before the newest of each name is taken, so a PR's pass never hides a
+    // push run's failure. A check with no workflow run (an App's) counts.
     checks(sha) {
+      const runs = lines(
+        gh([
+          "api",
+          "--paginate",
+          `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
+          "--jq",
+          ".check_runs[] | tojson",
+        ]),
+      ).filter((c) => !NO_VERDICT.has(c.conclusion));
+      const prSuites = new Set(
+        runs.length
+          ? lines(
+              gh([
+                "api",
+                "--paginate",
+                `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&per_page=100`,
+                "--jq",
+                ".workflow_runs[] | {suite: .check_suite_id, event, branch: .head_branch} | tojson",
+              ]),
+            )
+              .filter(isPullRequestRun)
+              .map((r) => r.suite)
+          : [],
+      );
       return [
         ...withFirstFailure(
-          lines(
-            gh([
-              "api",
-              "--paginate",
-              `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
-              "--jq",
-              ".check_runs[] | tojson",
-            ]),
-          )
-            .filter((c) => !NO_VERDICT.has(c.conclusion))
+          runs
+            .filter((c) => !prSuites.has(c.check_suite?.id))
             .map(fromCheckRun),
         ),
         ...lines(
@@ -371,21 +401,21 @@ export function branchApi(gh = defaultGh) {
     },
     // Workflow runs not finished for a commit, including one queued behind a
     // coalesced run, which has no check run yet. The landing dry run is left
-    // out: it is advisory, and no revert waits on it.
+    // out: it is advisory, and no revert waits on it. So is a PR's run.
     activeRuns(sha) {
       let n = 0;
       for (const status of ACTIVE_RUN_STATES) {
-        n += String(
+        n += lines(
           gh([
             "api",
             "--paginate",
             `repos/{owner}/{repo}/actions/runs?head_sha=${sha}&status=${status}&per_page=100`,
             "--jq",
-            ".workflow_runs[].name",
+            ".workflow_runs[] | {name, event, branch: .head_branch} | tojson",
           ]),
-        )
-          .split(/\r?\n/)
-          .filter((name) => name && name !== LANDING_DRY_RUN).length;
+        ).filter(
+          (r) => r.name !== LANDING_DRY_RUN && !isPullRequestRun(r),
+        ).length;
       }
       return n;
     },
