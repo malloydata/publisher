@@ -722,7 +722,7 @@ Publisher's own user and is not a sandbox: install only sources you trust.
 
 Connection, storage-destination and sync secrets are kept in the store (`publisher.db`, or the
 Postgres store) as plaintext, so anyone who can read the server root, the Postgres schema or a
-backup of either can read them. Encryption at rest with AES-256-GCM ships in the next minor; this
+backup of either can read them. Encryption at rest with AES-256-GCM ships in 0.32.0; this
 release already reads values it encrypted, with `store.secretsKey` set, so a rollback from it works:
 see [local-state.md](local-state.md#secrets-at-rest). Keep the server root and its backups as
 private as the credentials in them. Encryption protects secrets from someone who can read the store,

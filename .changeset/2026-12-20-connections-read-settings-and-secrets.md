@@ -23,4 +23,4 @@ What to do:
   destination must send every one (`null` for one no longer needed), and answers 400 naming the
   fields it left out otherwise.
 
-The next minor, 0.31.0, stops writing secret values into `config` (step 3). See #2842.
+0.32.0 stops writing secret values into `config` (step 3). See #2842.

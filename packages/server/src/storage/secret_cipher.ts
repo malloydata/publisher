@@ -24,9 +24,9 @@
  * 1. Reading ({@link SEAL_ON_WRITE} false): a sealed value is opened whenever
  *    a key that sealed it is configured, but every write, and the boot's
  *    pass over the store, writes plaintext. A release that seals can then be
- *    rolled back to this one, which reads what it sealed, and this one's
- *    store opens on the release before it.
- * 2. Sealing ({@link SEAL_ON_WRITE} true), one minor later: writes seal under
+ *    rolled back to the one before it, which reads what it sealed, and this
+ *    release's store opens on the release before it.
+ * 2. Sealing ({@link SEAL_ON_WRITE} true), in 0.32.0: writes seal under
  *    `store.secretsKey`, and the boot seals what is not yet under it.
  *
  * The switch is an internal constant, not a setting: the order of the two
@@ -72,7 +72,7 @@ interface SecretKey {
 export interface Keyring {
    readonly current: SecretKey | undefined;
    readonly byId: ReadonlyMap<string, SecretKey>;
-   /** Whether writes under this ring seal: {@link SEAL_ON_WRITE}, but for a spec that acts as the next release. */
+   /** Whether writes under this ring seal: {@link SEAL_ON_WRITE}, but for a spec that acts as the release that seals. */
    readonly seals: boolean;
 }
 

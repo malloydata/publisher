@@ -617,7 +617,7 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 ## Secrets at rest
 
 Encrypting the secrets the store holds (passwords, tokens, keys, service-account JSON, every value
-of a connection, storage destination or sync under a secret's name) ships in two releases, so that
+of a connection, storage destination or sync under a secret's name) ships in two steps, so that
 each release's store opens on the release before it:
 
 - **This release reads encrypted secrets, and writes none.** With `store.secretsKey` set (and, while
@@ -625,8 +625,8 @@ each release's store opens on the release before it:
   is read. Every write stores plaintext, and a boot with a key set writes any encrypted value it
   finds back as plaintext, logging how many, so this release's store also opens on the release
   before it.
-- **The next minor encrypts** what it writes under `store.secretsKey`. Since this release reads
-  what that one writes, rolling back from it to this one needs only the key, still set.
+- **0.32.0 encrypts** what it writes under `store.secretsKey`. Since the releases before it, from
+  this one on, read what it writes, rolling back from it needs only the key, still set.
 
 `store.secretsKey` (`PUBLISHER_STORE_SECRETS_KEY`, or a whole `${VAR}` reference in
 `publisher.config.json`) is 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32`).
