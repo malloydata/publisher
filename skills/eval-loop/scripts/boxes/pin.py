@@ -83,17 +83,22 @@ def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> valu
     that waits for the golden agent to write the routes again
     (golden_rules.AWAITING_REWRITE) is no entry either: until it does, nothing
     says how the question is answered on this version."""
+    return values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash,
+                         items=route_items(set_dir, w, s.content_hash))
+
+
+def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) -> list[dict[str, Any]]:
+    """A Routes value's items: the set's routes lines on one model version, each with its golden's hash."""
     import golden_routes  # noqa: E402
-    lines = {q: x for q, x in golden_routes.routes_for(set_dir, s.content_hash).items()
+    lines = {q: x for q, x in golden_routes.routes_for(set_dir, content_hash).items()
              if x.get("action") != golden_rules.AWAITING_REWRITE}
     shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
-    items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
-              "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, "origin": golden_rules.origin_of(r),
-                          **{k: r[k] for k in ROUTE_ORIGIN_KEYS if k != "origin" and r.get(k)}}
-                         for r in lines[q].get("routes") or []],
-              "missing": lines[q].get("missing") or []}
-             for q in sorted(lines) if q in shas]
-    return values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash, items=items)
+    return [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
+             "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, "origin": golden_rules.origin_of(r),
+                         **{k: r[k] for k in ROUTE_ORIGIN_KEYS if k != "origin" and r.get(k)}}
+                        for r in lines[q].get("routes") or []],
+             "missing": lines[q].get("missing") or []}
+            for q in sorted(lines) if q in shas]
 
 
 def routes_for(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, subject_id: str) -> values.Routes | None:

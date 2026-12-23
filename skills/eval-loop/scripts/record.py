@@ -9128,6 +9128,36 @@ def keep_routes(a, store, s):
     return r
 
 
+def store_set_routes(a, src: pathlib.Path, target: str, wf: str = "", only: list[str] | None = None) -> int:
+    """Store the routes the set folder `src` holds (those of the questions in `only`, when given) that the record
+    does not hold yet, and return how many questions had one to store. A route is stored here when it is made or
+    when its set is, not first when a run measures its model version: a machine that starts from storage would
+    pay the golden agent for it again. No run measured it, so its Routes value names no Workload and no Subject:
+    its content hash says which model version it is of. Storing the same set again stores nothing."""
+    from boxes import pin, store as box_store, values
+    import golden_routes
+    as_stored = lambda items: {json.dumps(x, sort_keys=True) for it in items  # noqa: E731
+                               for x in box_store.route_items(box_store.route_rows([it], {}))}
+    of = {str(r["routes_id"]): r.get("content_hash") for r in stored_rows(a, "routes") if r.get("target") == target}
+    rows: dict[str, list[dict]] = {}
+    for r in stored_rows(a, "route"):
+        if r["routes_id"] in of:
+            rows.setdefault(r["routes_id"], []).append(r)
+    have: dict[str, set[str]] = {}
+    for rid, rs in rows.items():
+        have.setdefault(of[rid], set()).update(as_stored(box_store.route_items(rs)))
+    w = pin.workload(src)
+    done: set[str] = set()
+    for model in sorted({x["model"] for x in golden_routes.read_routes(src) if x.get("model")}):
+        items = [it for it in pin.route_items(src, w, model)
+                 if (only is None or it["qid"] in only) and not as_stored([it]) <= have.get(model, set())]
+        if items:
+            box_store.Store(a.out, target, quiet=False, workflow_run_id=wf).write_routes(
+                values.Routes(workload_id="", subject_id="", content_hash=model, items=items))
+            done |= {it["qid"] for it in items}
+    return len(done)
+
+
 edit_stands_on = loop_rules.edit_stands_on
 def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str, fields: list | None,
                    cand: dict | None) -> dict | None:
@@ -13826,8 +13856,8 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     run again first, free (golden_routes.rerun).
     The golden agent writes the rest in one paid call, and the script runs them on the served model
     (golden_routes.ask_agent, check), which keeps them in the set's routes files, a held-out question's in
-    the sealed one, and marks a golden `disagreed` when every route gives another value. The record takes
-    them when the next run is recorded (record_measurement).
+    the sealed one, and marks a golden `disagreed` when every route gives another value. They are stored
+    here too (store_set_routes): a run that measures nothing would leave them on this machine alone.
 
     `name` names the one paid call: its folder under <out>/golden-agent, and its entry of `first_routes`
     in the state. It is made once: a call cut off is not made again, and a reply saved but not checked is
@@ -13843,6 +13873,7 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
     out: dict = {"want": want, "model": "", "why": "", "reply": None, "carried": 0, "actions": {}}
     if not want:
         return out
+    store_first = lambda: store_set_routes(a, a.set_dir, st["target"], st.wf, only=want)  # noqa: E731
     work = a.out / "golden-agent" / name
     saved = work / "reply.json"
     try:
@@ -13861,6 +13892,7 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
             left_ = without()
             out["carried"], todo = len(todo) - len(left_), left_
         if not todo:
+            store_first()   # nothing to store twice: a turn cut off before it stored them is made good here
             return out
         batch = st.setdefault("first_routes", {}).setdefault(name, {})
         if not saved.is_file():
@@ -13889,6 +13921,7 @@ def first_routes(a, st: State, want: list[str], name: str, started: float, whose
         golden_routes.check(a.set_dir, {"questions": [q for q in reply["questions"] if isinstance(q, dict)
                                                       and q.get("qid") in todo]}, server,
                             by=f"golden agent, for {whose}")
+        store_first()
     except (Exception, SystemExit) as exc:  # noqa: BLE001 -- the step goes on whatever fails here
         out["why"] = clip_line(str(exc) or type(exc).__name__).removeprefix("Refused: ")
     return out
@@ -14115,6 +14148,9 @@ def cmd_set_rows(a) -> int:
     content = {t: [{k: v for k, v in r.items() if k not in ROW_IDENTITY_SKIP} for r in rs]
                for t, rs in rows.items()}
     digest = hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()[:8]
+    routed = store_set_routes(a, src, target, wf)
+    if routed:
+        print(f"# {target}: the routes of {routed} question(s) stored", file=sys.stderr)
     if not any(rows.values()):
         print(f"# {target}: nothing changed since the set was last stored; nothing written", file=sys.stderr)
         return 0

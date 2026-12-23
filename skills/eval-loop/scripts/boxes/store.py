@@ -145,14 +145,16 @@ def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[st
 
 
 def route_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`route_rows` read back: one Routes value's `route` rows as its items, by question."""
+    """`route_rows` read back: one Routes value's `route` rows as its items, by question. A CSV holds its
+    numbers as text."""
     items: dict[str, dict[str, Any]] = {}
     for x in sorted(rows, key=lambda x: (x["qid"], int(x.get("seq") or 0))):
         it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
                                          "state": x["question_state"], "routes": [],
                                          "missing": json.loads(x["missing_json"] or "[]")})
         if x.get("query"):
-            it["routes"].append({"query": x["query"], "reading": x["reading"], "source": x["source"],
+            it["routes"].append({"query": x["query"], "reading": int(x["reading"]) if x["reading"] not in (None, "")
+                                 else None, "source": x["source"],
                                  "view": x["view"], "joins": [y for y in (x["joins"] or "").split(",") if y],
                                  "fields": json.loads(x["fields_json"] or "[]"),
                                  "needs": json.loads(x["needs_json"] or "[]"), "state": x["state"],

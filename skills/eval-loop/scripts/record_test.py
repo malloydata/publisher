@@ -6387,6 +6387,30 @@ class RoutesForKeysTest(Base):
         self.assertEqual(self.keys(), 0)
         self.assertEqual((len(self.asked), len(self.rows("opt_golden__"))), (1, 2))
 
+    def test_a_route_is_stored_when_it_is_made_and_a_pull_into_an_empty_folder_has_it(self):
+        # No run has measured anything: a machine that starts from storage paid the golden agent for them again.
+        import pull_set
+        self.R("set-rows", "--from", str(self.set), "--target", TARGET)   # the set as it was stored before
+        self.assertEqual(self.keys(), 0)
+        heads, rows = self.rows("opt_routes__"), self.rows("opt_route__")
+        self.assertEqual([(h["content_hash"], h["subject_id"]) for h in heads], [("hash-1", "")])
+        self.assertEqual({r["qid"] for r in rows}, {"q-dev", "q-held"})
+        self.keys()
+        self.assertEqual((self.rows("opt_routes__"), self.rows("opt_route__")), (heads, rows))
+        pulled = self.tmp / "empty"
+        with contextlib.redirect_stdout(io.StringIO()):
+            pull_set.main(["--target", TARGET, "--out", str(pulled), "--csv", str(self.out),
+                           "--local", str(self.tmp / "none")])
+        self.assertEqual({q: x["routes"][0]["query"] for q, x in golden_routes.routes_for(pulled, "hash-1").items()},
+                         {"q-dev": self.QUERY, "q-held": self.QUERY})
+        self.assertNotIn("q-held", (pulled / "routes.jsonl").read_text())
+        # A set written elsewhere and stored whole brings its routes too, once.
+        self.out = self.tmp / "other"
+        for _ in range(2):
+            self.R("set-rows", "--from", str(pulled), "--target", TARGET)
+        self.assertEqual({r["qid"] for r in self.rows("opt_route__")}, {"q-dev", "q-held"})
+        self.assertEqual(len(self.rows("opt_routes__")), 1)
+
     def test_a_route_that_gives_another_value_is_stored_disagreed_with_both_values(self):
         self.modelled = 52018
         self.assertEqual(self.keys(), 0)
