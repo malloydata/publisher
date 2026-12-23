@@ -101,12 +101,15 @@ export class Checks {
       {
          floor = UNLIMITED,
          short = "FAILS",
+         unproved,
          wrong,
          more,
          figures = {},
       }: {
          floor?: Floor;
          short?: "FAILS" | "not judged";
+         /** Why right answers prove nothing here, as too few of them do. */
+         unproved?: string;
          /** Something else that was wrong. */
          wrong?: string;
          /** More to say. */
@@ -115,18 +118,14 @@ export class Checks {
       } = {},
    ): void {
       const few = loads.map((r) => shortfall(r, floor)).find((s) => s);
+      const proofless = few ? `TOO FEW ANSWERS: ${few}` : unproved;
       const sum = (read: (r: LoadResult) => number): number =>
          loads.reduce((n, r) => n + read(r), 0);
       this.add(
          id,
          claim,
-         wrong || !loads.every(clean) ? false : few ? short : true,
-         [
-            wrong,
-            few && `TOO FEW ANSWERS: ${few}`,
-            loads.map(summary).join(", then "),
-            more,
-         ]
+         wrong || !loads.every(clean) ? false : proofless ? short : true,
+         [wrong, proofless, loads.map(summary).join(", then "), more]
             .filter((s) => s)
             .join("; "),
          figures,

@@ -1122,6 +1122,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             checks.answers("D6b", "answers stay right under pressure", [r], {
                floor: LIMITED,
                short: "not judged",
+               unproved: count === 0 ? "never under pressure" : undefined,
             });
          } finally {
             await x.stop();
