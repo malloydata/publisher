@@ -225,8 +225,8 @@ The build runs up to execution and emits every artifact but the data:
 - the column contract, from column metadata through the contract writer (`compareFrom` in
   `mat/domain/column_contract.ts`, from #2077);
 - the manifest entry `ManifestCommitter` would commit, with `mode: "simulated"`, real address and real
-  name (the dry run's `preview_` name never reaches an entry), and `builtAt` set to the simulated
-  build's time.
+  name (the dry run's `preview_` name never reaches an entry), and `builtAt` and `dataAsOf` set
+  to the simulated build's time.
 
 **What "will it build?" cannot settle locally.** Build SQL is compiled and planned, never run, so it is
 `unvalidated` until a real build, and a warehouse-side failure (permission, dialect gap, statement
