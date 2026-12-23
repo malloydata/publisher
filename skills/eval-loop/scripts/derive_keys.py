@@ -474,9 +474,9 @@ def put_golden(set_dir: pathlib.Path, qid: str, reply: dict[str, Any], is_for: A
         if now == case:   # else it was edited while the queries ran
             break
     if what == "first":
-        # The question keeps its id, its split and all else it has.
+        # The question keeps its id, its split and all else it has, the fields a person said it needs among them.
         ledger.rewrite_goldens(set_dir, {qid: {**case, "golden": golden, "goldenRevision": 1, **(
-            {"expectedEntities": reply["expectedEntities"]} if reply.get("expectedEntities") else {})}})
+            {"expectedEntities": reply["expectedEntities"]} if reply.get("expectedEntities") and not case.get("expectedEntities") else {})}})
         return what
     if what == "differs":   # what a person reads to decide
         ledger.write_gold_record(set_dir, qid, rewrite=new)

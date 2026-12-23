@@ -839,6 +839,29 @@ class Rewrite(unittest.TestCase):
         self.rewrite()   # a finished folder pays for nothing and changes nothing
         self.assertEqual((self.files(), len(self.calls)), (before, calls))
 
+    def test_the_fields_a_person_said_the_answer_needs_are_kept(self):
+        mine = {"required": ["measure:birds:mine"], "requiredAnyOf": [["dimension:birds:a"], ["dimension:birds:b"]]}
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev", "expectedEntities": mine})
+        self.replies["how many wrens?"] = {**self.key({"wrens": 5}, "run: wrens"),
+                                           "expectedEntities": {"required": ["measure:birds:wrens"]}}
+        self.rows["run: wrens"] = [{"wrens": 5}]
+        self.rewrite("--qid", "q-01")
+        c = self.cases()["q-01"]
+        self.assertEqual((c["golden"]["value"], c["expectedEntities"]), ({"wrens": 5}, mine))
+
+    def test_the_query_of_a_first_golden_is_run_with_the_question_s_givens(self):
+        self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev", "givens": {"ORG": "acme"}})
+        self.replies["how many wrens?"] = self.key({"wrens": 5}, "run: wrens")
+        sent = []
+
+        def send(publisher, environment, package, path, query, givens=None, **kw):
+            sent.append(givens)
+            return {"rows": [{"wrens": 5 if givens == {"ORG": "acme"} else 90}], "error": None}
+        with mock.patch.object(golden_routes, "SEND", send):
+            _, said = self.rewrite("--qid", "q-01")
+        self.assertEqual((self.cases()["q-01"].get("golden") or {}).get("value"), {"wrens": 5}, said)
+        self.assertTrue(sent and all(g == {"ORG": "acme"} for g in sent), sent)
+
     def test_a_first_golden_is_not_written_from_a_value_its_query_does_not_give(self):
         self.with_cases({"qid": "q-01", "question": "how many wrens?", "split": "dev"})
         self.replies["how many wrens?"] = self.key({"wrens": 5}, "run: wrens")
