@@ -1076,7 +1076,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
     else:
         issues = diagnose_rules.to_improve(found)
         if len(found) > len(issues):
-            print(diagnose_rules.left_out_line(len(found) - len(issues)))
+            print(diagnose_rules.left_out_line(found, issues))
     issues.sort(key=lambda i: -len(i.get("qids", [])))
     # `is not None`: see diagnose.py's select_cases. 0 means zero issues,
     # not every issue -- each one spawns a real agent that edits the model.

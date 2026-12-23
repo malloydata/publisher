@@ -1048,6 +1048,40 @@ class ModelGaps(unittest.TestCase):
         self.assertNotIn("41907", json.dumps(issue))
         self.assertEqual((run / "events.jsonl").read_text(), events)
 
+    def checked(self, fields, verdict="match"):
+        """(run folder, the issues of one run whose goldens' checkers named these fields)."""
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        (root / "set" / "gold").mkdir(parents=True); (root / "run").mkdir()
+        (root / "run" / "run.json").write_text('{"packageSha": "m1"}')
+        cases = {f"q{i}": {"qid": f"q{i}", "split": "dev", "golden": {"kind": "scalar", "value": {"n": 41907}}}
+                 for i in range(len(fields))}
+        for q, field in zip(cases, fields):
+            (root / "set" / "gold" / f"{q}.json").write_text(json.dumps({"confirmation": {
+                "model": "m1", "modelFinding": {"field": field, "what": "counts lines"}}}))
+        out = diagnose.checked_model_issues(cases, root / "set", root / "run")
+        diagnose.mark_passing(out, [self.score(q, [], verdict=verdict) for q in cases])
+        (root / "run" / "findings.jsonl").write_text("".join(json.dumps(e) + "\n" for e in out))
+        return root / "run", [e for e in out if e["kind"] == "issue"]
+
+    def test_one_field_spelled_several_ways_is_one_issue(self):
+        _, issues = self.checked(["Orders.Net Total", "`orders`.`net total`", " orders . net  total ", "orders.n"])
+        self.assertEqual([(e["subject"], e["qids"]) for e in issues],
+                         [("orders.n", ["q3"]), ("Orders.Net Total", ["q0", "q1", "q2"])])
+        self.assertEqual(len({e["issue_id"] for e in issues}), 2)
+
+    def test_a_model_mistake_on_right_answers_is_listed_for_a_person_and_not_improved(self):
+        import improve_mode
+        for verdict, taken in (("match", 0), ("no_match", 1)):
+            with self.subTest(verdict=verdict):
+                run, [issue] = self.checked(["orders.n"], verdict)
+                self.assertEqual(len(improve_mode.open_issues(run)), taken)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    diagnose.say_to_improve(run)
+                self.assertIn(f"in {taken} issue(s) are open to improve", out.getvalue())
+                self.assertEqual("for a person" in out.getvalue() and issue["issue_id"] in out.getvalue()
+                                 and "orders.n (q0)" in out.getvalue(), not taken)
+
     def test_holdout_test_and_contaminated_are_left_out(self):
         cases = {"h": {"qid": "h", "split": "holdout"}, "t": {"qid": "t", "split": "test"},
                  "c": {"qid": "c", "split": "dev"}}

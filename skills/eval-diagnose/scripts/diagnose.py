@@ -769,16 +769,17 @@ def checked_model_issues(cases: dict[str, dict[str, Any]], set_dir: pathlib.Path
                 or c["model"] != (info.get("packageSha") or c["model"]):
             continue
         said = redacted(said, list(cases.values()), set_dir)
-        field = str(said.get("field") or "").strip() or qid
-        item = by_field.setdefault(field, {"what": str(said["what"]).strip(), "qids": []})
+        # One field, however it is spelled: letter case, backticks and spaces do not make another.
+        field = re.sub(r"\s*\.\s*", ".", " ".join(str(said.get("field") or "").replace("`", "").split())) or qid
+        item = by_field.setdefault(field.lower(), {"field": field, "what": str(said["what"]).strip(), "qids": []})
         item["qids"].append(qid)
     out: list[dict[str, Any]] = []
     for field, item in sorted(by_field.items()):
-        issue_id = f"{run.name}:model-gap-checked-{re.sub(r'[^a-z0-9]+', '-', field.lower()).strip('-')[:48]}"
+        issue_id = f"{run.name}:model-gap-checked-{re.sub(r'[^a-z0-9]+', '-', field).strip('-')[:48]}"
         out.append(ledger.event(
             "issue", issue_id=issue_id, qids=item["qids"], primary_code="WRONG-DEFINITION",
             contributing_codes=["WRONG-DEFINITION"], component="model-definition", owner="model", severity="medium",
-            confidence="medium", sufficiency="unknown", traceIds=[], subject=field, diagnosis=item["what"],
+            confidence="medium", sufficiency="unknown", traceIds=[], subject=item["field"], diagnosis=item["what"],
             evidence=[f"the agent that checked {len(item['qids'])} golden(s) reported it"],
             diagnosedBy="confirming agent"))
         out.append(ledger.event("issue_status", issue_id=issue_id, status="open", at=ledger.now()))
@@ -810,7 +811,7 @@ def say_to_improve(run: pathlib.Path) -> None:
     print(f"{len({q for e in todo for q in e.get('qids') or []})} question(s) in {len(todo)} issue(s) are open "
           f"to improve ({by_owner})")
     if len(found) > len(todo):
-        print(diagnose_rules.left_out_line(len(found) - len(todo)))
+        print(diagnose_rules.left_out_line(found, todo))
 
 
 def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]], only: set[str] = frozenset()) -> None:
