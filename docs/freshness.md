@@ -447,7 +447,7 @@ read by Publisher's standalone scheduler when Publisher runs dbt in its
 **Decision 3 (settled by v1, planned): ingest cadence.** A `#(pipeline) dlt=` source's
 `freshness.window` is both its tolerance and its cadence: in windows mode a host refreshes it before
 its window passes, and open-source Publisher refreshes it on a run. `#(pipeline)` is reserved and
-read by nothing as of 0.26.3; dlt ingest, which reads it, is planned for 0.30.0.
+read by nothing as of 0.26.3; dlt ingest, which reads it, is planned for 0.28.0 (#2687).
 
 **Decision 6 (decided, built): `freshness.fallback="live"` survives for warehouse-backed stored
 tables, and `refuse` opts out.** Within the window a source answers from its table; past the window
