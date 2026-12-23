@@ -37,7 +37,7 @@ import {
 import {
    attachSuggestGivenNames,
    gateGivenSource,
-   malloyGivenToApi,
+   malloyGivensToApi,
    suggestGivenLookup,
    type MalloyGiven,
    type MalloyGivenApi,
@@ -113,7 +113,7 @@ export async function extractCheckedModel(
    const malloyGivens = Array.from(compiled.givens.values());
    const givens =
       malloyGivens.length > 0
-         ? malloyGivens.map((given) => malloyGivenToApi(given as MalloyGiven))
+         ? malloyGivensToApi(malloyGivens as MalloyGiven[])
          : undefined;
 
    // The model's `##` notes at every level of its import lineage.

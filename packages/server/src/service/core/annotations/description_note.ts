@@ -7,7 +7,7 @@
  * spellings a given's helper text used to take warn as
  * `description-deprecated`, each with the exact `#(doc)` line to write. They
  * are in use, so until 0.31.0 fails the load on them a given with no `#(doc)`
- * still takes its helper text from them ({@link deprecatedDescriptionText}):
+ * still takes its helper text from them ({@link givenHelperText}):
  *
  *  - `#(description="…")`, an app route that never existed (Malloy reports a
  *    value of more than one word as `malformed-route`), and `#(description) …`.
@@ -25,6 +25,7 @@ import {
    publisherRouteOf,
    type AnnotationFinding,
 } from "./annotation_reader";
+import { notePositionKey, type AnnotationNote } from "./annotations";
 import { docOf } from "./doc_note";
 import { hasEnvReference, parseBounded, tagText } from "./motly";
 
@@ -51,26 +52,34 @@ const ROUTED_TEXT = /^#{1,2}\|?\s*\(\s*description\s*\)\s*([\s\S]*)$/i;
 /** A `description=` key on a `#` tag line, found by its spelling. */
 const ENV_KEYED = /(?:^|[\s{])description\s*=/;
 
-/** What a given's helper text is read from: its `#(doc)`, this note, or another old spelling. */
-type GivenShows = "doc" | "this" | "other";
-
-/** A given that a note describes, and what that given shows today. */
-export interface CoveredGiven {
-   name: string;
-   shows: GivenShows;
+/** Some givens by name: the first ten, and how many there are. */
+interface GivenNames {
+   names: readonly string[];
+   count: number;
 }
+
+/**
+ * The givens a note is on: those whose helper text is read from it, and the
+ * rest. More than one when it is written before a `given:` that declares
+ * several. Names are capped, so a note's advice stays small on any model.
+ */
+interface CoveredGivens {
+   readers: GivenNames;
+   rest: GivenNames;
+   /** Every given in `rest` has a `#(doc)`. */
+   restHaveDoc: boolean;
+}
+
+/** The most givens a message names. */
+const MAX_NAMES = 10;
 
 /** A note on a given and where it was written. */
 interface GivenNote {
    text: string;
    at?: DocumentLocation;
    subject?: string;
-   /**
-    * The givens the note is on: one, or each that a `given:` statement
-    * declares when the note is written before the statement. Absent, the note
-    * is its `subject`'s only description.
-    */
-   covers?: readonly CoveredGiven[];
+   /** Absent, the note is its `subject`'s only description. */
+   covers?: CoveredGivens;
 }
 
 /** An old spelling as written: what it says, and how to take it off. */
@@ -83,6 +92,8 @@ interface OldSpelling {
    drop: string;
    /** The whole line is the description, so the `#(doc)` takes its place. */
    whole: boolean;
+   /** Written as a key of a `#` tag. */
+   tag: boolean;
 }
 
 /** The `#(doc)` line that says `text`, or a placeholder when there is none. */
@@ -98,40 +109,150 @@ function unquoted(text: string): string {
    return quoted ? quoted[2].replace(/\\(.)/g, "$1") : trimmed;
 }
 
-/**
- * The index in `texts`, a given's notes in order, of the old spelling its
- * helper text is read from when it has no `#(doc)`: the last
- * `# description=`, as 0.29 read it, else the first `#(description…)`. One
- * whose text cannot be read counts only when no other says anything.
- */
-function deprecatedDescriptionIndex(texts: readonly string[]): number {
-   const tags: number[] = [];
-   const routed: number[] = [];
-   texts.forEach((text, i) =>
-      (publisherRouteOf(text.trim()) === "" ? tags : routed).push(i),
-   );
-   const order = [...tags.reverse(), ...routed];
-   const old = order.map((i) => oldSpelling(texts[i]));
-   const said = old.findIndex((o) => o?.said);
-   return order[said >= 0 ? said : old.findIndex((o) => o?.asks)] ?? -1;
+/** What a note says of the given it is on: its `#(doc)` text, or an old spelling of one. */
+interface GivenNoteReading {
+   doc?: string;
+   old?: OldSpelling;
+   /**
+    * Which of a given's notes its helper text is read from: the highest. A
+    * `#(doc)`; else, as 0.29 read them, the last `# description=`, then the
+    * first `#(description…)`; one whose text cannot be read, only when no
+    * other says anything. Absent for a note that describes nothing.
+    */
+   rank?: number;
 }
 
+const DOC_RANK = 4;
+
+/** Reads a note's text; see {@link givenNoteReader}. */
+export type GivenNoteReader = (text: string) => GivenNoteReading;
+
 /**
- * The helper text a given's notes say in a deprecated description spelling,
- * or undefined. Read only when the given has no `#(doc)`.
+ * A reader that reads each distinct note once. Malloy puts a note written
+ * before a `given:` on every given it declares, so one reader is shared by
+ * all of a model's givens.
  */
-export function deprecatedDescriptionText(
+export function givenNoteReader(): GivenNoteReader {
+   const readings = new Map<string, GivenNoteReading>();
+   return (text) => {
+      let reading = readings.get(text);
+      if (reading === undefined) {
+         const doc = docOf([text]);
+         const old = doc === undefined ? oldSpelling(text) : undefined;
+         reading = {
+            ...(doc !== undefined ? { doc, rank: DOC_RANK } : {}),
+            ...(old ? { old } : {}),
+            ...(old?.asks
+               ? { rank: (old.said ? 2 : 0) + (old.tag ? 1 : 0) }
+               : {}),
+         };
+         readings.set(text, reading);
+      }
+      return reading;
+   };
+}
+
+/** A note and its reading. */
+interface ReadNote<N> {
+   note: N;
+   reading: GivenNoteReading;
+}
+
+/** The one of a given's notes, in order, its helper text is read from. */
+function helperNote<N>(
+   notes: Iterable<ReadNote<N> | undefined>,
+): ReadNote<N> | undefined {
+   let best: ReadNote<N> | undefined;
+   for (const next of notes) {
+      const rank = next?.reading.rank;
+      if (rank === undefined) continue;
+      const top = best?.reading.rank ?? -1;
+      // The later of two tags wins, and the earlier of anything else.
+      if (rank > top || (rank === top && next?.reading.old?.tag)) best = next;
+   }
+   return best;
+}
+
+/** A given's helper text, from its notes in order, or undefined. */
+export function givenHelperText(
    texts: readonly string[],
+   read: GivenNoteReader,
 ): string | undefined {
-   const text = texts[deprecatedDescriptionIndex(texts)];
-   return text === undefined ? undefined : oldSpelling(text)?.said;
+   const notes = texts.map((text) => ({ note: text, reading: read(text) }));
+   const docs = notes.flatMap(({ reading }) => reading.doc ?? []);
+   return docs.length > 0
+      ? docs.join("\n")
+      : helperNote(notes)?.reading.old?.said;
 }
 
-/** For each of a given's notes, in order, what the given shows beside it. */
-export function givenShows(texts: readonly string[]): GivenShows[] {
-   if (docOf(texts) !== undefined) return texts.map(() => "doc");
-   const read = deprecatedDescriptionIndex(texts);
-   return texts.map((_, i) => (i === read ? "this" : "other"));
+/** A given and its notes, as the lists Malloy keeps, in order. */
+export interface GivenNotes {
+   name: string;
+   lists: readonly (readonly AnnotationNote[])[];
+}
+
+/**
+ * The givens each old spelling is on, by {@link notePositionKey}. A
+ * list that several givens share is read once, not once for each.
+ */
+export function coveredGivens(
+   givens: Iterable<GivenNotes>,
+): Map<string, CoveredGivens> {
+   const read = givenNoteReader();
+   interface NoteList {
+      notes: readonly AnnotationNote[];
+      best: ReadNote<AnnotationNote> | undefined;
+      /** Each given the list is on, and the note it reads. */
+      on: { name: string; reads?: string; doc: boolean }[];
+   }
+   const lists = new Map<readonly AnnotationNote[], NoteList>();
+   const readers = new Map<string, string[]>();
+   for (const given of givens) {
+      const own = given.lists.map((notes) => {
+         let list = lists.get(notes);
+         if (list === undefined) {
+            const readings = notes.map((note) => ({
+               note,
+               reading: read(note.text),
+            }));
+            list = { notes, best: helperNote(readings), on: [] };
+            lists.set(notes, list);
+         }
+         return list;
+      });
+      const best = helperNote(own.map((list) => list.best));
+      const reads = best?.note.at && notePositionKey(best.note.at);
+      if (reads) {
+         const names = readers.get(reads);
+         if (names) names.push(given.name);
+         else readers.set(reads, [given.name]);
+      }
+      const doc = best?.reading.rank === DOC_RANK;
+      for (const list of own) list.on.push({ name: given.name, reads, doc });
+   }
+   const covers = new Map<string, CoveredGivens>();
+   for (const { notes, on } of lists.values()) {
+      const restHaveDoc = on.every((given) => given.doc);
+      for (const note of notes) {
+         if (!note.at || !read(note.text).old) continue;
+         const key = notePositionKey(note.at);
+         const reading = readers.get(key) ?? [];
+         const rest: string[] = [];
+         for (const given of on) {
+            if (rest.length === MAX_NAMES) break;
+            if (given.reads !== key) rest.push(given.name);
+         }
+         covers.set(key, {
+            readers: {
+               names: reading.slice(0, MAX_NAMES),
+               count: reading.length,
+            },
+            rest: { names: rest, count: on.length - reading.length },
+            restHaveDoc,
+         });
+      }
+   }
+   return covers;
 }
 
 /**
@@ -150,7 +271,11 @@ export function deprecatedDescriptionFinding(
       message: old.message,
       rewrite: rewriteOf(
          old,
-         note.covers ?? [{ name: note.subject ?? "", shows: "this" }],
+         note.covers ?? {
+            readers: { names: [note.subject ?? ""], count: 1 },
+            rest: { names: [], count: 0 },
+            restHaveDoc: false,
+         },
       ),
       ...(note.subject ? { subject: note.subject } : {}),
       ...(note.at ? { at: note.at } : {}),
@@ -164,24 +289,25 @@ export function deprecatedDescriptionFinding(
  * line keeps every text, so the `#(doc)` goes above each of those givens, and
  * the next load, where none reads the old line, says to drop it.
  */
-function rewriteOf(old: OldSpelling, covers: readonly CoveredGiven[]): string {
-   const one = covers.length === 1;
-   const readers = covers.filter((given) => given.shows === "this");
+function rewriteOf(
+   old: OldSpelling,
+   { readers, rest, restHaveDoc }: CoveredGivens,
+): string {
+   const one = readers.count + rest.count === 1;
    if (!old.asks) return old.drop;
-   if (readers.length === 0) {
+   if (readers.count === 0) {
       const whose = one ? "the given's" : "each given's";
-      return covers.every((given) => given.shows === "doc")
+      return restHaveDoc
          ? `${old.drop}: ${whose} \`#(doc)\` already describes it`
          : `${old.drop}: ${whose} helper text is read from another note`;
    }
    const line = docLine(old.said);
-   if (readers.length < covers.length) {
-      const rest = covers.filter((given) => given.shows !== "this");
+   if (rest.count > 0) {
       return (
          `no one line keeps the text of every given this note is on, so write ` +
          `one \`#(doc)\` above each given that shows it, not above the ` +
          `\`given:\`: \`${line}\` above ${named(readers)} ` +
-         `(${named(rest)} already ${rest.length === 1 ? "shows" : "show"} another text)`
+         `(${named(rest)} already ${rest.count === 1 ? "shows" : "show"} another text)`
       );
    }
    return old.whole
@@ -189,10 +315,9 @@ function rewriteOf(old: OldSpelling, covers: readonly CoveredGiven[]): string {
       : `${old.drop}, and write \`${line}\` on its own line above the ${one ? "given" : "`given:`"}`;
 }
 
-/** Up to ten givens by name: A1, A2 and 3 more. */
-function named(givens: readonly CoveredGiven[]): string {
-   const names = givens.slice(0, 10).map(({ name }) => name);
-   const more = givens.length - names.length;
+/** The givens by name: A1, A2 and 3 more. */
+function named({ names, count }: GivenNames): string {
+   const more = count - names.length;
    return names.join(", ") + (more > 0 ? ` and ${more} more` : "");
 }
 
@@ -210,6 +335,7 @@ function oldSpelling(note: string): OldSpelling | undefined {
          message: `\`${text.split(/\r?\n/, 1)[0] ?? ""}\` ${DEPRECATED}`,
          drop: "remove it",
          whole: true,
+         tag: false,
       };
    }
    // A given's `#` control tag: `description=` is the deprecated key.
@@ -224,6 +350,7 @@ function oldSpelling(note: string): OldSpelling | undefined {
               message,
               drop: "remove `description=`",
               whole: false,
+              tag: true,
            }
          : undefined;
    }
@@ -242,5 +369,6 @@ function oldSpelling(note: string): OldSpelling | undefined {
       message,
       drop: whole ? "remove the line" : "remove `description=` from the tag",
       whole,
+      tag: true,
    };
 }

@@ -25,8 +25,11 @@ import {
 import { BadRequestError } from "../../errors";
 import { marksSecure, routeGroup } from "../core/annotations/annotation_reader";
 import { isReservedRoute } from "../core/annotations/annotations";
-import { deprecatedDescriptionText } from "../core/annotations/description_note";
-import { docOf } from "../core/annotations/doc_note";
+import {
+   givenHelperText,
+   givenNoteReader,
+   type GivenNoteReader,
+} from "../core/annotations/description_note";
 import { gateGivens } from "./gate";
 import { renderGivenType } from "./given_type";
 import { queryGivenUsageIds } from "../model/ir/prepared_query";
@@ -125,14 +128,15 @@ function presentText(
  * Read the control contract from a given's raw annotation texts: its plain
  * `#` tags, which `MalloyGivenApi.annotations` excludes, and its `#(doc)`,
  * the helper text. The fields are derived server-side rather than re-parsed
- * (and drifting) per client.
+ * (and drifting) per client. A caller with several givens passes one `read`
+ * for all of them.
  */
 export function readGivenControlSpec(
    annotationTexts: readonly string[],
+   read: GivenNoteReader = givenNoteReader(),
 ): GivenControlSpec {
    const spec: GivenControlSpec = {};
-   const description =
-      docOf(annotationTexts) ?? deprecatedDescriptionText(annotationTexts);
+   const description = givenHelperText(annotationTexts, read);
    if (description !== undefined) spec.description = description;
    const tag = motlyTag(annotationTexts);
    if (!tag) return spec;
@@ -197,8 +201,14 @@ function givenDeclaresNoDefault(given: MalloyGiven): boolean {
  *   givens are how `#(secure)` attributes are declared, and the storage
  *   tier's serve shape re-declares givens from this text, so it must be
  *   valid Malloy.
+ *
+ * A model's givens go through {@link malloyGivensToApi}, so a note they share
+ * is read once.
  */
-export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
+export function malloyGivenToApi(
+   given: MalloyGiven,
+   read?: GivenNoteReader,
+): MalloyGivenApi {
    const renderedType = renderGivenType(given.type);
    const allNotes = given.annotations.forRoute(undefined);
    return {
@@ -214,7 +224,10 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
          .map((note) => note.text),
       // Reads the reserved plain-`#` notes the line above drops, which is where
       // the control tags live.
-      ...readGivenControlSpec(allNotes.map((note) => note.text)),
+      ...readGivenControlSpec(
+         allNotes.map((note) => note.text),
+         read,
+      ),
       ...(marksSecure(allNotes.map((note) => note.text)) && { secure: true }),
       // The rendered literal exists only on Malloy's private `_internal` (the
       // public `.default` is an AST). A local cast, because widening
@@ -227,6 +240,14 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
       // going missing alone makes a given with a default look required.
       ...(givenDeclaresNoDefault(given) && { required: true }),
    };
+}
+
+/** A model's givens as the wire shape, each distinct note read once. */
+export function malloyGivensToApi(
+   givens: Iterable<MalloyGiven>,
+): MalloyGivenApi[] {
+   const read = givenNoteReader();
+   return Array.from(givens, (given) => malloyGivenToApi(given, read));
 }
 
 /**

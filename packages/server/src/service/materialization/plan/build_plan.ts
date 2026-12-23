@@ -92,7 +92,7 @@ import {
    type GateClassificationDeps,
    type GraftScope,
 } from "../../governance/gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../governance/given";
+import { malloyGivensToApi, type MalloyGiven } from "../../governance/given";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility";
@@ -748,7 +748,7 @@ function gateDepsFor(
    modelPath: string,
 ): GateClassificationDeps {
    const givens = Array.from(model.givens.values()) as unknown as MalloyGiven[];
-   return createGateClassificationDeps(givens.map(malloyGivenToApi), modelPath);
+   return createGateClassificationDeps(malloyGivensToApi(givens), modelPath);
 }
 
 /**

@@ -17,14 +17,24 @@ import {
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
-import { afterAll, describe, expect, it } from "bun:test";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   annotationNearMisses,
+   authoredNotes,
+   givenNotes,
+} from "./annotation_near_miss";
+import { modelAnnotationFindings } from "./model_annotation_findings";
 import { nearMissLogMessages } from "../compile/compile_source";
 import {
    findingSeverity,
    PUBLISHER_ROUTES,
 } from "../core/annotations/annotation_reader";
-import { readGivenControlSpec } from "../governance/given";
+import * as motly from "../core/annotations/motly";
+import {
+   malloyGivensToApi,
+   readGivenControlSpec,
+   type MalloyGiven,
+} from "../governance/given";
 import { testFileURL } from "../../test_helpers/test_file_url";
 
 const duckdb = new DuckDBConnection("duckdb");
@@ -46,9 +56,15 @@ async function modelDefOf(text: string) {
       ._modelDef;
 }
 
+/** A compiled model's findings, as its load makes them. */
+const scan = (modelDef: Awaited<ReturnType<typeof modelDefOf>>) =>
+   annotationNearMisses(authoredNotes(modelDef), {
+      givens: givenNotes(modelDef),
+   });
+
 async function findings(text: string) {
    const modelDef = await modelDefOf(text);
-   return annotationNearMisses(authoredNotes(modelDef)).map((f) => ({
+   return scan(modelDef).map((f) => ({
       code: f.code,
       severity: findingSeverity(f),
       subject: f.subject,
@@ -426,9 +442,7 @@ describe("each given keeps exactly the text it shows, whatever is applied first"
          let text = start;
          for (let step = 0; ; step++) {
             expect(await shown(text)).toEqual(today);
-            const next = annotationNearMisses(
-               authoredNotes(await modelDefOf(text)),
-            ).at(pick);
+            const next = scan(await modelDefOf(text)).at(pick);
             if (!next) break;
             expect(step).toBeLessThan(8);
             text = applied(text, next.at!.range.start.line, next.rewrite!);
@@ -437,9 +451,9 @@ describe("each given keeps exactly the text it shows, whatever is applied first"
       }
       // All of the advice at once, from the bottom up.
       let text = start;
-      for (const f of annotationNearMisses(
-         authoredNotes(await modelDefOf(start)),
-      ).sort((a, b) => b.at!.range.start.line - a.at!.range.start.line)) {
+      for (const f of scan(await modelDefOf(start)).sort(
+         (a, b) => b.at!.range.start.line - a.at!.range.start.line,
+      )) {
          text = applied(text, f.at!.range.start.line, f.rewrite!);
       }
       expect(await shown(text)).toEqual(today);
@@ -510,6 +524,77 @@ describe("a near miss before a statement that declares two fields", () => {
          `${RAW} extend {\n  ${note}\n  dimension: c is a, d is b\n}\n`,
       );
       expect(finding?.rewrite).toBe(rewrite);
+   });
+});
+
+describe("a note above a statement that declares many givens", () => {
+   const NOTES = 12;
+   const compiled = (givens: number) => {
+      const notes = Array.from(
+         { length: NOTES },
+         (_, i) => `# description="Text ${i}"\n`,
+      ).join("");
+      const names = Array.from(
+         { length: givens },
+         (_, i) => `  G${i} :: string is 'x'\n`,
+      ).join("");
+      return modelDefOf(`${GIVENS}${notes}given:\n${names}${RAW}\n`);
+   };
+   const parses = (run: () => void): number => {
+      const spy = spyOn(motly, "parseBounded");
+      try {
+         run();
+         return spy.mock.calls.length;
+      } finally {
+         spy.mockRestore();
+      }
+   };
+
+   it("is parsed no more often for forty givens than for one", async () => {
+      const [one, forty] = [await compiled(1), await compiled(40)];
+      const once = parses(() => void scan(one));
+      expect(once).toBeGreaterThanOrEqual(NOTES);
+      expect(parses(() => void scan(forty))).toBe(once);
+   });
+
+   it("is not parsed to list the notes, or for findings already cached", async () => {
+      const forty = await compiled(40);
+      expect(parses(() => void authoredNotes(forty))).toBe(0);
+      modelAnnotationFindings(forty);
+      const again = await compiled(40);
+      expect(parses(() => void modelAnnotationFindings(again))).toBe(0);
+   });
+
+   it("is judged again when only the givens under it change", async () => {
+      const advice = async (givens: string) =>
+         modelAnnotationFindings(
+            await modelDefOf(
+               `${GIVENS}# label="L" description="D"\ngiven:\n  A :: string is 'x'\n${givens}${RAW}\n`,
+            ),
+         ).map((f) => f.rewrite);
+      expect((await advice(""))[0]).toEndWith("above the given");
+      expect((await advice("  B :: string is 'x'\n"))[0]).toEndWith(
+         "above the `given:`",
+      );
+   });
+
+   it("is parsed once for the whole given surface", async () => {
+      const givens = Object.values((await compiled(40)).givens ?? {}).map(
+         (given) => ({
+            name: given.name,
+            type: given.type,
+            annotations: new Annotations(given.annotations),
+         }),
+      ) as unknown as MalloyGiven[];
+      let api: ReturnType<typeof malloyGivensToApi> = [];
+      // Each note once, and each given's `#` lines once, as one tag.
+      expect(parses(() => (api = malloyGivensToApi(givens)))).toBe(
+         NOTES + givens.length,
+      );
+      expect(api).toHaveLength(40);
+      expect(new Set(api.map((given) => given.description))).toEqual(
+         new Set([`Text ${NOTES - 1}`]),
+      );
    });
 });
 

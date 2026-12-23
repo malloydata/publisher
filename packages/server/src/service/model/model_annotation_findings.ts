@@ -22,8 +22,10 @@ import {
    annotationNearMisses,
    authoredNotes,
    gateBeforeRunFindings,
+   givenNotes,
 } from "./annotation_near_miss";
 import type { AnnotationFinding } from "../core/annotations/annotation_reader";
+import { notePositionKey } from "../core/annotations/annotations";
 import { sha256Hex } from "../address/digest";
 
 /** The findings of each IR, so the plan and the result share one scan. */
@@ -54,7 +56,11 @@ export function modelAnnotationFindings(
    let findings = memo.get(modelDef);
    if (findings === undefined) {
       const run = gateBeforeRunFindings(modelDef);
-      findings = findingsOfNotes(authoredNotes(modelDef), notebook);
+      findings = findingsOfNotes(
+         authoredNotes(modelDef),
+         givenNotes(modelDef),
+         notebook,
+      );
       // A gate before a `run:` is not a declaration's note, so it is
       // judged off the query list, outside the notes' digest.
       if (run.length > 0) findings = [...findings, ...run];
@@ -65,10 +71,13 @@ export function modelAnnotationFindings(
 
 function findingsOfNotes(
    notes: ReturnType<typeof authoredNotes>,
+   givens: ReturnType<typeof givenNotes>,
    notebook: boolean,
 ): readonly AnnotationFinding[] {
    // Its own JSON, kept: a per-process memo key.
-   const key = sha256Hex(JSON.stringify([notebook, notes]));
+   const key = sha256Hex(
+      JSON.stringify([notebook, notes, notesByGiven(givens)]),
+   );
    const cached = byNotes.get(key);
    if (cached !== undefined) {
       annotationFindingsCacheStats.hits++;
@@ -77,12 +86,40 @@ function findingsOfNotes(
       return cached;
    }
    annotationFindingsCacheStats.misses++;
-   const findings = annotationNearMisses(notes, { rollupKeys: notebook });
+   const findings = annotationNearMisses(notes, {
+      rollupKeys: notebook,
+      givens,
+   });
    byNotes.set(key, findings);
    if (byNotes.size > MAX_CACHED_MODELS) {
       byNotes.delete(byNotes.keys().next().value as string);
    }
    return findings;
+}
+
+/**
+ * Which notes are on which given, for the digest: each distinct list of
+ * positions once, and each given's lists by number. The advice for an old
+ * description depends on it, and the notes alone name one given each.
+ */
+function notesByGiven(givens: ReturnType<typeof givenNotes>) {
+   const numbers = new Map<object, number>();
+   const positions: (string | undefined)[][] = [];
+   const on = givens.map(({ name, lists }) => [
+      name,
+      ...lists.map((list) => {
+         let number = numbers.get(list);
+         if (number === undefined) {
+            number = positions.length;
+            numbers.set(list, number);
+            positions.push(
+               list.map(({ at }) => (at ? notePositionKey(at) : undefined)),
+            );
+         }
+         return number;
+      }),
+   ]);
+   return [positions, on];
 }
 
 /** A `.malloynb` cell as far as placing a finding goes. */

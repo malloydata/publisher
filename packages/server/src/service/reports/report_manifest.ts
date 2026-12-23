@@ -65,6 +65,10 @@ import {
    type SuggestGivenLookup,
 } from "../governance/given";
 import {
+   givenNoteReader,
+   type GivenNoteReader,
+} from "../core/annotations/description_note";
+import {
    docCommentText,
    docCommentTitleAndDescription,
    motlyAnnotations,
@@ -938,12 +942,13 @@ function buildGivenSpecs(
 ): ReportGivenSpec[] {
    const declarations = facts.givens;
    const specs: ReportGivenSpec[] = [];
+   const read = givenNoteReader();
    for (const name of new Set(names)) {
       const declaration = declarations.get(name);
       // Referenced but not imported by the entry file: not bindable, so no
       // control. `lintReport` names it.
       if (!declaration) continue;
-      specs.push(givenSpec(declaration, facts));
+      specs.push(givenSpec(declaration, facts, read));
    }
    return specs;
 }
@@ -951,8 +956,9 @@ function buildGivenSpecs(
 function givenSpec(
    declaration: ReportGivenDeclaration,
    facts: ReportModelFacts,
+   read: GivenNoteReader,
 ): ReportGivenSpec {
-   const control = readGivenControlSpec(declaration.annotations);
+   const control = readGivenControlSpec(declaration.annotations, read);
    // Which givens the suggest query must carry to run (a gated or scoped
    // source's). An unresolvable target is left without names; the lint reports it.
    if (control.suggest) {

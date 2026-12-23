@@ -77,6 +77,7 @@ import {
    indexRuleFindings,
    authoredNotes,
    gateBeforeRunFindings,
+   givenNotes,
 } from "../model/annotation_near_miss";
 import {
    findingSeverity,
@@ -96,7 +97,7 @@ import {
    assertNoRestrictedConstructs,
    exceedsDocumentBudget,
 } from "./compile_restriction";
-import { malloyGivenToApi, type MalloyGiven } from "../governance/given";
+import { malloyGivensToApi, type MalloyGiven } from "../governance/given";
 import { GivenBinder, isRuntimeGivenError } from "../governance/givens";
 import { VersionRef } from "../core/identity";
 import { Model, RENDER_TAG_CODE } from "../package/model";
@@ -1737,9 +1738,7 @@ async function compileVirtualFile(
       // place /compile binds values.
       if (includeSql && givens) {
          GivenBinder.of(
-            Array.from(model.givens.values()).map((g) =>
-               malloyGivenToApi(g as MalloyGiven),
-            ),
+            malloyGivensToApi(model.givens.values() as Iterable<MalloyGiven>),
          ).assertBound(givens);
       }
       // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
@@ -2267,7 +2266,7 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.
    const warnings = [
-      ...annotationNearMisses(notes),
+      ...annotationNearMisses(notes, { givens: givenNotes(modelDef) }),
       ...gateBeforeRunFindings(modelDef),
    ]
       .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)

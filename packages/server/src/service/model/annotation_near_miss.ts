@@ -76,9 +76,9 @@ import {
    type Placement,
 } from "../core/annotations/annotation_reader";
 import {
+   coveredGivens,
    deprecatedDescriptionFinding,
-   givenShows,
-   type CoveredGiven,
+   type GivenNotes,
 } from "../core/annotations/description_note";
 import {
    agentHiddenPlacementFinding,
@@ -242,8 +242,6 @@ interface ScannedNote extends PlacedNote {
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */
    subject?: string;
-   /** On a given: every given the note describes, and what each shows. */
-   covers?: readonly CoveredGiven[];
    /**
     * On a query's or view's output field, where only the `#(column)` route,
     * a gate (`gateInStageFindings`), retired routes and bare route-word tags
@@ -561,9 +559,16 @@ export function annotationNearMisses(
        * plans no rollup, so its planner never reads them.
        */
       rollupKeys?: boolean;
+      /**
+       * The model's givens ({@link givenNotes}), so the advice for an old
+       * description keeps the text of each given it is on. Without them it is
+       * read as its given's only description.
+       */
+      givens?: readonly GivenNotes[];
    } = {},
 ): AnnotationFinding[] {
    const notes = [...scanned];
+   const covers = coveredGivens(options.givens ?? []);
    const findings: AnnotationFinding[] = [];
    for (const note of notes) {
       const where = {
@@ -595,7 +600,10 @@ export function annotationNearMisses(
          continue;
       }
       if (note.placement === "given") {
-         const description = deprecatedDescriptionFinding(note);
+         const description = deprecatedDescriptionFinding({
+            ...note,
+            covers: note.at && covers.get(notePositionKey(note.at)),
+         });
          if (description) findings.push(description);
          // A `#` tag is still read for its other words: a bare `# secure`
          // beside `description=` fails the load as it does without it.
@@ -1405,26 +1413,24 @@ function statementFields(
 }
 
 /**
- * The givens each note in `modelDef` is on, by the note's position, and what
- * each shows. Malloy puts a note written before a `given:` on every given the
- * statement declares; each given is judged by all of its notes, inherited
- * ones included, as `malloyGivenToApi` reads them.
+ * An object's notes as the lists Malloy keeps, in the order it reads them:
+ * inherited, then written before its statement, then on it.
  */
-function coveredGivens(modelDef: ModelDef): Map<string, CoveredGiven[]> {
-   const covers = new Map<string, CoveredGiven[]>();
-   for (const given of Object.values(modelDef.givens ?? {})) {
-      const notes = new Annotations(given.annotations).forRoute(undefined);
-      const shows = givenShows(notes.map((note) => note.text));
-      notes.forEach((note, i) => {
-         if (!note.at) return;
-         const key = notePositionKey(note.at);
-         const covered = { name: given.name, shows: shows[i] };
-         const on = covers.get(key);
-         if (on) on.push(covered);
-         else covers.set(key, [covered]);
-      });
-   }
-   return covers;
+function noteLists(annote: AnnotationsDef | undefined): AnnotationNote[][] {
+   if (annote === undefined) return [];
+   return [
+      ...noteLists(annote.inherits),
+      ...(annote.blockNotes ? [annote.blockNotes] : []),
+      ...(annote.notes ? [annote.notes] : []),
+   ];
+}
+
+/** Each given of a model with its notes, for {@link annotationNearMisses}. */
+export function givenNotes(modelDef: ModelDef): GivenNotes[] {
+   return Object.values(modelDef.givens ?? {}).map((given) => ({
+      name: given.name,
+      lists: noteLists(given.annotations),
+   }));
 }
 
 /**
@@ -1456,7 +1462,6 @@ export function authoredNotes(
       );
    };
    const seen = new Set<string>();
-   const covers = coveredGivens(modelDef);
    const out: ScannedNote[] = [];
    const add = (
       notes: readonly AnnotationNote[],
@@ -1480,9 +1485,6 @@ export function authoredNotes(
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
             ...where,
-            ...(where.placement === "given" && note.at
-               ? { covers: covers.get(key) }
-               : {}),
          });
       }
    };

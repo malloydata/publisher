@@ -288,12 +288,13 @@ function noteLines(lines: string[], line: number): number[] {
 
 /**
  * A `#` tag line without its top-level `description=` key, everything else
- * on it as written; quoted text and a `{ … }` group are passed over.
+ * on it as written; quoted text and a `{ … }` group are passed over,
+ * and so is everything after a quote that never closes.
  */
 function withoutDescriptionKey(line: string): string {
    let depth = 0;
    return line.replace(
-      /(?<=\s)description\s*=\s*(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]/g,
+      /(?<=\s)description\s*=\s*(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|["'][\s\S]*|[{}]/g,
       (token) => {
          if (token === "{") depth++;
          else if (token === "}") depth--;
