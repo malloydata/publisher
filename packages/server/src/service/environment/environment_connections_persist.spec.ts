@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { randomBytes } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -15,6 +16,9 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
+import type { CatalogDriver } from "../../storage/catalog_driver";
+import { makeKeyring } from "../../storage/secret_cipher";
+import { resealSecrets } from "../../storage/secrets";
 import { ConnectionService } from "../../usecases/connections";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "../server_root/environment_store";
@@ -51,10 +55,13 @@ afterEach(async () => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function openStore(): Promise<EnvironmentStore> {
+async function openStore(
+   env: Record<string, string> = {},
+): Promise<EnvironmentStore> {
    restoreSettings?.();
    restoreSettings = installSettings({
       cwd: path.join(root, "server"),
+      env,
    }).restore;
    store = startedStore(new EnvironmentStore(path.join(root, "server")));
    await store.finishedInitialization;
@@ -198,6 +205,95 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
          expect(error!.message).not.toContain("made-up");
          expect(await connectionNames(first)).toEqual(["a"]);
       }
+   });
+
+   it("refuses an update that sends one of two secrets it cannot read, naming the other, and keeps both", async () => {
+      const key = () => ({
+         PUBLISHER_STORE_SECRETS_KEY: randomBytes(32).toString("hex"),
+      });
+      const tunneled = (secrets: { password?: string; privateKey?: string }) =>
+         ({
+            name: "a",
+            type: "postgres",
+            postgresConnection: {
+               host: "db.invalid",
+               port: 5432,
+               userName: "u",
+               ...(secrets.password ? { password: secrets.password } : {}),
+            },
+            proxy: {
+               type: "ssh",
+               ssh: {
+                  host: "bastion.invalid",
+                  username: "u",
+                  ...(secrets.privateKey
+                     ? { privateKey: secrets.privateKey }
+                     : {}),
+               },
+            },
+         }) as never;
+      const kept = key();
+      const first = await openStore(kept);
+      await first.addEnvironment({
+         name: ENV,
+         connections: [
+            tunneled({ password: "made-up-pw", privateKey: "made-up-key" }),
+         ],
+      } as never);
+      // As the release that seals leaves the store at its boot.
+      const { storageManager } = first as unknown as {
+         storageManager: { getCatalogDriver(): CatalogDriver };
+      };
+      await resealSecrets(
+         storageManager.getCatalogDriver(),
+         makeKeyring(kept.PUBLISHER_STORE_SECRETS_KEY, undefined, true),
+      );
+      await closeStore();
+
+      const second = await openStore(key());
+      const connection = async () =>
+         (
+            await second.getEnvironment(parseEnvironmentName(ENV))
+         ).getApiConnection("a");
+      const before = await connection();
+      for (const write of [
+         () =>
+            second.updateEnvironment(ENV, {
+               name: ENV,
+               connections: [tunneled({ password: "new-pw" })],
+            } as never),
+         () =>
+            new ConnectionService(second).updateConnection(
+               ENV,
+               "a",
+               tunneled({ password: "new-pw" }),
+            ),
+      ]) {
+         const error = await write().then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         expect(internalErrorToHttpError(error!).status).toBe(400);
+         expect(error!.message).toContain("send proxy.ssh.privateKey.");
+         expect(error!.message).not.toMatch(/new-pw|\$pubsec\$/);
+         expect(await connection()).toEqual(before);
+      }
+      // One that changes nothing of it is not an update of it.
+      await second.updateEnvironment(ENV, {
+         name: ENV,
+         connections: [{ name: "a" }, pg("b")],
+      } as never);
+      await closeStore();
+
+      const third = await openStore(kept);
+      expect(
+         (
+            await third.getEnvironment(parseEnvironmentName(ENV))
+         ).getApiConnection("a"),
+      ).toMatchObject(
+         tunneled({ password: "made-up-pw", privateKey: "made-up-key" }),
+      );
+      expect(await connectionNames(third)).toEqual(["a", "b"]);
    });
 
    it("a reload of an unchanged environment leaves its row's revision where it was", async () => {

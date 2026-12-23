@@ -24,9 +24,9 @@
  * 1. Reading ({@link SEAL_ON_WRITE} false): a sealed value is opened whenever
  *    a key that sealed it is configured, but every write, and the boot's
  *    pass over the store, writes plaintext. A release that seals can then be
- *    rolled back to this one, which reads what it sealed, and this one's
- *    store opens on the release before it.
- * 2. Sealing ({@link SEAL_ON_WRITE} true), one minor later: writes seal under
+ *    rolled back to the one before it, which reads what it sealed, and this
+ *    release's store opens on the release before it.
+ * 2. Sealing ({@link SEAL_ON_WRITE} true), in 0.32.0: writes seal under
  *    `store.secretsKey`, and the boot seals what is not yet under it.
  *
  * The switch is an internal constant, not a setting: the order of the two
@@ -42,6 +42,7 @@ import {
    fieldText,
    looksSealed,
    mapSecretValues,
+   UNREADABLE_SECRET,
 } from "./sealed_values";
 
 /**
@@ -71,7 +72,7 @@ interface SecretKey {
 export interface Keyring {
    readonly current: SecretKey | undefined;
    readonly byId: ReadonlyMap<string, SecretKey>;
-   /** Whether writes under this ring seal: {@link SEAL_ON_WRITE}, but for a spec that acts as the next release. */
+   /** Whether writes under this ring seal: {@link SEAL_ON_WRITE}, but for a spec that acts as the release that seals. */
    readonly seals: boolean;
 }
 
@@ -208,6 +209,12 @@ export function open(
       binding.field.length > 0 ? ` (${fieldText(binding.field)})` : "";
    if (!match) {
       if (!looksSealed(stored)) return stored;
+      // Either mark: the unnamed one starts with it.
+      if (stored.startsWith(UNREADABLE_SECRET)) {
+         throw new SecretKeyError(
+            `The stored secret of ${what}${field} could not be decrypted with ${KEY_SETTING} or ${PREVIOUS_KEY_SETTING}, and the request sends no new one: set the key it was encrypted with, or send every secret the entry needs`,
+         );
+      }
       throw new SecretKeyError(
          `The secret of ${what}${field} is a damaged envelope, or one of a format this release does not read, and cannot be read with ${KEY_SETTING}`,
       );

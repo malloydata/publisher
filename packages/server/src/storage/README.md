@@ -39,7 +39,10 @@ A **record** ([`records/`](./records)) is the store's own shape of a row, not th
 Rows that carry a secret keep it in the `secrets` table ([`secrets.ts`](./secrets.ts)) as plain
 JSON, in a column named `ciphertext` with a null `key_id`. This release opens a value a later one
 sealed ([`secret_cipher.ts`](./secret_cipher.ts)) but writes only plaintext, so protect the catalog
-as you would the credentials it holds. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
+as you would the credentials it holds. A connection or
+storage destination is read from its `settings` and that secret; `settings` also names the secret's
+fields (`secretFields`, never a value), so an entry whose key is lost can still say what it needs. Its `config` is written for the
+release before and never read. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
 
 ## Architecture
 

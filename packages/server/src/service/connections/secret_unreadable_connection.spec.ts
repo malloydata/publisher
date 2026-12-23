@@ -14,6 +14,10 @@ import * as path from "path";
 
 import { ConnectionSecretUnreadableError } from "../../errors";
 import { makeKeyring, seal } from "../../storage/secret_cipher";
+import {
+   UNREADABLE_UNNAMED,
+   withoutSealedValues,
+} from "../../storage/sealed_values";
 import type { components } from "../../api";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
@@ -120,6 +124,7 @@ const POSTGRES_CATALOG = {
    databaseName: "lake",
    userName: "u",
 };
+const UNNAMED = ", its secret fields not known";
 const UNREADABLE: Record<string, () => ApiConnection> = {
    "postgresConnection.password": () => ({
       type: "postgres",
@@ -281,6 +286,35 @@ const UNREADABLE: Record<string, () => ApiConnection> = {
    }),
 };
 
+/**
+ * Each entry with its sealed value in place (the store puts a mark at the same
+ * field), and as the store reads one whose secret fields it does not know: no
+ * secret at all, and a mark in the part that connects.
+ */
+const CASES: [string, () => ApiConnection][] = Object.entries(
+   UNREADABLE,
+).flatMap(([field, entry]): [string, () => ApiConnection][] => [
+   [field, entry],
+   [
+      `${field}${UNNAMED}`,
+      () => {
+         const kept = withoutSealedValues(entry());
+         const part = connectionPart(entry());
+         return {
+            ...kept,
+            [part]: {
+               ...(kept as Record<string, object>)[part],
+               secrets: UNREADABLE_UNNAMED,
+            },
+         } as ApiConnection;
+      },
+   ],
+]);
+const connectionPart = (entry: ApiConnection) => `${entry.type}Connection`;
+/** The field a case's refusal names. */
+const namedIn = (field: string, entry: ApiConnection) =>
+   field.endsWith(UNNAMED) ? `${connectionPart(entry)}.secrets` : field;
+
 const refusalOf = (promise: Promise<unknown>) =>
    promise.then(
       () => undefined,
@@ -304,7 +338,7 @@ describe("every kind of connection with an unreadable secret", () => {
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
-   for (const [field, entry] of Object.entries(UNREADABLE)) {
+   for (const [field, entry] of CASES) {
       it(`refuses only itself: ${field}`, async () => {
          const built = buildEnvironmentMalloyConfig(
             [
@@ -333,7 +367,7 @@ describe("every kind of connection with an unreadable secret", () => {
             ]) {
                expect(refusal).toBeInstanceOf(ConnectionSecretUnreadableError);
                const { message } = refusal as Error;
-               expect(message).toContain(`(${field})`);
+               expect(message).toContain(`(${namedIn(field, entry())})`);
                expect(message).not.toContain("$pubsec$");
             }
             // Its digest is not known, so nothing is bound to it by one.
@@ -349,7 +383,7 @@ describe("every kind of connection with an unreadable secret", () => {
    }
 
    it("keeps a destination whose secret is unreadable, for its own lookup to refuse", async () => {
-      for (const [field, entry] of Object.entries(UNREADABLE)) {
+      for (const [field, entry] of CASES) {
          if (entry().type !== "ducklake") continue;
          const kept = processStorageDestinations([
             { name: "lake", ...entry() },
@@ -363,7 +397,9 @@ describe("every kind of connection with an unreadable secret", () => {
                built.malloyConfig.connections.lookupConnection("lake"),
             );
             expect(refusal).toBeInstanceOf(ConnectionSecretUnreadableError);
-            expect((refusal as Error).message).toContain(`(${field})`);
+            expect((refusal as Error).message).toContain(
+               `(${namedIn(field, entry())})`,
+            );
          } finally {
             await built.releaseConnections();
          }

@@ -1,7 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logger } from "../logger";
 import { isSecretFieldName } from "../redaction";
+import { canonicalJson } from "../service/address/digest";
 import type { CatalogDriver, CatalogQueries } from "./catalog_driver";
 import {
    configSecretState,
@@ -16,15 +18,36 @@ import {
    sealConfig,
    sealSecretRow,
 } from "./secret_cipher";
-import { looksSealed, unreadableSecretField } from "./sealed_values";
+import {
+   looksSealed,
+   markFields,
+   namedSecretFields,
+   UNREADABLE_UNNAMED,
+   unreadableSecretField,
+   unsentUnreadableFields,
+} from "./sealed_values";
 import { storedJson } from "./duckdb/rows";
-import { logger } from "../logger";
+
+/**
+ * The key of a row's `settings` that names the fields its secret holds, each
+ * `true` at its path and never a value: a secret is sealed whole, so without
+ * its key nothing else says which fields it held. Kept by {@link writeSettings}
+ * and, for a row a release before this one wrote, {@link nameSecretFields}.
+ */
+const FIELDS = "secretFields";
 
 /** A table whose rows carry settings and a secret: docs/publisher-v1.md. */
 type SettingsTable = "connections" | "storage_destinations" | "syncs";
 
-// The entry's own columns, and what only the API answers with.
-const NOT_SETTINGS = new Set(["name", "type", "resource", "withheldFields"]);
+// The entry's own columns, what only the API answers with, and the store's own
+// key, which a request does not set.
+const NOT_SETTINGS = new Set([
+   "name",
+   "type",
+   "resource",
+   "withheldFields",
+   FIELDS,
+]);
 
 /**
  * A connection or destination entry as the store splits it: its
@@ -83,6 +106,271 @@ function split(value: unknown): { kept: unknown; secret?: unknown } {
       return Object.keys(secret).length > 0 ? { kept, secret } : { kept };
    }
    return { kept: value };
+}
+
+/**
+ * The entry `splitSettings` split, put back together: the settings with each
+ * secret at its path, without `schemaVersion`. The entry's own columns (name,
+ * type) are the row's; `resource` and `withheldFields`, which only the API
+ * answers with, are not stored.
+ */
+export function joinSettings(
+   settings: Record<string, unknown>,
+   secrets: Record<string, unknown> | null,
+): Record<string, unknown> {
+   const { schemaVersion: _version, [FIELDS]: _fields, ...entry } = settings;
+   return secrets === null
+      ? entry
+      : (join(entry, secrets) as Record<string, unknown>);
+}
+
+/** `kept` with `secret` laid over it: the inverse of `split`. */
+function join(kept: unknown, secret: unknown): unknown {
+   if (Array.isArray(secret)) {
+      const elements = Array.isArray(kept) ? kept : [];
+      return elements.map((element, i) =>
+         secret[i] === null || secret[i] === undefined
+            ? element
+            : join(element, secret[i]),
+      );
+   }
+   if (secret && typeof secret === "object") {
+      const into =
+         kept && typeof kept === "object" && !Array.isArray(kept)
+            ? { ...(kept as Record<string, unknown>) }
+            : {};
+      for (const [k, v] of Object.entries(secret)) {
+         // A secret-named field is a secret whole; anything else holds some.
+         into[k] = isSecretFieldName(k) ? v : join(into[k], v);
+      }
+      return into;
+   }
+   return secret;
+}
+
+/** A stored JSON column's value, parsed when the driver hands it back as text. */
+function jsonColumn(value: unknown): unknown {
+   return typeof value === "string" ? JSON.parse(value) : value;
+}
+
+/** A row whose entry cannot be read: it has no settings, or its secret is gone. Names the row, never a value. */
+class UnreadableEntryError extends Error {
+   constructor(message: string) {
+      super(message);
+      this.name = "UnreadableEntryError";
+   }
+}
+
+/**
+ * The entries these rows of `table` store, by row id, read from their
+ * `settings` and the secrets their `secret_ref`s name, on `q`: the one way a
+ * connection's or destination's entry is read (docs/publisher-v1.md, step 3,
+ * the contract step's read half). `config` is still written, for the release
+ * before, and never read. A row with no settings, or whose secret
+ * is gone, is refused with an UnreadableEntryError rather than read without
+ * it, or, with `skipUnreadable`, left out of the answer. One whose secret no
+ * key opens, or whose `secret_ref` is another row's, is answered with a mark at each secret's field
+ * ({@link unreadableSecrets}), so only that entry is refused, when it is used,
+ * and a write must replace every one ({@link refuseLostSecrets}).
+ */
+export async function readEntries(
+   q: CatalogQueries,
+   table: SettingsTable,
+   rows: readonly {
+      id: string;
+      settings: unknown;
+      secret_ref: unknown;
+   }[],
+   options: { skipUnreadable?: boolean } = {},
+): Promise<Map<string, Record<string, unknown>>> {
+   const secrets = await readOwnSecrets(q, table, rows);
+   const entries = new Map<string, Record<string, unknown>>();
+   for (const row of rows) {
+      let problem: string | undefined;
+      let secret: Record<string, unknown> | null = null;
+      if (row.settings === null || row.settings === undefined) {
+         problem = `${table} row ${row.id} has no settings: its stored config could not be split`;
+      } else if (row.secret_ref) {
+         const read = secrets.get(row.id) ?? null;
+         secret =
+            read === "unreadable"
+               ? unreadableSecrets(
+                    jsonColumn(row.settings) as Record<string, unknown>,
+                 )
+               : read;
+         if (secret === null) {
+            problem = `${table} row ${row.id} names secret ${row.secret_ref as string}, which the store does not hold`;
+         }
+      }
+      if (problem !== undefined) {
+         if (options.skipUnreadable) continue;
+         throw new UnreadableEntryError(problem);
+      }
+      entries.set(
+         row.id,
+         joinSettings(
+            jsonColumn(row.settings) as Record<string, unknown>,
+            secret,
+         ),
+      );
+   }
+   return entries;
+}
+
+/**
+ * What stands for the secrets of a row whose `secrets` row no key opens: a
+ * mark at each field its settings name ({@link FIELDS}). When they name none,
+ * each part of the entry that connects to something is marked as a whole.
+ */
+function unreadableSecrets(
+   settings: Record<string, unknown>,
+): Record<string, unknown> {
+   const named = markFields(settings[FIELDS]);
+   if (named !== undefined) return named as Record<string, unknown>;
+   const unnamed = { secrets: UNREADABLE_UNNAMED };
+   const parts = Object.entries(settings).filter(
+      ([key, value]) =>
+         key.endsWith("Connection") &&
+         value !== null &&
+         typeof value === "object",
+   );
+   return parts.length > 0
+      ? Object.fromEntries(parts.map(([key]) => [key, unnamed]))
+      : unnamed;
+}
+
+/**
+ * Refuse a write of `next` over `stored`, an entry as {@link readEntries}
+ * answered it, that would lose a secret no key opens: the store holds the only
+ * copy, so each must be replaced by name. Names fields, never a value.
+ */
+export function refuseLostSecrets(
+   entryName: string,
+   stored: Record<string, unknown>,
+   next: Record<string, unknown>,
+): void {
+   const lost = unsentUnreadableFields(stored, next);
+   if (lost.length === 0) return;
+   throw new SecretKeyError(
+      `"${entryName}" holds stored secrets this server cannot decrypt with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS), and this update would lose them: it must also send ${lost.join(", ")}. The stored entry was not changed. Set the key they were encrypted with, send every one (null for one no longer needed), or delete the entry and create it again.`,
+   );
+}
+
+/** A stored `config` as an entry, or undefined when it is not a JSON object. */
+export function storedEntry(
+   value: unknown,
+): Record<string, unknown> | undefined {
+   let parsed: unknown;
+   try {
+      parsed = jsonColumn(value);
+   } catch {
+      return undefined;
+   }
+   return parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+}
+
+/** The tables whose rows carry a `config` the expand step may not have split. */
+const CONFIG_TABLES = ["connections", "storage_destinations"] as const;
+
+/**
+ * Write the settings and secret of every connection and destination row that
+ * has none, from its `config`, in one transaction: a row written before the
+ * expand step (migration 0028), which `readEntries` would otherwise refuse.
+ * Run at every open, before anything reads a row; a store with no such row
+ * reads one count per table and writes nothing. Answers how many it wrote.
+ */
+export async function rebuildMissingSettings(
+   db: CatalogDriver,
+): Promise<number> {
+   return db.transaction(async (tx) => {
+      const now = new Date().toISOString();
+      let rebuilt = 0;
+      for (const table of CONFIG_TABLES) {
+         const rows = await tx.all<{ id: string; config: unknown }>(
+            `SELECT id, config FROM ${table} WHERE settings IS NULL`,
+         );
+         for (const row of rows) {
+            const config = storedEntry(row.config);
+            if (config === undefined) {
+               // Left without settings, so reading it fails only its own
+               // environment's load, as reading its config did; never a value.
+               logger.warn(
+                  "A stored connection or destination has a config that is not an object; it cannot be read until it is sent again",
+                  { table, id: row.id },
+               );
+               continue;
+            }
+            try {
+               await writeSettings(tx, table, row.id, config, now);
+            } catch (error) {
+               if (!(error instanceof SecretKeyError)) throw error;
+               // Thrown before anything is written. Left as it is, so the
+               // open that has the key splits it.
+               logger.warn(
+                  "A stored connection or destination holds an encrypted secret no key opens; it cannot be read until the key is set or it is sent again",
+                  { table, id: row.id },
+               );
+               continue;
+            }
+            rebuilt++;
+         }
+      }
+      return rebuilt;
+   });
+}
+
+/**
+ * Bring the names of the secret's fields ({@link FIELDS}) in the settings of
+ * every connection and destination row to what its secret holds: the release
+ * before writes none, and keeps a `secretFields` a request sent as if it were
+ * a setting. Run at every open, while the secret can be read: once a later
+ * release seals it and its key is lost, nothing can tell. A row whose secret
+ * does not open is left as it is. No revision moves.
+ */
+export async function nameSecretFields(db: CatalogDriver): Promise<void> {
+   await db.transaction(async (tx) => {
+      for (const table of CONFIG_TABLES) {
+         const rows = await tx.all<{
+            id: string;
+            settings: unknown;
+            secret_ref: string;
+         }>(
+            `SELECT id, settings, secret_ref FROM ${table} WHERE settings IS NOT NULL AND secret_ref IS NOT NULL`,
+         );
+         const read = await readOwnSecrets(tx, table, rows);
+         for (const row of rows) {
+            const settings = storedEntry(row.settings);
+            const secrets = read.get(row.id);
+            if (
+               settings === undefined ||
+               secrets === undefined ||
+               secrets === "unreadable"
+            ) {
+               continue;
+            }
+            const named = withFields(settings, secrets);
+            if (canonicalJson(named) === canonicalJson(settings)) continue;
+            await tx.run(`UPDATE ${table} SET settings = ? WHERE id = ?`, [
+               JSON.stringify(named),
+               row.id,
+            ]);
+         }
+      }
+   });
+}
+
+/** A row's settings, naming the fields of its secret, if it has one, and no others. */
+function withFields(
+   settings: Record<string, unknown>,
+   secrets: Record<string, unknown> | null,
+): Record<string, unknown> {
+   const { [FIELDS]: _sent, ...rest } = settings;
+   const fields = namedSecretFields(secrets);
+   return fields === undefined ? rest : { ...rest, [FIELDS]: fields };
 }
 
 /** A sync has no id column: its secret is derived from its environment's id and its name. */
@@ -149,8 +437,45 @@ export async function writeSecrets(
    );
 }
 
+/**
+ * {@link readSecrets} of rows of `table`, each only through its own ref. An
+ * envelope is bound to its ref, not to the row that names it, so a row whose
+ * `secret_ref` was pointed at another's would otherwise read that one's secret
+ * and could send it to its own host. Every writer sets the row's own ref, so
+ * any other is unreadable, and never read. Answers by row id: the secret,
+ * `"unreadable"`, or nothing for a row that names none or one that is gone.
+ */
+export async function readOwnSecrets(
+   q: CatalogQueries,
+   table: SettingsTable,
+   rows: readonly { id: string; secret_ref: unknown }[],
+): Promise<Map<string, Record<string, unknown> | "unreadable">> {
+   const named = rows.filter((row) => row.secret_ref);
+   const isOwn = (row: { id: string; secret_ref: unknown }) =>
+      row.secret_ref === secretRef(table, row.id);
+   const { found, unreadable } = await readSecrets(
+      q,
+      named.filter(isOwn).map((row) => row.secret_ref as string),
+   );
+   const read = new Map<string, Record<string, unknown> | "unreadable">();
+   for (const row of named) {
+      if (isOwn(row)) {
+         const ref = row.secret_ref as string;
+         const secret = unreadable.has(ref) ? "unreadable" : found.get(ref);
+         if (secret !== undefined) read.set(row.id, secret);
+         continue;
+      }
+      read.set(row.id, "unreadable");
+      logger.error(
+         "A stored row names a secret that is not its own, which is not read; send the row's secrets again",
+         { table, id: row.id, ref: row.secret_ref },
+      );
+   }
+   return read;
+}
+
 /** What {@link readSecrets} read: each opened secret by ref, and the refs no key opens. */
-export interface SecretsRead {
+interface SecretsRead {
    found: Map<string, Record<string, unknown>>;
    unreadable: Set<string>;
 }
@@ -216,7 +541,11 @@ export async function writeSettings(
    await writeSecrets(q, table, [{ id, secrets }], now);
    const owned = await q.all(
       `UPDATE ${table} SET settings = ?, secret_ref = ? WHERE id = ? RETURNING id`,
-      [JSON.stringify(settings), secrets === null ? null : ref, id],
+      [
+         JSON.stringify(withFields(settings, secrets)),
+         secrets === null ? null : ref,
+         id,
+      ],
    );
    if (owned.length === 0) {
       // Its row went (a delete committed after the caller looked it up):

@@ -6,8 +6,7 @@ import type { SyncInput, SyncRecord } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import {
    deleteSecrets,
-   readSecrets,
-   type SecretsRead,
+   readOwnSecrets,
    secretRef,
    syncRowId,
    writeSecrets,
@@ -16,13 +15,16 @@ import { Row, rowRevision, rowTimestamps } from "./rows";
 
 const SELECT_SYNCS = "SELECT * FROM syncs WHERE environment_id = ?";
 
-/** The syncs these rows hold, with the secrets their `secret_ref`s name. */
+/** The syncs these rows hold, each with its own secrets. */
 async function syncsOf(q: CatalogQueries, rows: Row[]): Promise<SyncRecord[]> {
-   const read = await readSecrets(
+   const idOf = (row: Row) =>
+      syncRowId(row.environment_id as string, row.name as string);
+   const read = await readOwnSecrets(
       q,
-      rows.flatMap((row) => (row.secret_ref ? [row.secret_ref as string] : [])),
+      "syncs",
+      rows.map((row) => ({ id: idOf(row), secret_ref: row.secret_ref })),
    );
-   return rows.map((row) => mapToSync(row, read));
+   return rows.map((row) => mapToSync(row, read.get(idOf(row)) ?? {}));
 }
 
 // An environment's delete removes its syncs in its own cascade (EnvironmentRepository).
@@ -176,16 +178,19 @@ async function write(
    return true;
 }
 
-function mapToSync(row: Row, read: SecretsRead): SyncRecord {
-   const ref = row.secret_ref as string | null;
+function mapToSync(
+   row: Row,
+   secrets: Record<string, unknown> | "unreadable",
+): SyncRecord {
    return {
       environmentId: row.environment_id as string,
       name: row.name as string,
       source: row.source as string,
       package: row.package_name as string,
       settings: JSON.parse(row.settings as string),
-      secrets: ((ref && read.found.get(ref)) ?? {}) as Record<string, string>,
-      ...(ref && read.unreadable.has(ref) ? { secretsUnreadable: true } : {}),
+      ...(secrets === "unreadable"
+         ? { secrets: {}, secretsUnreadable: true }
+         : { secrets: secrets as Record<string, string> }),
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

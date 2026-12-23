@@ -617,7 +617,7 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 ## Secrets at rest
 
 Encrypting the secrets the store holds (passwords, tokens, keys, service-account JSON, every value
-of a connection, storage destination or sync under a secret's name) ships in two releases, so that
+of a connection, storage destination or sync under a secret's name) ships in two steps, so that
 each release's store opens on the release before it:
 
 - **This release reads encrypted secrets, and writes none.** With `store.secretsKey` set (and, while
@@ -625,8 +625,8 @@ each release's store opens on the release before it:
   is read. Every write stores plaintext, and a boot with a key set writes any encrypted value it
   finds back as plaintext, logging how many, so this release's store also opens on the release
   before it.
-- **The next minor encrypts** what it writes under `store.secretsKey`. Since this release reads
-  what that one writes, rolling back from it to this one needs only the key, still set.
+- **0.32.0 encrypts** what it writes under `store.secretsKey`. Since the releases before it, from
+  this one on, read what it writes, rolling back from it needs only the key, still set.
 
 `store.secretsKey` (`PUBLISHER_STORE_SECRETS_KEY`, or a whole `${VAR}` reference in
 `publisher.config.json`) is 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32`).
@@ -642,7 +642,8 @@ Each encrypted value is a versioned envelope that names its key by an id derived
 (`$pubsec$v1$<key id>$…`), so the key id appears in the store and in errors and the key never does.
 AES-256-GCM binds it to where it is stored: the table, the row's id and the field's full path. A
 value copied to another row or field, by someone who can write the store but not read the key, does
-not decrypt. A rename keeps a row's id, so it changes nothing.
+not decrypt, and a row made to name another row's secret is not read: like one no key opens, only its
+own entry fails, until its secret is sent again. A rename keeps a row's id, so it changes nothing.
 
 - **A wrong or missing key.** A value no configured key opens is never read as text. Only its
   connection or storage destination fails: each package that uses the connection reports a
@@ -652,6 +653,10 @@ not decrypt. A rename keeps a row's id, so it changes nothing.
   having none; a write that sends it no new secret, for the same source, keeps the stored one. The
   boot logs one error naming every entry it could not open, and leaves that entry encrypted, every
   value in it, until its key is set. Set the key it was encrypted with, or write the secret again.
+  An update to an entry with secrets that cannot be read must send a new value for each of them, or
+  `null` for one it no longer needs, such as the password when it changes to a connection string.
+  One that leaves any out answers 400 naming the fields it must send, and changes nothing, so the
+  only copy of a secret is never lost by accident. Deleting the connection still deletes its secrets.
 - **A value that only looks encrypted.** Any value that starts with `$pubsec$`, in any field, is
   read as an envelope: one that is damaged, or of a format this release does not read, is refused the
   same way, never sent as a credential, and a write that sends one answers 400. A real credential

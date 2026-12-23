@@ -9,7 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
-import { readSecrets, resealSecrets, secretRef } from "../secrets";
+import {
+   nameSecretFields,
+   readSecrets,
+   rebuildMissingSettings,
+   resealSecrets,
+   secretRef,
+   splitSettings,
+} from "../secrets";
 import {
    envelopeKeyId,
    keyId,
@@ -24,12 +31,13 @@ import {
    sealSecretRow,
    SecretKeyError,
 } from "../secret_cipher";
-import { unreadableSecretField } from "../sealed_values";
+import { UNREADABLE_SECRET, unreadableSecretField } from "../sealed_values";
 import { BadRequestError, internalErrorToHttpError } from "../../errors";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { installSettings } from "../../test_helpers/settings_env";
+import { storedJson } from "./rows";
 import { createDuckDBRepository } from "./DuckDBRepository";
 
 const KEY_A = randomBytes(32).toString("hex");
@@ -527,6 +535,8 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          warehouse(PASSWORD),
       );
       expect((await repo.listStorageDestinations(envId))[0].config).toEqual({
+         name: "lake",
+         type: "ducklake",
          ducklakeConnection: { catalog: { password: PASSWORD } },
       });
       expect((await repo.listSyncs(envId))[0].secrets).toEqual({
@@ -553,9 +563,10 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect(outcome.resealed).toBe(4); // each config and its secrets row
       expect(await storedText()).not.toContain(PASSWORD);
       expect(await storedText()).not.toContain("other-password");
-      expect((await repo.getConnectionById(other.id))!.config).toMatchObject(
-         warehouse("other-password"),
-      );
+      expect((await repo.getConnectionById(other.id))!.config).toMatchObject({
+         ...warehouse("other-password"),
+         name: "v",
+      });
       expect((await reseal()).resealed).toBe(0);
    });
 
@@ -587,7 +598,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect(keyIds.every((r) => r.key_id === null)).toBe(true);
    });
 
-   it("with the wrong key, a read leaves the value sealed and names its field, and the boot leaves the rows and names them", async () => {
+   it("with the wrong key, a read marks the secret unreadable and shows no ciphertext, and the boot leaves the rows and names them", async () => {
       withKeys(KEY_A);
       const created = await create();
       withKeys(KEY_B);
@@ -595,7 +606,10 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect(unreadableSecretField(read!.config)).toBe(
          "postgresConnection.password",
       );
+      // At its own field, and the rest of the entry as it is.
+      expect(read!.config).toEqual(warehouse(UNREADABLE_SECRET));
       expect(JSON.stringify(read)).not.toContain(PASSWORD);
+      expect(JSON.stringify(read)).not.toContain(idOf(KEY_A));
       const before = await storedText();
       const outcome = await reseal();
       expect(outcome.resealed).toBe(0);
@@ -640,29 +654,6 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          type: "postgres",
          config: warehouse("other-password"),
       });
-      const configOf = async (id: string) =>
-         (await db.get<{ config: unknown }>(
-            "SELECT config FROM connections WHERE id = ?",
-            [id],
-         ))!.config;
-      const [ca, cb] = [await configOf(a.id), await configOf(b.id)];
-      const text = (v: unknown) =>
-         typeof v === "string" ? v : JSON.stringify(v);
-      await db.run("UPDATE connections SET config = ? WHERE id = ?", [
-         text(cb),
-         a.id,
-      ]);
-      await db.run("UPDATE connections SET config = ? WHERE id = ?", [
-         text(ca),
-         b.id,
-      ]);
-      for (const id of [a.id, b.id]) {
-         const read = await repo.getConnectionById(id);
-         expect(unreadableSecretField(read!.config)).toBe(
-            "postgresConnection.password",
-         );
-      }
-      // The secrets rows too.
       const rows = await db.all<{ ref: string; ciphertext: string }>(
          "SELECT ref, ciphertext FROM secrets ORDER BY ref",
       );
@@ -671,11 +662,82 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          rows[1].ciphertext,
          rows[0].ref,
       ]);
-      // Left out, so only that sync goes without it; the other still reads.
+      // Only the row that holds another's secret is unreadable.
       const read = await readSecrets(db, [rows[0].ref, rows[1].ref]);
       expect(read.found.has(rows[0].ref)).toBe(false);
       expect([...read.unreadable]).toEqual([rows[0].ref]);
       expect(read.found.has(rows[1].ref)).toBe(true);
+      for (const { id } of [a, b]) {
+         const config = (await repo.getConnectionById(id))!.config;
+         expect(unreadableSecretField(config)).toBe(
+            rows[0].ref === secretRef("connections", id)
+               ? "postgresConnection.password"
+               : undefined,
+         );
+      }
+   });
+
+   it("does not read another row's secret through a secret_ref pointed at it, and sending the secret again repairs it", async () => {
+      withKeys(KEY_A);
+      const victim = await create();
+      const other = await repo.createEnvironment({
+         name: "other",
+         path: "/tmp/other",
+      });
+      const aimed = await repo.createConnection({
+         environmentId: other.id,
+         name: "v",
+         type: "postgres",
+         config: warehouse("other-password"),
+      });
+      const aim = (table: string, id: string) =>
+         db.run(`UPDATE ${table} SET secret_ref = ? WHERE id = ?`, [
+            secretRef("connections", victim.id),
+            id,
+         ]);
+      await aim("connections", aimed.id);
+      const lake = await repo.upsertStorageDestination({
+         environmentId: other.id,
+         name: "lake",
+         type: "ducklake",
+         config: { ducklakeConnection: { catalog: { password: "p" } } },
+      });
+      await aim("storage_destinations", lake.id);
+      await nameSecretFields(db);
+
+      const read = (await repo.getConnectionById(aimed.id))!.config;
+      expect(JSON.stringify(read)).not.toContain(PASSWORD);
+      expect(unreadableSecretField(read)).toBe("postgresConnection.password");
+      const destination = await repo.getStorageDestinationByName(
+         other.id,
+         "lake",
+      );
+      expect(JSON.stringify(destination)).not.toContain(PASSWORD);
+      expect(unreadableSecretField(destination!.config)).toBe(
+         "ducklakeConnection.catalog.password",
+      );
+
+      // A new host alone is refused; a new password is the row's own again.
+      await expect(
+         repo.updateConnection(aimed.id, {
+            config: { postgresConnection: { host: "elsewhere.example" } },
+         }),
+      ).rejects.toThrow("send postgresConnection.password.");
+      await repo.updateConnection(aimed.id, { config: warehouse("new-pw") });
+      expect((await repo.getConnectionById(aimed.id))!.config).toMatchObject({
+         ...warehouse("new-pw"),
+         name: "v",
+      });
+      // The row it was aimed at reads as before, also beside it.
+      await aim("connections", aimed.id);
+      await db.run("UPDATE connections SET environment_id = ?", [envId]);
+      const listed = await repo.listConnections(envId);
+      expect(listed.find((c) => c.id === victim.id)!.config).toMatchObject(
+         warehouse(PASSWORD),
+      );
+      expect(
+         unreadableSecretField(listed.find((c) => c.id === aimed.id)!.config),
+      ).toBe("postgresConnection.password");
    });
 
    it("a renamed connection still decrypts: its values are bound to the row's id", async () => {
@@ -684,7 +746,10 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       await repo.updateConnection(created.id, { name: "renamed" });
       const read = await repo.getConnectionById(created.id);
       expect(read!.name).toBe("renamed");
-      expect(read!.config).toMatchObject(warehouse(PASSWORD));
+      expect(read!.config).toMatchObject({
+         ...warehouse(PASSWORD),
+         name: "renamed",
+      });
       expect((await reseal()).unreadable).toEqual([]);
    });
 
@@ -748,6 +813,251 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
          warehouse("resent-pw"),
       );
+   });
+
+   describe("an update over secrets no key opens", () => {
+      const TUNNEL_KEY = "made-up-tunnel-key";
+      const KEY_FIELD = "proxy.ssh.privateKey";
+      const PW_FIELD = "postgresConnection.password";
+      type Config = Record<string, unknown>;
+      /** Two secrets, in two parts of the entry. */
+      const tunneled = (password: unknown, privateKey: unknown): Config => ({
+         ...warehouse(PASSWORD),
+         postgresConnection: { host: "db.internal", userName: "u", password },
+         proxy: { type: "ssh", ssh: { host: "b", username: "u", privateKey } },
+      });
+
+      /** Every way a stored entry is written over. */
+      const writes: Record<string, (config: Config) => Promise<unknown>> = {
+         "a connection's update": async (config) => {
+            const [row] = await repo.listConnections(envId);
+            return repo.updateConnection(row!.id, { config });
+         },
+         "an environment's connections": (config) =>
+            repo.applyEnvironmentChange(envId, {
+               connections: [{ name: "w", type: "postgres", config }],
+            }),
+         "an environment's storage destinations": (config) =>
+            repo.applyEnvironmentChange(envId, {
+               storageDestinations: [{ name: "w", type: "postgres", config }],
+            }),
+         "a storage destination's upsert": (config) =>
+            repo.upsertStorageDestination({
+               environmentId: envId,
+               name: "w",
+               type: "postgres",
+               config,
+            }),
+      };
+      const stored = async (how: string) =>
+         (how.includes("destination")
+            ? await repo.listStorageDestinations(envId)
+            : await repo.listConnections(envId))[0]!;
+
+      /** An entry of each kind, sealed under a key this server then loses. */
+      const seedThenLoseKey = async (config: Config) => {
+         withKeys(KEY_A);
+         await repo.createConnection({
+            environmentId: envId,
+            name: "w",
+            type: "postgres",
+            config,
+         });
+         await repo.upsertStorageDestination({
+            environmentId: envId,
+            name: "w",
+            type: "postgres",
+            config,
+         });
+         withKeys(KEY_B);
+      };
+
+      for (const [how, write] of Object.entries(writes)) {
+         it(`keeps them all, naming those not sent: ${how}`, async () => {
+            await seedThenLoseKey(tunneled(PASSWORD, TUNNEL_KEY));
+            const before = await storedText();
+            const kept = (await stored(how)).config;
+            // Carried over as an update that sends neither does, one secret
+            // sent and the other carried, left blank, or dropped with its part
+            // of the entry; and another way to log in, which drops the old.
+            const { proxy: _dropped, ...withoutProxy } = tunneled("new-pw", "");
+            for (const [next, lost, sent] of [
+               [{ ...kept, sessionLimit: 3 }, [PW_FIELD, KEY_FIELD], undefined],
+               [tunneled("new-pw", UNREADABLE_SECRET), [KEY_FIELD], PW_FIELD],
+               [tunneled("new-pw", ""), [KEY_FIELD], PW_FIELD],
+               [withoutProxy, [KEY_FIELD], PW_FIELD],
+               [
+                  {
+                     ...tunneled(undefined, "new-key"),
+                     postgresConnection: { connectionString: "new-pw" },
+                  },
+                  [PW_FIELD],
+                  KEY_FIELD,
+               ],
+            ] as [Config, string[], string | undefined][]) {
+               const error = await write(next).then(
+                  () => undefined,
+                  (e: unknown) => e as Error,
+               );
+               expect(error).toBeInstanceOf(SecretKeyError);
+               expect(internalErrorToHttpError(error!).status).toBe(400);
+               for (const field of lost)
+                  expect(error!.message).toContain(field);
+               if (sent) expect(error!.message).not.toContain(sent);
+               for (const value of ["new-pw", "new-key", "$pubsec$"]) {
+                  expect(error!.message).not.toContain(value);
+               }
+               expect(await storedText()).toBe(before);
+            }
+            // The key set again, everything is still there.
+            withKeys(KEY_A);
+            expect((await stored(how)).config).toMatchObject(
+               tunneled(PASSWORD, TUNNEL_KEY),
+            );
+         });
+
+         it(`replaces them when every one is sent, null for one no longer needed: ${how}`, async () => {
+            await seedThenLoseKey(tunneled(PASSWORD, TUNNEL_KEY));
+            await write(tunneled("new-pw", null));
+            expect((await stored(how)).config).toMatchObject(
+               tunneled("new-pw", null),
+            );
+         });
+      }
+
+      it("matches an attached database by its name, not its place", async () => {
+         const attached = (name: string, password: string) => ({
+            name,
+            type: "postgres",
+            postgresConnection: { host: "h", password },
+         });
+         const config = (...databases: unknown[]) => ({
+            name: "w",
+            type: "duckdb",
+            duckdbConnection: { attachedDatabases: databases },
+         });
+         await seedThenLoseKey(
+            config(attached("a", "pw-a"), attached("b", "pw-b")),
+         );
+         const [row] = await repo.listConnections(envId);
+         await expect(
+            repo.updateConnection(row!.id, {
+               config: config(attached("b", "new-b"), attached("c", "new-c")),
+            }),
+         ).rejects.toThrow(
+            /send duckdbConnection\.attachedDatabases\[0\]\.postgresConnection\.password\. /,
+         );
+         await repo.updateConnection(row!.id, {
+            config: config(attached("b", "new-b"), attached("a", "new-a")),
+         });
+         expect(
+            (await repo.getConnectionById(row!.id))!.config.duckdbConnection,
+         ).toEqual({
+            attachedDatabases: [attached("b", "new-b"), attached("a", "new-a")],
+         });
+      });
+
+      it("keeps those of a row not yet split, whose environment is sent again", async () => {
+         await seedThenLoseKey(tunneled(PASSWORD, TUNNEL_KEY));
+         await db.run(
+            "UPDATE connections SET settings = NULL, secret_ref = NULL",
+         );
+         const before = await storedText();
+         const send = (config: Config) =>
+            repo.applyEnvironmentChange(envId, {
+               connections: [{ name: "w", type: "postgres", config }],
+            });
+         await expect(send(tunneled("new-pw", ""))).rejects.toThrow(KEY_FIELD);
+         expect(await storedText()).toBe(before);
+         await send(tunneled("new-pw", "new-key"));
+         expect((await repo.listConnections(envId))[0]!.config).toMatchObject(
+            tunneled("new-pw", "new-key"),
+         );
+      });
+
+      it("still names them once config holds none, for a row this release or the one before wrote", async () => {
+         await seedThenLoseKey(tunneled(PASSWORD, TUNNEL_KEY));
+         for (const byTheReleaseBefore of [false, true]) {
+            if (byTheReleaseBefore) {
+               withKeys(KEY_A);
+               await db.run("UPDATE connections SET settings = ?", [
+                  JSON.stringify(splitSettings(tunneled("", "")).settings),
+               ]);
+               const { revision } = (await repo.listConnections(envId))[0]!;
+               await nameSecretFields(db);
+               expect((await repo.listConnections(envId))[0]).toMatchObject({
+                  revision,
+                  config: tunneled(PASSWORD, TUNNEL_KEY),
+               });
+               withKeys(KEY_B);
+            }
+            await db.run("UPDATE connections SET config = '{}'");
+            const settings = JSON.stringify(
+               await db.all("SELECT settings FROM connections"),
+            );
+            expect(settings).toContain("secretFields");
+            expect(settings).not.toContain(PASSWORD);
+            const [row] = await repo.listConnections(envId);
+            expect(row!.config).toEqual(
+               tunneled(UNREADABLE_SECRET, UNREADABLE_SECRET),
+            );
+            await expect(
+               repo.updateConnection(row!.id, {
+                  config: tunneled("new-pw", UNREADABLE_SECRET),
+               }),
+            ).rejects.toThrow(`send ${KEY_FIELD}.`);
+         }
+      });
+
+      it("names what the secret holds, not what an older release kept of a request", async () => {
+         await seedThenLoseKey(tunneled(PASSWORD, TUNNEL_KEY));
+         withKeys(KEY_A);
+         // The release before stores a `secretFields` a client sent as a setting.
+         await db.run("UPDATE connections SET settings = ?", [
+            JSON.stringify({
+               ...splitSettings(tunneled("", "")).settings,
+               secretFields: { postgresConnection: { token: true } },
+            }),
+         ]);
+         await nameSecretFields(db);
+         withKeys(KEY_B);
+         const [row] = await repo.listConnections(envId);
+         expect(row!.config).toEqual(
+            tunneled(UNREADABLE_SECRET, UNREADABLE_SECRET),
+         );
+      });
+
+      it("writes none when their fields are not known, and still lets the entry be deleted", async () => {
+         await seedThenLoseKey(warehouse(PASSWORD));
+         // Written before the names were kept, and the key lost before an open
+         // that would have added them.
+         await db.run("UPDATE connections SET settings = ?, config = '{}'", [
+            JSON.stringify(splitSettings(warehouse("")).settings),
+         ]);
+         await nameSecretFields(db);
+         const [row] = await repo.listConnections(envId);
+         expect(row!.config).toMatchObject({
+            postgresConnection: { host: "db.internal", userName: "u" },
+         });
+         expect(unreadableSecretField(row!.config)).toBe(
+            "postgresConnection.secrets",
+         );
+         const before = await storedText();
+         for (const config of [
+            warehouse("new-pw"),
+            {
+               ...warehouse("new-pw"),
+               postgresConnection: { password: "new-pw", secrets: "guess" },
+            },
+         ]) {
+            await expect(
+               repo.updateConnection(row!.id, { config }),
+            ).rejects.toThrow(SecretKeyError);
+         }
+         expect(await storedText()).toBe(before);
+         await repo.deleteConnection(row!.id);
+         expect(await repo.listConnections(envId)).toEqual([]);
+      });
    });
 
    it("refuses to store an envelope-shaped value no key opens, with a key or without", async () => {
@@ -974,12 +1284,33 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
       expect(first.unreadable).toEqual([
          "connections/v (postgresConnection.password)",
       ]);
-      expect((await repo.getConnectionById(a.id))!.config).toMatchObject({
+      // For the release before, which reads `config`.
+      const stored = await db.get<{ config: unknown }>(
+         "SELECT config FROM connections WHERE id = ?",
+         [a.id],
+      );
+      expect(storedJson(stored!.config)).toMatchObject({
          postgresConnection: { userName: "u", password: PASSWORD },
       });
       const second = await resealSecrets(db);
       expect(second.resealed).toBe(0);
       expect(second.unreadable).toEqual(first.unreadable);
+   });
+
+   it("splits a row that has no settings and holds a sealed secret once a key opens it, and opens without it", async () => {
+      withKeys(KEY_A);
+      const created = await create();
+      await resealSecrets(db, sealing(KEY_A));
+      await db.run("UPDATE connections SET settings = NULL, secret_ref = NULL");
+      await db.run("DELETE FROM secrets");
+      withKeys(KEY_B);
+      expect(await rebuildMissingSettings(db)).toBe(0);
+      expect(await db.all("SELECT ref FROM secrets")).toEqual([]);
+      withKeys(KEY_A);
+      expect(await rebuildMissingSettings(db)).toBe(1);
+      expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
+         warehouse(PASSWORD),
+      );
    });
 
    it("reads under store.secretsKeyPrevious while a key rotates", async () => {
