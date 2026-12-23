@@ -236,6 +236,7 @@ describe("dropManifestEntries", () => {
       entries: Parameters<Reclaimer["dropManifestEntries"]>[5],
       dialectName = "duckdb",
       environment: unknown = { getApiConnection: () => undefined },
+      skipped?: Parameters<Reclaimer["dropManifestEntries"]>[8],
    ) {
       return reclaimer().dropManifestEntries(
          environment as never,
@@ -246,6 +247,7 @@ describe("dropManifestEntries", () => {
          entries,
          new Set(),
          async () => ({ runSQL, dialectName }) as never,
+         skipped,
       );
    }
 
@@ -272,6 +274,38 @@ describe("dropManifestEntries", () => {
 
       expect(environment.getStorageDestination.calledWith("lake")).toBe(true);
       expect(owed).toEqual([entry]);
+   });
+
+   it("skips a table a later release's ingest filled, in a destination or a connection, and drops the next entry", async () => {
+      const environment = buildEnvironmentStub({
+         destinations: { lake: { name: "lake", type: "postgres" } },
+         environmentPath: "/test",
+      });
+      const dlt = { digest: "sha256:0" };
+      const landed = {
+         sourceEntityId: "se1",
+         physicalTableName: "shop.orders",
+         connectionName: "lake",
+         destination: "lake",
+         dlt,
+      };
+      const inConnection = { ...ORDERS, physicalTableName: "shop.items", dlt };
+      const runSQL = sinon.stub().resolves();
+      const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+      const owed = await drop(
+         runSQL,
+         [landed, inConnection, ORDERS],
+         "duckdb",
+         { ...UNVERSIONED_ENVIRONMENT, ...environment },
+         skipped,
+      );
+
+      expect(owed).toEqual([]);
+      expect(skipped).toEqual([landed, inConnection]);
+      expect(environment.getStorageDestination.called).toBe(false);
+      const sent = runSQL.getCalls().map((c) => c.args[0] as string);
+      expect(sent).toContain('DROP TABLE IF EXISTS "orders_mz"');
+      expect(sent.filter((q) => q.includes("shop"))).toEqual([]);
    });
 
    it("drops a manifest table and its staging", async () => {

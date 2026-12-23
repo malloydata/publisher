@@ -27,6 +27,7 @@ import {
    droppedGenerationSnapshots,
    generationKept,
    isExtractGeneration,
+   isIngestedTable,
    isTransientGuard,
    keptReasonOf,
    renameVerdict,
@@ -3119,8 +3120,9 @@ export class Reclaimer {
       stillReferenced: Set<string>,
       connectionFor: (name: string) => Promise<MalloyConnection | undefined>,
       // Filled with the entries left in place without a drop (still
-      // referenced, another package's now, or in an unloaded version's
-      // in-memory duckdb), for a caller that must not read them as dropped.
+      // referenced, another package's now, filled by a later release's
+      // ingest, or in an unloaded version's in-memory duckdb), for a caller
+      // that must not read them as dropped.
       skipped?: ManifestEntry[],
       // Whether this reclaim decides extract generations: an archived or
       // deleted version's own auto-run tables, or a serving line's superseded
@@ -3161,6 +3163,18 @@ export class Reclaimer {
          }
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
+         if (isIngestedTable(entry)) {
+            logger.info(
+               "Skipping drop: a later release's ingest filled this table",
+               {
+                  runId: m.id,
+                  physicalTableName,
+                  destinationName: entryDestination(entry) ?? connectionName,
+               },
+            );
+            skipped?.push(entry);
+            continue;
+         }
          if (!connectionName || !physicalTableName) {
             logger.warn("Skipping manifest entry with no connection/table", {
                runId: m.id,
@@ -5136,8 +5150,11 @@ export class Reclaimer {
          // the run is flagged so the publish keeps it (OWES_DROPS_KEY); the
          // new version then reclaims it when it is archived or deleted.
          const bound = keepVetoed
-            ? skipped.filter((e) =>
-                 kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
+            ? skipped.filter(
+                 (e) =>
+                    // Never dropped, so no later reclaim needs its record.
+                    !isIngestedTable(e) &&
+                    kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
               )
             : [];
          const vetoed = [...bound, ...owed];

@@ -179,6 +179,30 @@ describe("a version reclaim a binding vetoes", () => {
       expect(runs.has("r1")).toBe(false);
    });
 
+   it("leaves the tables a later release's ingest filled, bound or not, and keeps no run for them", async () => {
+      await lake.query(
+         "CREATE SCHEMA lake.shop",
+         "CREATE TABLE lake.shop.orders AS SELECT 1::BIGINT AS id",
+         "CREATE TABLE lake.shop.items AS SELECT 1::BIGINT AS id",
+         `CREATE TABLE lake.main.${FREE}__g1 AS SELECT 1::BIGINT AS id`,
+      );
+      const landed = (table: string) =>
+         ({
+            sourceEntityId: table,
+            physicalTableName: `shop.${table}`,
+            connectionName: "lake",
+            destination: "lake",
+            dlt: { digest: "sha256:0" },
+         }) as ManifestEntry;
+      const runs = new Map([
+         ["r1", run("r1", [landed("orders"), landed("items"), entry(FREE)])],
+      ]);
+      const state = { bound: ["shop.orders"], locks: [] as string[] };
+      await harness(runs, state).reclaimVersionTables("e1", "pkg", "1.0.0");
+      expect(await tables()).toEqual(["items", "orders"]);
+      expect(runs.has("r1")).toBe(false);
+   });
+
    it("marks a kept table superseded, so an unarchived version does not bind it", async () => {
       const runs = await twoGenerations();
       const state = { bound: [`${BOUND}__g1`], locks: [] as string[] };

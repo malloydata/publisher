@@ -388,6 +388,26 @@ describe("reclaiming an archived version's tables", () => {
       await connection.runSQL(`UPDATE ${table} SET answer = ${answer}`);
    }
 
+   /**
+    * Record `table`'s entry on run `id` as a later release's ingest does (a
+    * `dlt` block), then restart, so a reclaim reads it back from the store.
+    */
+   async function recordAsIngested(id: string, table: string): Promise<void> {
+      const { manifest } = (await repo.getMaterializationById(id))!;
+      const entries = Object.fromEntries(
+         Object.entries(manifest!.entries!).map(([key, e]) => [
+            key,
+            e.physicalTableName === table
+               ? { ...e, dlt: { digest: "sha256:0" } }
+               : e,
+         ]),
+      );
+      await repo.updateMaterialization(id, {
+         manifest: { ...manifest!, entries },
+      });
+      await restart();
+   }
+
    const statusOf = async (id: string) =>
       (await repo.getMaterializationById(id))?.status ?? null;
 
@@ -925,6 +945,19 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("2.0.0")).toBe(202);
    });
 
+   it("deleting a version leaves a table a later release's ingest filled, drops the run's other table and deletes the run", async () => {
+      await publish("1.0.0", 1, "version", { detail: true });
+      await publish("2.0.0", 2, "version");
+      const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+      expect(await tablesIn(env)).toEqual([DETAIL_V1, TABLE_V1]);
+      await recordAsIngested(v1.id, TABLE_V1);
+
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      await Promise.all(reclaims);
+      expect(await tablesIn(env)).toEqual([TABLE_V1]);
+      expect(await statusOf(v1.id)).toBeNull();
+   });
+
    it("deleting a package's only version drops its tables and takes the package's records", async () => {
       await publish("1.0.0", 1, "version");
       const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
@@ -1353,6 +1386,19 @@ describe("reclaiming an archived version's tables", () => {
          service = newService(env);
          await deletePackage();
          expect(await tablesIn(env)).toEqual([]);
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+      });
+
+      it("a table a later release's ingest filled is left, the run's other table is dropped, and the delete finishes", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(await tablesIn(env)).toEqual([DETAIL_V1, TABLE_V1]);
+         await recordAsIngested(v1.id, TABLE_V1);
+         wireReclaim();
+
+         await deletePackage();
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
          expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
          expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
       });
