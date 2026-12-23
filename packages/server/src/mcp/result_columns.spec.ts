@@ -159,9 +159,8 @@ describe("resultColumns", () => {
       expect(columns[0].label).toBe("Share");
    });
 
-   it("names the zone a timestamp reads in, a nest's own over the query's, and never a date's", () => {
-      const columns = resultColumns({
-         query_timezone: "America/New_York",
+   it("names the zone it is given for a timestamp, a nest's by path, and never a date's", () => {
+      const result = {
          schema: {
             fields: [
                {
@@ -182,11 +181,21 @@ describe("resultColumns", () => {
                         ],
                      },
                   },
-                  annotations: a('#(malloy) query_timezone = "Asia/Tokyo"\n'),
                },
             ],
          },
-      } as unknown as Malloy.Result);
+      } as unknown as Malloy.Result;
+      const columns = resultColumns(
+         result,
+         new Map([
+            ["at", { timezone: "America/New_York" }],
+            ["day", { timezone: "America/New_York" }],
+            [
+               "tokyo",
+               { fields: new Map([["at", { timezone: "Asia/Tokyo" }]]) },
+            ],
+         ]),
+      );
       expect(columns[0]).toEqual({
          name: "at",
          type: "timestamp",
@@ -197,22 +206,51 @@ describe("resultColumns", () => {
       expect(columns[2].fields).toEqual([
          { name: "at", type: "timestamp", timezone: "Asia/Tokyo" },
       ]);
+      // Given none, it names none, whatever the schema says.
+      expect(
+         resultColumns({ ...result, query_timezone: "Asia/Tokyo" })[0],
+      ).toEqual({ name: "at", type: "timestamp", timeframe: "hour" });
    });
 
    it("leaves out the zone when it is UTC, which absent already means", () => {
-      const [column] = resultColumns({
-         query_timezone: "UTC",
+      const [column] = resultColumns(
+         {
+            schema: {
+               fields: [
+                  {
+                     kind: "dimension",
+                     name: "at",
+                     type: { kind: "timestamp_type" },
+                  },
+               ],
+            },
+         } as unknown as Malloy.Result,
+         new Map([["at", { timezone: "UTC" }]]),
+      );
+      expect(column).toEqual({ name: "at", type: "timestamp" });
+   });
+
+   it("gives a type Malloy does not model the database's own name for it", () => {
+      const columns = resultColumns({
          schema: {
             fields: [
                {
                   kind: "dimension",
-                  name: "at",
-                  type: { kind: "timestamp_type" },
+                  name: "ip",
+                  type: { kind: "sql_native_type", sql_type: "inet" },
+               },
+               {
+                  kind: "dimension",
+                  name: "x",
+                  type: { kind: "sql_native_type" },
                },
             ],
          },
       } as unknown as Malloy.Result);
-      expect(column).toEqual({ name: "at", type: "timestamp" });
+      expect(columns).toEqual([
+         { name: "ip", type: "sql_native", sql_type: "inet" },
+         { name: "x", type: "sql_native" },
+      ]);
    });
 
    it("gives an array of scalars its element type", () => {
@@ -259,53 +297,24 @@ describe("resultColumns", () => {
       }
    });
 
-   it("never reads an @env reference into a nest's timezone", () => {
-      process.env.RESULT_COLUMNS_SPEC_SECRET = "leaked";
-      try {
-         const [column] = resultColumns({
+   it("gives an array of timestamps the zone its elements read in", () => {
+      const [column] = resultColumns(
+         {
             schema: {
                fields: [
                   {
                      kind: "dimension",
-                     name: "nested",
+                     name: "times",
                      type: {
                         kind: "array_type",
-                        element_type: {
-                           kind: "record_type",
-                           fields: [
-                              { name: "at", type: { kind: "timestamp_type" } },
-                           ],
-                        },
+                        element_type: { kind: "timestamp_type" },
                      },
-                     annotations: a(
-                        "#(malloy) query_timezone = @env.RESULT_COLUMNS_SPEC_SECRET\n",
-                     ),
                   },
                ],
             },
-         } as unknown as Malloy.Result);
-         expect(column.fields).toEqual([{ name: "at", type: "timestamp" }]);
-      } finally {
-         delete process.env.RESULT_COLUMNS_SPEC_SECRET;
-      }
-   });
-
-   it("gives an array of timestamps the zone its elements read in", () => {
-      const [column] = resultColumns({
-         query_timezone: "America/New_York",
-         schema: {
-            fields: [
-               {
-                  kind: "dimension",
-                  name: "times",
-                  type: {
-                     kind: "array_type",
-                     element_type: { kind: "timestamp_type" },
-                  },
-               },
-            ],
-         },
-      } as unknown as Malloy.Result);
+         } as unknown as Malloy.Result,
+         new Map([["times", { timezone: "America/New_York" }]]),
+      );
       expect(column).toEqual({
          name: "times",
          type: "array",
@@ -363,17 +372,32 @@ describe("resultColumns", () => {
       const sizeOf = (r: unknown[], result: Malloy.Result) =>
          serializeEnvelope(build(r, result, Infinity)).length;
 
-      it("keeps _columns while a row fits beside it", () => {
+      it("never keeps fewer rows for carrying _columns", () => {
+         // The same schema at the same size, with no field `_columns` lists.
+         const unlisted = {
+            ...storefront,
+            schema: {
+               fields: storefront.schema.fields.map((field) => ({
+                  ...field,
+                  kind: "x".repeat(field.kind.length),
+               })),
+            },
+         } as unknown as Malloy.Result;
          const wide = Array.from({ length: 200 }, () => ({
             category: "x".repeat(100),
          }));
-         const cut = build(wide, storefront, sizeOf([], storefront) + 5_000);
-         expect(cut._rows_truncated).toBe(true);
-         expect(cut._returned_rows).toBeGreaterThan(0);
-         expect(cut._columns).toHaveLength(5);
+         for (const room of [500, 1_000, 5_000, 20_000]) {
+            const limit = sizeOf([], unlisted) + room;
+            const cut = build(wide, storefront, limit);
+            expect(cut._rows_truncated).toBe(true);
+            expect("_columns" in cut).toBe(false);
+            expect(cut._returned_rows).toBe(
+               build(wide, unlisted, limit)._returned_rows,
+            );
+         }
       });
 
-      it("drops _columns before it drops the last row", () => {
+      it("drops _columns before it drops any row", () => {
          const full = sizeOf(rows, storefront);
          expect(build(rows, storefront, full)._columns).toHaveLength(5);
          const over = build(rows, storefront, full - 1);

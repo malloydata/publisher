@@ -1,0 +1,115 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import type { Result } from "@malloydata/malloy";
+import { LAST_STAGE } from "./drill_metadata";
+import { resultRoot } from "./result_records";
+
+/** One result column's zone, and its fields' when it is a nest or a record. */
+export interface ColumnTimezone {
+   /**
+    * The zone the column's timestamps read in: `UTC` when nothing set one,
+    * absent when the result does not say.
+    */
+   timezone?: string;
+   fields?: ColumnTimezones;
+}
+
+/** Each column's {@link ColumnTimezone}, by its name in the rows. */
+export type ColumnTimezones = Map<string, ColumnTimezone>;
+
+/** A compiled result field, as much of Malloy's definition as this reads. */
+interface CompiledField {
+   type: string;
+   name?: string;
+   as?: string;
+   timeframe?: string;
+   queryTimezone?: string;
+   fields?: CompiledField[];
+   elementTypeDef?: CompiledField;
+   resultMetadata?: {
+      sourceField?: string;
+      sourceExpression?: string;
+      drillable?: boolean;
+      drillExpression?: { kind: string };
+   };
+}
+
+/**
+ * The zone each timestamp of a result reads in, from the compiled result.
+ * Malloy's stable schema carries a nest's own zone one level down only, so a
+ * nest inside a nest read there would get the outer nest's.
+ *
+ * Read before {@link wrapWithCorrectDrillMetadata}, which rewrites the
+ * expressions this reads. A column gets no zone where Malloy's result names
+ * one that may not be the one its value was cut in:
+ *
+ * - inside a nest of more than one stage: Malloy records its first stage's
+ *   zone, and a later stage can set another or lose it;
+ * - inside a nest an earlier stage built, which can lose its zone;
+ * - a truncated value the query only passes on, from an earlier stage or a
+ *   query source, which was cut in that stage's zone.
+ */
+export function resultTimezones(result: Result): ColumnTimezones {
+   const root = resultRoot(result) as CompiledField | undefined;
+   if (root === undefined) return new Map();
+   return timezonesOf(
+      root.fields,
+      root.queryTimezone ?? "UTC",
+      root.resultMetadata?.sourceField === LAST_STAGE,
+   );
+}
+
+function timezonesOf(
+   fields: CompiledField[] | undefined,
+   zone: string | undefined,
+   laterStage: boolean,
+): ColumnTimezones {
+   const zones: ColumnTimezones = new Map();
+   for (const field of fields ?? []) {
+      const name = field.as ?? field.name;
+      if (name !== undefined)
+         zones.set(name, timezoneOf(field, zone, laterStage));
+   }
+   return zones;
+}
+
+function timezoneOf(
+   field: CompiledField,
+   zone: string | undefined,
+   laterStage: boolean,
+): ColumnTimezone {
+   // An array of scalars or of arrays reads as its element does.
+   if (field.elementTypeDef && field.elementTypeDef.type !== "record_element")
+      return timezoneOf(field.elementTypeDef, zone, laterStage);
+   if (field.fields) {
+      const nest = field.resultMetadata;
+      // Without metadata it is a stored record, or in a later stage maybe a
+      // nest an earlier one built. A nest is `drillable` when it has one stage.
+      const inside = nest
+         ? nest.drillable
+            ? (field.queryTimezone ?? "UTC")
+            : undefined
+         : laterStage
+           ? undefined
+           : zone;
+      return { fields: timezonesOf(field.fields, inside, laterStage) };
+   }
+   return zone === undefined || !cutHere(field) ? {} : { timezone: zone };
+}
+
+/**
+ * Whether the query itself cuts a truncated value, rather than passing on
+ * one already cut: Malloy says so by the truncation it records, or by the
+ * `.month` in the field's own expression (a field named `month` is
+ * back-quoted there). A value with no grain is an instant, never cut.
+ */
+function cutHere({ timeframe, resultMetadata }: CompiledField): boolean {
+   if (timeframe === undefined) return true;
+   return (
+      resultMetadata?.drillExpression?.kind === "time_truncation" ||
+      new RegExp(`\\.${timeframe}\\b`).test(
+         resultMetadata?.sourceExpression ?? "",
+      )
+   );
+}

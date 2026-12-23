@@ -68,6 +68,7 @@ import {
    recordVariantRouting,
    routeQuery,
 } from "./query_router";
+import type { ColumnTimezones } from "./result_timezones";
 import {
    answerOf,
    queryPathFor,
@@ -250,6 +251,8 @@ export interface ModelQueryResults {
     */
    serializedResult: string;
    compactResult: QueryData;
+   /** The zone each timestamp column reads in, which `result` can lose. */
+   timezones: ColumnTimezones;
    modelInfo: Malloy.ModelInfo;
    dataStyles: DataStyles;
    /** Row cap pushed into the SQL: the query's own LIMIT, else the default. */
@@ -2294,8 +2297,11 @@ export class ModelServing {
          if (err instanceof PayloadTooLargeError) throw err;
          return this.failQuery(ctx, governed, answer, err);
       }
-      const { wrapped: wrappedResult, serialized: serializedResult } =
-         serializedWithinCaps;
+      const {
+         wrapped: wrappedResult,
+         serialized: serializedResult,
+         timezones,
+      } = serializedWithinCaps;
       // Emitted with this size just before report() returns, once nothing left
       // can fail the answer; runQuery's finally covers every earlier throw.
       const servedBytes = responseBytes(serializedResult);
@@ -2396,6 +2402,7 @@ export class ModelServing {
          result: wrappedResult,
          serializedResult,
          compactResult: queryResults.data.value,
+         timezones,
          modelInfo: this.host.modelInfo()!,
          dataStyles: this.host.dataStyles(),
          // The cap pushed into the SQL, so a caller can tell a complete result

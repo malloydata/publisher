@@ -139,15 +139,15 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 ## Response
 JSON: Credible's shape plus _columns, servedFrom and path:
 - rows: flat objects keyed by column name; numbers past 2^53 are strings.
-- _columns: each column's type and, where set, subtype, timeframe, label, measure, format (currency...), timezone (absent: UTC), nest fields.
-- _meta: schema, render tags, annotations, connection_name, query_timezone.
-- _query_row_limit: the cap in the SQL; _limit_source: "query" (its own limit:/top:) or "server_default".
-- _limit_hit: the row count equals a server_default cap.
+- _columns (absent from an oversized answer): each column's type and, where set, subtype, timeframe, label, measure, format, timezone (absent: UTC or unknown), nest fields.
+- _meta: schema, annotations, connection_name, query_timezone.
+- _query_row_limit: cap in the SQL; _limit_source: "query" (its own limit:/top:) or "server_default".
+- _limit_hit: row count equals a server_default cap.
 - _rows_truncated / _total_rows / _returned_rows: when the payload cap dropped rows.
-- _query_id: the warehouse query-history id, where enabled.
+- _query_id: warehouse query-history id, if enabled.
 - servedFrom: "database" (stored table), "extract" (partly or all) or "live_fallback"; null if live.
 - path.servedBy: kind, tier, tableId, via, mode (e.g. local, simulated). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
-- warning, renderLogErrors: when they apply.`;
+- warning, renderLogErrors: when set.`;
 
 /**
  * execute_query's documented differences from the REST query route. Each
@@ -284,6 +284,7 @@ export function registerExecuteQueryTool(
                      renderLogs,
                      servedFrom,
                      path,
+                     timezones,
                   },
                }) => {
                   recordDeprecatedFilterUsage({ filterParams });
@@ -327,6 +328,7 @@ export function registerExecuteQueryTool(
                      rowLimitSource,
                      queryCorrelationId,
                      provenance,
+                     timezones,
                   );
 
                   // A capped or truncated result, and a broken render tag, are the

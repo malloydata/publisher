@@ -16,7 +16,12 @@ import {
    parseBounded,
    tagText,
 } from "../service/core/annotations/motly";
+import type { ModelQueryResults } from "../service/query/model_serving";
 import { routeOfNote } from "../service/core/annotations/annotation_reader";
+
+/** The zone each timestamp column of a result reads in, by column name. */
+export type ColumnTimezones = ModelQueryResults["timezones"];
+type ColumnTimezone = NonNullable<ReturnType<ColumnTimezones["get"]>>;
 
 /** One column of a result, as `_columns` lists it. */
 export interface ResultColumn {
@@ -31,6 +36,8 @@ export interface ResultColumn {
    type: string;
    /** Numbers: `integer`, `decimal` or `bigint`. A bigint past 2^53 is a string in `rows`. */
    subtype?: string;
+   /** A `sql_native` column: the database's own type (`inet`), when known. */
+   sql_type?: string;
    /**
     * A truncated date or timestamp: its grain (`month`). The value in `rows`
     * is still a full date or timestamp, at the start of that period.
@@ -49,7 +56,8 @@ export interface ResultColumn {
    format?: string;
    /**
     * Timestamps only: the zone the value's wall clock reads in, from the
-    * query's `timezone:` or a nest's own. Absent means UTC. `rows` carry the
+    * query's `timezone:` or a nest's own. Absent means UTC, or that the result
+    * does not say (service/query/result_timezones.ts). `rows` carry the
     * instant as UTC either way.
     */
    timezone?: string;
@@ -78,10 +86,9 @@ const lines = (annotations: Annotations): string[] =>
    (annotations ?? []).map((a) => a.value);
 
 /**
- * The `#(malloy)` tag Malloy writes on a result field (`calculation`, a nest's
- * `query_timezone`). A line carrying `@env.` is dropped before the parse, as
- * the MOTLY path drops it: the parser would fill it from the server's own
- * environment, and the value would reach the caller as a `timezone`.
+ * The `#(malloy)` tag Malloy writes on a result field (`calculation`). A line
+ * carrying `@env.` is dropped before the parse, as the MOTLY path drops it:
+ * the parser would fill it from the server's own environment.
  */
 function malloyTag(annotations: Annotations): Tag | undefined {
    const own = lines(annotations).filter(
@@ -114,13 +121,17 @@ function formatOf(tag: Tag | undefined): string | undefined {
 
 function typeOf(
    t: Malloy.AtomicType,
-   timezone: string | undefined,
+   zone: ColumnTimezone | undefined,
 ): Omit<ResultColumn, "name"> {
    switch (t.kind) {
       case "number_type":
          return t.subtype
             ? { type: "number", subtype: t.subtype }
             : { type: "number" };
+      case "sql_native_type":
+         return t.sql_type
+            ? { type: "sql_native", sql_type: t.sql_type }
+            : { type: "sql_native" };
       case "date_type":
          return t.timeframe
             ? { type: "date", timeframe: t.timeframe }
@@ -130,6 +141,7 @@ function typeOf(
          // The zone is set here, not in columnOf, so an array's timestamp
          // elements carry it too.
          const type = t.kind.replace(/_type$/, "");
+         const timezone = zone?.timezone;
          return {
             type,
             ...(t.timeframe ? { timeframe: t.timeframe } : {}),
@@ -140,11 +152,16 @@ function typeOf(
          return {
             type: "record",
             fields: t.fields.map((f) =>
-               columnOf(f.name, f.type, f.annotations, timezone),
+               columnOf(
+                  f.name,
+                  f.type,
+                  f.annotations,
+                  zone?.fields?.get(f.name),
+               ),
             ),
          };
       case "array_type": {
-         const element = typeOf(t.element_type, timezone);
+         const element = typeOf(t.element_type, zone);
          return element.type === "record"
             ? { type: "array", fields: element.fields }
             : { type: "array", element };
@@ -158,21 +175,14 @@ function columnOf(
    name: string,
    t: Malloy.AtomicType,
    annotations: Annotations,
-   timezone: string | undefined,
+   zone: ColumnTimezone | undefined,
    measure = false,
 ): ResultColumn {
    const internal = malloyTag(annotations);
-   const nested = t.kind === "record_type" || t.kind === "array_type";
-   // A nest with its own `timezone:` carries it as `#(malloy) query_timezone`;
-   // its fields read in that zone, else the one they inherit. The renderer's
-   // rule.
-   const zone = nested
-      ? (tagText(internal, "query_timezone") ?? timezone)
-      : timezone;
    const tag = motlyTag(lines(annotations));
    const label = tagText(tag, "label");
    const format = formatOf(tag);
-   const { fields, element, timezone: ownZone, ...type } = typeOf(t, zone);
+   const { fields, element, timezone, ...type } = typeOf(t, zone);
    // Keys in the order the interface documents them, nested fields last.
    return {
       name,
@@ -180,7 +190,7 @@ function columnOf(
       ...(label ? { label } : {}),
       ...(measure || internal?.has("calculation") ? { measure: true } : {}),
       ...(format ? { format } : {}),
-      ...(ownZone ? { timezone: ownZone } : {}),
+      ...(timezone ? { timezone } : {}),
       ...(element ? { element } : {}),
       ...(fields ? { fields } : {}),
    };
@@ -188,11 +198,15 @@ function columnOf(
 
 /**
  * The columns of a result, in output order: each one's type, grain, label,
- * declared format, and the zone a timestamp reads in, read from the schema
- * alone. A column that fails to read is listed with its name and type only,
- * rather than failing the answer.
+ * declared format, read from the schema, and the zone a timestamp reads in,
+ * from `timezones`: the schema loses the zone of a nest inside a nest. A
+ * column that fails to read is listed with its name and type only, rather
+ * than failing the answer.
  */
-export function resultColumns(result: Malloy.Result): ResultColumn[] {
+export function resultColumns(
+   result: Malloy.Result,
+   timezones?: ColumnTimezones,
+): ResultColumn[] {
    const columns: ResultColumn[] = [];
    for (const field of result.schema?.fields ?? []) {
       if (
@@ -208,7 +222,7 @@ export function resultColumns(result: Malloy.Result): ResultColumn[] {
                field.name,
                field.type,
                field.annotations,
-               result.query_timezone,
+               timezones?.get(field.name),
                field.kind !== "dimension",
             ),
          );
