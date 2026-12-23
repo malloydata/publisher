@@ -5153,29 +5153,34 @@ class SearchFirstTest(Base):
         self.assertIn("  q3: never returned; open\n", self.R("show")[1])
 
     def test_the_first_search_count_is_a_headline_beside_answers_right_at_the_start_and_now(self):
+        REPLAY = "the search phase's last replay of stored searches"
         self.baseline()
         self.R("measure", "--search")
         shown = self.R("show")[1]
         sc0 = self.state()["search"]["base"]
         self.assertIn("headline: answers right on every try, working questions: 10 of 10 (check 1) (the start of "
                       "the run, and now)", shown)
-        self.assertIn(f"headline: found by the first search on every stored try, working questions that have a "
-                      f"route: 6 of 10 ({sc0}) (the start of the run, and now)", shown)
+        self.assertIn(f"headline: {REPLAY}: found by the first search on every stored try, working questions that have a "
+                      f"route: 6 of 10 ({sc0}, model c0ffee) (the start of the run, and now)", shown)
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
         self.served = "good"
         self.R("measure", "--search")
         sc1 = self.state()["candidates"]["1"]["search"]["scorecard"]
         rep = json.loads(self.R("show", "--json")[1])
-        self.assertEqual(rep["headline"]["search"], {"start": {"found": 6, "of": 10, "scorecard": sc0},
-                                                     "now": {"found": 9, "of": 10, "scorecard": sc1}})
-        self.assertEqual(rep["headline"]["answers"]["start"], {"check": 1, "right": 10, "of": 10})
-        self.assertIn(f"6 of 10 ({sc0}) at the start of the run, 9 of 10 ({sc1}) now", self.R("show")[1])
+        self.assertEqual(rep["headline"]["search"], {"start": {"found": 6, "of": 10, "scorecard": sc0, "model": "c0ffee"},
+                                                     "now": {"found": 9, "of": 10, "scorecard": sc1, "model": "hash-good"}})
+        # Beside right answers, what those answers' own searches did: here none called get_context.
+        self.assertEqual(rep["headline"]["answers"]["start"], {"check": 1, "right": 10, "of": 10, "searches": {
+            "first_call": {"passed": 0, "of": 10, "unknown": 0}, "first_search": {"passed": 0, "of": 0, "unknown": 10}}})
+        self.assertIn("headline: the first get_context call was a complete search, on every try of those answers: 0 of "
+                      "10 known, 0 unknown (check 1)", self.R("show")[1])
+        self.assertIn(f"6 of 10 ({sc0}, model c0ffee) at the start of the run, 9 of 10 ({sc1}, model hash-good) now", self.R("show")[1])
         # R end says both numbers again, at the end of the run.
         self.R("reject", "--reason", "other", "--note", "n") if self.state().get("open") else None
         self.R("end", "--status", "stopped", "--reason", "turn_limit")
         self.assertIn("# headline: answers right on every try, working questions: 10 of 10 (check 1)", self.err)
-        self.assertIn(f"# headline: found by the first search on every stored try, working questions that have a "
-                      f"route: 6 of 10 ({sc0}) at the start of the run, 9 of 10 ({sc1}) now", self.err)
+        self.assertIn(f"# headline: {REPLAY}: found by the first search on every stored try, working questions that have a "
+                      f"route: 6 of 10 ({sc0}, model c0ffee) at the start of the run, 9 of 10 ({sc1}, model hash-good) now", self.err)
 
     def test_a_question_a_kept_change_aimed_at_and_did_not_fix_is_open_again_and_holds_the_gate_shut(self):
         """Each question the first search did not find is aimed at, left or open. "Aimed at" holds only while
@@ -5336,8 +5341,7 @@ class SearchFirstTest(Base):
         # R show says what search found, and the questions it did not find, before any answer is paid for.
         shown = self.R("show")[1]
         self.assertIn("the questions the first search did not find, on", shown)
-        self.assertIn("headline: found by the first search on every stored try, working questions that have a "
-                      "route: 6 of 10", shown)
+        self.assertIn("found by the first search on every stored try, working questions that have a route: 6 of 10", shown)
         # The base check follows, and a search change is then checked with the probe's searches.
         self.R("measure")
         self.R("measure")

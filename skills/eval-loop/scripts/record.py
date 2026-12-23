@@ -4885,7 +4885,7 @@ def cmd_end(a) -> int:
         store_overfit(a, st)
         store_unstable(a, st)
     print(end_words(st, step["task"], status, reason, standing_words(a, st), after_end_words(a, st)), file=sys.stderr)
-    # The two numbers the run is read by, at its start and at its end: right answers, and the first search.
+    # The numbers the run is read by, at its start and at its end: right answers, and search.
     if step["task"] == "improve-quality":
         print(f"# {objective_words(st)}", file=sys.stderr)
         try:
@@ -4941,12 +4941,39 @@ def model_reading(a, st: State) -> dict | None:
             "cost_usd": round(sum(float(n.get("cost_usd") or 0) for n in notes), 4) or None}
 
 
+def own_searches(a, st: State, labels: list[str]) -> dict | None:
+    """What the answers of one check did in their own searches, one reading per working question over all its
+    tries: `first_call` (was the very first get_context call a complete search, score_rules.question_first_call)
+    and beside it `first_search` (did the first RANKED search find it, a listing made before it or not), each
+    {"passed", "of", "unknown"}: `of` counts the known ones, `unknown` those whose record does not say. A
+    question with no route is in neither. None when the record holds no such reading."""
+    from boxes import score_search, search_loop, store as box_store
+    store, calls, outcomes = box_store.Store(a.out, st["target"]), {}, {}
+    for label in labels:
+        sc = store.run_scorecard(label)
+        for r in score_search.try_readings(sc) if sc is not None else []:
+            if search_loop.is_working(r):
+                calls.setdefault(r["qid"], []).append(r.get("first_call_complete") or None)
+                outcomes.setdefault(r["qid"], []).append(r["search_outcome"])
+    first = [score_rules.question_first_call(x) for x in calls.values()]
+    ranked = [score_rules.question_search_outcome(x) for x in outcomes.values()]
+    if not any(first):
+        return None
+    return {"first_call": {"passed": first.count("passed"), "of": first.count("passed") + first.count("failed"),
+                           "unknown": first.count("unknown")},
+            "first_search": {"passed": sum(1 for x in ranked if x in score_rules.SEARCH_FOUND),
+                             "of": sum(1 for x in ranked if x in score_rules.SEARCH_OUTCOMES),
+                             "unknown": ranked.count(score_rules.SEARCH_UNDECIDED)}}
+
+
 def headline(a, st: State, acc: dict | None = None) -> dict | None:
-    """The two numbers an improve-quality run is read by, each at the start of the run and now. `answers`:
+    """The numbers an improve-quality run is read by, each at the start of the run and now. `answers`:
     the working questions right on every try, on the run's first valid check of the base and on the
-    newest check of the current model (standing_report). `search`: the working questions that have a
-    route the first search found on every stored try, on the base's search check and on the search
-    loop's current Scorecard (search_account); None when the run has no search check. `answers` holds
+    newest check of the current model (standing_report), with what those answers' own searches did
+    (`searches`, own_searches). `search`: the working questions that have a route the first search found on
+    every stored try when the search phase sent the stored searches again, on its base and on its last
+    kept change (search_account), each with the `model` it was sent to: an edit made in the answer phase
+    is not in it. None when the run has no search check. `answers` holds
     nothing before the run's first valid check (search may be measured first, with the probe). None for
     a run that measured neither."""
     def right(n: int, labels: list[str]) -> dict | None:
@@ -4955,7 +4982,7 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
         except Refused:
             return None
         return {"check": n, "right": sum(1 for x in qs.values() if compare_rules.right_every_try(x["reading"])),
-                "of": len(qs)}
+                "of": len(qs), "searches": own_searches(a, st, labels)}
     first = min((int(n) for n, ck in (st.get("checks") or {}).items()
                  if ck.get("role") == "baseline" and ck.get("verdict") == "VALID"), default=None)
     start = None
@@ -4965,19 +4992,21 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
     now = right(*current_check(st)) if st.get("baseline_check") else None
     if acc is None:
         acc = search_account(a, st, closed=True)
+    from boxes import store as box_store
+    store = box_store.Store(a.out, st["target"])
+    model = lambda sc: store.subject(store.scorecard(sc).subject_id).content_hash  # noqa: E731
     search = None if not acc else {
-        "start": {"found": acc["before"]["found"], "of": acc["before"]["items"], "scorecard": acc["base_scorecard_id"]},
-        "now": {"found": acc["after"]["found"], "of": acc["after"]["items"], "scorecard": acc["current_scorecard_id"]}}
+        k: {"found": acc[side]["found"], "of": acc[side]["items"], "scorecard": acc[sc], "model": model(acc[sc])}
+        for k, side, sc in (("start", "before", "base_scorecard_id"), ("now", "after", "current_scorecard_id"))}
     if not (start or now or search):
         return None
     return {"answers": {"start": start, "now": now}, "search": search}
 
 
 def headline_lines(h: dict | None) -> list[str]:
-    """The headline in two lines, the count of right answers and the first-search count side by side:
-    'answers right on every try: 50 of 56 working questions at the start of the run (check 1), 54 of 56 now
-    (check 3)' and 'found by the first search: 42 of 56 working questions that have a route at the start
-    (sc-...), 48 of 56 now (sc-...)'. A number counted on one check is said once."""
+    """The headline's lines: the count of right answers; what those answers' own searches did, the first call
+    and beside it the first ranked search, with the unknown apart; and the search phase's last replay, by the
+    model it was sent to. Each at the start of the run and now; a number counted on one check is said once."""
     if not h:
         return []
     def said(start: str | None, now: str | None) -> str:
@@ -4989,10 +5018,17 @@ def headline_lines(h: dict | None) -> list[str]:
     if a0 or a1:
         w = lambda x: x and f"{x['right']} of {x['of']} (check {x['check']})"  # noqa: E731
         out.append(f"answers right on every try, working questions: {said(w(a0), w(a1))}")
+        for key, words in (("first_call", "the first get_context call was a complete search"),
+                           ("first_search", "the first ranked search was complete, a listing before it or not")):
+            w = lambda x: (x or {}).get("searches") and (  # noqa: E731
+                "{passed} of {of} known, {unknown} unknown".format(**x["searches"][key]) + f" (check {x['check']})")
+            if w(a0) or w(a1):
+                out.append(f"{words}, on every try of those answers: {said(w(a0), w(a1))}")
     sr = h.get("search")
     if sr:
-        w = lambda x: f"{x['found']} of {x['of']} ({x['scorecard']})"  # noqa: E731
-        out.append(f"found by the first search on every stored try, working questions that have a route: "
+        w = lambda x: f"{x['found']} of {x['of']} ({x['scorecard']}, model {x['model'][:12]})"  # noqa: E731
+        out.append(f"the search phase's last replay of stored searches: found by the first search on every stored "
+                   f"try, working questions that have a route: "
                    f"{said(w(sr['start']), w(sr['now']))}")
     return out
 
