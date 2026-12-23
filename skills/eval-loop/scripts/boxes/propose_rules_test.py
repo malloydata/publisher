@@ -137,7 +137,7 @@ class OnlyDescriptions(unittest.TestCase):
         for after in (b.replace("Old.", "New // words 'and' more"), b.replace("  #(doc) Old.\n", ""),
                       "##(doc) The file.\n// why\n" + b, b.replace("#(doc) Old.", '#" Old.'),
                       b.replace("  #(doc) Old.\n", "  #|(doc)\n  where: a = 1, it's\n  |#\n"),
-                      b.replace("a is x", "a is x /* as\n written */")):
+                      "/* as\n written */\n" + b, "/* why */\n" + b):
             self.assertTrue(self.only(after), after)
         self.assertTrue(self.only("new words", "skills/a/SKILL.md", "old words"))
         self.assertTrue(pr.only_describes([("skills/new.md", None, "x")]))
@@ -149,6 +149,23 @@ class OnlyDescriptions(unittest.TestCase):
                       b.replace("  dimension", "  # hidden\n  dimension"), b.replace("  dimension", "  // dimension"),
                       b.replace("  #(doc) Old.\n", "  #|(authorize)\n  a\n  |#\n")):
             self.assertFalse(self.only(after), after)
+        for before, after in (
+                # A block doc opened after code, whose lines hold a filter.
+                ("s is t extend {\n dimension: a is x #|(doc)\n old\n |#\n}\n",
+                 "s is t extend {\n dimension: a is x\n where: a = 1\n #|(doc)\n old\n |#\n}\n"),
+                ("s is t extend { dimension: a is x\n}\n",
+                 "s is t extend { dimension: a is x #|(doc)\n |#\n where: a = 1\n}\n"),
+                # `--` in a string of more than one line is text of the string.
+                ("dimension: a is f'''\n-- one\n'''\n", "dimension: a is f'''\n-- two\n'''\n"),
+                ('s is d.sql("""\n-- one\n""")\n', 's is d.sql("""\n-- two\n""")\n'),
+                # An escaped backtick leaves the reader unsure where the name ends.
+                ("dimension: `a\\`b` is x\n-- one\n", "dimension: `a\\`b` is x\n-- two\n"),
+                # A quote of three in a plain string, then a real one.
+                ("a is \"'''\"\nb is f'''\n-- one\n'''\n", "a is \"'''\"\nb is f'''\n-- two\n'''\n"),
+                ("#|(doc)\nwords\n", "#|(doc)\nother\n"), ("#|(doc) a |#\nx\n|#\n", "#|(doc) a |#\ny\n|#\n"), (b, b + "/* open\n")):
+            self.assertFalse(self.only(after, before=before), after)
+        for text in ('s is d.sql("""\nselect -- one\n""")\n', "b is f'''${a} x'''\n"):
+            self.assertTrue(self.only(text + "#(doc) new\nsource: q is t\n", before=text + "source: q is t\n"), text)
         self.assertFalse(self.only('{"a": 2}', "publisher.json", '{"a": 1}'))
         self.assertFalse(pr.only_describes([("new.malloy", None, "source: q is t\n")]))
         self.assertFalse(pr.only_describes([]), "no change read is not a description")

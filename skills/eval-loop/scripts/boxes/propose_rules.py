@@ -809,27 +809,72 @@ def _code(text: str) -> str:
     return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`@" else " ", text)
 
 
-# A block annotation (`#|(doc) ... |#`), then what _NOT_CODE reads.
-_BLOCK_OR_NOT_CODE = re.compile(r"^[ \t]*(?P<block>\#\#?)\|[^\n]*\n.*?^[ \t]*\|(?P=block)|" + _NOT_CODE.pattern, re.S | re.M)
-_DESCRIPTION = re.compile(r'\s*(?:##?\|?(?:\(doc\)|")|/\*|//|--)')
+# How a line that is only a description or a comment starts, how a block does (`#|(doc) ... |#`), and a string of
+# more than one line.
+_DOC_LINE = re.compile(r'##?(?:\(doc\)|")|//|--')
+_BLOCK_LINE = re.compile(r"(##?)\|")
+_TRIPLES = ("'''", '"""')
+_TRIPLE = re.compile(r"'{3}|\"{3}")
+_UNCLEAR = re.compile(r"\\['\"]{3}|'{4}|\"{4}")   # escaped, or with a plain quote beside it
 
 
-def _undescribed(text: str) -> list[str]:
-    """The lines of a model file with no description (`#(doc)`, `#"`, for a field, a source or the file) and no
-    comment. Any other annotation stays: it can hide a field, index its values or say who may query it."""
-    left = _BLOCK_OR_NOT_CODE.sub(lambda m: " " if _DESCRIPTION.match(m.group(0)) else m.group(0), text)
-    return [x.strip() for x in left.splitlines() if x.strip()]
+def _undescribed(text: str) -> list[str] | None:
+    """The lines of a model file without those that are nothing but a description (`#(doc)`, `#"`, for a field, a
+    source or the file, on a line or as a block) or a comment. Any other annotation stays: it can hide a field, index
+    its values or say who may query it. None when a line leaves unsure where a description or a string starts or ends:
+    this reads whole lines and is no parser, so what it cannot tell is never called a description."""
+    out, closes, keep = [], "", True   # inside a block, a comment or a string: what ends it, and whether it stays
+    for line in (x.strip() for x in text.splitlines()):
+        if closes:
+            if closes in _TRIPLES:
+                n = len(_TRIPLE.findall(line))
+                if n > 1 or n and closes not in line or _UNCLEAR.search(line):
+                    return None
+                ends = n == 1
+            else:
+                ends = line.startswith(closes) if closes != "*/" else closes in line
+                if ends and not (line == closes or closes == "*/" and line.index(closes) == len(line) - 2):
+                    return None
+            if keep:
+                out.append(line)
+            closes = "" if ends else closes
+        elif not line or _DOC_LINE.match(line):
+            continue
+        elif block := _BLOCK_LINE.match(line):
+            if "|#" in line:
+                return None
+            closes, keep = f"|{block.group(1)}", not line[block.end():].startswith(("(doc)", '"'))
+            if keep:
+                out.append(line)
+        elif line.startswith("/*"):
+            if "*/" not in line[2:]:
+                closes, keep = "*/", False
+            elif line.index("*/", 2) != len(line) - 2:
+                return None
+        else:
+            # A line of code stays as it is written, with any comment after it. One that may open something the lines
+            # after it are in, other than a string it plainly opens, is not read further.
+            marks = _TRIPLE.findall(line)
+            before = line[:_TRIPLE.search(line).start()] if marks else ""
+            if (re.search(r"/\*|#\||\|#|\\`", line) or line.count("`") % 2 or len(marks) > 2 or len(set(marks)) > 1 or _UNCLEAR.search(line)
+                    or re.search(r"['\"`#\\]|//|--", before)):
+                return None
+            out.append(line)
+            if len(marks) == 1:
+                closes, keep = marks[0], True
+    return None if closes else out
 
 
 def only_describes(changed: Iterable[tuple[str, str | None, str | None]]) -> bool:
     """Whether an edit changed nothing but descriptions, read from the text and never from the kind it was given.
     `changed` holds each file that differs: (path, its text before, its text after), None where there is none. A
     `.md` file (a guide) is a description. A `.malloy` file is one change of descriptions when all else in it is as it was;
-    any other file is more than a description, and so is an edit no file of which could be read."""
+    any other file is more than a description, and so is one whose text leaves that unsure, or an edit no file of
+    which could be read."""
     changed = list(changed)
     return bool(changed) and all(
         p.endswith(".md") or p.endswith(".malloy") and before is not None and after is not None
-        and _undescribed(before) == _undescribed(after) for p, before, after in changed)
+        and _undescribed(before) is not None and _undescribed(before) == _undescribed(after) for p, before, after in changed)
 
 
 def _outside_brackets(code: str) -> str | None:
