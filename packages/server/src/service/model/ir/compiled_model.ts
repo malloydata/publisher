@@ -217,6 +217,14 @@ export function queryBaseOf(def: unknown): object | undefined {
    return base !== null && typeof base === "object" ? base : undefined;
 }
 
+/** The stages of a stage's nests, as Malloy writes a view it nests: inline. */
+function nestedStages(stage: unknown): unknown[] {
+   const fields = (stage as { queryFields?: unknown } | null)?.queryFields;
+   return (Array.isArray(fields) ? fields : []).flatMap((f) =>
+      f?.type === "turtle" && Array.isArray(f.pipeline) ? f.pipeline : [],
+   );
+}
+
 /**
  * The one zone a query-shaped source's own stages run in, whatever its base
  * is: {@link ownStageZone}, but for the truncations a query-shaped base cut.
@@ -236,7 +244,12 @@ export function stagesZone(
    const base = queryBaseOf(def);
    if (base === undefined) return undefined;
    const own = stages.map(zoneOf);
-   const zones = own.filter((z) => z !== undefined) as (string | undefined)[];
+   // A nest may set a zone of its own; one that sets none has its stage's.
+   const nested = (stage: unknown): (string | undefined)[] =>
+      nestedStages(stage).flatMap((s) => [zoneOf(s), ...nested(s)]);
+   const zones = [...own, ...stages.flatMap(nested)].filter(
+      (z) => z !== undefined,
+   ) as (string | undefined)[];
    if (own.some((z) => z === undefined)) zones.push(zoneOf(base));
    const [first, ...rest] = zones;
    return rest.every((z) => sameZone(z, first)) ? { zone: first } : undefined;

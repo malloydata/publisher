@@ -44,18 +44,23 @@ export function cutZonesOf(
    source: unknown,
    path: readonly string[],
    seen: ReadonlySet<unknown> = new Set(),
+   /** The source whose query cut its days: for a record, the one holding it. */
+   cutBy = source as Source,
 ): CutZone[] {
    const from = source as Source;
    const field = fieldsOf(from).find((f) => activeName(f) === path[0]);
    if (field === undefined || seen.has(field)) return [];
    const within = new Set([...seen, field]);
    if (field.join !== undefined) {
-      return cutZonesOf(field, path.slice(1), within);
+      const by = isRecord(field) ? cutBy : field;
+      return cutZonesOf(field, path.slice(1), within, by);
    }
    if (field.e !== undefined) {
-      return fieldPathsIn(field.e).flatMap((p) => cutZonesOf(from, p, within));
+      return fieldPathsIn(field.e).flatMap((p) =>
+         cutZonesOf(from, p, within, cutBy),
+      );
    }
-   return isCut(from, field) ? [queryCutZone(from)] : [];
+   return isCut(cutBy, field) ? [queryCutZone(cutBy)] : [];
 }
 
 /** The one zone of `zones`; undefined when they are not one. */
@@ -113,9 +118,16 @@ function joinCutZones(source: unknown): CutZone[] {
    ];
 }
 
-/** Whether a query-shaped source's own query outputs a truncation. */
-function cutsDays(source: Source): boolean {
-   return fieldsOf(source).some((f) => isCut(source, f));
+/** Whether a query-shaped source's own query outputs a truncation, or nests one. */
+function cutsDays(source: Source, within = source): boolean {
+   return fieldsOf(within).some((f) =>
+      isRecord(f) ? cutsDays(source, f) : isCut(source, f),
+   );
+}
+
+/** Whether `field` is a record, or an array of them, as a nest outputs. */
+function isRecord(field: Field): boolean {
+   return field.type === "record" || field.type === "array";
 }
 
 /** Whether `field` is a truncation `source`'s own query outputs. */

@@ -232,6 +232,31 @@ source: joined_passed is raw extend {
   join_one: passed_paris on id = passed_paris.id
 } -> { timezone: 'Europe/Paris'; group_by: id, visit_day is passed_paris.visit_day }
 
+source: nests_day is raw -> {
+  group_by: id
+  nest: n is { group_by: visit_day is ts.day }
+} extend { primary_key: id }
+source: lifted is nests_day -> {
+  timezone: 'Europe/Paris'
+  group_by: id, visit_day is n.visit_day
+} extend { primary_key: id }
+#(materialize) name="joined_lifted_t"
+source: joined_lifted is raw extend { join_one: lifted on id = lifted.id } -> {
+  timezone: 'Europe/Paris'
+  group_by: id, visit_day is lifted.visit_day
+}
+#(materialize) name="inlined_lifted_t" inline=["lifted"]
+source: inlined_lifted is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: lifted on id = lifted.id
+}
+#(materialize) name="nest_zone_t"
+source: nest_zone is raw -> {
+  timezone: 'Europe/Paris'
+  group_by: id
+  nest: n is { timezone: 'Asia/Tokyo'; group_by: visit_day is ts.day }
+} -> { timezone: 'Europe/Paris'; group_by: id, visit_day is n.visit_day }
+
 #(materialize) name="paired_t" inline=["visits"]
 source: paired is raw extend {
   primary_key: id
@@ -283,6 +308,21 @@ const CASES: [string, string, Outcome][] = [
       "a joined day passed on in the zone it was cut in",
       "run: joined_passed -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
       "table",
+   ],
+   [
+      "a joined day lifted out of a nest, cut in another zone",
+      "run: joined_lifted -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
+      "live",
+   ],
+   [
+      "an inlined day lifted out of a nest, cut in another zone",
+      "run: inlined_lifted -> { timezone: 'Europe/Paris'; group_by: id, lifted.visit_day }",
+      "live",
+   ],
+   [
+      "a day lifted out of a nest that sets a zone of its own",
+      "run: nest_zone -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
+      "live",
    ],
    [
       "a stored query that passes on another query's day",
