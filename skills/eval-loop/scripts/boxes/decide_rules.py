@@ -789,8 +789,7 @@ def _search_rules() -> dict[str, Any]:
             "outcome_order": list(score_rules.SEARCH_STATUSES),
             "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
                          "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
-                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,
-                         "converted": score_rules.SEARCH_CONVERTED},
+                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED},
             # Who picked the fields of the answers, said after how they were ranked.
             "picked": dict(score_rules.SEARCH_PICKED_WORDS),
             # Why a candidate of the server's trace was not served (measure_rules.CUT_WORDS).

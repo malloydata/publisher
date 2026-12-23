@@ -2649,14 +2649,6 @@ test('the search headline compares the first and latest check made the same way,
   assert.match(searchSentence({ ...sentences[0], picked: 'none' }), /Searches were ranked by: lexical, top hits only \(no model picked the fields\)\.$/)
   assert.match(searchSentence({ ...sentences[0], ranked: 'semantic', picked: 'model' }), /Searches were ranked by: embeddings, fields picked by the server’?'?s model\.$/)
   assert.match(searchSentence({ ...sentences[0], picked: 'model,none' }), /the server’?'?s model picked the fields of some answers and not of others\.$/)
-  // A check converted from an older record says so wherever its sentence shows, and is never on the comparing line.
-  const old = sentences.map((x) => ({ ...x, converted_tries: 53 }))
-  assert.match(searchSentence(old[0]), /Searches were ranked by: lexical\. Converted from an older record: one merged request a question, so it cannot show a second search or a listing\.$/)
-  const oldHead = searchHeadline(rows, (id) => `change ${id}`, old)
-  assert.ok(oldHead.lines.includes('Both checks were converted from an older record, so their numbers are not compared.'))
-  assert.ok(!oldHead.lines.some((t) => /made the same way/.test(t)))
-  const half = searchHeadline(rows, (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'b2' ? { ...x, converted_tries: 53 } : x)))
-  assert.ok(half.lines.includes('One of the two checks was converted from an older record, so their numbers are not compared.'))
   // Two checks ranked differently are never compared: the page says so, and shows both.
   const mixed = searchHeadline(rows.map((r) => (r.run_id === 'c2' ? { ...r, ranked_by: 'semantic' } : r)), (id) => `change ${id}`, sentences.map((x) => (x.check_run === 'c2' ? { ...x, ranked: 'semantic' } : x)))
   assert.match(mixed.title, /Searches were ranked by: embeddings\.$/)

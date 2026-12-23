@@ -126,7 +126,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
-| `search_try` | kind and the kind's key | 46 | `search_try`, `search_need`, `try_field` |
+| `search_try` | kind and the kind's key | 45 | `search_try`, `search_need`, `try_field` |
 | `set_member` | `target` and `set_sha` and `qid` | 8 |  |
 | `set_meta` | `target` | 5 |  |
 | `set_version` | `target` and `set_sha` | 8 |  |
@@ -180,7 +180,7 @@ older shape is refused, never read in part or converted: start a new record.
     `host_build_unit`, `scripts/host_build_rows.py`), with `overlaps_replay`
     when a build ran during the replay. Save the package's build runs, as your
     host's setup lists them, as JSON to `host_builds.json` in the replay's
-    folder, then record or backfill it. No file, no rows: the builds are
+    folder before R records the replay. No file, no rows: the builds are
     unknown, not none.
   - Per diagnosed issue (`findings.jsonl`), a `finding` row of kind `issue`
     and a `finding_item` row for each question it names: its `code` (eval-diagnose's, or
@@ -250,11 +250,6 @@ answerer: `R measure` refuses otherwise.
 - **Blanking stored text**: `R redact --target T --qid Q` (or `--run R`)
   stores those answers again with their text blank, verdicts and numbers kept.
   With a loader command, pass `--rows` with the rows to blank.
-- **Storing older runs again**: `R backfill --target T` stores each replay and
-  quality run of the target again from its run folder, for columns and tables
-  added since. A run folder not on this machine is named and skipped; a
-  redacted answer stays blank. With a loader command, pass `--rows` and
-  `--runs`.
 - **A person corrects a verdict**: `R override --run R --qid Q --outcome
   pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
   the answer and its golden in the app; you never do. The judge's row stays,

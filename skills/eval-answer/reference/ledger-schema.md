@@ -96,7 +96,7 @@ One JSON object per line:
 | `golden.authority` | Who has the authority over the answer: `data`, `model_definition`, `business_definition`, `attested_value` or `nobody` (`golden_rules.AUTHORITIES`). It decides what verified takes (eval-import `reference/deriving-a-golden.md`). |
 | `golden.definitions` | Each term the value rests on: `term`, `source` (`model` with a `field`, `attested` with the `convention` it names, or `nobody`). |
 | `golden.unclearPolicy` | This question's policy for an unclear question, over the set's. |
-| `golden.toSupply` | What `convert_set.py` could not state without a judgement (`authority`, `definitions`, `rubric`): for the golden agent or a person. A golden that states no authority is never promoted. |
+| `golden.toSupply` | What is still to state (`authority`, `definitions`, `rubric`), for the golden agent or a person. A golden that states no authority is never promoted. |
 | `golden.disagreement` | Set when the model's route and the raw derivation give different values: `rawValue`, `modelValue`, `modelRoute`, and `resolved` (`side`, `by`, `why`, `at`) once someone settles it (`golden_routes.py resolve`). The golden is `needs_review` because `disagreed` until then. |
 | `golden.mustState` | **On the golden, not on the case.** What the answer has to say out loud. Read from `golden.mustState` by the run-package builder. |
 | `goldenRevision` | Integer. Bump on every golden change; `score` events stamp the revision they compared against. A golden belongs to the data, not to a package version. |

@@ -1722,7 +1722,7 @@ class TwoCommandsAtOnceTest(Base):
             err, rc = self.said(*argv)
             self.assertEqual(rc, 1, (argv, err))
             self.assertIn("no workflow run is open here", err, argv)
-        for argv in (("push",), ("flush",), ("parquet", "x.csv")):
+        for argv in (("push",), ("flush",)):
             err, rc = self.said(*argv)
             self.assertEqual(rc, 1, (argv, err))
             self.assertIn(f"there is no folder {self.out}", err, argv)
@@ -2066,7 +2066,6 @@ class ResumeKeepsLatencyTest(LatencyRetryTest):
         self.option()
         self.R("candidate", "--option", "o1", "--title", "t", "--targets", "w0")
         self.edit("-- a comment\n#(materialize)\nsource: s is t\n")
-        self.R("candidate-status", "--candidate", f"{wf1}_c1", "--published", "--version", "2")
         self.R("end")
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.assertNotEqual(self.state()["workflow"], wf1)
@@ -7865,8 +7864,6 @@ class RoleTest(Base):
         self.R("decide")
         self.R("pr", "--url", "https://x/pull/3")
         wf = self.state()["workflow"]
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--merged", "--version", "1.1.0")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "1.1.0")
         self.R("measure", "--confirm", "1")
         self.R("measure")
         self.R("check")
@@ -7876,7 +7873,7 @@ class RoleTest(Base):
         # a published one published.
         events = [r["event"] for r in self.rows("opt_candidate_event__")]
         self.assertIn("kept", events)
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "published")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "pr_opened")
         # A second workflow run in the same second gets an id of its own.
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
         self.assertNotEqual(self.state()["workflow"], wf)
@@ -8026,7 +8023,7 @@ class LatencyTest(Base):
         self.assertEqual((rows["w1"]["error_reason"], rows["w1"]["median_ms"], rows["w1"]["data_as_of"]),
                          ("EXTRACT_AWAITING_BUILD", "", ""))
 
-    def test_each_call_a_replay_sent_is_a_row_and_an_older_replay_is_backfilled(self):
+    def test_each_call_a_replay_sent_is_a_row(self):
         t0, t1, t2 = "2026-12-08T03:57:51.500Z", "2026-12-08T03:57:52.000Z", "2026-12-08T03:57:52.250Z"
         self.fake.replay_extra = {
             # A replay that kept each call's own numbers.
@@ -8065,24 +8062,6 @@ class LatencyTest(Base):
         ow, ot = got[("w1", "0")], got[("w1", "1")]
         self.assertEqual((ow["ms"], ow["round_trip_ms"], ow["correlation_id"]), ("", "500.0", "c-old-w"))
         self.assertEqual((ot["round_trip_ms"], ot["correlation_id"]), ("250.0", "c-old-1"))
-
-        # Backfill: a replay stored before these fields is stored again from its folder, in its own
-        # workflow run; one whose folder is gone is named and left alone.
-        rid = timing["w0"]["run_id"]
-        for f in [*self.out.glob("opt_measurement__*"), *self.out.glob("opt_measurement_item__*")]:
-            f.unlink()
-        old = {"target": TARGET, "workflow_run_id": "w-old", "kind": "latency", "instrument": "replay"}
-        record_io.write(self.out, "measurement", "old", [{**old, "run_id": rid, "measurement_id": "ms-old"},
-                                                      {**old, "run_id": "l-gone", "measurement_id": "ms-gone"}])
-        record_io.write(self.out, "measurement_item", rid, [{"target": TARGET, "run_id": rid, "qid": "w0",
-                                                          "event_json": json.dumps({"median_ms": 1})}])
-        self.assertEqual(self.R("backfill", "--target", TARGET, "--rows", str(self.out),
-                                "--runs", str(self.work / "runs"))[0], 0)
-        self.assertIn("not here, left as they were: l-gone", self.err)
-        again = {r["query_id"]: r for r in self.view("timing") if r["run_id"] == rid}
-        self.assertEqual((again["w0"]["workflow_run_id"], again["w0"]["served_tier"], again["w0"]["median_ms"]),
-                         ("w-old", "storage", "100.0"))
-        self.assertEqual(len(calls()), 4)
 
     def test_a_replay_writes_one_build_row_per_table_and_an_unknown_time_stays_null(self):
         self.fake.replay_meta = {"materialization": {
@@ -8232,7 +8211,6 @@ class LatencyTest(Base):
         self.assertEqual((ev["predicted"]["metric"], ev["predicted"]["basis"]), ("p95_ms", "predicted"))
         self.assertEqual((ev["pr_opened"]["pr_url"], ev["pr_opened"]["pr_number"]), ("https://x/pull/9", "9"))
         self.assertEqual(set(ev), {"open", "predicted", "pr_opened"})
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
 
     def test_confirm_replay_against_the_baseline(self):
@@ -8245,8 +8223,6 @@ class LatencyTest(Base):
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
         self.R("pr", "--url", "https://x/pull/9")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--merged", "--version", "2")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
         later = record_io.utcnow() + datetime.timedelta(days=1)
         record_io.utcnow = lambda: later
@@ -8290,7 +8266,8 @@ class LatencyTest(Base):
             self.R("measure", *wl)
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
+        self.R("pr", "--url", "https://x/pull/9")
         self.R("end")
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.fake.replay_extra = same(confirm_rows)
@@ -8584,7 +8561,7 @@ class LatencyTest(Base):
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("pr", "--url", "https://x/pull/9")
         self.R("end")
         record_io.utcnow = lambda: datetime.datetime(2030, 1, 1)
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
@@ -8620,7 +8597,7 @@ class LatencyTest(Base):
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
         self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("pr", "--url", "https://x/pull/9")
         self.R("end")
         record_io.utcnow = lambda: datetime.datetime(2030, 1, 1)
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
@@ -8668,7 +8645,7 @@ class LatencyTest(Base):
         self.options("fastest", covers=covers)
         self.R("candidate", "--option", "fastest", "--title", "store the source")
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2", "--target", TARGET)
+        self.R("pr", "--url", "https://x/pull/9")
         self.R("end")
         later = record_io.utcnow() + datetime.timedelta(days=1)
         record_io.utcnow = lambda: later
@@ -8771,10 +8748,6 @@ class LatencyTest(Base):
         self.confirm(**self.ONLY_OTHERS_FASTER, lose_state=True)
         self.assertEqual(self.state().get("known"), {})
         self.assertEqual(self.decided(), with_state)
-        # The other reader of a candidate the state does not hold: its target comes from the record too.
-        (cid,) = {r["candidate_id"] for r in self.rows("opt_candidate__")}
-        self.R("candidate-status", "--candidate", cid, "--merged", "--version", "3")
-        self.assertEqual([r["target"] for r in self.rows("opt_candidate_event__") if r["event"] == "merged"], [TARGET])
 
     def test_a_candidate_s_state_for_a_decision_is_the_same_from_the_state_the_record_and_a_resume(self):
         # What a latency decision reads of a candidate (record.PIN_FIELDS) has three readers: the state the
@@ -8910,23 +8883,6 @@ class LatencyTest(Base):
         self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
                          {"data_moved"})
 
-    def test_candidate_status_out_of_order_warns_and_records(self):
-        self.baseline()
-        self.R("candidate", "--targets", "q1", "--title", "t")
-        cid = self.state()["candidates"]["1"]["id"]
-        rc, _ = self.R("candidate-status", "--candidate", cid, "--merged", "--version", "2")
-        self.assertEqual(rc, 0)
-        self.assertIn("usually follows pr_opened", self.err)
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "merged")
-        self.assertIn((cid, "merged"), {(r["candidate_id"], r["event"]) for r in self.rows("opt_candidate_event__")})
-
-    def test_candidate_status_outside_state_needs_target(self):
-        self.assertIn("--target", self.refused("candidate-status", "--candidate", "x_2612011200_c1",
-                                               "--merged", "--version", "1"))
-        self.R("candidate-status", "--candidate", "x_2612011200_c1", "--merged", "--version", "1",
-               "--target", "x")
-        (ev,) = self.rows("opt_candidate_event__")
-        self.assertEqual((ev["workflow_run_id"], ev["event"]), ("x_2612011200", "merged"))
 
 
 class IncompleteBaselineReplayTest(Base):
@@ -11808,15 +11764,6 @@ class ResumeKeepsACandidatesBaseTest(ReopenTest):
         self.assertIn(f"q-{wf}-1a-rp1", self.refused("decide"))
         self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]]), n)
 
-    def test_a_record_with_no_copy_rows_reads_the_copies_from_their_folders_and_says_so(self):
-        wf = self.rejected()
-        self.R(*self.repair_argv("q1"))
-        for f in self.out.glob("opt_workflow_event__rc_*.csv"):
-            f.unlink()  # a run recorded before the copies were stored
-        self.resume()
-        self.assertEqual(self.state()["rejudged"], {f"q-{wf}-1a": f"q-{wf}-1a-rp1", f"q-{wf}-1b": f"q-{wf}-1b-rp1"})
-        self.assertIn("holds no row of the runs judged again", self.err)
-
     def test_a_round_of_reruns_half_done_goes_on_where_it_stopped(self):
         """R decide asked for a round of reruns and two were measured: a resume runs the four left, not six more."""
         self.baseline()
@@ -13397,31 +13344,6 @@ class RedactTest(Base):
         self.assertEqual(got["q2"]["answer_text"], "It is 7 for q2.")
         self.assertIn("1 measurement_item, 1 verdict", self.err)
 
-    def test_backfill_keeps_a_redacted_answer_redacted(self):
-        self.R("begin", "--task", "measure-quality", "--target", TARGET)
-
-        def transcript():
-            for d in (self.work / "runs").iterdir():
-                art = d / "artifacts" / "q1"
-                art.mkdir(parents=True, exist_ok=True)
-                (art / "answerer.jsonl").write_text(json.dumps(
-                    {"type": "assistant", "message": {"content": [{"type": "text", "text": "SECRET 42"}]}}) + "\n")
-        self.fake.after_run = transcript
-        self.R("measure")
-        self.assertTrue(any("SECRET" in r["text"] for r in record_io.read_rows(self.out, "message", qid="q1")))
-        self.R("redact", "--target", TARGET, "--qid", "q1", "--rows", str(self.out))
-        self.R("backfill", "--target", TARGET, "--rows", str(self.out))
-        # Whichever batch a reader takes last, the text is blank.
-        texts = [r["text"] for r in record_io.read_rows(self.out, "message", qid="q1")]
-        self.assertTrue(texts)
-        self.assertEqual(set(texts), {""})
-        # The backfill's own batch, `<run id>_bf1`, named exactly: a run id is
-        # random, so a looser pattern can match a run's first batch too.
-        batches = [self.out / f"{record_io.table_name('message', f'{d.name}_bf1')}.csv"
-                   for d in (self.work / "runs").iterdir()]
-        self.assertTrue(batches)
-        for f in batches:
-            self.assertNotIn("SECRET", f.read_text())
 
 
 class HistoryModelTest(unittest.TestCase):
@@ -15415,7 +15337,8 @@ class MeasurementRecordTest(Base):
         record.call = self.fake
         self.options("o1")
         self.R("candidate", "--option", "o1", "--title", "t")
-        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
+        self.R("pr", "--url", "https://x/pull/9")
         self.R("end")
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
         self.R("measure", "--confirm", f"{wf}_c1")

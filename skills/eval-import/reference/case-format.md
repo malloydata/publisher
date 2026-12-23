@@ -38,8 +38,8 @@ rows or `{"column": value}` for a scalar. With the query alone, the value check 
 value is not a list". A query someone ran to get the number is provenance: put it in `sourceNote`.
 
 Who has the authority over each answer, and so what makes it verified, is the golden agent's to state:
-`reference/deriving-a-golden.md` says both, once. Run `convert_set.py --set <set> --write` on a set written
-before goldens stated an authority: it marks what is still to supply (`toSupply`) and guesses none of it.
+`reference/deriving-a-golden.md` says both, once. What nobody has stated yet stays in the golden's
+`toSupply`.
 
 `conventions` in set.json defines terms the way the business uses them, one object each:
 
