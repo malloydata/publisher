@@ -35,6 +35,10 @@ export const SECURITY_PATHS = [
   "/packages/server/src/service/materialization/serve/read_admission.ts", // stored-table read admission
   "/packages/server/src/service/materialization/serve/rollup_gates.ts", // gates on rollup serving
   "/packages/server/src/service/materialization/plan/access_closure.ts", // gate closure when building tables
+  "/packages/server/src/service/materialization/plan/rollup_plan.ts", // plans what a rollup answers
+  "/packages/server/src/service/materialization/plan/materialize_plan.ts", // plans what a stored table holds
+  "/packages/server/src/service/extracts/extract_scan.ts", // reads what an extract declares
+  "/packages/server/src/service/extracts/extract_binding.ts", // binds what an extract's readers read
   "/packages/server/src/retrieval/search/authorize.ts", // filters what discovery shows
   "/packages/server/src/usecases/query.ts", // query use case that takes givens
   "/packages/server/src/usecases/run_model_query.ts", // model query use case that takes givens

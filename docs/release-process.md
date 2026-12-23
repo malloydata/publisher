@@ -417,8 +417,12 @@ also starts the previous release again on the data the new one wrote ([Roll out]
 
 ### Annotation and API changes
 
-A PR into a release branch that adds or changes the annotation surface or the API surface (the files
-[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists) follows the plan the maintainer approved.
+A PR into a release branch that adds or changes the annotation surface or the API surface follows the
+plan the maintainer approved. [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the files whose
+typical change does that
+([decision of 2026-12-23](process-decisions/accepted/2026-12-23-code-owner-review-only-for-api-and-annotation-changes.md)).
+The change counts, not the file: an engine that is not listed, such as the extract or rollup planner,
+can still change what an annotation accepts or refuses, and then this section applies to it.
 
 - **An approved plan is the plan as merged on `main` with the maintainer's review,** with the
   edits since that only record. An edit to it in
@@ -428,7 +432,8 @@ A PR into a release branch that adds or changes the annotation surface or the AP
 - **Outside the plan, a breaking change goes to the maintainer first.** A name, a wording or a small
   addition that changes nothing unless used does not
   ([the split](#what-the-agent-decides-and-what-it-asks)); it is listed with the notable choices.
-- **The maintainer reviews all of them with the release,** from the landing report, which lists them.
+- **The maintainer reviews all of them with the release,** from the landing report, which flags the
+  ones that change a listed file and lists the rest with every other PR.
 
 ### Batches of PRs that share files
 
@@ -480,7 +485,7 @@ its reasons (`--json` for a script).
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | low    | docs and tests only                                                                                                                                                                                          | the result block of `review-tier.mjs --run` alone, no agent review |
 | medium | code, in one area (a package or a top-level server area) or in several                                                                                                                                       | a medium-effort independent review                                 |
-| high   | a [security path](#security-paths), a code-owned annotation or API surface, a contract surface the patch gate reads (the REST and v1 specs, the goldens, settings, deprecations), a migration, or a workflow | a high-effort independent review plus the agent security review    |
+| high   | a [security path](#security-paths), a code-owned annotation or API surface, a guide, a skill, a cache or an index beside it (`BESIDE_ANNOTATIONS` in `review-tier.mjs`), a contract surface the patch gate reads (the REST and v1 specs, the goldens, settings, deprecations), a migration, or a workflow | a high-effort independent review plus the agent security review    |
 
 A deleted test (a spec removed, or fewer test cases in one, a tests-only diff included), a new
 `.skip`, `.todo` or `xit`, a new lint or TypeScript suppression, or an edited workflow moves the PR

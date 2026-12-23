@@ -23,9 +23,9 @@ thread on this pull request is not raised again.
 
 **On a PR into a release branch, the diff sets the depth.** `scripts/release/review-tier.mjs`
 gives the tier: low (docs and tests only: the scripted checks, no agent review), medium (code: a
-medium-effort review), high (a security path, an annotation or API surface, a contract surface, a
-migration or a workflow: a high-effort review plus the agent security review). A deleted test, a new
-skip or suppression, or an edited workflow moves it up one. The same script derives the local
+medium-effort review), high (a security path, an annotation or API surface, a guide, a skill,
+a cache or an index beside it, a contract surface, a migration or a workflow: a high-effort review plus the agent
+security review). A deleted test, a new skip or suppression, or an edited workflow moves it up one. The same script derives the local
 checks (drift, typecheck and lint, the specs the diff touches, each changed module's own spec, and
 the specs importing a changed module, one hop out, or for a golden spec through its test helpers),
 and `--run` runs them and prints the result block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
