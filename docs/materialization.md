@@ -284,8 +284,8 @@ carrying its message, under its mechanism's not-built code: `materialize-not-bui
 it from the message, and `neverLive`: `true` when the declaration's `freshness.fallback` is `refuse`,
 `false` when it may be answered live, and `null` when that is not known, because its freshness could
 not be resolved (it reads an extract whose table could not be read, say). It states the declared
-policy: `true` does not prove that queries are refused, since most refusals are answered live whatever
-the fallback (`RefusedSource.reason` in the API reference lists each). The warning for a table a published
+policy: `true` does not prove that queries are refused. That depends on whether the plan still holds the
+table, and otherwise on the reason and on what the source reads without it (`RefusedSource.reason` in the API reference). The warning for a table a published
 version's plan keeps although no run can build it (its target schema is missing, say) carries it too.
 
 #### A gate reached through a join is never frozen

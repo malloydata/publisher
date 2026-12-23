@@ -311,29 +311,26 @@ source: x is s extend {
          });
       });
 
-      it("is the base's when a row filter refuses it", async () => {
-         const filtered = (
-            keys: string,
-         ) => `${GIVEN}#(materialize) name="s"${keys}
-#(access_filter) cat = $C
-source: s is duckdb.table('t') -> { group_by: cat, big is upper(cat) } extend {
-  #(rollup) grain=[big]
+      it("is the base's when a joined source's gate refuses it", async () => {
+         const locked = (keys: string) => `given: R :: string
+#(authorize) $R = 'a'
+source: lock is duckdb.table('t') extend { primary_key: cat }
+#(materialize) name="s"${keys}
+source: s is duckdb.table('t') -> { group_by: cat }
+source: x is s extend {
+  join_one: lock with cat
+  #(rollup) grain=[cat]
   measure: n is count()
 }
 `;
-         const refusing = await refusalsOf(
-            filtered(REFUSE),
-            null,
-            "t",
-            [],
-            "not read",
-         );
-         expect(refusing).toEqual([
-            { reason: "access_filter", neverLive: true },
+         const neverLive = (keys: string, pkg?: typeof PACKAGE) =>
+            refusalsOf(locked(keys), pkg ?? null, "t", [], "not read");
+         expect(await neverLive(REFUSE)).toEqual([
+            { reason: "authorize", neverLive: true },
          ]);
-         expect(
-            await refusalsOf(filtered(LIVE), PACKAGE, "t", [], "not read"),
-         ).toEqual([{ reason: "access_filter", neverLive: false }]);
+         expect(await neverLive(LIVE, PACKAGE)).toEqual([
+            { reason: "authorize", neverLive: false },
+         ]);
       });
 
       it("is true when the base is itself refused and held", async () => {
