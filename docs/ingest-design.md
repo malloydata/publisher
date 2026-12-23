@@ -758,12 +758,12 @@ startup; one child runs at a time per Publisher process.
 - **Types.** The child stages a value only when it converts to the declared type without loss, and otherwise fails the
   stream `type-mismatch`.
 - **The child's environment** is an allowlist in every role, plus the variables holding its own credential's secrets.
-- **The forms of a secret** the child redacts, and refuses in a row (§7): its value, raw and percent-encoded, once or twice, with
-  its hex in either case; an `http_basic` pair in base64; a `url` secret's path and query without its host, which is all a connection error prints;
-  and the access token a client-credentials request was issued. A `clientId`, and a `username` beside a `password`, even
-  a fixed one the API asks for, are names and not secrets here, since rows may hold them: neither redacted nor looked
-  for in rows. Where an API takes its key as the username, leave the password out, and the key is treated as the secret
-  it is.
+- **The forms of a secret** the child redacts, and refuses in a row (§7): its value, raw and percent-encoded, once or
+  twice, with its hex in either case; an `http_basic` pair in base64; a `url` secret's path and query without its host,
+  which is all a connection error prints; and the access token a client-credentials request was issued. A `clientId`,
+  and a `username` beside a `password`, even a fixed one the API asks for, are names and not secrets here, since rows
+  may hold them: neither redacted nor looked for in rows. Where an API takes its key as the username, leave the password
+  out, and the key is treated as the secret it is.
 - **No message.** A dlt code carries no text; the host writes a fixed string per code.
 - **What a killed child leaves** (Decision 2 there): nothing past the last commit; the host removes `staging.dir`.
 - **Write confinement** (Decision 4 there): the child holds no lake credential and writes only its `staging.dir`; the
@@ -1013,9 +1013,9 @@ wrapper object. A repeated next link, cursor or page, more than 1,000 pages in a
 **`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
 deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
 `total_path` that falls during a pull fails it, `source-error`, and the next run is the retry; under `page_number` it
-counts pages, so it falls only when a whole page goes. A rise does not fail it, since it repeats rows and loses none. With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use
-the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the
-time of the last update.
+counts pages, so it falls only when a whole page goes. A rise does not fail it, since it repeats rows and loses none.
+With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use the API's own cursor if it
+has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
 
 **A cursor from the last row.** Some APIs take the id of the last row read as their cursor, and send no next one. Point
 `cursor_path` at it, and give `has_more_path`, since the last page has a last row too:
