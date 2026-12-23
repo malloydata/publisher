@@ -101,8 +101,6 @@ interface PlanRecord {
    refusalNotices: RefusalNotices;
    /** See PackagePlan.neverLiveUnknown. */
    neverLiveUnknown: ReadonlySet<string>;
-   /** See PackagePlan.failedModels. */
-   failedModels: NonNullable<PackagePlan["failedModels"]>;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
    /**
@@ -149,7 +147,6 @@ const EMPTY_RECORD: PlanRecord = {
    refusedRollups: {},
    refusalNotices: {},
    neverLiveUnknown: new Set(),
-   failedModels: [],
    compilerKeys: {},
    annotationFindings: [],
    databaseSourceEligibility: undefined,
@@ -365,10 +362,6 @@ export class PlanLifecycle {
    get neverLiveUnknown(): ReadonlySet<string> {
       return this.serving().neverLiveUnknown;
    }
-   /** The model files the plan in force left out, and why; none while no plan is. */
-   get failedModels(): PlanRecord["failedModels"] {
-      return this.state.current?.failedModels ?? [];
-   }
    /** See PackagePlan.compilerKeys. */
    get compilerKeys(): Record<string, string> {
       return this.serving().compilerKeys;
@@ -561,7 +554,6 @@ export class PlanLifecycle {
          refusedRollups: outcome.refusedRollups,
          refusalNotices: outcome.refusalNotices,
          neverLiveUnknown: new Set(outcome.neverLiveUnknown),
-         failedModels: outcome.failedModels ?? [],
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
          databaseSourceEligibility: outcome.databaseSourceEligibility,

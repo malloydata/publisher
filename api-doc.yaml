@@ -9850,14 +9850,12 @@ components:
             `build-plan-unavailable` (`error`): the package's build plan could
             not be derived, so what it stores is unknown, not empty; `model`
             is the file it failed on, when it is one file's failure.
-            `build-plan-incomplete`: the build plan leaves out the sources
-            of a model file and keeps the rest (`omittedFiles` lists it): one
-            `error` per file whose planning failed (`model` the file), and
-            one `warn` with no `model` for the files a published version
-            refused, each reported in `inputFindings`. On a package with a
-            published surface neither quotes the cause, and `model` is set
-            only when the file is published: the server log has the rest.
-            Neither refuses the package.
+            On a package with a published surface it never quotes the cause,
+            and sets `model` only when the file is published: the server log
+            names the file. `build-plan-incomplete` (`warn`): the build plan
+            leaves out the model files a published version refused, which
+            `omittedFiles` lists and `inputFindings` reports, and keeps the
+            rest. Neither refuses the package.
             `served-copy-not-served`: the served copy (the author's own
             files, each stored source re-rooted on its table) leaves a
             source as written, so it answers live, or serves it with a
@@ -16410,10 +16408,8 @@ components:
             set aside); `materialize_companion_failed` (the generated
             `#(materialize)` companion did not plan or compile);
             `persisted_view_companion_failed` (the persisted-view companion
-            did not plan or compile); `model_plan_failed` (planning the model
-            file failed outside its companions); `model_refused` (a published
-            version refused the model file, which did not compile). The last
-            two are only on a file.
+            did not plan or compile); `model_refused` (a published version
+            refused the model file, which did not compile; only on a file).
 
     OmittedFile:
       type: object

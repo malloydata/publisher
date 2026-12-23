@@ -23,20 +23,21 @@ import type { PackageAnnotationFinding } from "../../core/annotations/annotation
 import * as path from "path";
 import { pathToFileURL } from "url";
 import {
-   collectContainedModelPlan,
-   mergeBuildPlanParts,
-   modelFileOmissions,
+   collectModelBuildPlan,
    modelPlanArgs,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
-   reportPlanFailedOnModel,
+   refusedFileOmissions,
    type BuildPlanParts,
    type FinishedBuildPlan,
    type TargetContainerPlanReader,
    type UpstreamSchemaReader,
 } from "./build_plan";
-import { collectPlanDiagnostics } from "./plan_diagnostics";
+import {
+   collectPlanDiagnostics,
+   reportPlanFailedOnModel,
+} from "./plan_diagnostics";
 import {
    type BuildPlanPackage,
    type StoredAddressPort,
@@ -190,9 +191,10 @@ async function compileRunKeyChecks(
 /**
  * Collect every `.malloy` model's plan parts on this thread, in model order;
  * with `keyChecks`, also what a run's key checks read. A file the package
- * refused is left out without being compiled. Any other file that does not
- * compile fails the whole plan, its error as thrown: its last good model may
- * still be serving, with gates and joins this compile cannot see.
+ * refused is never served, nor is any that imports it, so it is left out
+ * without being compiled. Any other file that does not compile or cannot be
+ * planned fails the whole plan, naming it: it is still served, and what the
+ * rest of the plan depends on in it is not known.
  */
 async function collectPackageParts(
    pkg: BuildPlanPackage,
@@ -211,10 +213,9 @@ async function collectPackageParts(
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
       if (refused?.has(modelPath)) {
          parts.omittedSources.push(
-            ...modelFileOmissions(
+            ...refusedFileOmissions(
                pathToFileURL(path.resolve(pkg.getPackagePath(), modelPath))
                   .href,
-               "model_refused",
             ),
          );
          continue;
@@ -230,40 +231,37 @@ async function collectPackageParts(
          modelPath,
          pkg.getCompileConfig?.() ?? pkg.getMalloyConfig(),
       );
-      // The gate classification needs the SAME live materializer that
-      // compiled this model (see `classifyPersistSourceGate`).
-      const { runtime, materializer, malloyModel } = await (async () => {
-         try {
-            const loaded = await authorFiles.loadModel();
-            return {
-               ...loaded,
-               malloyModel: await loaded.materializer.getModel(),
-            };
-         } catch (error) {
+      try {
+         // The gate classification needs the SAME live materializer that
+         // compiled this model (see `classifyPersistSourceGate`).
+         const { runtime, materializer } = await authorFiles.loadModel();
+         const malloyModel = await materializer.getModel();
+         if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
+         await collectModelBuildPlan(
+            parts,
+            modelPlanArgs(
+               {
+                  modelPath,
+                  packagePath: pkg.getPackagePath(),
+                  materializer,
+                  malloyModel,
+                  runtime,
+                  getRuntime: (overlay, written) =>
+                     authorFiles.runtime(overlay, written),
+               },
+               pkg,
+               {
+                  crossFileCompanions,
+                  keyCheckCompilers: keyChecks?.keyCheckCompilers,
+               },
+            ),
+         );
+      } catch (error) {
+         if (!(error instanceof BuildCancelledError)) {
             reportPlanFailedOnModel(modelPath);
-            throw error;
          }
-      })();
-      if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
-      const own = await collectContainedModelPlan(
-         modelPlanArgs(
-            {
-               modelPath,
-               packagePath: pkg.getPackagePath(),
-               materializer,
-               malloyModel,
-               runtime,
-               getRuntime: (overlay, written) =>
-                  authorFiles.runtime(overlay, written),
-            },
-            pkg,
-            {
-               crossFileCompanions,
-               keyCheckCompilers: keyChecks?.keyCheckCompilers,
-            },
-         ),
-      );
-      mergeBuildPlanParts(parts, own);
+         throw error;
+      }
    }
    return parts;
 }

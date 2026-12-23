@@ -211,8 +211,6 @@ export interface PackagePlan<Finding = unknown> {
     * so (`PackageWarning.neverLive: null`). Absent: none.
     */
    neverLiveUnknown?: readonly string[];
-   /** The files of `CompiledBuildPlan.failedModels`, and why each failed. Absent: none. */
-   failedModels?: readonly { modelPath: string; message: string }[];
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;
    databaseSourceEligibility: DatabaseSourceEligibility;

@@ -1,26 +1,20 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Issue #2965: a model file whose planning throws outside its contained legs
-// costs its own sources, not the package's plan, unless keeping the rest
-// could answer wrongly. Planned on the main thread, through the one function
-// the load worker collects each file with too.
+// Issue #2965: a model file that compiles but cannot be planned fails the whole
+// plan, naming it, since other files' tables may depend on what was not read
+// from it; a file a published version refused is left out, and the rest kept.
 
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { pathToFileURL } from "url";
 import * as path from "path";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import * as accessClosure from "./access_closure";
-import { derivePackagePlan } from "./build_plan";
-import {
-   compilePackageBuildPlan,
-   computeLoadPlan,
-   runLoadGateText,
-} from "./build_plan_compile";
+import { compilePackageBuildPlan, computeLoadPlan } from "./build_plan_compile";
 import * as persistPlan from "./persist_plan";
+import { collectPlanDiagnostics } from "./plan_diagnostics";
 
 const packages = tempBuildPlanPackages();
 afterEach(async () => {
@@ -70,167 +64,116 @@ async function load(
    };
 }
 
-const omittedAs = (file: string, reason: string) =>
-   ["", ".persist-view.malloy", ".preaggregate.malloy"].map((suffix) => [
-      `${file}${suffix}`,
-      reason,
-   ]);
+/** Planning a file that declares `marker` throws before any of its parts is read. */
+function failBeforePartsOf(marker: string) {
+   const real = accessClosure.collectAccessReads;
+   spyOn(accessClosure, "collectAccessReads").mockImplementation(
+      (...args: Parameters<typeof real>) => {
+         if (marker in (args[0] as object)) throw new Error("boom");
+         return real(...args);
+      },
+   );
+}
 
-describe("a model file whose planning fails", () => {
-   it("costs its own sources, names itself, and keeps the other files' plan", async () => {
-      failPlanningOf("bad.malloy");
-      const out = await load({
-         "bad.malloy": stored("lost"),
-         "good.malloy": stored("kept"),
-      });
-      expect(out.planned).toEqual(["kept"]);
-      expect(out.omitted).toEqual(omittedAs("bad.malloy", "model_plan_failed"));
-      expect(out.packagePlan.failedModels).toEqual([
-         { modelPath: "bad.malloy", message: "boom" },
-      ]);
+/** The whole plan of `files`, a load's and a run's, fails naming `bad.malloy`. */
+async function expectWholePlanFails(files: Record<string, string>) {
+   const pkg = await packages.create(files);
+   const plans: ((found: PlanDiagnostic[]) => Promise<unknown>)[] = [
+      (found) => computeLoadPlan(pkg, undefined, found),
+      (found) =>
+         collectPlanDiagnostics(found, () => compilePackageBuildPlan(pkg)),
+   ];
+   for (const plan of plans) {
+      const found: PlanDiagnostic[] = [];
+      await expect(plan(found)).rejects.toThrow("boom");
       expect(
-         out.diagnostics.filter((d) => d.code === "model_plan_failed"),
-      ).toEqual([
-         expect.objectContaining({
-            level: "error",
-            fields: { modelPath: "bad.malloy", code: expect.any(String) },
-         }),
-      ]);
-   });
+         found
+            .filter((d) => d.code === "plan_failed_on_model")
+            .map((d) => [d.level, d.fields]),
+      ).toEqual([["error", { modelPath: "bad.malloy" }]]);
+   }
+}
 
-   it("costs a run's plan the same sources", async () => {
-      failPlanningOf("bad.malloy");
-      const pkg = await packages.create({
-         "bad.malloy": stored("lost"),
-         "good.malloy": stored("kept"),
-      });
-      const { plan } = derivePackagePlan(
-         await compilePackageBuildPlan(pkg),
-         null,
-      );
-      expect(Object.values(plan!.sources).map((s) => s.name)).toEqual(["kept"]);
-      expect(plan!.omittedFiles).toHaveLength(3);
-   });
+const MARKER = 'source: marker is duckdb.sql("SELECT 1 AS k")\n';
 
-   it("refuses a source in another file built over one of its, never building it from raw", async () => {
-      failPlanningOf("bad.malloy");
+describe("a model file that compiles but cannot be planned", () => {
+   it("fails the whole plan, naming the file, wherever its planning throws", async () => {
       const files = {
-         "bad.malloy": stored("lost"),
-         "down.malloy": `import "bad.malloy"\n${stored("down", "lost")}#(materialize)\nsource: wider is lost extend { dimension: d is k + 1 }\n`,
+         "bad.malloy": MARKER + stored("lost"),
          "good.malloy": stored("kept"),
       };
-      for (const order of [
-         files,
-         Object.fromEntries(Object.entries(files).reverse()),
-      ]) {
-         const out = await load(order);
-         expect(out.planned).toEqual(["kept"]);
-         expect(out.refused.sort()).toEqual([
-            ["down", "upstream_table_unusable"],
-            ["wider", "upstream_table_unusable"],
-         ]);
-      }
+      failPlanningOf("bad.malloy");
+      await expectWholePlanFails(files);
+      mock.restore();
+      failBeforePartsOf("marker");
+      await expectWholePlanFails(files);
    });
 
-   it("fails the whole plan, naming the file, when it imports a file that plans a table", async () => {
-      // `shown` is served through `kept`'s table; whether the freshness it
-      // declares allows that was not checked.
-      failPlanningOf("bad.malloy");
+   // Its stored source would be planned with nothing tying it to `lost`.
+   it("fails it when another file's stored source joins one of its, directly or through a third file", async () => {
+      const bad = MARKER + stored("lost");
       const direct = {
-         "bad.malloy": `import "good.malloy"\nsource: shown is kept extend { dimension: d is k }\n`,
-         "good.malloy": stored("kept"),
+         "bad.malloy": bad,
+         "down.malloy": `import { lost } from "bad.malloy"
+#(materialize)
+source: down is duckdb.sql("SELECT 1 AS k") extend { join_one: lost on lost.k = k } -> { group_by: k, lk is lost.k }
+`,
       };
       const nested = {
-         "bad.malloy": 'import "between.malloy"\n',
-         "between.malloy": 'import "good.malloy"\n',
-         "good.malloy": stored("kept"),
-      };
-      for (const files of [direct, nested]) {
-         const pkg = await packages.create(files);
-         const found: PlanDiagnostic[] = [];
-         await expect(computeLoadPlan(pkg, undefined, found)).rejects.toThrow(
-            "bad.malloy: boom",
-         );
-         expect(
-            found.find((d) => d.code === "plan_failed_on_model")?.fields,
-         ).toEqual({ modelPath: "bad.malloy" });
-      }
-   });
-
-   it("keeps the rest when what it imports plans no table", async () => {
-      failPlanningOf("bad.malloy");
-      const out = await load({
-         "bad.malloy": `import "plain.malloy"\n${stored("lost", "p")}`,
-         "good.malloy": stored("kept"),
-         "plain.malloy": 'source: p is duckdb.sql("SELECT 1 AS k")\n',
-      });
-      expect(out.planned).toEqual(["kept"]);
-   });
-
-   it("still says what its access decisions read, and every source when that cannot be told", async () => {
-      const files = {
-         "bad.malloy": `##! experimental.givens
-given: G :: string is 'a'
-source: grants is duckdb.sql("SELECT 1 AS k, 'a' AS who")
-#(access_filter) "g.who = $G"
-source: gated is duckdb.sql("SELECT 1 AS k") extend {
-   join_one: g is grants on k = g.k
-}
+         "bad.malloy": bad,
+         "mid.malloy": `import { lost } from "bad.malloy"
+source: via is duckdb.sql("SELECT 1 AS k") extend { join_one: lost on lost.k = k }
 `,
+         "down.malloy": `import { via } from "mid.malloy"
+#(materialize)
+source: down is via -> { group_by: k, lk is lost.k }
+`,
+      };
+      expect((await load(direct)).planned).toEqual(["down", "lost"]);
+      expect((await load(nested)).planned).toEqual(["down", "lost"]);
+      failBeforePartsOf("marker");
+      await expectWholePlanFails(direct);
+      await expectWholePlanFails(nested);
+   });
+
+   // The load refuses each on its own; the plan cannot say so of the rest.
+   it("fails it when the file holds a `#@ persist` line, or a table name another file writes", async () => {
+      const persist = {
+         "bad.malloy": `${MARKER}#@ persist name="p"\nsource: p is duckdb.sql("SELECT 1 AS k") -> { group_by: k }\n`,
          "good.malloy": stored("kept"),
       };
-      const whole = (await load(files)).packagePlan.accessReads;
-      expect(whole!.some((id) => id.startsWith("grants@"))).toBe(true);
-      failPlanningOf("bad.malloy");
-      const names = (ids: readonly string[] | undefined) =>
-         (ids ?? []).map((id) => id.split("@")[0]);
-      expect(names((await load(files)).packagePlan.accessReads)).toEqual(
-         names(whole),
-      );
-      const real = accessClosure.collectAccessReads;
-      spyOn(accessClosure, "collectAccessReads").mockImplementation(
-         (...args: Parameters<typeof real>) => {
-            if ("gated" in (args[0] as object)) throw new Error("unreadable");
-            return real(...args);
-         },
-      );
-      const out = await load(files);
-      expect(out.packagePlan.accessReads).toContain(EVERY_SOURCE);
-      expect(out.planned).toEqual(["kept"]);
+      const named = (name: string, value: number) =>
+         stored(name, `duckdb.sql("SELECT ${value} AS k")`).replace(
+            "#(materialize)",
+            '#(materialize) name="same"',
+         );
+      const sameName = {
+         "bad.malloy": MARKER + named("lost", 1),
+         "good.malloy": named("kept", 2),
+      };
+      const codes = async (files: Record<string, string>) =>
+         (await load(files)).packagePlan.annotationFindings.map((f) => f.code);
+      expect(await codes(persist)).toEqual(["persist-retired"]);
+      expect(await codes(sameName)).toEqual([
+         "materialization-table-collision",
+         "materialization-table-collision",
+      ]);
+      failBeforePartsOf("marker");
+      await expectWholePlanFails(persist);
+      await expectWholePlanFails(sameName);
    });
 
-   it("still fails the load on an invalid annotation it carries", async () => {
-      failPlanningOf("bad.malloy");
-      const { packagePlan } = await load({
-         "bad.malloy": `#(materialise)\nsource: typo is duckdb.sql("SELECT 1 AS k")\n`,
-         "good.malloy": stored("kept"),
-      });
-      expect(runLoadGateText(packagePlan, { versionScoped: false })).toContain(
-         "materialization-near-miss",
-      );
-   });
-
-   it("withholds a DuckDB crash's text", async () => {
-      failPlanningOf(
-         "bad.malloy",
-         new Error("INTERNAL Error: value 'secret' at /srv/x"),
-      );
-      const { packagePlan } = await load({
-         "bad.malloy": stored("lost"),
-         "good.malloy": stored("kept"),
-      });
-      expect(packagePlan.failedModels![0].message).not.toContain("secret");
-   });
-
-   it("does not contain a cancelled build", async () => {
+   it("names no file for a cancelled build", async () => {
       failPlanningOf("bad.malloy", new BuildCancelledError());
       const pkg = await packages.create({
          "bad.malloy": stored("lost"),
          "good.malloy": stored("kept"),
       });
-      await expect(compilePackageBuildPlan(pkg)).rejects.toBeInstanceOf(
-         BuildCancelledError,
-      );
+      const found: PlanDiagnostic[] = [];
+      await expect(
+         computeLoadPlan(pkg, undefined, found),
+      ).rejects.toBeInstanceOf(BuildCancelledError);
+      expect(found).toEqual([]);
    });
 });
 
@@ -254,8 +197,12 @@ describe("a model file that does not compile", () => {
          refusedModelPaths: () => new Set(["broken.malloy"]),
       });
       expect(out.planned).toEqual(["kept"]);
-      expect(out.omitted).toEqual(omittedAs("broken.malloy", "model_refused"));
-      expect(out.packagePlan.failedModels).toBeUndefined();
+      expect(out.omitted).toEqual(
+         ["", ".persist-view.malloy", ".preaggregate.malloy"].map((suffix) => [
+            `broken.malloy${suffix}`,
+            "model_refused",
+         ]),
+      );
       // The file's URL is the one its sourceIDs would carry.
       expect(out.packagePlan.plan!.omittedFiles!.map((o) => o.file)).toContain(
          pathToFileURL(path.join(out.pkg.getPackagePath(), "broken.malloy"))

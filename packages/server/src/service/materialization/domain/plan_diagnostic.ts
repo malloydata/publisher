@@ -35,9 +35,6 @@ export const PLAN_FINDING_CODES = [
    "cross_file_parent_not_rerooted",
    "cross_file_columns_differ",
    "companion_failed",
-   // Planning a model file failed outside its companions; its sources were
-   // left out (`model_plan_failed`).
-   "model_plan_failed",
    // The whole plan failed on one model file, which this names.
    "plan_failed_on_model",
    "persist_columns_underived",

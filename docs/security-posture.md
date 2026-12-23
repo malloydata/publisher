@@ -489,10 +489,10 @@ Concretely:
   itself. The full text, bucket and path included, is in the server
   log.
 - **A package's warnings can quote its model source.** Some `warnings` on the package read carry a
-  compile error's text, which can quote the line of the model it is about. The findings that the
-  build plan could not be derived, or leaves a model file out, are among them; when a model file was
-  refused, or the package has a published surface, they use fixed words instead and name no file the
-  package does not publish.
+  compile error's text, which can quote the line of the model it is about. The finding that the
+  build plan could not be derived is one of them; when the package has a published surface, it uses
+  fixed words instead and names no file the package does not publish. The one for a model file a
+  version refused always uses fixed words.
   A gateway that lets a user query a package but not read its models should withhold the package's
   `warnings` from that user.
 - **A build plan names files and sources the package does not publish.** A host needs every name to

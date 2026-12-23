@@ -532,7 +532,7 @@ export const PLAN_REDERIVE_FAILED = "materialization-plan-rederive-failed";
 /** The code of the finding for a build plan that could not be derived. */
 const BUILD_PLAN_UNAVAILABLE_CODE = "build-plan-unavailable";
 
-/** The code of the finding for a build plan that left model files out. */
+/** The code of the finding for a build plan that left out refused model files. */
 const BUILD_PLAN_INCOMPLETE_CODE = "build-plan-incomplete";
 
 /**
@@ -4540,8 +4540,7 @@ export class Package implements LoadGatedPackage {
     *
     *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
     *    the file it failed on, when the failure names one.
-    *  - `build-plan-incomplete`: the plan lacks a file's sources. One
-    *    `error` per file whose planning failed; one `warn` for the files a
+    *  - `build-plan-incomplete` (`warn`): the plan leaves out the files a
     *    version refused, in fixed words, since `inputFindings` reports each.
     *
     * None names or quotes what the package does not publish
@@ -4569,25 +4568,9 @@ export class Package implements LoadGatedPackage {
             },
          ];
       }
-      const warnings = this.mz.plan.failedModels.map(
-         ({ modelPath, message }): ApiPackageWarning => {
-            const { model, text } = this.visiblePlanFailure(
-               `${modelPath}: ${message}`,
-               modelPath,
-            );
-            return {
-               ...(model !== undefined ? { model } : {}),
-               code: BUILD_PLAN_INCOMPLETE_CODE,
-               message:
-                  "The package's build plan leaves out the sources of a model " +
-                  "file that could not be planned, so they are answered live " +
-                  `and not built: ${text}. The rest of the plan is kept. ${again}`,
-               severity: "error",
-            };
-         },
-      );
-      if (this.refusedModelPaths().size > 0) {
-         warnings.push({
+      if (this.refusedModelPaths().size === 0) return [];
+      return [
+         {
             code: BUILD_PLAN_INCOMPLETE_CODE,
             message:
                "The package's build plan leaves out every model file that did " +
@@ -4596,9 +4579,8 @@ export class Package implements LoadGatedPackage {
                "kept. A published version never changes: publish a new " +
                "version in which every file compiles.",
             severity: "warn",
-         });
-      }
-      return warnings;
+         },
+      ];
    }
 
    /**
@@ -4609,12 +4591,10 @@ export class Package implements LoadGatedPackage {
     * deprecated `explores`), only a published file is named. The rest is in
     * the server log.
     */
-   private visiblePlanFailure(
-      error: string,
-      failed: string | undefined = [...this.models.keys()].find((modelPath) =>
+   private visiblePlanFailure(error: string): { model?: string; text: string } {
+      const failed = [...this.models.keys()].find((modelPath) =>
          error.startsWith(`${modelPath}: `),
-      ),
-   ): { model?: string; text: string } {
+      );
       if (!this.exploreSet()) {
          return {
             ...(failed !== undefined ? { model: failed } : {}),

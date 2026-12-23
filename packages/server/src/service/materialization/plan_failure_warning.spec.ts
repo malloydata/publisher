@@ -92,39 +92,24 @@ async function load(
 type WorkerPlan = NonNullable<LoadPackageOutcome["buildPlan"]>;
 
 /** Loads whose worker answers a plan derivation that threw `error`. */
-function failPlans(error: string): void {
-   changePlans(() => ({
-      ok: false,
-      error,
-      durationMs: 0,
-      diagnostics: [],
-      eligibilityRefused: {},
-   }));
-}
-
-/** Loads whose worker plans without `modelPath`, whose planning threw `message`. */
-function failModel(modelPath: string, message: string): void {
-   changePlans((plan) =>
-      plan?.ok
-         ? {
-              ...plan,
-              packagePlan: {
-                 ...plan.packagePlan,
-                 failedModels: [{ modelPath, message }],
-              },
-           }
-         : plan,
-   );
-}
-
-function changePlans(
-   change: (plan: WorkerPlan | undefined) => WorkerPlan | undefined,
+function failPlans(
+   error: string,
+   diagnostics: WorkerPlan["diagnostics"] = [],
 ): void {
    const original = PackageLoadPool.prototype.loadPackage;
    spyOn(PackageLoadPool.prototype, "loadPackage").mockImplementation(
       async function (this: PackageLoadPool, request) {
          const outcome: LoadPackageOutcome = await original.call(this, request);
-         return { ...outcome, buildPlan: change(outcome.buildPlan) };
+         return {
+            ...outcome,
+            buildPlan: {
+               ok: false,
+               error,
+               durationMs: 0,
+               diagnostics,
+               eligibilityRefused: {},
+            },
+         };
       },
    );
 }
@@ -164,6 +149,20 @@ describe("a package whose build plan could not be derived", () => {
       expect(warning.message).not.toContain(dir);
       expect(warning.message).not.toContain(outside);
       expect(warning.message).not.toContain("hunter2");
+   });
+
+   it("names the file when a DuckDB crash's text is withheld", async () => {
+      failPlans("bare.malloy: INTERNAL Error: value 'secret' at /srv/x", [
+         {
+            code: "plan_failed_on_model",
+            level: "error",
+            message: "The build plan could not be derived",
+            fields: { modelPath: "bare.malloy" },
+         },
+      ]);
+      const [warning] = planWarnings(await load());
+      expect(warning.model).toBe("bare.malloy");
+      expect(warning.message).not.toContain("secret");
    });
 
    it("stops warning once a re-derivation succeeds", async () => {
@@ -211,25 +210,15 @@ describe("a package whose build plan could not be derived", () => {
             ["index.malloy: good.malloy has no secret_rule", "index.malloy"],
             ["secret_rule of good.malloy failed", undefined],
          ] as const) {
-            for (const fail of [
-               () => failPlans(error),
-               ...(error.includes(": ")
-                  ? [
-                       () =>
-                          failModel(...(error.split(": ") as [string, string])),
-                    ]
-                  : []),
-            ]) {
-               fail();
-               const [warning, ...rest] = planWarnings(await load(temp.dir));
-               mock.restore();
-               expect(rest).toEqual([]);
-               expect(warning.model).toBe(model);
-               expect(warning.severity).toBe("error");
-               expect(warning.message).toContain("server log");
-               expect(warning.message).not.toContain("good.malloy");
-               expect(warning.message).not.toContain("secret_rule");
-            }
+            failPlans(error);
+            const [warning, ...rest] = planWarnings(await load(temp.dir));
+            mock.restore();
+            expect(rest).toEqual([]);
+            expect(warning.model).toBe(model);
+            expect(warning.severity).toBe("error");
+            expect(warning.message).toContain("server log");
+            expect(warning.message).not.toContain("good.malloy");
+            expect(warning.message).not.toContain("secret_rule");
          }
       } finally {
          temp.cleanup();
@@ -238,27 +227,6 @@ describe("a package whose build plan could not be derived", () => {
 });
 
 describe("a package whose build plan leaves a model file out", () => {
-   it("says so as an error naming the file and the cause, and keeps its plan", async () => {
-      failModel("bare.malloy", "could not read its sources");
-      const pkg = await load();
-
-      expect(pkg.isBuildPlanUnavailable()).toBe(false);
-      expect(planWarnings(pkg)).toEqual([
-         {
-            model: "bare.malloy",
-            code: "build-plan-incomplete",
-            message: expect.stringContaining(
-               "bare.malloy: could not read its sources",
-            ),
-            severity: "error",
-         },
-      ]);
-      mock.restore();
-      pkg.markBuildPlanStale();
-      expect(await pkg.refreshBuildPlan()).toBe(true);
-      expect(planWarnings(pkg)).toEqual([]);
-   });
-
    // Through the real load worker: no mocked plan.
    for (const hidden of [false, true]) {
       it(`plans the rest of a version with a refused model file, quoting nothing of it${hidden ? " when index.malloy does not publish it" : ""}`, async () => {
