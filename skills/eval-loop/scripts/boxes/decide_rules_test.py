@@ -427,13 +427,10 @@ class DecideQuality(unittest.TestCase):
 
 
 class LoopRules(unittest.TestCase):
-    def test_undecided_is_tried_and_not_a_drop(self):
-        self.assertEqual(lr.dropped_in_a_row(["dropped", "undecided", "dropped"]), 2)
-        self.assertEqual(lr.dropped_in_a_row(["dropped", "kept", "dropped"]), 1)
-        self.assertEqual(lr.stops(tried=3, results=["dropped"] * 3, max_candidates=3, max_dropped=3),
-                         ["candidates", "dropped"])
+    def test_the_candidate_limit_and_nothing_left(self):
+        self.assertEqual(lr.stops(tried=3, max_candidates=3), ["candidates"])
         self.assertEqual(lr.stops(tried=1, findings=[{"owner": "retrieval"}]), ["nothing_left"])
-        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}], spent=5, cap=5), ["cost"])
+        self.assertEqual(lr.stops(tried=1, findings=[{"owner": "model"}]), [])
 
 
 class OneHome(unittest.TestCase):

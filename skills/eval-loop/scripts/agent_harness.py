@@ -219,7 +219,6 @@ def find_skill(name: str, roots: Iterable[pathlib.Path]) -> pathlib.Path | None:
 # one manifest per surface; Publisher ships one manifest with a group per role.
 ROLE_MANIFESTS = {
     "analysis": ("analysis-app", "publisher-local#analysis"),
-    "modeling": ("modeling-app", "publisher-local#modeling"),
 }
 
 

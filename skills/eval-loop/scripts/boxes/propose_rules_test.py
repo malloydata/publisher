@@ -260,24 +260,18 @@ class ProposedDefinitions(unittest.TestCase):
             self.assertIn("says what the term means", got["said"])
             self.assertIsNone(pr.unattended_define(kind, "sales; summer", conventions, goldens=goldens, new_field=True))
             self.assertIsNone(pr.unattended_define(kind, "", conventions, goldens=[{"value": 1}], new_field=True))
-        self.assertEqual([r["passable"] for r in pr.stated_edit(
-            "structure", "", conventions, unattended=True, goldens=goldens,
-            diff="diff --git a/m.malloy b/m.malloy\n+  measure: best is max(x)\n")[2]], [False])
-        self.assertEqual([r["passable"] for r in pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL,
-                                                                 unattended=True)[2]], [False])
-        self.assertEqual(pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL)[2], [])
 
     def test_a_diagnosis_that_gives_a_missing_definition_counts_as_the_golden_saying_so(self):
         diff = "diff --git a/m.malloy b/m.malloy\n+  measure: best_seller is max(x)\n"
         sales = [{"id": "sales", "term": "best seller", "source": {"by": "the owner"}}]
-        held = lambda f, source="", kind="structure", **kw: [r["passable"] for r in pr.stated_edit(  # noqa: E731
-            kind, source, sales, unattended=True, diff=diff, goldens=[{"authority": "data", "value": 3}],
-            findings=[{"qids": ["q1"], **f}], **kw)[2]]
+        held = lambda f, source="", kind="structure": pr.unattended_define(  # noqa: E731
+            kind, pr.attested_source(kind, source, sales)[0], sales, new_field=True, goldens=[{"authority": "data", "value": 3}],
+            findings=[{"qids": ["q1"], **f}])
         for code in (pr.MISSING_DEFINITION, pr.UNDEFINED_TERM):
-            self.assertEqual(held({"primary_code": code, "subject": "best seller"}), [False], code)
-            self.assertEqual(held({"primary_code": code}), [False], "a finding that names no term")
-            self.assertEqual(held({"primary_code": code, "subject": "orders:best_seller"}, "sales", "define"), [])
-        self.assertEqual(held({"primary_code": "WRONG-FIELD", "subject": "best seller"}), [])
+            self.assertEqual(held({"primary_code": code, "subject": "best seller"})["passable"], False, code)
+            self.assertEqual(held({"primary_code": code})["passable"], False, "a finding that names no term")
+            self.assertIsNone(held({"primary_code": code, "subject": "orders:best_seller"}, "sales", "define"))
+        self.assertIsNone(held({"primary_code": "WRONG-FIELD", "subject": "best seller"}))
         # One a kept edit closed is no cause any more.
         self.assertIsNone(pr.unattended_define("structure", "", sales, new_field=True, fixed=["q1"], findings=[
             {"primary_code": pr.MISSING_DEFINITION, "subject": "best seller", "qids": ["q1"]}]))
@@ -443,19 +437,10 @@ class EditChecks(unittest.TestCase):
         self.assertIn("it was person; it is now review_agent, turned on by ana", said)
         self.assertEqual(self.checks(pr.edit_refusals("describe", signoff=said)), [("signoff_changed", False)])
 
-    def test_an_edit_stated_with_its_reply_is_checked_in_one_call(self):
-        self.assertEqual(pr.stated_edit("describe", "", diff=DIFF_MODEL), ("describe", "", []))
-        kind, source, got = pr.stated_edit(None, "", diff=DIFF_MODEL)
-        self.assertEqual((kind, self.checks(got)), ("", [("kind_unstated", False)]))
-        kind, source, got = pr.stated_edit("define", "", diff=DIFF_MODEL)
-        # A define edit that names no source is flagged: a reason passes it. One that names nobody is refused.
-        self.assertEqual((kind, source, self.checks(got)), ("define", "", [("source_missing", True)]))
-        self.assertTrue(pr.unattested(kind, source))
-        self.assertEqual(self.checks(pr.stated_edit("define", "me", diff=DIFF_MODEL)[2]), [("source_missing", False)])
+    def test_a_source_is_named_or_the_edit_is_flagged(self):
+        self.assertTrue(pr.unattested("define", ""))
         self.assertFalse(pr.unattested("define", "the finance handbook"))
         self.assertFalse(pr.unattested("describe", ""))
-        kind, source, got = pr.stated_edit("define", "the finance handbook", diff=DIFF_GUIDE)
-        self.assertEqual((source, self.checks(got)), ("the finance handbook", [("define_outside_model", True)]))
 
     def test_an_edit_that_changed_the_models_fields_is_sent_the_searches_already_sent(self):
         """Paid run 7, item 1: a define edit added a field no stored search returned, and both paid tries
@@ -565,5 +550,5 @@ class EditChecks(unittest.TestCase):
             "tiles": 1, "failed": [{"report": "r", "tile": "t", "why": "w"}]}, apps={
             "models": ["m"], "failed": [{"model": "m", "why": "w"}]}) + pr.edit_refusals("define", diff=DIFF_GUIDE)
         got += pr.edit_refusals("define", reach=[{"qid": "q", "status": "never", "missing": ["dimension:s:f"]}])
-        got += pr.stated_edit("", "")[2] + pr.stated_edit("define", "")[2]
+        got.append(pr.unattended_define("define", ""))
         self.assertEqual({r["check"] for r in got}, set(pr.KIND_CHECKS))

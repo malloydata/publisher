@@ -233,16 +233,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         "required": {"issue_ids", "files", "diffSummary", "probes", "edit"},
         "optional": {"qids", "editTier", "disagreement", "compiled",
                      "patchPath", "meaningChanged", "goldenSuspect",
-                     "goldenAudit", "improvedBy", "at",
-                     # What a script found in the diff itself: a case's answer
-                     # stated in it (golden_leak.py), the rejected attempt that
-                     # made this same edit (attempts.py), and the hash the two
-                     # are matched by. `leakOk` and `repeatOk` are the
-                     # conductor's reasons to go on past either one.
-                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk",
-                     # The kind of edit its author stated (describe, define, curate), the source it named
-                     # for a definition, what its check found, and the reason to go on past that.
-                     "editKind", "attestedBy", "kindStops", "kindOk"},
+                     "improvedBy", "at",
+                     # The kind of edit its author stated (describe, define, curate) and the
+                     # source it named for a definition.
+                     "editKind", "attestedBy"},
     },
     "acceptance_check": {
         "required": {"decision", "baselineRunId", "finalRunIds",

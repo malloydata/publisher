@@ -8,17 +8,12 @@ and the improve run under optimize.py and R candidate.
 A loop stops at the first of these that holds (`stops`):
 
   candidates   the most candidates it may try (its budget of tries)
-  dropped      this many candidates dropped in a row
   no_gain      this many changes in a row gave no question a better search
                outcome (the search loop's: it is stalled)
-  cost         the money spent reached its cap
   nothing_left no open finding the model owns is left to aim at
   gain         the gain the paid answer check needs was reached (the
                search loop does not stop on it: it says whether the bar is
                reached, and its phase runs on while a finding is open)
-
-A kept candidate resets "dropped in a row". An undecided one counts as tried
-and neither resets nor adds to it: it is not a drop.
 """
 from __future__ import annotations
 
@@ -191,23 +186,9 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
 
 STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",
               "candidates": "the most candidates it may try were tried",
-              "dropped": "too many candidates were dropped in a row",
               "no_gain": "too many changes in a row gave no question a better search outcome",
-              "cost": "the money spent reached its cap",
               "nothing_left": "no open finding the model owns is left",
               "gain": "the gain the answer check needs was reached"}
-
-
-def dropped_in_a_row(results: Iterable[str | None]) -> int:
-    """Candidates dropped in a row at the end of `results` (kept, dropped,
-    undecided, oldest first). Kept resets the count; undecided is skipped."""
-    n = 0
-    for r in results:
-        if r == "kept":
-            n = 0
-        elif r == "dropped":
-            n += 1
-    return n
 
 
 def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -216,23 +197,18 @@ def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [f for f in findings if f.get("owner") in ACTIONABLE_OWNERS and f.get("status", "open") == "open"]
 
 
-def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int | None = None,
-          max_dropped: int | None = None, spent: float | None = None, cap: float | None = None,
+def stops(*, tried: int, max_candidates: int | None = None,
           findings: Iterable[dict[str, Any]] | None = None, gain_reached: bool = False,
           gains: Iterable[int | None] = (), max_no_gain: int | None = None) -> list[str]:
     """Every stop that holds now, as codes (STOP_WORDS), in the order above.
-    A limit given as None (or 0 for `max_dropped` and `max_no_gain`) is not
+    A limit given as None (or 0 for `max_no_gain`) is not
     checked; with `findings` None the findings are not readable here and not
     checked. `gains` is no_gain_in_a_row's."""
     out = []
     if max_candidates is not None and tried >= max_candidates:
         out.append("candidates")
-    if max_dropped and dropped_in_a_row(results) >= max_dropped:
-        out.append("dropped")
     if max_no_gain and no_gain_in_a_row(gains) >= max_no_gain:
         out.append("no_gain")
-    if cap is not None and spent is not None and spent >= cap:
-        out.append("cost")
     if findings is not None and not open_owned(findings):
         out.append("nothing_left")
     if gain_reached:

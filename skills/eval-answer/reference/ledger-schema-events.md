@@ -185,10 +185,8 @@ rejected direction keeps its record.
 | `diffSummary` | One line per file. |
 | `probes` | Query and result for each factual claim. May be empty for a `class: skill` candidate that asserts nothing about the data: a guide making no factual claim has nothing to probe. Empty is not a missing receipt there; a guide that DOES quote a number still needs one. |
 | `editKind` / `attestedBy` | The kind of edit the improver stated, and the source it named for a definition. |
-| `kindStops` / `kindOk` | What the check of that kind found, and the reason to go on past it. |
 | `meaningChanged` | Entities whose *meaning* the edit changed; `[]` for a docs-only edit. |
 | `goldenSuspect` | Each `{qid, entity, stored, rederived}`: a golden this edit may have invalidated. Reported by the improver, never repaired by it. **Non-empty halts the acceptance check** until settled (eval-loop `reference/auditing-a-golden.md`). |
-| `goldenAudit` | The set's `verify_goldens.py` run against the edited model: `{ran, clean, model, tail}`. Catches drift and rubric-vs-model contradictions only, not a golden whose value moved (that is `goldenSuspect`). |
 
 ### `acceptance_check`
 

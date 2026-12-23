@@ -64,7 +64,7 @@ NO_EDIT_CODES = ("TABLE-NOT-BUILT", "LIVE-FALLBACK")
 WORKING_SPLITS = ("dev", None, "")
 CHECKS = ("not_working", "not_actionable", "leaked_golden", "repeated_edit", "golden_read")
 # The checks an edit's kind adds once the edit is made (edit_refusals).
-KIND_CHECKS = ("kind_unstated", "source_missing", "signoff_changed", "define_outside_model", "curate_compile",
+KIND_CHECKS = ("source_missing", "signoff_changed", "define_outside_model", "curate_compile",
                "curate_workload", "curate_reports", "curate_apps", "search_unreached")
 
 # The kinds of edit (K1 to K5), as the framework names them (eval-loop
@@ -350,33 +350,6 @@ def unattended_define(kind: str | None, source: str | None, conventions: Any = (
                    "leave the term as it is and go on with another edit. The run proposes the definition itself "
                    "once its last decision is made (R definitions), for a person to approve in the pull request",
                    passable=False)
-
-
-def stated_edit(kind_said: str | None, source_said: str | None, conventions: Any = (), *,
-                unattended: bool = False, goldens: Iterable[dict[str, Any] | None] = (),
-                findings: Iterable[dict[str, Any]] = (), **found: Any) -> tuple[str, str, list[dict[str, Any]]]:
-    """(the kind, the attested source, every refusal) for an edit whose
-    author states both with the finished edit (improve.py's improver, in its
-    reply): `edit_kind`, `attested_source` and `edit_refusals` (`found` is
-    its arguments) in one call. An edit with no kind cannot be passed. A
-    define edit that names no source asks for a reason and is then flagged; a
-    source that names nobody is refused. `unattended`: nobody is here to give
-    a reason, so `unattended_define` holds it instead; `goldens` are those of
-    the questions it aims at, and `findings` their diagnosis."""
-    kind, why = edit_kind(kind_said)
-    if why:
-        return "", "", [refusal("kind_unstated", why + ".", "state `editKind` in the reply: one of "
-                                + ", ".join(k["name"] for k in KINDS_OF_EDIT.values()), passable=False)]
-    source, why = attested_source(kind, source_said, conventions)
-    held = unattended_define(kind, source, conventions, goldens=goldens, findings=findings,
-                             new_field=adds_field(found.get("diff"))) if unattended else None
-    if held:
-        return kind, source, [held, *edit_refusals(kind, **found)]
-    out = [refusal(UNATTESTED_GATE, why + ".", "state `attestedBy` in the reply: a convention id of the set, "
-                   "or the person or the document that says so; with none, the edit goes ahead only with a "
-                   "reason, and is flagged for a person to confirm",
-                   passable=not " ".join((source_said or "").split()))] if why else []
-    return kind, source, out + edit_refusals(kind, **found)
 
 
 def search_reach(kind: str | None, fields_changed: bool | None, only_removed: bool = False) -> tuple[bool, str]:
