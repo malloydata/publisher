@@ -17,6 +17,7 @@
  * | table fold | `name=` where a same-build source names another table |
  * | upstream fold | each upstream column the source reads, its type spelled by `addressSpelling/1` |
  * | package files | a file inside a published version: path, size and sha256, and every file of the version for a `.sql()` or `%{}` read on the package's sandbox; else its path; past the caps, the version id |
+ * | reads originals | only when its build reads the original data in place of another stored source's table, for a time zone |
  * | dialect epoch | only when not the default |
  *
  * Not hashed: the Malloy version, the emitted SQL, the package version (but
@@ -97,6 +98,8 @@ export interface StoredAddressInput {
    upstream: readonly unknown[];
    /** The package files it reads; absent, none. */
    packageFiles?: readonly PackageFileInput[];
+   /** Its build reads the original data, not a stored table (`MaterializePlan.readsOriginals`). */
+   readsOriginals?: true;
    /** Folded in place of the files' hashes when they exceed the caps (D6). */
    versionId?: string;
 }
@@ -189,6 +192,7 @@ export function storedTextAddress(
            ]
          : []),
       ...(input.versionId !== undefined ? [["version", input.versionId]] : []),
+      ...(input.readsOriginals ? [["reads", "originals"]] : []),
       ...(epoch !== undefined ? [["epoch", input.dialect, epoch]] : []),
    ];
    return digest(preimage as [string, ...unknown[]]);

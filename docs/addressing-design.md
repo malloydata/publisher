@@ -607,6 +607,9 @@ primitives. Each has one implementation and one encoding.
   classes bumps the scheme of that kind.
 - Any bump rebuilds every table it moves, staggered as in §4.
 - A change to the SQL's shape alone never bumps.
+- One exception (0.29.3): a table whose build stopped reading another stored table because a time zone
+  is set in what it reads hashes that fact, only when it holds, so those tables alone move and the
+  scheme keeps its number.
 
 **D12 (dropped, as decided).** D12 proposed a permanent adoption path for bumps that leave rows unchanged. It
 reused the 0.28 adoption machinery, which no longer exists. Building it for a hypothetical future
