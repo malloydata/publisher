@@ -1682,6 +1682,26 @@ class TwoCommandsAtOnceTest(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.state()["workflow_row"]["caveat"], "by a child")
 
+    def test_a_folder_with_no_run_is_refused_and_not_made(self):
+        self.out = self.tmp / "typo"
+        needs = [("measure",), ("check",), ("decide",), ("end",), ("exec", "--", "true"), ("definitions",),
+                 ("caveat", "--text", "x"), ("judge-check",), ("begin", "--mark"), ("begin", "--take-over"),
+                 ("repair", "--qid", "q1", "--clear", "--reason", "x"), ("show",)]
+        for argv in needs:
+            err, rc = self.said(*argv)
+            self.assertEqual(rc, 1, (argv, err))
+            self.assertIn("no workflow run is open here", err, argv)
+        for argv in (("push",), ("flush",), ("parquet", "x.csv")):
+            err, rc = self.said(*argv)
+            self.assertEqual(rc, 1, (argv, err))
+            self.assertIn(f"there is no folder {self.out}", err, argv)
+        self.assertFalse(self.out.exists())
+        self.out.mkdir()
+        self.assertEqual(self.said("measure")[1], 1)
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.out.rmdir()
+        self.assertEqual(self.said("target", "--add", TARGET, "--environment", "demo")[1], 0)  # needs no run
+
     def test_a_begin_that_cannot_go_on_leaves_no_lock(self):
         rows = self.tmp / "rows"
         rows.mkdir()

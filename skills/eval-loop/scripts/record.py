@@ -15768,16 +15768,47 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
 # `R show` reads. `R unlock` frees a run whose conductor is gone. `R judge-check` judges for minutes and stores only
 # its own row and what it cost, so a repair agent may store a rubric meanwhile; two of them would write one report.
 ALONGSIDE = ("show", "unlock", "judge-check")
+# The commands that need no workflow run and may write in a new --out folder.
+NEEDS_NO_RUN = ("set-rows", "target", "candidate-status", "redact", "backfill", "model-edit")
+# These work on what --out holds, which may be rows and no run (R target, then R push).
+READS_THE_FOLDER = ("push", "flush", "parquet", "publish-recording")
+
+
+def new_run(a) -> bool:
+    """Whether this command puts another run in --out, or rebuilds the one there: a `begin` that is not the
+    next step of the run there, its mark or its take-over."""
+    if a.command != "begin" or a.mark or a.take_over:
+        return False
+    return bool(a.resume or a.task and not goes_on(a, State.load(a.out)))
+
+
+def need_run(a) -> None:
+    """Refuse a command that works on a run when --out holds none, before it makes anything there: a mistyped
+    --out is not a new folder."""
+    out = pathlib.Path(a.out)
+    if a.command in READS_THE_FOLDER:
+        if a.command != "publish-recording" and not out.is_dir():  # its rows may be in local storage alone
+            raise Refused(f"there is no folder {out}, so R {a.command} did nothing.", "--out <the run's folder>")
+    elif a.command in NEEDS_NO_RUN or new_run(a):
+        out.mkdir(parents=True, exist_ok=True)
+    elif not State.load(out).get("workflow"):
+        raise Refused(f"no workflow run is open here: {out} holds none, so R {a.command} did nothing.",
+                      "--out <the run's folder>, or open one: R begin --task <task> --target <target>, or R begin "
+                      "--resume <W> --rows <dir>")
 
 
 def hold_run(a):
     """The hold a command takes on the run for as long as it works (run_state.held). Two that open, measure,
     decide or end something would each act on a state the other is changing: two `R candidate` became one
     candidate aimed at the questions of both."""
+    out = pathlib.Path(a.out)
     if a.command in ("show", "unlock") or a.command == "begin" and a.print_queries:
         return contextlib.nullcontext()
+    need_run(a)
+    if not out.is_dir():
+        return contextlib.nullcontext()
     name = f".{a.command}.lock" if a.command in ALONGSIDE else run_state.HOLD
-    return run_state.held(pathlib.Path(a.out), a.command, now(), name)
+    return run_state.held(out, a.command, now(), name)
 
 
 def need_duckdb(a) -> None:

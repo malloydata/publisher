@@ -67,9 +67,9 @@ class Busy(Exception):
 def held(out: pathlib.Path, command: str, at: str, name: str = HOLD):
     """Hold the run in `out` for the whole of one command, or raise Busy at once. The system lets go when the
     process ends, however it ends. A command that this one starts, in its process or as a child, goes on under
-    its hold: $R_HELD names the hold, and the lock file says whose it is."""
+    its hold: $R_HELD names the hold, and the lock file says whose it is. The folder must be there: a command that
+    may open a run in a new one makes it first."""
     import fcntl
-    out.mkdir(parents=True, exist_ok=True)
     with (out / name).open("a+") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
