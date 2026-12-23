@@ -33,6 +33,7 @@ import type {
    PackageFileData,
    StoredAddressPort,
    StoredTextData,
+   StoredTexts,
 } from "../domain/plan_input";
 import type {
    PersistedQueryName,
@@ -296,7 +297,7 @@ import type { Untextable } from "./addressing";
 function inheritedViewText(
    modelPath: string,
    declared: Declared,
-   texts: ReadonlyMap<string, StoredTextData>,
+   texts: StoredTexts,
 ): (StoredTextData & { inheritedView: string }) | undefined {
    if (!declared.view) return undefined;
    const { source, view } = declared.view;

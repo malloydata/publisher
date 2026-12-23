@@ -3742,8 +3742,11 @@ export class Package implements LoadGatedPackage {
     * connection's stored identity, and its files as a published version's
     * hashes name them.
     */
-   public storedAddressPort(): Promise<StoredAddressPort> {
+   public storedAddressPort(
+      models?: readonly string[],
+   ): Promise<StoredAddressPort> {
       return storedAddressPortOf({
+         ...(models ? { models } : {}),
          packagePath: this.packagePath,
          environmentName: this.environmentName,
          packageName: this.packageName,
