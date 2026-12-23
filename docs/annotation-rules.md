@@ -52,15 +52,15 @@ annotation is never an error: coverage (`classification-coverage`) still only wa
 
 - **An access note.** A near miss of a route that governs access or classification (`#(authorize)`,
   `#(access_filter)`, `#(secure)`, `#(classification)`, `#(carries)`; `governs` in the registry), or a
-  word that sounds like one (below). Its author may take the data for protected, so 0.31.0 fails the
-  load on it, versions already published included. The warning has the code
+  word that sounds like one (below). It is written to govern access, so 0.31.0 fails the load on it,
+  versions already published included. The warning has the code
   `annotation-access-near-miss` after `annotation-near-miss` in `codes`, so a scan can find these.
 - **Any other.** `#(agent-hidden)`, a near miss of any other route (`#(docs)`), an old description form
   and a misplaced `#(markdown)`. 0.31.0 refuses a new publish with it, and a version already
   published keeps loading, with the warning.
 
-**Words that sound like an access rule.** Publisher reads none of these, and each warns with the
-annotation to use, in the `#(word)` and `##(word)` forms and in any case or spacing (`#(Row-Filter)`,
+**Words that sound like an access rule.** None of these is a Publisher annotation, and each warns with
+the one to use, in the `#(word)` and `##(word)` forms and in any case or spacing (`#(Row-Filter)`,
 `# (mask)`):
 
 | Word | Use |

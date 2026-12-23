@@ -9918,7 +9918,7 @@ components:
             governs access or classification (`#(authorize)`,
             `#(access_filter)`, `#(secure)`, `#(classification)`,
             `#(carries)`), or the annotation is a word that sounds like
-            one and Publisher reads nothing on it (`#(private)`,
+            one and is not a Publisher annotation (`#(private)`,
             `#(mask)`, `#(row_filter)`), or that route is spelled right and
             written inside a query, where annotations of its kind do not go
             (`#(secure)` in a view's stage; the message names the place to
