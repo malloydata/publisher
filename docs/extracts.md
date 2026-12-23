@@ -137,9 +137,6 @@ make either extract read the other's origin.
 
 ## Readers are bound at load
 
-A reader compiles to a stable handle, and materialization decides which generation it is bound to
-([bindings](design/bindings.md)).
-
 `credible.table('orders')` in a package that declares the extract compiles to that package's own
 table in the storage destination over `credible`'s catalog, never to `credible`'s `main.orders`
 and never to the origin. When the table cannot answer, the query fails with
@@ -158,6 +155,9 @@ managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<
 the managed connection has a readable schema named `<connection>`; a path that names no target and
 is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is
 refused.
+
+A reader compiles to a stable handle, and materialization decides which generation it is bound to
+([bindings](design/bindings.md)).
 
 A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
 `destinationSchema` of each storage destination over the same catalog, where Publisher writes
