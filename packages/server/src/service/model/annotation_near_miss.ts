@@ -122,6 +122,14 @@ import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
 } from "../core/annotations/retired_preaggregate";
+import {
+   AT_ROUTE_WORDS,
+   atRouteKeyFindings,
+   classificationNoteFindings,
+   duplicateDeclarationFindings,
+   oneRoutePerLineFindings,
+   securePayloadFindings,
+} from "../core/annotations/note_shape_findings";
 import { filterNoteFindings } from "../governance/filter";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
@@ -234,6 +242,12 @@ interface ScannedNote extends PlacedNote {
     */
    output?: true;
    /**
+    * On an output field of a query-shaped source (`source: s is t -> { … }`)
+    * or a named query, whose outputs are a source's fields once it is one:
+    * `#(index)` and `#(classification)` are read there.
+    */
+   sourceShaped?: true;
+   /**
     * Not a note: the walk ran out of budget at `subject`, so its fields and
     * every field after them are unread (`annotation-walk-incomplete`).
     */
@@ -270,7 +284,12 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
    let best: { route: string; distance: number } | undefined;
    for (const route of OWNED_ROUTES) {
       const target = foldRouteName(route);
-      const distance = editDistance(folded, target);
+      // Another inflection of the route word (`#(carry)` for
+      // `#(carries)`) is a near miss however many letters it changes.
+      const distance =
+         inflectionStem(folded) === inflectionStem(target)
+            ? Math.min(1, editDistance(folded, target))
+            : editDistance(folded, target);
       const limit = target.length <= 5 || ONE_EDIT_ROUTES.has(route) ? 1 : 2;
       if (distance <= limit && (!best || distance < best.distance)) {
          best = { route, distance };
@@ -294,6 +313,20 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
       (d) => foldRouteName(d) === folded,
    );
    return directive ? { spelling: `#@ ${directive}`, route: "@" } : undefined;
+}
+
+/**
+ * A folded route word without its inflection: `carries` and `carry` both
+ * `carry`, `secured` `secur`. A word of fewer than four letters is kept.
+ */
+function inflectionStem(folded: string): string {
+   if (folded.length < 4) return folded;
+   if (folded.endsWith("ies")) return `${folded.slice(0, -3)}y`;
+   if (folded.endsWith("ed")) return folded.slice(0, -2);
+   if (folded.endsWith("es")) return folded.slice(0, -2);
+   if (folded.endsWith("s")) return folded.slice(0, -1);
+   if (folded.endsWith("e")) return folded.slice(0, -1);
+   return folded;
 }
 
 /**
@@ -332,6 +365,11 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
       // route reads but is one edit or two from a directive.
       const word = firstWord(payloadOfNote(trimmed));
       if (word === undefined || AT_ROUTE_KEYS.has(word)) return undefined;
+      // `#@ materialize`: a materialization route written on the `#@`
+      // prefix, which reads only Malloy's directives.
+      if (AT_ROUTE_WORDS.has(word)) {
+         return { spelling: `#(${word})`, route: word };
+      }
       const directive = misspelledDirective(word);
       return directive
          ? { spelling: `#@ ${directive}`, route: "@" }
@@ -699,6 +737,23 @@ export function annotationNearMisses(
          : []),
       ...ownedTagFindings(read),
       ...gateInStageFindings(read),
+      ...stageNoteFindings(read),
+      ...classificationNoteFindings(read),
+      ...securePayloadFindings(read),
+      ...duplicateDeclarationFindings(read),
+      ...oneRoutePerLineFindings(declared),
+      // A `#@` note the near-miss scan already named (`#@ persits`) has
+      // that one finding, not a second for the misspelled word as a key.
+      ...atRouteKeyFindings(
+         declared.filter(
+            (note) =>
+               !findings.some(
+                  (f) =>
+                     f.at?.url === note.at?.url &&
+                     f.at?.range.start.line === note.at?.range.start.line,
+               ),
+         ),
+      ),
       ...statementRouteFindings(read),
       ...oldKeyFormFindings(read),
       ...deletedKeyResetFindings(read),
@@ -732,6 +787,77 @@ function gateInStageFindings(
                `\`#(${route})\` is written in a query stage${before}, ` +
                `where a gate is never read`,
             rewrite: `write it on the \`source:\` statement it is for, or remove it`,
+            ...(note.subject ? { subject: note.subject } : {}),
+            ...(note.at ? { at: note.at } : {}),
+         },
+      ];
+   });
+}
+
+/**
+ * The routes nothing reads on a query's output field (in a view's or
+ * query's stage, before `group_by:`, `nest:`, `aggregate:` or another
+ * statement there), with what to write instead. `#(index)` and
+ * `#(classification)` are read on the outputs of a query-shaped source and
+ * a named query ({@link SOURCE_FIELD_ROUTES}), so they are refused only in
+ * a view's stages and a `run:`. `#(doc)` describes an output field, so it
+ * is never refused there.
+ */
+const STAGE_REWRITES: Readonly<Record<string, string>> = {
+   materialize:
+      "write it on the `source:`, `view:` or `query:` statement it stores, or remove it",
+   rollup:
+      "write it on the `measure:` it rolls up, in the source, or remove it",
+   classification:
+      "write it on the field it classifies, in the source, or remove it",
+   index: "write it on the dimension it indexes, in the source, or remove it",
+};
+
+/**
+ * The stage routes read on the outputs of a query-shaped source or a named
+ * query, whose outputs are a source's fields once it is one.
+ */
+const SOURCE_FIELD_ROUTES: ReadonlySet<string> = new Set([
+   "index",
+   "classification",
+]);
+
+/**
+ * What to write for a note before a `run:` statement, which nothing reads:
+ * the stage routes, and `#(doc)`, which describes a declaration.
+ */
+const BEFORE_RUN_REWRITES: Readonly<Record<string, string>> = {
+   ...STAGE_REWRITES,
+   doc: "write it on the source, view or named query it describes, or remove it",
+};
+
+/**
+ * A `<route>-invalid` finding for each note on {@link STAGE_REWRITES}'
+ * routes written in a view's or query's stage, where nothing reads it
+ * (annotation decision D1). `#(index)` and `#(classification)` on the
+ * outputs of a query-shaped source or a named query are read, and left
+ * alone.
+ */
+function stageNoteFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
+   return notes.flatMap((note) => {
+      if (!note.output) return [];
+      const route = publisherRouteOf(note.text.trimStart());
+      if (route === undefined || !Object.hasOwn(STAGE_REWRITES, route)) {
+         return [];
+      }
+      if (SOURCE_FIELD_ROUTES.has(route) && note.sourceShaped) return [];
+      const before = note.statement
+         ? ` (before \`${note.statement.keyword}\`)`
+         : "";
+      return [
+         {
+            route,
+            outcome: "malformed" as const,
+            code: invalidCode(route),
+            message:
+               `\`#(${route})\` is written in a query stage${before}, ` +
+               `where it is never read`,
+            rewrite: STAGE_REWRITES[route],
             ...(note.subject ? { subject: note.subject } : {}),
             ...(note.at ? { at: note.at } : {}),
          },
@@ -775,7 +901,14 @@ export function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
       ) {
          return;
       }
-      const route = authorizeAnnotationRoute(note.text.trimStart());
+      const gate = authorizeAnnotationRoute(note.text.trimStart());
+      const read = publisherRouteOf(note.text.trimStart());
+      const rewrites = stage ? STAGE_REWRITES : BEFORE_RUN_REWRITES;
+      const route =
+         gate ??
+         (read !== undefined && Object.hasOwn(rewrites, read)
+            ? read
+            : undefined);
       if (route === undefined) return;
       const key = note.at ? notePositionKey(note.at) : note.text;
       if (seen.has(key)) return;
@@ -785,8 +918,12 @@ export function gateBeforeRunFindings(modelDef: ModelDef): AnnotationFinding[] {
          route,
          outcome: "malformed",
          code: invalidCode(route),
-         message: `\`#(${route})\` is written ${where}, where a gate is never read`,
-         rewrite: `write it on the \`source:\` statement it is for, or remove it`,
+         message: gate
+            ? `\`#(${route})\` is written ${where}, where a gate is never read`
+            : `\`#(${route})\` is written ${where}, where it is never read`,
+         rewrite: gate
+            ? `write it on the \`source:\` statement it is for, or remove it`
+            : rewrites[route],
          ...(note.at ? { at: note.at } : {}),
       });
    };
@@ -1228,6 +1365,7 @@ export function authoredNotes(
          subject?: string;
          nested?: true;
          output?: true;
+         sourceShaped?: true;
          statement?: NoteStatement;
       },
    ) => {
@@ -1271,6 +1409,7 @@ export function authoredNotes(
       pipeline: readonly PipeSegment[],
       subject: string,
       input: readonly FieldDef[] | undefined,
+      sourceShaped: boolean,
    ) => {
       for (const segment of pipeline) {
          if (!("queryFields" in segment)) continue;
@@ -1282,12 +1421,21 @@ export function authoredNotes(
                   : (field.as ?? field.name);
             addField(
                field.annotations,
-               { subject: `${subject}.${name}`, output: true },
+               {
+                  subject: `${subject}.${name}`,
+                  output: true,
+                  ...(sourceShaped ? { sourceShaped: true as const } : {}),
+               },
                () => outputStatement(segment, field, input),
                declared,
             );
             if (field.type === "turtle") {
-               addOutputs(field.pipeline, `${subject}.${name}`, input);
+               addOutputs(
+                  field.pipeline,
+                  `${subject}.${name}`,
+                  input,
+                  sourceShaped,
+               );
             }
          }
       }
@@ -1309,6 +1457,7 @@ export function authoredNotes(
       name: string;
       pipeline: readonly PipeSegment[];
       input?: readonly FieldDef[];
+      sourceShaped?: true;
    }[] = [];
    const baseOf = (structRef: unknown): StructDef | undefined =>
       structRef &&
@@ -1326,7 +1475,12 @@ export function authoredNotes(
          });
          const base = baseOf(obj.structRef);
          if (base) queryBases.push({ name, struct: base });
-         outputs.push({ name, pipeline: obj.pipeline, input: base?.fields });
+         outputs.push({
+            name,
+            pipeline: obj.pipeline,
+            input: base?.fields,
+            sourceShaped: true,
+         });
       }
    }
    for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
@@ -1348,6 +1502,7 @@ export function authoredNotes(
             name,
             pipeline: struct.query.pipeline,
             input: base?.fields,
+            sourceShaped: true,
          });
       }
    }
@@ -1484,8 +1639,10 @@ export function authoredNotes(
       }
       level = next;
    }
-   for (const { name, pipeline, input } of outputs) {
-      if (outputsCarryOwn(pipeline)) addOutputs(pipeline, name, input);
+   for (const { name, pipeline, input, sourceShaped } of outputs) {
+      if (outputsCarryOwn(pipeline)) {
+         addOutputs(pipeline, name, input, sourceShaped === true);
+      }
    }
    return out;
 }

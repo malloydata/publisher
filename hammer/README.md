@@ -214,6 +214,7 @@ bun hammer/run.ts --scenarios flat-source  # one (by id substring; comma-separat
 bun hammer/run.ts --tags security          # by tag (match-any; comma-separated for several)
 bun hammer/run.ts --attention-older-than 30 # show only ⚠ callouts raised ≥30 days ago
 bun hammer/run.ts --workers 2              # scenarios in parallel (default 6)
+bun hammer/run.ts --store postgres         # every publisher keeps its store in Postgres, not publisher.db
 bun hammer/run.ts --rebuild                # force a fresh server build first
 bun hammer/run.ts --keep                   # leave the pg container + workdir up to inspect
 bun hammer/run.ts --reuse-pg               # reuse a hammer pg container a --keep run left (fast iteration)
@@ -329,7 +330,9 @@ runs the whole suite every night and on demand (`workflow_dispatch`, which takes
 an optional `scenarios` filter). It is not a pull-request check. It uses
 the runner's own Docker for the Postgres container, builds the server in a step
 of its own (`build:server-only`), checks every scenario parses with `--list`,
-then runs with `--workers 4` (a hosted runner has 4 cores).
+then runs with `--workers 4` (a hosted runner has 4 cores), once with each
+publisher's store in `publisher.db` and once with it in Postgres
+(`--store postgres`), whose logs and report are under `postgres-store/`.
 
 Set `HAMMER_LOG_DIR` to keep every publisher's log after the run removes its
 workdir; CI sets it and uploads that directory, with the run's own output as

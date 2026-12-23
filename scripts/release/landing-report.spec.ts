@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { formatMarker } from "./markers.mjs";
+import { formatBatchRecord, formatMarker } from "./markers.mjs";
 import { globToRegex, markerChecks, run } from "./landing-report.mjs";
 
 const FIXTURES = path.join(import.meta.dir, "fixtures", "landing-report");
@@ -63,6 +63,38 @@ interface World {
   mainMergeError?: string;
   /** The open landing PR of the release branch into main. */
   landingPr?: { number: number; url: string; headRefOid: string };
+  /** A PR's comments, overriding the fixture's. */
+  comments?: Record<number, unknown[]>;
+  /** The tree of a commit: on GitHub, and of a squash in git. */
+  trees?: Record<string, string>;
+  /** The files of a diff between two commits, as `<from>..<to>`. */
+  diffs?: Record<string, string[]>;
+  /** The spec files in the tree, for the derived checks. */
+  specs?: string[];
+  /** The heads GitHub's timeline lists for a PR: its commits and force pushes. */
+  timeline?: Record<number, string[]>;
+}
+
+/** Paths as git prints them: raw and NUL-ended with -z, else one per line and C-quoted. */
+function gitPaths(files: string[], args: string[], status = false) {
+  const z = args.includes("-z");
+  const quoted = (f: string) =>
+    /^[ !#-[\]-~]*$/.test(f)
+      ? f
+      : `"${[...Buffer.from(f)]
+          .map((b) =>
+            b < 0x20 || b > 0x7e
+              ? `\\${b.toString(8).padStart(3, "0")}`
+              : String.fromCharCode(b).replace(/["\\]/, "\\$&"),
+          )
+          .join("")}"`;
+  return files
+    .map((f) =>
+      z
+        ? `${status ? "M\0" : ""}${f}\0`
+        : `${status ? "M\t" : ""}${quoted(f)}\n`,
+    )
+    .join("");
 }
 
 const CODEOWNERS = `# owned
@@ -90,6 +122,20 @@ function io(world: World) {
       git(args: string[]) {
         calls.push(["git", ...args]);
         const [cmd] = args;
+        if (cmd === "rev-parse" && args[1].endsWith("^{tree}")) {
+          const tree = world.trees?.[args[1].replace("^{tree}", "")];
+          if (tree) return `${tree}\n`;
+        }
+        if (cmd === "diff" && args.includes("--no-renames")) {
+          const files = world.diffs?.[args.slice(-2).join("..")];
+          if (!files) throw new Error(`no diff ${args.join(" ")}`);
+          return gitPaths(files, args, args.includes("--name-status"));
+        }
+        if (cmd === "cat-file") {
+          if (world.specs?.includes(args[2].split(":")[1])) return "";
+          throw new Error("no such file");
+        }
+        if (cmd === "grep") throw new Error("no match");
         if (cmd === "rev-parse")
           return `${args[1] === "v0.29.2" ? "base000000" : "tip0000000"}aaaa\n`;
         if (cmd === "merge-base" && args[1] === "--is-ancestor") {
@@ -147,10 +193,10 @@ function io(world: World) {
               : world.commits,
           );
         }
-        if (cmd === "diff" && args[1] === "--name-only") {
+        if (cmd === "diff" && args.includes("--name-only")) {
           const at = args.indexOf("--");
-          if (at === -1) return world.changed.join("\n");
-          return (world.added?.[args[at + 1]] ?? []).join("\n");
+          if (at === -1) return gitPaths(world.changed, args);
+          return gitPaths(world.added?.[args[at + 1]] ?? [], args);
         }
         if (cmd === "diff") return world.upgradeDiff ?? "";
         if (cmd === "show") {
@@ -167,6 +213,8 @@ function io(world: World) {
           const pr = { ...(prs[args[2]] ?? world.extraPrs?.[args[2]]) };
           const head = world.heads?.[Number(args[2])];
           if (head) pr.headRefOid = head;
+          const comments = world.comments?.[Number(args[2])];
+          if (comments) pr.comments = comments;
           const base = world.bases?.[Number(args[2])] ?? world.base;
           if (base) pr.baseRefName = base;
           const merged = world.mergeCommits?.[Number(args[2])];
@@ -195,6 +243,11 @@ function io(world: World) {
         if (args[0] === "run") {
           return JSON.stringify(world.runs ?? fixture("runs-green.json"));
         }
+        if (args[0] === "api" && args[1].includes("/git/commits/")) {
+          const tree = world.trees?.[args[1].split("/").at(-1) as string];
+          if (!tree) throw new Error("404");
+          return `${tree}\n`;
+        }
         if (args[0] === "api" && args[1].includes("/statuses")) {
           return JSON.stringify(world.statuses ?? fixture("statuses.json"));
         }
@@ -204,6 +257,12 @@ function io(world: World) {
             throw new Error(
               `graphql not pinned to owner/repo: ${args.join(" ")}`,
             );
+          }
+          if (args.some((a) => a.includes("timelineItems"))) {
+            const pr = args.find((a) => a.startsWith("pr="))!.slice(3);
+            const heads = world.timeline?.[Number(pr)];
+            if (!heads) throw new Error("502");
+            return heads.join("\n");
           }
           return (world.graphqlComments ?? [])
             .map((c) => JSON.stringify(c))
@@ -533,7 +592,7 @@ describe("landing-report", () => {
     ]);
     // The upgrade rows come from the minor's guide, not one for the patch line.
     const guide = w.calls.find(
-      (c) => c[1] === "diff" && c[2] !== "--name-only" && c.at(-2) === "--",
+      (c) => c[1] === "diff" && !c.includes("--name-only") && c.at(-2) === "--",
     );
     expect(guide?.at(-1)).toMatch(/\/upgrading-to-0\.28\.md$/);
     expect(JSON.parse(run(["0.28.6", "--json"], w.io).out).version).toBe(
@@ -1208,6 +1267,358 @@ describe("landing-report", () => {
     expect(conflict.err).toBe(
       "landing blocked: the tip does not merge cleanly into main (a.ts)",
     );
+  });
+
+  describe("a batch record", () => {
+    const sha = (c: string) => c.repeat(40);
+    const GUARD = "packages/server/src/routes/role_guard.ts";
+    const PACKAGE = "packages/server/src/service/package/package.ts";
+    const SPEC = "packages/server/src/service/package/package.spec.ts";
+    const [C1, C2] = ["c1000000000000", "c2000000000000"];
+    const by = (body: string, extra = {}) => ({ ...OWNER, body, ...extra });
+    const RECORD = {
+      branch: "release/0.30",
+      commit: sha("4"),
+      tree: sha("d"),
+      prs: [
+        { number: 101, reviewed: sha("1"), merged: sha("2"), security: "none" },
+        { number: 102, reviewed: sha("3"), merged: sha("4"), security: "pass" },
+      ],
+      results: {
+        drift: "pass",
+        typecheck: "pass",
+        lint: "pass",
+        [`spec:${SPEC}`]: "pass",
+      } as Record<string, string>,
+    };
+    const mark = (kind: string, c: string, verdict = "pass") =>
+      by(formatMarker({ kind, verdict, sha: sha(c) }));
+    const REVIEWS = {
+      101: [mark("review", "1")],
+      102: [mark("review", "3"), mark("security-review", "3")],
+    };
+    // #101 then #102, squashed in order with a marker at each reviewed head and
+    // none at either merged head; the log is newest first.
+    const world = (
+      record: unknown = RECORD,
+      extra: Partial<World> = {},
+    ): World => ({
+      base: "release/0.30",
+      tipOffMain: true,
+      commits: [
+        { ...squash(102, "c2"), parents: [C1] },
+        { ...squash(101, "c1"), parents: ["base000000aaaa"] },
+      ],
+      prs: [101, 102],
+      changed: ["packages/server/src/x.ts"],
+      heads: { 101: sha("2"), 102: sha("4") },
+      comments: {
+        101: REVIEWS[101],
+        102: [
+          ...REVIEWS[102],
+          ...(record ? [by(formatBatchRecord(record))] : []),
+        ],
+      },
+      timeline: { 101: [sha("1"), sha("2")], 102: [sha("3"), sha("4")] },
+      trees: { [sha("4")]: sha("d"), [C2]: sha("d") },
+      diffs: {
+        [`base000000aaaa..${C1}`]: [PACKAGE],
+        [`${C1}..${C2}`]: [GUARD],
+        [`base000000aaaa..${C2}`]: [PACKAGE, GUARD],
+      },
+      specs: [SPEC],
+      ...extra,
+    });
+    const report = (w: World) => run(["0.30"], io(w).io);
+    const withPr = (n: number, over: Record<string, unknown>) => ({
+      ...RECORD,
+      prs: RECORD.prs.map((p) => (p.number === n ? { ...p, ...over } : p)),
+    });
+
+    it("without one, each PR still needs its markers", () => {
+      const r = report(world(null));
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("#101: no passing review marker");
+      expect(r.err).toContain("#102: no passing review marker");
+      expect(r.err).toContain("#102: changes a security path");
+    });
+
+    it("stands for the markers of the PRs it names, and says the checks ran once", () => {
+      const r = report(world());
+      expect(r.err).toBe("nothing flagged");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(
+        "Review: batch record on #102: reviewed at `1111111111`, merged at `2222222222`; the checks ran once, on the combined commit `4444444444`, not at this head: drift=pass, typecheck=pass, lint=pass",
+      );
+      expect(r.out).toContain(
+        "Security review: pass in the batch record on #102",
+      );
+      const asJson = JSON.parse(run(["0.30", "--json"], io(world()).io).out);
+      expect(asJson.prs.map((p: { batch: unknown }) => p.batch)).toEqual([
+        {
+          on: 102,
+          reviewed: sha("3"),
+          merged: sha("4"),
+          security: "pass",
+          commit: sha("4"),
+          tree: sha("d"),
+          checks: Object.keys(RECORD.results).map((c) => `${c}=pass`),
+        },
+        {
+          on: 102,
+          reviewed: sha("1"),
+          merged: sha("2"),
+          security: "none",
+          commit: sha("4"),
+          tree: sha("d"),
+          checks: Object.keys(RECORD.results).map((c) => `${c}=pass`),
+        },
+      ]);
+    });
+
+    it("leaves a PR it does not name on the per-PR rule", () => {
+      const w = world();
+      w.commits.unshift({ ...squash(103, "c3"), parents: [C2] });
+      w.prs.push(103);
+      w.heads![103] = sha("9");
+      const r = report(w);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("#103: no passing review marker");
+      expect(r.err).not.toContain("#101");
+      expect(r.err).not.toContain("#102");
+    });
+
+    const refused: [string, World, string][] = [
+      [
+        "the branch's tree after the last squash differs",
+        world(RECORD, { trees: { [sha("4")]: sha("d"), [C2]: sha("e") } }),
+        "the branch's tree after its last squash",
+      ],
+      [
+        "the tested commit has another tree",
+        world(RECORD, { trees: { [sha("4")]: sha("e"), [C2]: sha("d") } }),
+        "the tested commit 4444444444 has the tree",
+      ],
+      [
+        "the tested commit is not on GitHub",
+        world(RECORD, { trees: { [C2]: sha("d") } }),
+        "could not read the tested commit 4444444444",
+      ],
+      [
+        "a PR merged at another head",
+        world(withPr(101, { merged: sha("7") })),
+        "#101 merged at 2222222222, not 7777777777",
+      ],
+      [
+        "a PR did not merge into the branch",
+        world({
+          ...RECORD,
+          prs: [{ ...RECORD.prs[0], number: 999 }, RECORD.prs[1]],
+        }),
+        "#999 is not a PR squashed into release/0.30",
+      ],
+      [
+        "it is for another branch",
+        world({ ...RECORD, branch: "release/0.29" }),
+        "it is for release/0.29",
+      ],
+      [
+        "it sits on a PR that is not its last",
+        world(RECORD, {
+          comments: { 101: [by(formatBatchRecord(RECORD))], 102: [] },
+        }),
+        "it belongs on its last PR, #102",
+      ],
+      [
+        "the merge order differs",
+        world(
+          { ...RECORD, prs: [...RECORD.prs].reverse() },
+          {
+            comments: {
+              101: [
+                by(
+                  formatBatchRecord({
+                    ...RECORD,
+                    prs: [...RECORD.prs].reverse(),
+                  }),
+                ),
+              ],
+              102: [],
+            },
+          },
+        ),
+        "did not merge one after the other in its order",
+      ],
+      [
+        "a security path has no security verdict",
+        world(withPr(102, { security: "none" })),
+        `#102 changes a security path (${GUARD}) and its security verdict is none`,
+      ],
+      [
+        "a derived check is missing",
+        world({
+          ...RECORD,
+          results: { drift: "pass", typecheck: "pass", lint: "pass" },
+        }),
+        `its checks lack spec:${SPEC}`,
+      ],
+      [
+        "a diff cannot be read",
+        world(RECORD, { diffs: {} }),
+        "could not be verified",
+      ],
+    ];
+    it("covers no PR when anything is missing or different", () => {
+      for (const [what, w, why] of refused) {
+        const r = report(w);
+        expect([what, r.code]).toEqual([what, 1]);
+        expect(r.err).toContain("batch record refused");
+        expect(r.err).toContain(why);
+        expect(r.err).toContain("#101: no passing review marker");
+        expect(r.err).toContain("#102: no passing review marker");
+      }
+    });
+
+    it("refuses a batch another commit landed inside", () => {
+      const w = world();
+      w.commits = [
+        { ...squash(102, "c2"), parents: ["c3000000000000"] },
+        { ...squash(103, "c3"), parents: [C1] },
+        { ...squash(101, "c1"), parents: ["base000000aaaa"] },
+      ];
+      w.prs.push(103);
+      w.diffs![`c3000000000000..${C2}`] = [GUARD];
+      const r = report(w);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("did not merge one after the other in its order");
+    });
+
+    it("never outweighs a failing marker at a reviewed, merged or tested commit", () => {
+      for (const kind of ["review", "security-review"]) {
+        // Reviewed, merged, and the combined commit the checks ran on.
+        for (const head of [sha("1"), sha("2"), sha("4")]) {
+          const w = world();
+          w.comments![101] = [
+            ...REVIEWS[101],
+            by(formatMarker({ kind, verdict: "fail", sha: head })),
+            // Newer, at a head the record does not name: it settles nothing.
+            mark(kind, "9"),
+          ];
+          const r = report(w);
+          expect(r.code).toBe(1);
+          expect(r.err).toContain(
+            `#101 has a failing ${kind} marker at ${head.slice(0, 10)}`,
+          );
+        }
+      }
+    });
+
+    it("refuses a PR whose newest marker, at any head, is not a pass", () => {
+      for (const kind of ["review", "security-review"]) {
+        const w = world();
+        // Pass at the reviewed head, then a fail at a head pushed between it
+        // and the merged one, which the record does not name.
+        w.comments![101] = [...REVIEWS[101], mark(kind, "8", "fail")];
+        const r = report(w);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(
+          `#101's newest ${kind} marker, at 8888888888, is not a pass`,
+        );
+        // A later pass settles it.
+        w.comments![101].push(mark(kind, "2"));
+        expect(report(w).err).toBe("nothing flagged");
+      }
+    });
+
+    it("needs the PR's own markers at the head the record says was reviewed", () => {
+      const none = (n: number, kind: string, head: string) =>
+        `#${n} has no passing ${kind} marker at its reviewed head ${head}`;
+      const cases: [number, unknown[], string][] = [
+        [101, [], none(101, "review", "1111111111")],
+        [101, [mark("review", "2")], none(101, "review", "1111111111")],
+        [
+          102,
+          [mark("review", "3")],
+          none(102, "security-review", "3333333333"),
+        ],
+      ];
+      for (const [n, comments, why] of cases) {
+        const w = world();
+        w.comments![n] =
+          n === 102 ? [...comments, by(formatBatchRecord(RECORD))] : comments;
+        const r = report(w);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(why);
+      }
+    });
+
+    it("needs the reviewed head to be one GitHub lists on that PR", () => {
+      const w = world(RECORD, {
+        timeline: { 101: [sha("2")], 102: [sha("3")] },
+      });
+      const r = report(w);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("#101 never had the reviewed head 1111111111");
+      expect(r.err).not.toContain("#102 never had");
+      const unread = report(world(RECORD, { timeline: {} }));
+      expect(unread.code).toBe(1);
+      expect(unread.err).toContain("could not read the heads #101 has had");
+      // A PR merged at the head reviewed needs no lookup.
+      const still = world(withPr(101, { reviewed: sha("2") }), {
+        timeline: { 102: [sha("3")] },
+      });
+      still.comments![101] = [mark("review", "2")];
+      expect(report(still).err).toBe("nothing flagged");
+    });
+
+    it("sees a security path whose name git would quote", () => {
+      const odd = "packages/server/src/settings/é.ts";
+      const r = report(
+        world(RECORD, {
+          diffs: {
+            [`base000000aaaa..${C1}`]: [odd],
+            [`${C1}..${C2}`]: [GUARD],
+            [`base000000aaaa..${C2}`]: [odd, GUARD],
+          },
+        }),
+      );
+      expect(r.code).toBe(1);
+      expect(r.err).toContain(
+        `#101 changes a security path (${odd}) and its security verdict is none`,
+      );
+      // The flagged section reads the branch's whole diff the same way.
+      const flagged = report(world(RECORD, { changed: [odd] }));
+      expect(flagged.code).toBe(3);
+      expect(flagged.out).toContain(odd);
+    });
+
+    it("counts only from a member with write access, and a malformed newest one voids the older", () => {
+      const text = formatBatchRecord(RECORD);
+      const outside = world(null);
+      outside.comments![102] = [...REVIEWS[102], by(text, { author: { login: "stranger" } })];
+      expect(report(outside).code).toBe(1);
+      expect(report(outside).err).not.toContain("batch record refused");
+      const broken = world(null);
+      broken.comments![102] = [
+        ...REVIEWS[102],
+        by(text),
+        by(text.replace("drift=pass", "drift=fail")),
+      ];
+      const r = report(broken);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain(
+        "#102: batch record refused: its newest record is not in the exact form",
+      );
+      expect(r.err).toContain("#101: no passing review marker");
+    });
+
+    it("is never read for a patch on main", () => {
+      const w = world(RECORD, { base: "main", tipOffMain: false });
+      const r = run(["--patch", "0.29.3", "v0.29.2..abc1234"], io(w).io);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("#101: no passing review marker");
+      expect(r.err).not.toContain("batch record");
+    });
   });
 
   it("refuses a malformed command line (exit 2)", () => {

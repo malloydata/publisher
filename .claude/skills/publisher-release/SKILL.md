@@ -29,7 +29,7 @@ acting. This skill is the short list of what an agent is asked to do and how.
   it. Nothing releases on a schedule.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
-  A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
+  A breaking change is a `!` PR into the next minor's `release/<minor>` branch with its migration note.
 - `package.json` versions read `0.0.0-dev`; there is no `CHANGELOG.md`. Nobody sets a version or
   creates a release tag by hand.
 
@@ -69,8 +69,8 @@ The note: what they will notice, what to do, where the docs are.
 
 ## A breaking change
 
-Open it into `main` with a `!` title and a `minor` changeset whose note is the migration step; the
-next release is a minor, with the break first in its notes. Split out anything in the PR that
+Open it into the next minor's `release/<minor>` branch, never straight into `main`, with a `!` title and
+a `minor` changeset whose note is the migration step; the minor's notes list the break first. Split out anything in the PR that
 is not breaking (a fix, an additive field), so it is not read as part of the break.
 
 ## Ship now, or hold
@@ -148,7 +148,7 @@ head <the full 40-character sha>`). It merges with `--squash --admin --match-hea
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
 review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
-landing needs the branch's tip green, nightly platform suites included
+landing needs the branch's tip green, release gates included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
 if any PR was held, a failed required check included: it never reruns one, so record a flake on its
 `ci:flake` issue first. It does nothing about labels or releases.

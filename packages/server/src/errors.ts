@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { components } from "./api";
+import { refusalClause } from "./finding_wording";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
@@ -177,6 +178,9 @@ export type ErrorReason =
    // 429: this client passed the opt-in per-client rate limit
    // (`rateLimit`). Written by the limiter (rate_limit.ts), not ERROR_TABLE.
    | "RATE_LIMITED"
+   // 401: `auth.bearerTokens` is set and the request carried none of them in
+   // `Authorization: Bearer`. Written by listener_auth.ts, not ERROR_TABLE.
+   | "UNAUTHENTICATED"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
@@ -266,6 +270,11 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 422: a run's host fence (`buildInstructions.fence`) is older than one
+   // this server has recorded for the package: a newer owner exists. Only for
+   // a run that sent a fence. Permanent: retrying the same epoch fails the
+   // same way.
+   | "FENCE_STALE"
    // 409: a publish, an unarchive or a move of `latest` to a version whose
    // materialization scope differs from the package's (SD-K-D5);
    // `packageScope` and `requestedScope` name the two.
@@ -384,6 +393,10 @@ export type PackageVersionErrorReason =
    // environment's (`Prod` and `prod` on a case-insensitive file system):
    // removing it would remove the other's files.
    | "ENVIRONMENT_FOLDER_SHARED"
+   // An environment create whose name differs only in letter case from an
+   // environment the server holds: on a case-insensitive file system the two
+   // would resolve to one directory, and share its files.
+   | "ENVIRONMENT_NAME_CASE_CONFLICT"
    // A publish whose package files changed while the version was made
    // plain (a file swapped for a link or another file): nothing was placed,
    // and publishing again reads the files as they are then.
@@ -407,6 +420,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       PACKAGE_NAME_CASE_CONFLICT: 409,
       DELETE_INCOMPLETE: 503,
       ENVIRONMENT_FOLDER_SHARED: 409,
+      ENVIRONMENT_NAME_CASE_CONFLICT: 409,
       PACKAGE_TREE_CHANGED: 409,
    };
 
@@ -572,7 +586,8 @@ const POSTGRES_UNDEFINED_TABLE = "42P01";
  * setting such as a serializable isolation level on a hot standby raises on
  * the caller's statement, and the generic 22000 and 42000, which Snowflake
  * also answers for a session with no current database and for compilation
- * errors at large.
+ * errors at large (two of which it names by its own code instead,
+ * {@link SNOWFLAKE_STATEMENT_CODES}).
  */
 const STATEMENT_DATA_SQLSTATES = new Set([
    "22P02", // invalid_text_representation: Postgres's cast of a bad value
@@ -629,6 +644,27 @@ export function isSessionSetupFailure(error: unknown): boolean {
 const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
 
 /**
+ * Snowflake's SQLSTATE for any SQL compilation error. It is also what a
+ * session with no current database answers, so it is read only with one of
+ * {@link SNOWFLAKE_STATEMENT_CODES}.
+ */
+const SNOWFLAKE_COMPILATION_SQLSTATE = "42000";
+
+/**
+ * Snowflake's own error codes, in `code`, for a statement it could not compile
+ * that only the statement can fix (#2663), as Snowflake's documentation words
+ * them: `001003 (42000): SQL compilation error: syntax error line <n> at
+ * position <m> unexpected '<string>'.` and `000904 (42000): SQL compilation
+ * error: error line <n> at position <m> invalid identifier '<name>'`. Never
+ * 002003, "does not exist or not authorized", which can be the connection's
+ * own database or schema ({@link snowflakeObjectMissing}).
+ */
+const SNOWFLAKE_STATEMENT_CODES = new Set([
+   "001003", // syntax error
+   "000904", // invalid identifier: a column the statement names
+]);
+
+/**
  * The one wording of 42P01 that means a table is physically absent. Postgres
  * raises the same code for `missing FROM-clause entry for table "x"` -- an
  * alias the statement never declared, with every real table present -- and
@@ -650,9 +686,9 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * connection's.
  *
  * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
- * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
- * authorized", and its 42000 is any compilation error); MySQL's driver loses
- * it.
+ * {@link STATEMENT_DATA_SQLSTATES} (its 42S02 also means "not authorized"),
+ * and its 42000, which is any compilation error, only for the codes in
+ * {@link SNOWFLAKE_STATEMENT_CODES}; MySQL's driver loses it.
  * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
  * could not parse or resolve (a syntax error, a reserved word as an alias,
  * an unknown name), answered 400 with its message; every other reason
@@ -675,6 +711,9 @@ export function statementRejection(
       }
       if (snowflakeStatementData(current)) {
          return statementDataRejection(current.message);
+      }
+      if (snowflakeStatementRejected(current)) {
+         return new InvalidArgumentError(current.message);
       }
       if (
          typeof code !== "string" ||
@@ -717,6 +756,20 @@ function snowflakeStatementData(error: Error): boolean {
       error.name === SNOWFLAKE_STATEMENT_FAILED &&
       typeof sqlState === "string" &&
       STATEMENT_DATA_SQLSTATES.has(sqlState)
+   );
+}
+
+/** Whether `error` is Snowflake failing to compile the statement itself (#2663). */
+function snowflakeStatementRejected(error: Error): boolean {
+   const { code, sqlState } = error as Error & {
+      code?: unknown;
+      sqlState?: unknown;
+   };
+   return (
+      error.name === SNOWFLAKE_STATEMENT_FAILED &&
+      sqlState === SNOWFLAKE_COMPILATION_SQLSTATE &&
+      typeof code === "string" &&
+      SNOWFLAKE_STATEMENT_CODES.has(code)
    );
 }
 
@@ -2511,6 +2564,34 @@ export class ChainedShapeNotCarriedError extends Error {
 }
 
 /**
+ * A run's host fence (`buildInstructions.fence`) is older than one
+ * already recorded: a newer owner of the package has written, so this
+ * runner must not. At create, 422 with `reason: FENCE_STALE`, a permanent
+ * refusal (never 409, which a host retries): retrying the same epoch fails
+ * the same way. During the run, a source's failure with `code: fence_stale`,
+ * nothing written, not retryable. Raised only for a run that sent a fence.
+ */
+export class FenceStaleError extends Error {
+   get kind(): "fence_stale" {
+      return "fence_stale";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "fence_stale";
+
+   constructor(
+      message: string,
+      /** The run's epoch. */
+      readonly fence: number,
+      /** The newer epoch recorded, when it was read. */
+      readonly currentFence?: number,
+   ) {
+      super(message);
+      this.name = "FenceStaleError";
+   }
+}
+
+/**
  * A re-sent build refused because a swap another runner cut short left the
  * previous table beside the table at its name, and this run could not put
  * it back, nor tell whether the table there is a committed build: building
@@ -3163,8 +3244,22 @@ export function extractExpired(
 ): SourceRefusedError {
    return new SourceRefusedError(target, finding, {
       details: detailsOf({ ...declaredBy, target }),
-      message: `Source ${target} is refused: ${finding.message} ${finding.why}`,
+      message: sourceRefusalMessage(target, finding),
    });
+}
+
+/**
+ * `Source <name> is refused: <clause> <why>`: the source named once, in the
+ * prefix, and the finding's text as a clause about it (`it reads a column its
+ * input no longer has.`), never the finding's own sentence, which in the
+ * caller's form names `a source`.
+ */
+function sourceRefusalMessage(
+   sourceName: string,
+   finding: LoadFinding,
+   readThrough = false,
+): string {
+   return `Source ${sourceName} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
 }
 
 /**
@@ -3190,10 +3285,15 @@ export class SourceRefusedError extends Error {
        * body's `extract`, and the extract contract's message.
        */
       extract?: { details: ExtractUnavailableDetails; message: string },
+      /**
+       * The finding is another source's that this one reads (a join, a
+       * base), so the message does not pin it on `sourceName` itself.
+       */
+      readThrough = false,
    ) {
       super(
          extract?.message ??
-            `Source ${sourceName} is refused: ${finding.message} ${finding.why}`,
+            sourceRefusalMessage(sourceName, finding, readThrough),
       );
       this.name = "SourceRefusedError";
       this.extract = extract?.details;
@@ -3287,7 +3387,8 @@ export class ModelRefusedError extends Error {
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
    ) {
-      super(`Model ${modelPath} is refused: ${finding.message} ${finding.why}`);
+      // The finding's sentence names the file and says it is refused.
+      super(`${finding.message} ${finding.why}`);
       this.name = "ModelRefusedError";
    }
 }
@@ -3307,11 +3408,8 @@ export class VersionLoadRefusedError extends Error {
       /** The findings that refuse the version, in the caller's form. */
       readonly findings: readonly LoadFinding[],
    ) {
-      super(
-         `The version is refused: ${findings
-            .map((f) => `${f.message} ${f.why}`)
-            .join(" ")}`,
-      );
+      // Each finding's sentence says the version is refused, and why.
+      super(findings.map((f) => `${f.message} ${f.why}`).join(" "));
       this.name = "VersionLoadRefusedError";
    }
 }
@@ -4237,6 +4335,7 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    cut_swap_unsettled: CutSwapUnsettledError;
+   fence_stale: FenceStaleError;
    schema_incompatible: SchemaIncompatibleError;
    definition_changed: DefinitionChangedError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
@@ -4378,6 +4477,7 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    cut_swap_unsettled: CutSwapUnsettledError,
+   fence_stale: FenceStaleError,
    schema_incompatible: SchemaIncompatibleError,
    definition_changed: DefinitionChangedError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
@@ -4678,8 +4778,8 @@ const CONNECTION = {
    scope: "all",
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres and BigQuery, and Snowflake's data exceptions, see
-   // statementRejection), because ConnectionError does not distinguish a
+   // Postgres and BigQuery, and Snowflake's data exceptions, syntax errors and
+   // invalid identifiers, see statementRejection), because ConnectionError does not distinguish a
    // rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
@@ -5475,6 +5575,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
          ],
       },
+   },
+   fence_stale: {
+      retry: "none",
+      scope: "all",
+      // Not 409: a host retries a conflict, and a stale fence fails the
+      // same way until the host sends its current epoch.
+      status: 422,
+      reason: "FENCE_STALE",
+      mcp: { advice: "internal" },
    },
    materialization_conflict: {
       retry: (error) => (error.clears ? "same_target" : "none"),

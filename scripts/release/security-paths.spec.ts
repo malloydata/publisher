@@ -60,9 +60,13 @@ describe("SECURITY_PATHS", () => {
       ".github/CODEOWNERS",
       "scripts/release/merge-when-green.mjs",
       "scripts/release/process-decisions.mjs",
+      "scripts/release/upgrade-guide.mjs",
       "scripts/ci/test-gate.mjs",
       "packages/server/src/storage/migrations/0028_x.ts",
       "packages/server/src/mcp/package_scope.ts",
+      "packages/server/src/listener_auth.ts",
+      "packages/server/src/otel_span_redaction.ts",
+      "packages/server/src/service/server_root/health.ts",
       "docs/security-posture.md",
     ]) {
       expect([file, covered(file)]).toEqual([file, true]);

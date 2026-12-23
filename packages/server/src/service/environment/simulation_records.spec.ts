@@ -207,7 +207,6 @@ describe("deleting an unversioned package", () => {
       await repo.createPackage({
          environmentId: ENV_ID,
          name: "unv",
-         manifestPath: "",
       });
    }
 

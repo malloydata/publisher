@@ -62,6 +62,7 @@ type NeverAtLoad = (typeof NEVER_AT_LOAD)[number];
 /** The codes a declaration's own checks report, which are not `ExtractFindingCode`s. */
 type ExtractDeclarationCode =
    | "extract-and-stored"
+   | "extract-bad-value"
    | "extract-destination-unconfigured"
    | "extract-in-notebook"
    | "extract-into-invalid"
@@ -93,6 +94,9 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-collation-unsupported": "origin_state",
    "extract-watermark-unsupported": "origin_state",
    "extract-and-stored": "text",
+   // A second route written on an `#(extract)` line, which MOTLY reads as a
+   // comment: the note-shape check reports it, not the extract reader.
+   "extract-bad-value": "text",
    "extract-caller-dependent": "text",
    "extract-connection-identity-incomplete": "text",
    "extract-destination-unconfigured": "text",

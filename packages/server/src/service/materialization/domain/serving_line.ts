@@ -30,6 +30,10 @@ export interface RunRecord {
    metadata: Record<string, unknown> | null;
    /** The package version the run built; null for a package with none. */
    version: string | null;
+   /** `auto` or `orchestrated`, read from its column. */
+   mode: string | null;
+   /** `version` or `package`, read from its column. */
+   scope: string | null;
    completedAt: Date | null;
    createdAt: Date;
 }
@@ -79,9 +83,9 @@ export function ownedVersionOf(pkg: ScopedPackage): string | undefined {
  * version. Never read as one of the package's shared runs.
  */
 export function isVersionOwnedRun(
-   m: Pick<RunRecord, "version" | "metadata">,
+   m: Pick<RunRecord, "version" | "scope">,
 ): boolean {
-   return m.version !== null && m.metadata?.scope === "version";
+   return m.version !== null && m.scope === "version";
 }
 
 /**
@@ -455,7 +459,7 @@ export function readsRun(m: RunRecord, reader: ServingReader): boolean {
    // version: another version never serves them, nor counts it as the newest.
    return !(
       reader.versionId !== undefined &&
-      m.metadata?.mode === "orchestrated" &&
+      m.mode === "orchestrated" &&
       m.version !== null &&
       m.version !== reader.versionId
    );

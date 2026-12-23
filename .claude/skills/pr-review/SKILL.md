@@ -20,7 +20,7 @@ what you may do.
 
 ## Model
 
-**Model:** Opus 5.5 (`claude-opus-5-5`), full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
+**Model:** Opus, full and delta reviews alike, per [Models](../../../docs/release-process.md#models). A review run on a
 lower tier does not count and is run again.
 
 ## Trigger and input
@@ -59,6 +59,11 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    a PR: the upgrade-guide row and changeset for anything user-visible, the plan's Consumers row
    for a wire, reason-value, message or default change, the `cross-platform` label for processes,
    signals, file paths, links or locks ([For PR authors](../../../docs/release-process.md#for-pr-authors)).
+   For an annotation- or API-surface change into a release branch, say whether the PR matches a plan
+   the maintainer approved, naming the plan's row. Read the plan as merged on `main`, never as this PR
+   edits it; a patch's plan does not count. Anything outside it (a new name, code, field or
+   behavior) is a blocking finding until the maintainer answers
+   ([Annotation and API changes](../../../docs/release-process.md#annotation-and-api-changes)).
    For any change to stored state (`publisher.db` tables, columns, enum or status strings;
    materialization and extract state; manifests; files under `publisher_data`; stored codes), ask
    whether the previous release can read what this one writes; if not, the change must be staged
@@ -66,6 +71,9 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    (REVIEW.md item 5, "Rollback safety").
 3. **A delta review** reads only the commits since the head you last reviewed. It checks each
    earlier finding against the code now, and comments only on changed lines, with no nits.
+   **A batch** of PRs that share files gets one review, of its range-diffs and conflict resolutions,
+   and one run of the checks
+   ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
    wrong, which a person decides. A round counts unless every changed line is docs, comments or

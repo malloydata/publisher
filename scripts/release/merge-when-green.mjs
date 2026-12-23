@@ -61,16 +61,24 @@
 //        or one labelled FIX_LABEL, until it is green again. A head behind
 //        the branch merges behind unless the commits it lacks touch a file
 //        it touches, a lockfile or a security path, or cannot all be read
-//        (behindRefusal); a sync merge must sit on the tip. A sync merge is
+//        (behindRefusal); a shared file under docs/ (*.md) that neither side
+//        renames refuses only when GitHub does not report the PR MERGEABLE.
+//        A sync merge must sit on the tip. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
 //        it carries no tier; any difference is tiered and checked as above;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
-//        among them), and an APPROVED review at the head by a member with write access who
+//        among them), the minor's upgrade guide assembled and current in the
+//        pinned commit's own tree (from 0.30, upgrade-guide.mjs), and an
+//        APPROVED review at the head by a member with write access who
 //        wrote, or co-authored, no commit on the branch, or, logged as an
 //        exception in docs/process-decisions/exceptions/<pr>.md on main, the maintainer's
-//        approval at the head with the independent review marker;
+//        approval at the head with the independent review marker. A patch
+//        line (`release/<x.y.z>`, z above 0) needs no exception file, and is
+//        refused, whoever approves, when a commit on it has a breaking title or
+//        a changeset it adds or changes is above `patch`. An edited or hidden
+//        approval comment counts for nothing, here and for a code-owned path;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
 //      branch whose head is a merge of that main commit into
@@ -111,6 +119,7 @@ import {
   deriveChecks,
   gitRepo,
 } from "./review-tier.mjs";
+import { parseChangeset } from "./changesets.mjs";
 import { appsOn, prComments } from "./identities.mjs";
 import {
   exceptionLogged,
@@ -133,6 +142,8 @@ import {
   unregister as unregisterWatch,
 } from "./pr-poller.mjs";
 import { ALL_SECURITY_PATHS as SECURITY_PATHS } from "./security-paths.mjs";
+import { parseTitle } from "./titles.mjs";
+import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
@@ -301,7 +312,7 @@ export function approvedAtHead({ owners, head, reviews, comments, env = process.
   );
   if (review) return "review";
   // The comment grammar, and who may post it with the agent Apps on, are markers.mjs's.
-  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, kind: "review", head, people, env }));
+  const comment = (comments ?? []).some((c) => maintainerSaid({ comment: c, head, people, env }));
   return comment ? "comment" : null;
 }
 
@@ -449,6 +460,19 @@ function defaultMergeExtra({ first, second, head }) {
     throw new Error(`could not fetch ${head.slice(0, 10)} (${(f.stderr ?? "").trim() || `git exited ${f.status}`})`);
   }
   return syncMergeExtra({ first, second, head, git });
+}
+
+/** The files of a landing's pinned commit, fetched into the clone this runs in. */
+function defaultLandingTree(sha) {
+  const git = (args) => {
+    const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0) {
+      throw new Error(`git ${args[0]} at ${sha.slice(0, 10)}: ${(r.stderr ?? "").trim() || `exited ${r.status}`}; refused`);
+    }
+    return r.stdout;
+  };
+  git(["fetch", "-q", "origin", sha]);
+  return gitTree(sha, git);
 }
 
 /** The landing: this repository's `release/<minor>` into `main`. */
@@ -609,13 +633,13 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
   snap = null, derived = new Map(),
 }) {
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
   // from it, and a PR whose checks pass is "ready": the caller decides it again
   // from GitHub, so the poller only ever decides to keep waiting.
-  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository");
+  const now = snap ?? view(gh, pr, "state,headRefOid,baseRefName,headRefName,isCrossRepository,mergeable");
   if (now.state === "MERGED" && now.baseRefName !== base) {
     return { action: "skip", why: `was merged into ${now.baseRefName}, not ${base}` };
   }
@@ -678,7 +702,7 @@ export function decide({
   // Every changed path, and a rename's old path too, so moving a file out of an owned path is caught.
   const listed = ghCall(gh, [
     "api", "--paginate", `repos/{owner}/{repo}/pulls/${pr}/files`,
-    "--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv',
+    "--jq", `.[] | ${FILE_ROW}`,
   ]);
   if (listed.status !== 0 || !listed.stdout.trim()) {
     return { action: "skip", why: `could not list changed files (gh exited ${listed.status}); refused` };
@@ -687,12 +711,13 @@ export function decide({
   if (rows.length >= PR_FILE_LIMIT) {
     return { action: "skip", why: `${rows.length} changed files, at GitHub's listing limit, so not every one can be read; refused` };
   }
-  const files = rows.flatMap((l) => l.split("\t")).filter(Boolean);
+  const changes = rows.map(fileRow);
+  const files = changes.flatMap(rowPaths);
   // Into a release branch its rules require DCO only; the reviews are the reviewer's markers.
   if (isReleaseBranch(now.baseRefName)) {
-    return decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, derived });
+    return decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, env });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree });
   const owned = ownedFiles(rules, files);
   if (owned.length) {
     const owners = [...new Set(owned.flatMap((o) => o.owners))];
@@ -870,7 +895,7 @@ function defaultBranchState(gh) {
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
  * clean local run, and a branch that is not red. No human approval, no CI.
  */
-function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
+function decideIntoRelease({ gh, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived = new Map() }) {
   // The reviewer's checks ran on the head's tree; a squash onto a base tip the
   // head lacks lands another tree. `behind_by` counts the base's commits the
   // head lacks. A sync merge must sit on the tip; any other PR is refused only
@@ -938,7 +963,7 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
     derived.set(key, { tier, wanted });
   }
   if (lacking > 0) {
-    const why = behindRefusal({ gh, pinned, base: now.baseRefName, files });
+    const why = behindRefusal({ gh, pinned, base: now.baseRefName, changes, mergeable: now.mergeable });
     if (why) return rebase(why);
   }
   // With the agent Apps on, the block counts only from the reviewer identity (markerSource).
@@ -1014,30 +1039,67 @@ function decideIntoRelease({ gh, pr, pinned, now, files, branchState, clock, rep
   };
 }
 
+const DOCS_MARKDOWN = /^docs\/.*\.md$/;
+
+/** The jq that prints a file of GitHub's listings as a line fileRow reads. */
+const FILE_ROW = '[.filename, (.previous_filename // ""), (.status // "")] | @tsv';
+
+function fileRow(line) {
+  const [file, previous = "", status = ""] = line.split("\t");
+  return { file, previous, status };
+}
+
+const rowPaths = ({ file, previous }) => [file, previous].filter(Boolean);
+
+/**
+ * The paths a side changed where they are. A path it renames is not one, nor
+ * is one it removes, since a rename GitHub did not pair lists as a removal.
+ * None are when a file has no status, or a rename no old name.
+ */
+function inPlace(rows) {
+  if (rows.some((r) => !r.status || (r.status === "renamed" && !r.previous))) return new Set();
+  const renamed = new Set(rows.filter((r) => r.previous).flatMap(rowPaths));
+  return new Set(rows.filter((r) => ["modified", "added"].includes(r.status) && !renamed.has(r.file)).map((r) => r.file));
+}
+
 const isLockfile = (f) => /(?:^|\/)(?:bun\.lock|package-lock\.json|package\.json)$/.test(f);
 
 /**
  * Why a PR whose head is behind its release branch may not merge behind, or
  * null when it may: the commits it lacks (`compare/<head>...<base>`) touch a
- * file it touches, a lockfile or a security path. A compare that cannot be
- * read, or that lists GitHub's maximum of 300 files, is a refusal. A lacked
- * commit elsewhere in its package, or a high-tier PR, merges behind: the
- * branch's push CI and the watcher catch a combination that breaks, and the
- * fix goes forward (docs/process-decisions.md, 2026-12-22).
+ * file it touches, a lockfile or a security path. A shared file under docs/
+ * (`*.md`) that is not a security path, and that neither side renames,
+ * refuses only when `mergeable`, the PR's GitHub merge state, is not
+ * MERGEABLE (CONFLICTING or UNKNOWN). A merge follows a rename, so an edit to
+ * a renamed page can land in a file outside docs/. `changes` is the PR's own
+ * files, as fileRow reads them. A compare that cannot be read, or that lists
+ * GitHub's maximum of 300 files, is a refusal. A lacked commit elsewhere in
+ * its package, or a high-tier PR, merges behind: the branch's push CI and the
+ * watcher catch a combination that breaks, and the fix goes forward
+ * (docs/process-decisions.md, 2026-12-22).
  */
-export function behindRefusal({ gh, pinned, base, files }) {
+export function behindRefusal({ gh, pinned, base, changes, mergeable }) {
   const r = ghCall(gh, [
     "api", `repos/{owner}/{repo}/compare/${pinned}...${encodeURIComponent(base)}`,
-    "--jq", "(.files | length | tostring), (.files[] | .filename, (.previous_filename // empty))",
+    "--jq", `(.files | length | tostring), (.files[] | ${FILE_ROW})`,
   ]);
   if (r.status !== 0) return `the files it lacks could not be read (gh exited ${r.status})`;
-  const [count, ...lacked] = r.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  const [count, ...rows] = r.stdout.split("\n").filter(Boolean);
   if (!/^\d+$/.test(count ?? "") || Number(count) >= 300) return "the files it lacks could not all be read";
   const reasons = [];
-  const mine = new Set(files);
+  const theirs = rows.map(fileRow);
+  const lacked = theirs.flatMap(rowPaths);
+  const mine = new Set(changes.flatMap(rowPaths));
   const same = lacked.filter((f) => mine.has(f));
   const name = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
-  if (same.length) reasons.push(`those commits touch files it touches (${name(same)})`);
+  // A security path under docs/ is refused below, whatever GitHub's merge state.
+  const [minePlaced, theirsPlaced] = [inPlace(changes), inPlace(theirs)];
+  const docs = same.filter((f) => DOCS_MARKDOWN.test(f) && minePlaced.has(f) && theirsPlaced.has(f));
+  const rest = same.filter((f) => !docs.includes(f));
+  if (rest.length) reasons.push(`those commits touch files it touches (${name(rest)})`);
+  if (docs.length && mergeable !== "MERGEABLE") {
+    reasons.push(`those commits touch docs it touches (${name(docs)}) and GitHub reports the PR ${mergeable ?? "UNKNOWN"}, not MERGEABLE`);
+  }
   const locks = lacked.filter(isLockfile);
   if (locks.length) reasons.push(`those commits touch a lockfile (${name(locks)})`);
   const secure = securityFiles(lacked);
@@ -1061,13 +1123,51 @@ export function tipVerdict(checks) {
   return v;
 }
 
+/** A patch line's version, `x.y.z` with z above 0: `x.y.0` is a minor. */
+const PATCH_LINE = /^\d+\.\d+\.[1-9]\d*$/;
+
+/**
+ * What a patch line's branch carries that a patch may not: commits whose title
+ * is breaking and changesets above `patch`, the two things that make a release
+ * a minor (next-release.mjs). The branch's name is only a claim. A changeset
+ * that cannot be read counts, so it is never taken as a patch.
+ */
+function abovePatch({ messages, changes, tree }) {
+  const titles = messages
+    .map((m) => m.split("\n")[0].trim())
+    .filter((title) => parseTitle(title)?.breaking);
+  const changesets = changes
+    .filter(({ file, status }) =>
+      status !== "removed" && /^\.changeset\/[^/]+\.md$/.test(file) && !/\/readme\.md$/i.test(file))
+    .flatMap(({ file }) => {
+      try {
+        const above = parseChangeset(tree.read(file), file).releases.find((r) => r.level !== "patch");
+        return above ? [`${file} (${above.level})`] : [];
+      } catch {
+        return [`${file} (unreadable)`];
+      }
+    });
+  return [...titles, ...changesets];
+}
+
 /**
  * release/<minor> into main: approved at the head by a member who wrote no
  * commit on the branch, or the maintainer's approval with the independent
  * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
+ * A patch (PATCH_LINE) needs that approval and marker only: its one approval is
+ * the landing's (docs/release-process.md, "The patch flow"). One that carries
+ * more than patches (abovePatch) is refused, whoever approved it.
  */
-function decideLanding({ gh, rules, pr, pinned, now, env }) {
+function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }) {
   const short = pinned.slice(0, 10);
+  // Read from the commit, not from its checks: the PR's run fails without the
+  // guide, but the branch's push run at the same commit passes, and only the
+  // newer of the two counts.
+  const tree = landingTree(pinned);
+  const guide = checkUpgradeGuide(tree, now.headRefName).problems;
+  if (guide.length) {
+    return { action: "skip", why: `landing ${now.headRefName}: the upgrade guide at ${short} is not ready: ${guide.join("; ")}; not merged` };
+  }
   const all = ghJson(gh, [
     "pr", "checks", String(pr), "--json", "name,bucket,state,startedAt,workflow",
   ], { okStatuses: [0, 1, 8] });
@@ -1107,6 +1207,16 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
       why: `the branch has ${rows.length} commits, at GitHub's listing limit, so its authors cannot all be read; refused`,
     };
   }
+  const patch = PATCH_LINE.test(releaseMinor(now.headRefName) ?? "");
+  if (patch) {
+    const above = abovePatch({ messages: rows.map(([, , m]) => String(m ?? "")), changes, tree });
+    if (above.length) {
+      return {
+        action: "skip",
+        why: `landing ${now.headRefName}: not a patch, whatever its name: it carries ${above.join("; ")}; land it as a minor. Not merged`,
+      };
+    }
+  }
   if (rows.some(([author]) => !author)) {
     return { action: "skip", why: "a commit on the branch has no GitHub author, so the approver cannot be shown not to have written it; refused" };
   }
@@ -1137,17 +1247,18 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
   const marker = newestMarker({ kind: "review", head: pinned, comments: marks, canWrite, env });
   const reviewed = marker?.verdict === "pass";
   let logged = false;
-  if (maintainer && reviewed) {
+  if (maintainer && reviewed && !patch) {
     const doc = ghCall(gh, [
       "api", "-H", "Accept: application/vnd.github.raw",
       `repos/{owner}/{repo}/contents/${exceptionPath(pr)}?ref=main`,
     ]);
     logged = doc.status === 0 && exceptionLogged(doc.stdout, pr);
   }
-  if (maintainer && reviewed && logged) {
+  if (maintainer && reviewed && (patch || logged)) {
     return {
       action: "merge", method: LANDING_METHOD, landing: true,
-      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, exception logged in ${exceptionPath(pr)}`,
+      why: `required checks pass, ${now.headRefName} green at its tip; maintainer approved at ${short} with the independent review, ` +
+        (patch ? "a patch needs no exception file" : `exception logged in ${exceptionPath(pr)}`),
     };
   }
   return {
@@ -1156,8 +1267,8 @@ function decideLanding({ gh, rules, pr, pinned, now, env }) {
       `landing ${now.headRefName}: needs an approving review at ${short} by a member with write access who wrote ` +
       `no commit on it (authors: ${[...authors].join(", ") || "none"}` +
       `${unattributed ? "; a co-author with no GitHub login, so none counts" : ""}), or the maintainer's approval at ${short} with ` +
-      `"<!-- review: pass @${pinned} -->" and the exception ${exceptionPath(pr)} on main` +
-      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}, logged: ${logged ? "yes" : "no"}); not merged`,
+      `"<!-- review: pass @${pinned} -->"${patch ? "" : ` and the exception ${exceptionPath(pr)} on main`}` +
+      ` (maintainer approval: ${maintainer ? "yes" : "no"}, review marker: ${reviewed ? "yes" : marker?.why ?? "no"}${patch ? "" : `, logged: ${logged ? "yes" : "no"}`}); not merged`,
   };
 }
 
@@ -1251,7 +1362,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
   poller = null,
 }) {
   // A dry run decides each PR once, from GitHub: it never waits, so it never waits on the poller.
@@ -1331,7 +1442,7 @@ export async function mergeWhenGreen({
       try {
         const d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-          mergeExtra, snap: s.entry, platformMatch,
+          mergeExtra, snap: s.entry, platformMatch, landingTree,
         });
         return d.action === "wait" && !d.platform ? d.why : null;
       } catch {
@@ -1376,7 +1487,7 @@ export async function mergeWhenGreen({
         try {
           d = decide({
             gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-            mergeExtra, derived, platformMatch,
+            mergeExtra, derived, platformMatch, landingTree,
           });
         } catch (e) {
           if (e instanceof TransientError) {

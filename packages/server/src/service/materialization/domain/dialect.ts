@@ -337,6 +337,15 @@ export interface DialectFacts {
     */
    stampsWithCreate: boolean;
    /**
+    * How an in-place write (a delta, a full refresh's swap) is fenced
+    * against a stale worker (domain/fence.ts): `keyed`, a fence table with a
+    * primary key whose row is seeded with `ON CONFLICT DO NOTHING`
+    * (Postgres); `unkeyed`, one with no key, since a DuckLake table takes no
+    * constraint, seeded only when missing (DuckDB). Undefined: its in-place
+    * writes are not fenced, and rely on the fresh generation.
+    */
+   inPlaceFence: "keyed" | "unkeyed" | undefined;
+   /**
     * The name an author would recognize in a message, where Malloy's is not
     * it (`standardsql (BigQuery)`). Undefined: Malloy's own.
     */
@@ -383,6 +392,7 @@ const NONE: DialectRow = Object.freeze({
    nativeQueryTag: false,
    orphanStatements: undefined,
    stampsWithCreate: false,
+   inPlaceFence: undefined,
    displayName: undefined,
 });
 
@@ -397,6 +407,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       merge: true,
       transactionalSwap: true,
       orphanStatements: "in_process",
+      inPlaceFence: "unkeyed",
       relationProbe: true,
       tableOwnership: true,
       nestedColumns: true,
@@ -418,6 +429,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       ...NONE,
       orphanStatements: "backend",
       stampsWithCreate: true,
+      inPlaceFence: "keyed",
       caseSensitiveCollationNames: true,
       containerCatalog: "pg_namespace",
       naiveWatermarkExact: true,
