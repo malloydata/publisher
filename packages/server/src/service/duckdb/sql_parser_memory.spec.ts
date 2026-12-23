@@ -13,6 +13,7 @@ import {
    boundCatalogReads,
    managedCatalogRefusal,
    modelTextOutOfScope,
+   moveTableReferences,
 } from "../connections/managed_catalog_scope";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import { authorSqlRefusals } from "./duckdb_lockdown";
@@ -73,6 +74,10 @@ const CHECKS: [string, () => Promise<unknown>][] = [
             extractSchema: "extracts",
             extracts: new Set(),
          }),
+   ],
+   [
+      "SQL whose tables move",
+      () => moveTableReferences("SELECT * FROM t", () => ({ keep: true })),
    ],
    [
       "a table at a version",

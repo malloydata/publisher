@@ -37,7 +37,7 @@
  */
 
 import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
-import { judgeSQL, serializeSQL } from "../duckdb/single_select";
+import { judgeSQL } from "../duckdb/single_select";
 
 /**
  * The prefixes every relation in DuckDB's `system` catalog (its `main` and
@@ -474,7 +474,7 @@ export async function moveTableReferences(
    sql: string,
    place: (parts: string[]) => TableMove,
 ): Promise<{ sql: string } | { refused: string }> {
-   const parsed = await serializeSQL(sql);
+   const parsed = await judgeSQL(sql);
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
