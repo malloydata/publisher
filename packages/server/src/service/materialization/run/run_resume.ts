@@ -106,7 +106,7 @@ export function resumeDecision(
    targets: readonly Pick<MaterializationTarget, "phase">[],
 ): ResumeDecision | undefined {
    if (settledForResume(run)) return undefined;
-   if (run.metadata?.mode === "orchestrated") {
+   if (run.mode === "orchestrated") {
       return { kind: "skip", reason: "host_instructed" };
    }
    if (typeof run.metadata?.[RESUME_OF_KEY] === "string") {
@@ -178,7 +178,7 @@ export interface ResumeConfig {
 
 /** The scheduler's runs, as their metadata names them. */
 function firedByScheduler(run: Materialization): boolean {
-   return run.metadata?.trigger === "scheduler";
+   return run.trigger === "scheduler";
 }
 
 /** Resumes each package's interrupted standalone runs, once. */

@@ -55,7 +55,6 @@ async function freshRepo(): Promise<{
    const pkg = await repo.createPackage({
       environmentId: ENV_ID,
       name: PKG,
-      manifestPath: "/env/sales",
    });
    return { db, repo, packageId: pkg.id };
 }
@@ -181,7 +180,6 @@ describe("VersionRepository", () => {
          archivedAt: null,
          demotedAt: null,
          description: "release 1.0.0",
-         gitCommitSha: null,
          gitRef: null,
       });
       expect(version.promotedAt).toBeInstanceOf(Date);
@@ -474,7 +472,6 @@ describe("VersionRepository", () => {
       await repo.createPackage({
          environmentId: ENV_ID,
          name: "other",
-         manifestPath: "/env/other",
       });
       await repo.createMaterialization(ENV_ID, "other", "MANIFEST_FILE_READY");
 
@@ -572,7 +569,7 @@ describe("VersionRepository", () => {
    });
 
    it("marks a version host-owned only when asked, never on a manifest alone, and keeps the mark through a clear", async () => {
-      const { db, repo } = await freshRepo();
+      const { repo } = await freshRepo();
       // A publish records the mark it is given, false when none.
       expect(
          (await repo.commitPublish(newVersion("1.0.0"), always)).version
@@ -618,25 +615,9 @@ describe("VersionRepository", () => {
       // Marking a version with no row does nothing.
       await repo.markVersionHostOwned(ENV_ID, PKG, "9.0.0");
 
-      // A row the backfill never reached reads as host-owned while it names
-      // a manifest, and a clear keeps that rather than dropping it.
-      await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", "s3://m.json");
-      // Such a row predates `owner` too (migration 0029).
-      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
-      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.hostOwned).toBe(
-         true,
-      );
-      expect(
-         await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", null),
-      ).toMatchObject({ manifestPath: null, hostOwned: true });
-      // And one that named none stays not host-owned.
-      await db.run(
-         "UPDATE versions SET host_owned = NULL, owner = NULL, manifest_path = NULL WHERE version_id = '2.0.0'",
-      );
-      expect(
-         (await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", null))
-            .hostOwned,
-      ).toBe(false);
+      // A row with no mark and no owner is no longer read from its manifest:
+      // migration owner_and_run_columns gave every such row an owner (#2852;
+      // owner_and_run_columns.spec.ts).
    });
 
    it("deletes a package's versions with the package, and an environment's with it", async () => {
@@ -648,7 +629,6 @@ describe("VersionRepository", () => {
       const again = await repo.createPackage({
          environmentId: ENV_ID,
          name: PKG,
-         manifestPath: "/env/sales",
       });
       expect(again.latestVersion).toBeNull();
       await repo.commitPublish(newVersion("1.0.0"), always);

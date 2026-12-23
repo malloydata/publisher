@@ -21,8 +21,6 @@ const VERSION_EXISTS = `EXISTS (
 interface Row {
    content_hash: string | null;
    contract: string | null;
-   contracts_malloy: string | null;
-   captured_at: string | Date | null;
    contract_location: string | null;
 }
 
@@ -39,18 +37,13 @@ export class VersionContractRepository {
       versionId: string,
    ): Promise<StoredVersionContract | null> {
       const row = await this.db.get<Row>(
-         `SELECT content_hash, contract, contracts_malloy, captured_at, contract_location FROM version_contracts WHERE ${KEY}`,
+         `SELECT content_hash, contract, contract_location FROM version_contracts WHERE ${KEY}`,
          [environmentId, packageName, versionId],
       );
       if (!row) return null;
       return {
          contentHash: row.content_hash,
          contract: row.contract,
-         contractsMalloy: row.contracts_malloy,
-         capturedAt:
-            row.captured_at === null
-               ? null
-               : new Date(row.captured_at).toISOString(),
          contractLocation: row.contract_location,
       };
    }
@@ -63,14 +56,12 @@ export class VersionContractRepository {
       captured: {
          contentHash: string | null;
          contract: string;
-         contractsMalloy: string;
-         capturedAt: string;
       },
    ): Promise<void> {
       const now = new Date().toISOString();
       await this.db.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-          SELECT ?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
+         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+          SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              content_hash = excluded.content_hash,
              -- A location is tied to the content it was recorded for: a
@@ -80,8 +71,6 @@ export class VersionContractRepository {
                 THEN version_contracts.contract_location
              END,
              contract = excluded.contract,
-             contracts_malloy = excluded.contracts_malloy,
-             captured_at = excluded.captured_at,
              updated_at = excluded.updated_at`,
          [
             environmentId,
@@ -89,8 +78,6 @@ export class VersionContractRepository {
             versionId,
             captured.contentHash,
             captured.contract,
-            captured.contractsMalloy,
-            captured.capturedAt,
             now,
             environmentId,
             packageName,
@@ -121,16 +108,6 @@ export class VersionContractRepository {
                 WHEN excluded.content_hash IS NULL
                    OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
                 THEN version_contracts.contract
-             END,
-             contracts_malloy = CASE
-                WHEN excluded.content_hash IS NULL
-                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
-                THEN version_contracts.contracts_malloy
-             END,
-             captured_at = CASE
-                WHEN excluded.content_hash IS NULL
-                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
-                THEN version_contracts.captured_at
              END,
              content_hash = coalesce(excluded.content_hash, version_contracts.content_hash),
              contract_location = excluded.contract_location,

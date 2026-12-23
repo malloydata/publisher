@@ -37,7 +37,7 @@ import {
    type CatalogNode,
    type CatalogReport,
 } from "../model/catalog";
-import { catalogReportLine, saveCatalog } from "./catalog_store";
+import { catalogReportLine } from "./catalog_store";
 import { derivedText } from "./derived_text";
 import {
    DEFAULT_DOC_PARTS_INSTRUCTIONS,
@@ -425,29 +425,6 @@ export async function buildFcjIndex(args: {
          ].join(" "),
       })),
    );
-
-   // A stopping build may hold the model a replacement already superseded:
-   // it leaves the stored catalog to the replacement.
-   if (!args.shouldStop?.()) {
-      try {
-         await saveCatalog(
-            db,
-            environmentName,
-            packageName,
-            catalog,
-            (k) => derived.get(k) ?? "",
-         );
-      } catch (error) {
-         logger.warn(
-            "[get_context fcj] The catalog could not be written to its tables",
-            {
-               environmentName,
-               packageName,
-               error: error instanceof Error ? error.message : String(error),
-            },
-         );
-      }
-   }
 
    const report: FcjBuildReport = {
       catalog: catalog.report,

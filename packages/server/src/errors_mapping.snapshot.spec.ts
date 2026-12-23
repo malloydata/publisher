@@ -19,6 +19,7 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    CutSwapUnsettledError,
+   FenceStaleError,
    SchemaIncompatibleError,
    DefinitionChangedError,
    UpstreamConnectionUnprovenError,
@@ -196,6 +197,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    PACKAGE_NAME_CASE_CONFLICT: true,
    DELETE_INCOMPLETE: true,
    ENVIRONMENT_FOLDER_SHARED: true,
+   ENVIRONMENT_NAME_CASE_CONFLICT: true,
    PACKAGE_TREE_CHANGED: true,
 };
 
@@ -761,6 +763,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new MaterializationConflictError("a build is running"),
    ],
    [
+      "FenceStaleError",
+      () => new FenceStaleError("epoch 3 is older than 4", 3, 4),
+   ],
+   [
       "IndexSourceUnbuiltError unbuilt",
       () => new IndexSourceUnbuiltError("orders", "awaiting_build"),
    ],
@@ -825,7 +831,7 @@ const CASES: Array<[string, () => unknown]> = [
                cause: "origin",
                code: "load-table-missing",
                severity: "error",
-               message: "The input of source a source does not exist.",
+               message: "The input of a source does not exist.",
                why: "The table the version's contract is bound to was not found.",
                phase: "load",
                detectedAt: "2026-12-12T00:00:00.000Z",
@@ -849,7 +855,7 @@ const CASES: Array<[string, () => unknown]> = [
             cause: "origin",
             code: "load-type-field-missing",
             severity: "error",
-            message: "Source a source reads a column its input no longer has.",
+            message: "A source reads a column its input no longer has.",
             why: "A column in the version's contract is absent from the table it is bound to.",
             phase: "load",
             detectedAt: "2026-12-12T00:00:00.000Z",
@@ -1177,7 +1183,7 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    // Not classes of errors.ts, but inputs the mappers branch on.
    [
-      "AuthorizeGrammarError (service/authorize_grammar.ts)",
+      "AuthorizeGrammarError (service/governance/authorize_grammar.ts)",
       () => new AuthorizeGrammarError("compound_boolean", "authorize: or"),
    ],
    [

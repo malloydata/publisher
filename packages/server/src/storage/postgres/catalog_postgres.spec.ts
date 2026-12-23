@@ -198,7 +198,6 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       await repo.createPackage({
          environmentId: env.id,
          name: "pkg",
-         manifestPath: "/tmp/env/pkg",
       });
       const run = await repo.createMaterialization(env.id, "pkg", "PENDING", {
          trigger: "scheduler",

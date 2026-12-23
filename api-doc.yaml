@@ -131,6 +131,11 @@ paths:
         Returns the current status of the Malloy Publisher server, including initialization state,
         available environments, and server timestamp. This endpoint is useful for health checks and
         monitoring server availability.
+
+        With the opt-in `auth.bearerTokens` setting on, a request that sends neither
+        `Authorization` nor `X-Publisher-Auth` gets only `operationalState` and `redacted: true`,
+        every other field omitted; one that sends either gets the whole body when a token matches
+        and 401 `UNAUTHENTICATED` when none does.
       parameters:
         - name: includeLoading
           in: query
@@ -153,6 +158,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ServerStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
   /theme:
@@ -275,9 +282,9 @@ paths:
         Creates a new Malloy environment with the specified configuration. An environment serves as a
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
-        A name that differs only in letter case from an existing environment's is refused with a
-        400: on a case-insensitive file system both would resolve to one directory. A package
-        with no name or no location is refused with a 400 too.
+        A name that differs only in letter case from an existing environment's is refused with
+        409 `ENVIRONMENT_NAME_CASE_CONFLICT`: on a case-insensitive file system both would resolve
+        to one directory. A package with no name or no location is refused with a 400.
         A `syncs` list is stored with the environment: see `Environment.syncs`.
       requestBody:
         required: true
@@ -296,6 +303,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -311,6 +320,9 @@ paths:
         Retrieves detailed information about a specific environment, including its packages,
         connections, configuration, and metadata. The reload parameter can be used to
         refresh the environment state from disk before returning the information.
+        A GET that first loads a configured environment (one added to `publisher.config.json`
+        after the server started) whose name differs only in letter case from an environment
+        the server holds is refused with 409 `ENVIRONMENT_NAME_CASE_CONFLICT`, and loads nothing.
       parameters:
         - name: environmentName
           in: path
@@ -344,6 +356,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -5089,6 +5103,18 @@ paths:
                 $ref: "#/components/schemas/Error"
         "410":
           $ref: "#/components/responses/Gone"
+        "422":
+          description: >-
+            `reason: FENCE_STALE` (from 0.29.0), only for a request whose
+            `buildInstructions` carries a `fence`: the epoch is older than one
+            a run of the package that this server still records carried, so a newer
+            owner of the package exists. Permanent, not a conflict: the same
+            epoch fails the same way, so do not retry it; send the current
+            one. Nothing is recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: >-
             `reason: BUILD_PLAN_REFRESHING`, with a `Retry-After` header: the
@@ -5589,6 +5615,10 @@ components:
             also another registered environment's (names that differ only in
             case, on a case-insensitive file system), or holds it, or lies
             inside it. Nothing was removed.
+          * ENVIRONMENT_NAME_CASE_CONFLICT: an environment create, or a GET
+            that first loads a configured environment, named an environment
+            whose name differs only in letter case from one the server holds. Use that spelling, or choose a name that differs in
+            more than case.
           * PACKAGE_TREE_CHANGED: the package's files changed while the version
             was being published (a file swapped for a link or for another file).
             Nothing was placed; publish again.
@@ -5744,7 +5774,9 @@ components:
         `{"status":"DOWN","reason":"MEMORY_STUCK",...}` while the memory
         governor is stuck on native memory it cannot release (the process
         then exits for a restart after `memory.stuckExitAfterMs`), and a
-        `loadErrors` list under `?strict=true`. The API's reasons are:
+        `loadErrors` list under `?strict=true`, or, with `auth.bearerTokens` set
+        and no valid token sent, `redacted: true` in place of the list. The
+        API's reasons are:
         `ADMISSION_REFUSED` (with
         `Retry-After: 5`) for the back-pressure cases above and the
         initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
@@ -5883,7 +5915,6 @@ components:
         - demotedAt
         - contentHash
         - manifestLocation
-        - gitCommitSha
         - gitRef
         - createdAt
         - updatedAt
@@ -5957,12 +5988,6 @@ components:
             The build manifest this version is bound to (see
             `Package.manifestLocation`); null when it serves live. Set with
             `PUT .../versions/{versionId}/manifest`.
-        gitCommitSha:
-          type: ["string", "null"]
-          readOnly: true
-          description: >-
-            Git commit the version was published from, when the publisher
-            recorded it. Reserved: nothing records it yet.
         gitRef:
           type: ["string", "null"]
           readOnly: true
@@ -6212,6 +6237,14 @@ components:
         initialized:
           type: boolean
           description: Whether the server is fully initialized and ready to serve requests
+        redacted:
+          type: boolean
+          readOnly: true
+          description: >-
+            Present, and true, only on the reduced body: with `auth.bearerTokens`
+            set, a request that sent no token gets `operationalState` and this
+            field, and every other field is omitted, so the body never reads as
+            a server with no environments. Absent from the whole body.
         operationalState:
           type: string
           enum: ["initializing", "serving", "draining", "throttled"]
@@ -6665,6 +6698,8 @@ components:
               type: string
               enum: [memory.maxBytes, cgroup, host]
               description: Where the memory ceiling came from.
+        resourceUsage:
+          $ref: "#/components/schemas/ResourceUsage"
         frozenConfig:
           type: boolean
           description:
@@ -6684,6 +6719,139 @@ components:
             when nothing is watched, and from a server that predates it. The
             Console reads it to offer a watched package's edits.
 
+    ResourceUsage:
+      type: object
+      readOnly: true
+      description: >-
+        This process's memory and CPU, sampled every `sampleIntervalSeconds`,
+        with the limits to compare them to, for a host placing work on the
+        worker with the most headroom. Each window reports an average and a
+        peak over the last 60, 600 and 3600 seconds. A peak is the largest
+        sample, not an instantaneous maximum. Absent until the first sample,
+        a few seconds after the server starts. A different `bootId` on a later
+        read means the windows started again.
+      required:
+        - sampledAt
+        - sampleIntervalSeconds
+        - memory
+        - cpu
+      properties:
+        sampledAt:
+          type: integer
+          format: int64
+          description: Wall-clock time of the last sample, in Unix milliseconds.
+        sampleIntervalSeconds:
+          type: integer
+          description: How often a sample is taken, in seconds (5).
+        memory:
+          type: object
+          description: >-
+            The process's resident set size (RSS), the memory the memory
+            governor throttles on. It includes DuckDB's memory. The cgroup's
+            own count of memory (page cache, tmpfs) can be higher.
+          required:
+            - currentBytes
+            - limitBytes
+            - limitSource
+            - windows
+          properties:
+            currentBytes:
+              type: integer
+              format: int64
+              description: RSS at the last sample, in bytes.
+            limitBytes:
+              type: integer
+              format: int64
+              description: >-
+                The memory the container allows the process, in bytes: the
+                tightest cgroup memory limit on it, else the host's memory.
+                `memory.maxBytes` does not change it; see `highWaterBytes`.
+            limitSource:
+              type: string
+              enum: [cgroup, host]
+              description: Where `limitBytes` came from.
+            highWaterBytes:
+              type: integer
+              format: int64
+              description: >-
+                The RSS at which the memory governor starts back-pressure.
+                Present only while back-pressure can start: the governor runs
+                (`memory.maxBytes` set) and `memory.backpressureEnabled` is not
+                false.
+                A host should stop placing work on a worker above it, and,
+                without it, on one near `limitBytes`.
+            windows:
+              type: array
+              items:
+                $ref: "#/components/schemas/ResourceMemoryWindow"
+        cpu:
+          type: object
+          description: >-
+            CPU time the process used, in cores (CPU seconds per second), every
+            thread included, DuckDB's native threads among them.
+          required:
+            - limitCores
+            - limitSource
+            - windows
+          properties:
+            limitCores:
+              type: number
+              description: >-
+                The cores the process may use, unrounded: the cgroup CPU quota
+                (`2.5` for `250000 100000`) when it binds below the host's
+                CPUs, else the host's CPUs.
+            limitSource:
+              type: string
+              enum: [cgroup, host]
+              description: Where `limitCores` came from.
+            windows:
+              type: array
+              items:
+                $ref: "#/components/schemas/ResourceCpuWindow"
+    ResourceMemoryWindow:
+      type: object
+      required: [seconds, coveredSeconds, avgBytes, peakBytes]
+      properties:
+        seconds:
+          type: integer
+          enum: [60, 600, 3600]
+          description: The window's length, in seconds.
+        coveredSeconds:
+          type: integer
+          description: >-
+            The time the window's samples actually cover, at most `seconds`:
+            less until the process has run that long. The average is taken
+            over this time only.
+        avgBytes:
+          type: integer
+          format: int64
+          description: Average RSS over the covered time, in bytes.
+        peakBytes:
+          type: integer
+          format: int64
+          description: The largest RSS sample in the window, in bytes.
+    ResourceCpuWindow:
+      type: object
+      required: [seconds, coveredSeconds, avgCores, peakCores]
+      properties:
+        seconds:
+          type: integer
+          enum: [60, 600, 3600]
+          description: The window's length, in seconds.
+        coveredSeconds:
+          type: integer
+          description: >-
+            The time the window's samples actually cover, at most `seconds`:
+            less until the process has run that long. The average is taken
+            over this time only.
+        avgCores:
+          type: number
+          description: Average cores used over the covered time.
+        peakCores:
+          type: number
+          description: >-
+            The largest per-sample use, in cores: each sample is the mean
+            over its interval.
     Theme:
       type: object
       description:
@@ -9261,24 +9429,21 @@ components:
             `filter-unparseable`: a `#(filter)` annotation that is read
             and applied as written, but is not tag properties (spelling
             advice: quote the value, as `dimension="a.b"`; `warn`).
-            `filter-unknown-key` and `filter-invalid`: a `#(filter)`
-            annotation that sets a parameter or flag the reader does not
-            know, has a missing or bad value, is written where nothing
-            reads it (anywhere but above a `source:` statement, the JSON
-            form on a field or a query's output included, which is a
-            notebook filter-bar setting), or is spelled another way than
-            a `#(filter)` line (a block `#|(filter) … |#`); it is ignored
-            and the source's other filters still apply (`warn`, while the
-            route's enforcement is `warn`). A malformed `required` or
-            `implicit` annotation also makes the source answer no query
-            that does not set `bypassFilters` until it is fixed, and says
-            so in a second `filter-invalid` (`error`, the package still
-            loads); one per annotation, `model` naming its file and
-            `subject` the source or field.
+            `filter-invalid` (`warn`): the JSON `#(filter) {…}` form on a
+            field or a query's output, a notebook filter-bar setting that
+            nothing reads; one per annotation, `model` naming its file and
+            `subject` the field. Since 0.29.0 any other `filter-invalid`
+            or `filter-unknown-key` (a parameter or flag the reader does
+            not know, a missing or bad value, a note anywhere but above a
+            `source:` statement, a block `#|(filter) … |#`) fails the load
+            instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn`); `index.malloy`
-            curation keeps a source from agents, and also makes it
-            unqueryable by name.
+            no effect and is ignored (one per mark; `warn` in 0.29.x,
+            failing the load in 0.30.0). Its 0.29.0 code is
+            `agent-hidden-deprecated`, which follows it in `codes`; through
+            0.29.x `code` stays `deprecated-agent-hidden`.
+            `index.malloy` curation keeps a source from agents, and also
+            makes it unqueryable by name.
             `deprecated-filters`: a model file's `##(filters)`, which
             nothing reads (one per note; `warn`).
             `given-control-unknown-key`, `drill-unknown-key` and
@@ -9334,9 +9499,11 @@ components:
             `#(classification)` while some field in the package does (one
             per source, `model` naming its file and `subject` the source;
             `warn`; see docs/classification.md).
-            `classification-unread`: a `#(classification)` annotation
-            that names no single class (one per field, `subject` the
-            source; `warn`).
+            `classification-unread`: no longer written for a
+            `#(classification)` note in a package's files: since 0.29.0
+            one that cannot be read fails the load as
+            `classification-unparseable`, and a second on one field as
+            `classification-multi-declaration`.
             `classification-downgrade`: a field that declares a lower
             class than the fields its expression reads, which Publisher
             cannot tell from a real de-identification, so a review has
@@ -9389,9 +9556,22 @@ components:
             key other than `description=` is `dbmeta-unknown-key`; a
             retired route fails with `<route>-retired` and its rewrite
             (`text-retired`: a `##(text)` note, written `##(markdown)`
-            now); a route whose enforcement is `warn` (`#(filter)`,
-            `#(agent-hidden)`, `##(filters)`) reports these codes as
-            warnings instead;
+            now); a route whose enforcement is `warn` (`#(agent-hidden)`,
+            `##(filters)`) reports these codes as warnings instead.
+            Since 0.29.0 (annotation decision D1) a note that its reader
+            cannot read, or reads as something other than what was
+            written, fails the load with its line and the line to write:
+            `classification-unparseable`,
+            `classification-multi-declaration`, `secure-bad-value`,
+            `dbmeta-bad-value`, `materialize-multi-declaration`,
+            `rollup-multi-declaration`, `given-control-bad-value`, a
+            second route on one line as `<route>-bad-value`
+            (`materialize-bad-value`), an owned `#` tag where it does not
+            attach as `<tag>-misplaced` (`drill-misplaced`,
+            `artifact-misplaced`, `givens-misplaced`,
+            `given-control-misplaced`), any unread `#@` key as
+            `persist-unknown-key`, and a stage note nothing reads as the
+            route's `-invalid`; docs/annotation-rules.md lists them;
             docs/annotation-reference.md lists where each route attaches.
             A note written in a retired spelling of `#(rollup)`,
             `#@ preaggregate` or `#(preaggregate)`, is `preaggregate-retired`,
@@ -14834,6 +15014,12 @@ components:
                 `prod` on a case-insensitive file system), or holds it, or
                 lies inside it; deleting it would
                 delete the other's files, so nothing was removed.
+              * ENVIRONMENT_NAME_CASE_CONFLICT (409): an environment create,
+                or a GET that first loads a configured environment, names an
+                environment whose name differs only in letter case
+                from one the server holds; the two would share a directory on
+                a case-insensitive file system. Use the existing spelling, or
+                choose a name that differs in more than case.
               * PACKAGE_TREE_CHANGED (409): the package's files changed while
                 the version was being published (a file swapped for a link or
                 for another file); nothing was placed. Publish again.
@@ -14883,7 +15069,7 @@ components:
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
-            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
+            TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID, FENCE_STALE,
             CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
@@ -14895,7 +15081,8 @@ components:
             PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID,
             INVALID_REQUEST,
             VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
-            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED, PACKAGE_TREE_CHANGED,
+            DELETE_INCOMPLETE, ENVIRONMENT_FOLDER_SHARED,
+            ENVIRONMENT_NAME_CASE_CONFLICT, PACKAGE_TREE_CHANGED,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.
@@ -16114,6 +16301,7 @@ components:
               extract_reader_stored,
               column_name_case_collision,
               managed_build_destination_ambiguous,
+              dot_directory,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -16136,6 +16324,13 @@ components:
             connection's data path. `message` names the destinations. Only
             that source is refused, never the run; it answers live until the
             configuration leaves one destination over the catalog.
+
+
+            `dot_directory`: a `#(materialize)` source declared in a file under
+            a dot-directory of the package (`.shared/`), which is in no model
+            list, so nothing plans its table. It is answered live, with the
+            same `materialize-not-built` warning; moving the file out of the
+            dot-directory stores it.
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load
@@ -16961,6 +17156,37 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BuildInstruction"
+        fence:
+          x-audience: host
+          type: ["integer", "null"]
+          minimum: 1
+          description: >-
+            Optional, from 0.29.0: the host's epoch for this package, for a
+            host that runs several workers and moves a package between them.
+            Absent or null, nothing about the run changes. Present, an
+            integer of 1 or more (400 `BUILD_INSTRUCTIONS_INVALID`
+            otherwise), it is checked where a newer owner's write could be
+            overwritten: at create, against the newest epoch a run of the
+            package on this server carried (422 `FENCE_STALE`); at an
+            extract's generation claim, inside its DuckLake transaction,
+            against the epochs the address's commits carry; and at an
+            in-place write on Postgres or DuckDB (an incremental delta, the
+            swap of a full refresh onto the table's name), inside the write's
+            transaction, against the epoch recorded for the table in the
+            `publisher_fences` table Publisher keeps in the table's schema.
+            Under a fence, an instruction whose `generation` is older than
+            the one its address's table already holds is refused too. A
+            write refused there fails its source with `code: fence_stale`,
+            nothing written, not `retryable`. An equal epoch is the same
+            owner and passes. A stored table on another warehouse has no
+            epoch check at its write: it relies on its fresh generation, and
+            the generation check above still applies. The run echoes the
+            epoch in `metadata.fence`; refuse to commit or advance a ledger
+            from a run whose echo is older than your current epoch. A server
+            that does not know the field (0.28.x or older, or after a rollback to one)
+            ignores it and echoes nothing: a run with no `metadata.fence`
+            was not fenced. A run without a fence over a table a fenced run
+            wrote is not checked.
         referenceManifest:
           type: array
           description: >-
@@ -17192,9 +17418,11 @@ components:
             the same table as a build that already happened is a re-send: it
             builds nothing and commits that build's entry, marked `reused:
             "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
-            generation for being older; 0.29.0 may refuse a stored
-            instruction whose generation is not newer than the newest
-            Publisher has committed for the table's address. An extract's instruction that names
+            generation for being older; 0.29.0 refuses one older than its
+            table's build only on a run that carries a `fence`, and a later
+            release may refuse a stored instruction whose generation is not
+            newer than the newest Publisher has committed for the table's
+            address. An extract's instruction that names
             its generation only as `extract.generation`, a name no longer
             read, answers 400.
         extract:
@@ -17730,6 +17958,11 @@ components:
             runner cut short at its table, and could neither put the previous
             table back nor prove the table at the name is a committed build;
             nothing was written; `retryable`).
+            `fence_stale` (from 0.29.0, only on a run whose
+            `buildInstructions` carried a `fence`: a newer epoch wrote the
+            table or the extract's address, or, under the fence, the
+            instruction's generation is older than the one its table holds;
+            nothing was written; not `retryable`).
             `schema_incompatible` (a build whose upstream's stored table is
             not what it was planned or built over: an upstream table altered
             since its build). It
@@ -17930,7 +18163,7 @@ components:
             A stored entry written before 0.28.0 names none: it is still
             read, as a build of its own, counted and logged
             (`deprecated-stored-entry-without-generation`); refusing it is
-            planned for 0.29.0. A host stores and echoes
+            planned for 0.30.0. A host stores and echoes
             whichever it was given. An extract's entry that names its
             generation only as `extract.generation`, a name no longer read, is
             refused: a bind serves nothing from it, and an echoed entry on a

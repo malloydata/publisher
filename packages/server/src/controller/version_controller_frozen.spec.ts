@@ -36,7 +36,6 @@ function row(versionId: string): Version {
       promotedAt: null,
       demotedAt: null,
       description: null,
-      gitCommitSha: null,
       gitRef: null,
       createdAt: at,
       updatedAt: at,
