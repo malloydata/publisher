@@ -6,7 +6,7 @@ import { LAST_STAGE } from "./drill_metadata";
 import { resultRoot } from "./result_records";
 
 /** One result column's zone, and its fields' when it is a nest or a record. */
-export interface ColumnTimezone {
+interface ColumnTimezone {
    /**
     * The zone the column's timestamps read in: `UTC` when nothing set one,
     * absent when the result does not say.
