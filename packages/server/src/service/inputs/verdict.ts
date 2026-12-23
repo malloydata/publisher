@@ -101,7 +101,7 @@ export function refusesAnyNew(
 }
 
 /** One thing an extract's describe found at its origin (docs/extracts.md, "Findings"). */
-export interface OriginCheckFinding {
+interface OriginCheckFinding {
    code: string;
    message: string;
    why?: string;
