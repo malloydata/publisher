@@ -94,6 +94,10 @@ type SkipReason = components["schemas"]["SkipReason"];
  * An access or row-scope decline is `ROW_LEVEL_GATE`, and a filter or result
  * decline is `COMPARISON_SEMANTICS`; on the served copy every one keeps the
  * documented `NOT_SERVED` with candidate code `served_copy`.
+ *
+ * `<leg>_access_unproven` is not a leg's own decline: the leg answered, and
+ * governance could not prove an inherited filter on that answer, so the
+ * query was governed again and answered live (model_serving.ts).
  */
 const DECLINES = {
    rollup_missing_field: { reason: "MISSING_FIELD" },
@@ -155,6 +159,10 @@ const DECLINES = {
    query_row_scope_comparison: { reason: "ROW_LEVEL_GATE" },
    query_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
    query_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
+   rollup_access_unproven: { reason: "ACCESS_UNPROVEN" },
+   view_access_unproven: { reason: "ACCESS_UNPROVEN" },
+   query_access_unproven: { reason: "ACCESS_UNPROVEN" },
+   served_copy_access_unproven: { reason: "ACCESS_UNPROVEN" },
 } as const satisfies Record<string, { reason: SkipReason; code?: string }>;
 
 type LegDeclineCode = keyof typeof DECLINES;

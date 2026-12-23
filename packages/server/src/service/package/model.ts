@@ -25,7 +25,11 @@ import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../../telemetry";
 import { recordServedCopyOutcome } from "../../materialization_metrics";
 import type { QueryServingHost } from "../query/query_serving";
-import { makeLegs, PersistedQueryServe } from "../materialization/serve/leg";
+import {
+   makeLegs,
+   PersistedQueryServe,
+   type UnprovenAnswer,
+} from "../materialization/serve/leg";
 import { SourceMap } from "../materialization/text/source_map";
 import {
    ModelServing,
@@ -3726,6 +3730,11 @@ export class Model {
    public servedCopyProblems(): readonly ServedCopyProblem[] {
       if (!this.servedCopyEnabled()) return [];
       return this.servedCopy.problems();
+   }
+
+   /** The stored answers governance could not prove since this model compiled. */
+   public unprovenAnswers(): readonly UnprovenAnswer[] {
+      return this.servingMemo?.unprovenAnswers() ?? [];
    }
 
    /**

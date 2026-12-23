@@ -7,7 +7,11 @@
  * pinned in is what flows out of the stage and nothing reads a warehouse.
  */
 
-import type { QueryMaterializer, VirtualMap } from "@malloydata/malloy";
+import type {
+   ModelDef,
+   QueryMaterializer,
+   VirtualMap,
+} from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import {
    type Binding,
@@ -159,6 +163,14 @@ interface Stages {
       prepared: unknown,
       answer: Answer,
    ): Promise<{ runnable: unknown; compiledSource: string | undefined }>;
+   governOrLive(
+      ctx: unknown,
+      admitted: unknown,
+      prepared: unknown,
+      answer: Answer,
+      pinned: Pinned,
+   ): Promise<{ answer: Answer; unproven?: unknown }>;
+   noteUnproven(ctx: unknown, unproven: unknown): void;
    execute(
       ctx: unknown,
       args: unknown,
@@ -363,10 +375,10 @@ describe("the query pipeline over a fake leg list", () => {
             databaseRead: new Set(),
          };
          await expect(
-            s.govern(ctx, admitted, prepared, routedAnswer),
+            s.governOrLive(ctx, admitted, prepared, routedAnswer, s.pin()),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          await expect(
-            s.govern(ctx, admitted, prepared, LIVE_ANSWER),
+            s.governOrLive(ctx, admitted, prepared, LIVE_ANSWER, s.pin()),
          ).rejects.toBeInstanceOf(AccessDeniedError);
          expect(
             await harness.collectAttributes("publisher_query_route_total"),
@@ -375,6 +387,141 @@ describe("the query pipeline over a fake leg list", () => {
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
       }
+   });
+
+   describe("govern: a stored answer refused, whose query live admits", () => {
+      const unproven = AccessDeniedError.inheritedFilterUnverified(
+         "orders",
+         "unresolved_declaration",
+      );
+      /** Governs `routed` with `refusal`, on a file exporting `orders`. */
+      const governing = async (
+         refusal: Error,
+         request: Record<string, unknown> = {},
+         extra: Partial<Binding> = {},
+      ) => {
+         const fake = host([], {
+            modelDef: () => ({ exports: ["orders"] }) as unknown as ModelDef,
+         });
+         const requests: {
+            bypassAlreadyNoted?: boolean;
+            unfollowedGoesLive?: boolean;
+         }[] = [];
+         const serving = new ModelServing({
+            ...fake.host,
+            governor: {
+               ...(fake.host.governor as object),
+               // The declared name a renamed export hides.
+               resolveAuthorizeSourceFromRunnable: async () => "orders_raw",
+               govern: async (
+                  asked: { bypassAlreadyNoted?: boolean },
+                  target: { runnable: unknown },
+               ) => {
+                  requests.push(asked);
+                  if (target.runnable !== prepared.liveRunnable) throw refusal;
+                  return {
+                     runnable: target.runnable,
+                     decision: { grafts: [], enforced: [] },
+                  };
+               },
+            },
+         } as unknown as ModelServingHost);
+         const s = serving as unknown as Stages;
+         const ctx = ctxOf(request);
+         const outcome = await s
+            .governOrLive(
+               ctx,
+               admitted,
+               prepared,
+               {
+                  leg: "served",
+                  considered: [{ kind: "served", outcome: "used" }],
+                  answer: answer({
+                     shapeBindings: [binding("orders_raw", extra)],
+                  }),
+                  pastEntryPointGate: false,
+                  runFailed: false,
+                  databaseRead: new Set(),
+               },
+               s.pin(),
+            )
+            .then(
+               (r) => {
+                  if (r.unproven) s.noteUnproven(ctx, r.unproven);
+                  return r.answer.leg;
+               },
+               (error: unknown) => error,
+            );
+         return { outcome, requests, reported: serving.unprovenAnswers() };
+      };
+
+      it("is governed again as live when the check could not follow a filter, without a second bypass audit line", async () => {
+         const { outcome, requests } = await governing(unproven);
+         expect(outcome).toBe("live");
+         expect(requests.map((r) => r.bypassAlreadyNoted)).toEqual([
+            false,
+            true,
+         ]);
+         // The stored attempt's denial is live's to count.
+         expect(requests.map((r) => r.unfollowedGoesLive)).toEqual([
+            true,
+            false,
+         ]);
+      });
+
+      it.each([
+         ["a lock", AccessDeniedError.forSource("orders", "lock")],
+         ["a row filter", AccessDeniedError.forSource("orders", "row_filter")],
+         [
+            "a filter found to read another field",
+            AccessDeniedError.inheritedFilterUnverified(
+               "orders",
+               "redefined_field",
+            ),
+         ],
+         [
+            "a check that itself failed",
+            AccessDeniedError.inheritedFilterUnverified(
+               "orders",
+               "check_failed",
+            ),
+         ],
+         ["a programming error", new TypeError("x is undefined")],
+      ])("stays refused by %s", async (_name, refusal) => {
+         const { outcome, requests, reported } = await governing(refusal);
+         expect(outcome).toBe(refusal);
+         expect(requests).toHaveLength(1);
+         expect(reported).toEqual([]);
+      });
+
+      it("stays refused when a table it read refuses live", async () => {
+         const { outcome, requests } = await governing(
+            unproven,
+            {},
+            { freshnessFallback: "refuse" },
+         );
+         expect(outcome).toBe(unproven);
+         expect(requests.map((r) => r.unfollowedGoesLive)).toEqual([false]);
+      });
+
+      it("reports the exported name the caller queried, never another", async () => {
+         const reportedFor = async (request: Record<string, unknown>) =>
+            (await governing(unproven, request)).reported;
+         const named = [{ leg: "served", queriedAs: "orders" }] as const;
+         expect(await reportedFor({})).toEqual(named);
+         expect(
+            await reportedFor({
+               query: undefined,
+               sourceName: "orders",
+               queryName: "by_day",
+            }),
+         ).toEqual(named);
+         expect(
+            await reportedFor({
+               query: "source: mine is orders extend {}\nrun: mine -> by_day",
+            }),
+         ).toEqual([{ leg: "served" }]);
+      });
    });
 
    it("span: names how a query was served as the metrics do, with what it was measured on", () => {

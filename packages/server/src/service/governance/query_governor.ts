@@ -147,6 +147,7 @@ import {
 import { decideLock, type LockOutcome } from "./authorize_lock";
 import { type HydrationRuntime } from "../model/model_runtime";
 import { errMessage } from "../../utils";
+import { UNFOLLOWED_FILTER_REASONS } from "../../inherited_filter_reasons";
 
 /** One caller join the live query reaches, and what it resolves to. */
 type ResolvedCallerJoin = {
@@ -325,6 +326,8 @@ export interface GovernRequest {
    reprovesGivenTerms?: boolean;
    /** See `authorizeAndBindRunnable`'s options. */
    bypassAlreadyNoted?: boolean;
+   /** See `authorizeAndBindRunnable`'s options. */
+   unfollowedGoesLive?: boolean;
    /**
     * The caller will never execute what comes back (`/compile`); see
     * `authorizeAndBindRunnable`'s options.
@@ -440,6 +443,8 @@ export interface GovernorHost {
 /** The info line an unverified inherited filter is logged under, by kind. */
 const INHERITED_FILTER_DENY_LINE = {
    where: "Inherited where: could not be verified; denying",
+   stored_where:
+      "Inherited where: could not be verified on a stored answer; checking the query live",
    access_filter: "Inherited access filter could not be verified; denying",
 } as const;
 
@@ -889,6 +894,7 @@ export class QueryGovernor {
                   ? { runnable: live, region: request.callerRegion }
                   : undefined,
             bypassAlreadyNoted: request.bypassAlreadyNoted,
+            unfollowedGoesLive: request.unfollowedGoesLive,
          },
       );
       // The runnable just decided, read by the proofs below; only `governed`
@@ -3102,6 +3108,12 @@ export class QueryGovernor {
           * audit line and counter tick, nothing else.
           */
          bypassAlreadyNoted?: boolean;
+         /**
+          * The caller governs the query again as live when an inherited
+          * filter cannot be followed ({@link UNFOLLOWED_FILTER_REASONS}), so
+          * that throw is not counted as a denial: live's own decision is.
+          */
+         unfollowedGoesLive?: boolean;
       },
    ): Promise<CallerRunnable> {
       // Bypass skips the gate walk but not the source-name resolution (the
@@ -3119,6 +3131,7 @@ export class QueryGovernor {
             new Set(),
             "entry_point",
             options?.callerJoins?.region,
+            options.unfollowedGoesLive,
          );
          // Nothing was evaluated; the record names the gates the walk found
          // in force and skipped.
@@ -3200,6 +3213,7 @@ export class QueryGovernor {
          new Set(),
          rowLevel.length > 0 ? siteOf(rowLevel[0]) : undefined,
          options?.callerJoins?.region,
+         options?.unfollowedGoesLive,
       );
       if (rowLevel.length === 0) return bound(runnable);
 
@@ -3228,6 +3242,7 @@ export class QueryGovernor {
          givens,
          options.recompile,
          options.callerJoins?.region,
+         options.unfollowedGoesLive,
       );
       return bound(recompiled);
    }
@@ -3252,6 +3267,7 @@ export class QueryGovernor {
          }>,
       ) => QueryMaterializer,
       region: CallerRegion | undefined,
+      unfollowedGoesLive?: boolean,
    ): Promise<QueryMaterializer> {
       const siteOf = (graft: RowLevelGraftEntry): AuthorizeGateSite =>
          graft.callerJoinPath ? "caller_join" : "entry_point";
@@ -3288,6 +3304,7 @@ export class QueryGovernor {
             new Set(rowLevel.map((r) => r.condition)),
             siteOf(rowLevel[0]),
             region,
+            unfollowedGoesLive,
          );
          this.rowLevelFilteredRunnables.set(recompiled, rowLevel);
          return recompiled;
@@ -3807,6 +3824,7 @@ export class QueryGovernor {
       alreadyProven: ReadonlySet<FilterCondition> = new Set(),
       site: AuthorizeGateSite = "entry_point",
       callerRegion?: CallerRegion,
+      unfollowedGoesLive = false,
    ): Promise<void> {
       const {
          struct,
@@ -3848,7 +3866,6 @@ export class QueryGovernor {
             pipeline,
          );
       } catch (err) {
-         recordRowLevelGateDecision("denied_by_gate", site);
          // The MODEL alias, never the raw struct name: on a table source
          // `name` is the physical table identifier (`duckdb:orgtable`).
          const named = struct ?? target;
@@ -3856,12 +3873,18 @@ export class QueryGovernor {
          const message = errMessage(err);
          const unverified =
             err instanceof InheritedFilterUnverifiedError ? err : undefined;
+         const goesLive =
+            unfollowedGoesLive &&
+            UNFOLLOWED_FILTER_REASONS.has(
+               unverified?.reason ?? inheritedFilterReasonOf(message),
+            );
+         if (!goesLive) recordRowLevelGateDecision("denied_by_gate", site);
          throw this.inheritedFilterDenial(
             label,
             unverified,
             message,
             callerRegion,
-            "where",
+            goesLive ? "stored_where" : "where",
          );
       }
    }
@@ -3900,18 +3923,21 @@ export class QueryGovernor {
     * The denial for a filter `source` inherits that could not be verified on
     * it (an author `where:`, or an `#(access_filter)` the model's own text
     * rebinds): counted, and logged at info with what the author needs to
-    * find it, while the caller is told only the reason class.
+    * find it, while the caller is told only the reason class. `stored_where`
+    * is a stored answer's, whose query is checked again as live: logged, and
+    * not counted.
     */
    private inheritedFilterDenial(
       source: string,
       unverified: InheritedFilterUnverifiedError | undefined,
       message: string,
       callerRegion: CallerRegion | undefined,
-      kind: "where" | "access_filter",
+      line: keyof typeof INHERITED_FILTER_DENY_LINE,
    ): AccessDeniedError {
       const reason = unverified?.reason ?? inheritedFilterReasonOf(message);
-      recordInheritedFilterUnverified(reason);
-      logger.info(INHERITED_FILTER_DENY_LINE[kind], {
+      const kind = line === "access_filter" ? "access_filter" : "where";
+      if (line !== "stored_where") recordInheritedFilterUnverified(reason);
+      logger.info(INHERITED_FILTER_DENY_LINE[line], {
          modelPath: this.modelPath,
          source,
          reason,

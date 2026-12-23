@@ -10880,6 +10880,7 @@ components:
         - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
+        - ACCESS_UNPROVEN
       description: "Why a table could not answer a query. `NOT_BUILT`, it is not bound to this version yet; `NOT_SERVED`,
         its serve verdict is `live`, so it answers no query (the candidate's `code` names the verdict's reason), or it
         otherwise serves and the served copy declined this one query on it; `OPTED_OUT`, the queried source opts out
@@ -10893,7 +10894,8 @@ components:
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
         `STALE`, it is past its freshness bound (its `freshness.max`, else twice its window; a table past only its window is read, the answer marked stale); `READ_FAILED`, it was chosen but reading it failed at run time and
-        the query was answered live. Like every `reason` in this API, a code from a closed list; new codes may be
+        the query was answered live; `ACCESS_UNPROVEN`, a filter the queried source inherits could not be proven on its
+        answer, so the query was checked again in full and answered live. Like every `reason` in this API, a code from a closed list; new codes may be
         added, so a client treats an unknown one as a skip it cannot explain."
 
     SlotScope:

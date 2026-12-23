@@ -662,6 +662,7 @@ function declaring(
       persistedViewBuilds: () => [],
       servedCopyProblems: () => [],
       gateLoadWarnings: () => [],
+      unprovenAnswers: () => [],
       physicalTableReads: () => [],
       storedColumnTypeMismatches: () => [],
       getModelDef: () => ({ contents }),

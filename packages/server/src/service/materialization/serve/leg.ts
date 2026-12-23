@@ -52,6 +52,7 @@ import {
 import type { StoreFailureFallback } from "../domain/freshness";
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
+import type { LegDecline } from "../domain/leg_decline";
 import { assertSameCompositeMember } from "./composite_member";
 import type { RollupVariantServe } from "./rollup_variants";
 import type { ServedCopyServe } from "./served_copy_serve";
@@ -351,6 +352,50 @@ function servedLeg(servedCopy: ServedCopyServe): Leg {
 /** The same answer after its stored run failed and the live retry ran. */
 export function liveFallbackAnswer(answer: RoutedAnswer): Answer {
    return Object.freeze({ ...answer, runFailed: true });
+}
+
+/** The decline code of a leg whose answer governance could not prove. */
+export const ACCESS_UNPROVEN_DECLINE = {
+   rollup: "rollup_access_unproven",
+   view: "view_access_unproven",
+   query: "query_access_unproven",
+   served: "served_copy_access_unproven",
+} as const satisfies Record<LegKind, LegDecline["code"]>;
+
+/** A stored answer governance could not prove, whose query live answered. */
+export interface UnprovenAnswer {
+   readonly leg: LegKind;
+   /** The exported name the caller queried, when the query names one. */
+   readonly queriedAs?: string;
+}
+
+/**
+ * The live answer in place of a routed one governance could not prove: the
+ * leg is recorded skipped, naming the rollup or the tables it had read.
+ */
+export function unprovenAnswer(answer: RoutedAnswer): Answer {
+   const code = ACCESS_UNPROVEN_DECLINE[answer.leg];
+   const { rollupMember, tablesRead } = answer.answer;
+   return Object.freeze({
+      leg: "live" as const,
+      considered: answer.considered.map((c) =>
+         c.kind === answer.leg && c.outcome === "used"
+            ? {
+                 kind: c.kind,
+                 outcome: "skipped" as const,
+                 reason: "does_not_answer" as const,
+                 code,
+                 ...(rollupMember
+                    ? { members: { [rollupMember]: { code } } }
+                    : {}),
+                 ...(tablesRead?.length
+                    ? { tableIds: tablesRead.map((b) => b.virtualHandle) }
+                    : {}),
+              }
+            : c,
+      ),
+      databaseRead: new Set<string>(),
+   });
 }
 
 /** The answer with the manifest entries its answering run read. */

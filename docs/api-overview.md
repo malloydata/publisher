@@ -192,7 +192,9 @@ does from the status. The fields the REST body carries beside `reason` (`refusal
 A gate's refusal is a **403 with `reason: ACCESS_DENIED`**: supply the givens the gate reads.
 A **403 with `reason: INHERITED_FILTER_UNVERIFIED`** is not a gate's: a `where:` the source
 inherits could not be verified on it, or an `#(access_filter)` it inherits reads a field the model's
-own text moved, so the model needs fixing and givens do not help. The message names the reason class.
+own text moved, so the model needs fixing and givens do not help. The message names the reason class. Where the check
+only could not follow the `where:` on a stored table's answer, the query is answered live instead
+(path report reason `ACCESS_UNPROVEN`), except an index query, which keeps the 403.
 
 A query sent with **`queryClass: index`** (the class a dimensional-index build sets) on a source that
 declares a stored table of its own (`#(materialize)` on the source; an extension of
