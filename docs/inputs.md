@@ -760,7 +760,8 @@ stays loaded, serving nothing, as when every source is refused. A failed `index.
 version whole (422 `VERSION_LOAD_REFUSED`, `load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
 what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
 that could not be found or answered, an error with no diagnostics) fails the load as before, so the
-next load tries again rather than serving a cached refusal. Built in 0.25.0. A
+next load tries again rather than serving a cached refusal. Malloy does not say why a `.sql()`
+source's schema could not be fetched, so one whose SQL is itself wrong fails the load too. Built in 0.25.0. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 
