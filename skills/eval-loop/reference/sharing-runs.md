@@ -7,9 +7,8 @@ KB per case, and nothing in git reads it back.
 
 - **On your machine**, a run stays in the set's workdir
   (`~/.malloy-eval/<set>-<hash>/runs/<label>/` unless `eval.toml` sets
-  `[paths] workdir`). `eval.py runs --set <set>` lists them,
-  `eval.py versions --set <set>` shows how each package version scored, and
-  `eval.py history --set <set>` builds both as a page.
+  `[paths] workdir`). `eval.py runs --set <set>` lists them, and
+  `eval.py versions --set <set>` shows how each package version scored.
 - **For a team**, a store (below).
 - **In git**, a checkpoint commit names the run's id (`eval.py accept` prints
   it), and `RESULTS.md` (`skill:eval-report`) names the runs it reports.
@@ -62,7 +61,7 @@ byte for byte.
 - **Never in the model's repository.** `check` refuses a store inside it.
 - **The store holds the golden**, so the agent under test must never read it.
   How the answerer is kept from goldens is "Who reads which golden" in
-  `workflows/concepts.md`. A run package or the history page registers on the
+  `workflows/concepts.md`. A run package registers on the
   truth server, never on the model server.
 
 ## Tables for a warehouse

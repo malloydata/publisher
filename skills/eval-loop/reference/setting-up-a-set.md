@@ -244,7 +244,7 @@ text on the golden.
 
 ```bash
 eval.py run --set <set> --label smoke --only <qid>[,<qid>...] --max-turns 40   # a case or two first
-eval.py routine --kind quality --set <set> --label baseline-01   # run, diagnose, package, history
+eval.py routine --kind quality --set <set> --label baseline-01   # run, diagnose, package
 eval.py routine --kind speed --set <set> --label baseline-01-perf   # time its passing queries
 ```
 

@@ -216,7 +216,7 @@ line.
 | serve the base while a candidate is open (`R measure --rerun` on the base) | check out the base's commit (the branch point, or a kept candidate's commit), rerun, then check the candidate's commit out again |
 | open a pull request | yours to open from that branch, or from the one `R definitions` names; run `R pr --url <url>` once it exists |
 | an editable copy of the history package | `[truth] package_dir` itself; no pull request |
-| the logs query | none locally. For latency, write `workload.jsonl`. For history, `E local-history --set <set> --publisher http://localhost:<port> --out <dir>`, or `--log <server root>/publisher.log` for a server with no logs store (a serve.py model server has none) |
+| the logs query | none locally. For latency, write `workload.jsonl` |
 | a token | none |
 | check a data claim with a query | ask the model server, not the truth server (which answers from the frozen truth model). Use `execute_query` if the `malloy` MCP tools reach the model server, else `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result` |
 

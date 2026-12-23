@@ -133,7 +133,7 @@ class OnePassOneUnsure(unittest.TestCase):
         # Every Python reader of a pass rate asks score_rules.rate: none divides passes by a count of its own.
         own = re.compile(r"(passes|passed|\bp[bc]_?|\bp)(\"\])? / (len\(|\(p \+ f\)|decided|d[bc]_?\b|s\[\"decided\"\])")
         for f in ("boxes/compare.py", "boxes/compare_rules.py", "boxes/keep_answer.py", "routine.py",
-                  "predictions.py", "fixture_values.py"):
+                  "fixture_values.py"):
             hits = [line.strip() for line in (HERE / f).read_text().splitlines() if own.search(line)]
             self.assertEqual(hits, [], f)
 

@@ -84,7 +84,6 @@ class NoSecondCopy(unittest.TestCase):
             "set_audit.py": ["TWO_GROUPS_BELOW", "NEAR_SAME_TEXT", "def tier(", "THREE_GROUP_SHARES = {"],
             "sample_logs.py": ["def same_question(", "def words(", "INSTRUCTION = ", "STOP = "],
             "derive_keys.py": ["def split_of(", "def qid_of("],
-            "build_set.py": ["def qid_for(", "def normal("],
             "../../eval-import/scripts/import_cases.py": ["SPLITS = (\"dev\""],
         }
         for f, names in gone.items():

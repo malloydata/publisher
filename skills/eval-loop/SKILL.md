@@ -51,7 +51,6 @@ Read the file when you reach the moment, not the summary here.
 | quoting a number, voids, the band, an unstable question | `reference/measurement.md` |
 | does `get_context` return the right fields, no answerer | `reference/retrieval-replay.md` |
 | keeping or sharing runs, comparing package versions | `reference/sharing-runs.md` |
-| optimizing the model, the optimization package, production logs | `reference/optimization-loop.md` |
 | query speed, simulating a table | `reference/query-performance.md` |
 | cost and bytes; what a stored latency number means | `reference/cost-model.md`, `reference/latency-data.md` |
 | an optimize workflow | `workflows/concepts.md`, `reference/recording.md`, then the workflow's file |

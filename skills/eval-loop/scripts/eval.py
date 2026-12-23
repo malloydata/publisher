@@ -13,22 +13,15 @@
   python3 eval.py accept   --set <set-dir> --run fix-01 --run fix-02   # the acceptance rules
   python3 eval.py diagnose --set <set-dir> --label baseline-01
   python3 eval.py package  --set <set-dir> --label baseline-01
-  python3 eval.py history  --set <set-dir>         # every run as one servable page
   python3 eval.py optimize --set <set-dir> --budget-usd 80   # a whole improve-quality run, to a decision, unattended
-  python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, history, share
-  python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, history, share
+  python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, share
+  python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, share
   python3 eval.py push     --set <set-dir> --label baseline-01   # share a run ([store])
   python3 eval.py pull     --set <set-dir>         # every shared run missing here
   python3 eval.py runs     --set <set-dir>         # every run of the set, by kind and version
   python3 eval.py versions --set <set-dir>         # how each package version scored
   python3 eval.py export   --set <set-dir> --label baseline-01   # a run as CSV tables to share
   python3 eval.py import-run --set <set-dir> --from <dir>         # a run rebuilt from those tables
-  python3 eval.py ingest   --set <set-dir> --turns t.jsonl --queries q.jsonl   # production logs into the history tables
-  python3 eval.py local-history --set <set-dir> --publisher http://localhost:4000 --out d/  # a local Publisher's history, for ingest (--log <root>/publisher.log for a server without the logs store)
-  python3 eval.py judge-sample pick --set <set-dir> --label prod-01   # draw production turns to judge; `collect` keeps the verdicts
-  python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
-  python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production
-  python3 eval.py outcomes --set <set-dir>         # what it did, once published and due
 
 Each verb runs one script's `main` with the arguments given, after `--set`
 has picked up the set's eval.toml (skills/eval-answer/scripts/config.py). Any
@@ -54,9 +47,9 @@ for d in ("eval-answer", "eval-loop", "eval-diagnose"):
 import config  # noqa: E402
 
 VERBS = ("check", "serve", "publish", "verify", "run", "replay",
-         "query-replay", "accept", "diagnose", "package", "history", "push", "pull",
-         "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
-         "history-export", "optimize")
+         "query-replay", "accept", "diagnose", "package", "push", "pull",
+         "routine", "runs", "versions", "export", "import-run", "simulate",
+         "optimize")
 
 
 def flag_value(args: list[str], flag: str) -> str | None:
@@ -185,7 +178,7 @@ def run_then_share(verb: str, args: list[str], main) -> int:
 
 def pull_shared(args: list[str]) -> None:
     """Pull the runs the store holds and the workdir does not, before a verb
-    that reads every run. Without it `runs`, `versions` and `history` showed
+    that reads every run. Without it `runs` and `versions` showed
     one laptop's runs under a heading that reads as the team's. A store that
     cannot be reached is said and skipped: the local runs are still worth
     listing."""
@@ -242,10 +235,6 @@ def dispatch(argv: list[str]) -> int:
     if verb == "accept":
         import accept
         return accept.main(rest)
-    if verb == "history":
-        import build_history
-        pull_shared(rest)
-        return build_history.main(rest)
     if verb == "routine":
         import routine
         return routine.main(rest)
@@ -255,29 +244,6 @@ def dispatch(argv: list[str]) -> int:
     if verb == "simulate":
         import simulate
         return simulate.main(rest)
-    if verb == "ingest":
-        import ingest_logs
-        return ingest_logs.main(rest)
-    if verb == "local-history":
-        import local_history
-        return local_history.main(rest)
-    if verb == "hosted-history":
-        print("hosted history comes from your host's skill: it writes prod_queries and "
-              "prod_table_builds rows as JSONL (optimization_package.py's TABLES), and "
-              "`eval.py ingest --queries q.jsonl --builds b.jsonl` takes them.", file=sys.stderr)
-        return 2
-    if verb in ("predict", "outcomes"):
-        import predictions
-        return predictions.main([verb, *rest])
-    if verb == "judge-sample":
-        import judge_sample
-        return judge_sample.main(rest)
-    if verb == "build-set":
-        import build_set
-        return build_set.main(rest)
-    if verb == "history-export":
-        import history_export
-        return history_export.main(rest)
     if verb == "verify":
         import verify_goldens
         return verify_goldens.main(rest)

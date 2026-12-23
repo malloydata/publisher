@@ -15,7 +15,6 @@ agent). There are two kinds, and each reports one number:
                    is answered once more (run --recover)
     4. diagnose    each failure, then cluster them
     5. package     the run's page, on the truth server
-    6. history     the set's history page, rebuilt
 
   speed     times the stored queries again. The number is their total time.
     1. check
@@ -23,7 +22,6 @@ agent). There are two kinds, and each reports one number:
                      first time: the passing queries of the last record run)
     3. diagnose      slow, refused and unbuilt sources, with no agent
     4. package       the replay's page
-    5. history
 
 `--queries <file>` times a file of logged queries in place of the stored
 ones, for speed.
@@ -274,9 +272,9 @@ class Routine:
             print(f"\n! {self.result['shared']}")
 
     def pages(self, *steps: tuple) -> tuple:
-        """The steps that build the run's page and the history page, unless
-        --no-pages: a machine that is thrown away after the run has no one to
-        read them, and may not hold their templates."""
+        """The step that builds the run's page, unless --no-pages: a machine
+        that is thrown away after the run has no one to read it, and may not
+        hold its template."""
         return () if self.a.no_pages else steps
 
     def quality(self) -> tuple[int, str]:
@@ -328,7 +326,7 @@ class Routine:
             ("diagnose", "diagnose", *self.s, "--label", self.label,
              "--verdicts", "no_match"),
             *self.pages(("package", "package", *self.s, "--label", self.label)))
-        for name, *args in later + self.pages(("history", "history", *self.s)):
+        for name, *args in later:
             code = self.do(name, *args)
             if code != 0:
                 # The steps before it ran and were paid for: read the number
@@ -407,8 +405,7 @@ class Routine:
             return NO_NUMBER, (f"the replay is {status}: {n['errors']} of {n['queries']} "
                                f"queries errored. No number is recorded")
         for name, *args in (("diagnose", "diagnose", *self.s, "--label", self.label),
-                            *self.pages(("package", "package", *self.s, "--label", self.label),
-                                        ("history", "history", *self.s))):
+                            *self.pages(("package", "package", *self.s, "--label", self.label))):
             code = self.do(name, *args)
             if code != 0:
                 return STEP_FAILED, f"stopped at {name} (exit {code}); nothing after it ran"
@@ -463,9 +460,8 @@ def main(argv: list[str] | None = None) -> int:
                          "and skip the diagnosis when the run and its judging already "
                          "reached it")
     ap.add_argument("--no-pages", action="store_true",
-                    help="skip building the run's page and the history page (eval.py "
-                         "package and history), as on a hosted machine that is thrown "
-                         "away after the run")
+                    help="skip building the run's page (eval.py package), as on a "
+                         "hosted machine that is thrown away after the run")
     ap.add_argument("--max-turns", default="40")
     ap.add_argument("--parallel", default="4")
     a = ap.parse_args(argv)

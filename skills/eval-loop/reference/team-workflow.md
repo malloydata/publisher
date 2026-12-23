@@ -63,8 +63,8 @@ A retrieval problem is cheaper to fix first with `eval.py replay`
 
 ```bash
 $E publish --set <set>                # the accepted edits, served and built
-$E routine --kind quality --set <set> # check, verify, run, diagnose, package, history, share
-$E routine --kind speed --set <set>   # time the stored queries, diagnose, package, history, share
+$E routine --kind quality --set <set> # check, verify, run, diagnose, package, share
+$E routine --kind speed --set <set>   # time the stored queries, diagnose, package, share
 ```
 
 `publish` publishes the package (with `versioning = true`, as the version its
@@ -96,7 +96,6 @@ and the UTC time.
 | 5 | No number: the run did not finish, stopped at the cost cap, too many cases were voided or unjudged, or no case was decided. |
 
 `eval.py versions` shows how each version scored and how fast its queries ran.
-`eval.py history` builds a page that opens with one line per routine.
 
 ## Alone, or as a team
 

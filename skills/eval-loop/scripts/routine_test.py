@@ -88,7 +88,7 @@ class Kinds(unittest.TestCase):
     def test_quality_runs_its_steps_in_order_and_reports_the_pass_rate(self):
         code, ran, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
         self.assertEqual((code, ran), (0, ["check", "verify", "run", "diagnose",
-                                           "package", "history"]))
+                                           "package"]))
         self.assertEqual((r["kind"], r["exit"], r["number"]["passed"], r["number"]["decided"],
                           r["number"]["passRate"]), ("quality", 0, 1, 2, 0.5))
         self.assertEqual([s["step"] for s in r["steps"]], ran)
@@ -119,12 +119,11 @@ class Kinds(unittest.TestCase):
         _, _, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
         self.assertTrue(r["reason"].startswith("Pass rate: 1 of 2 decided cases passed"), r["reason"])
 
-    def test_no_pages_skips_the_run_page_and_the_history(self):
+    def test_no_pages_skips_the_run_page(self):
         code, ran, _, _ = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)}, "--no-pages")
         self.assertEqual(code, routine.DONE)
         self.assertIn("diagnose", ran)
         self.assertNotIn("package", ran)
-        self.assertNotIn("history", ran)
 
     def test_quality_never_times_queries(self):
         _, ran, _, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
@@ -153,7 +152,7 @@ class Kinds(unittest.TestCase):
     def test_a_case_voided_twice_is_left_out_and_the_routine_exits_4(self):
         code, ran, r, calls = self.go("quality", on={"run": lambda: self.answer_run(
             self.run_dir, "complete", truncated=["b"], recovered=["b"])})
-        self.assertEqual((code, ran[-1]), (4, "history"))
+        self.assertEqual((code, ran[-1]), (4, "package"))
         self.assertIn("voided twice and left out: b", r["reason"])
         self.assertIn("--recover", next(c for c in calls if c[0] == "run"))
 
@@ -172,7 +171,7 @@ class Kinds(unittest.TestCase):
             "quality", None,
             {"run": lambda: self.answer_run(self.run_dir, answererCostUsd=4.5, judgeCostUsd=0.6)},
             "--max-cost-usd", "5")
-        self.assertEqual((code, ran), (4, ["check", "verify", "run", "history"]))
+        self.assertEqual((code, ran), (4, ["check", "verify", "run"]))
         self.assertIn("was not diagnosed", r["reason"])
         self.assertEqual(r["number"]["passed"], 1)
 
@@ -199,7 +198,7 @@ class Kinds(unittest.TestCase):
     def test_speed_times_the_last_record_runs_queries_the_first_time(self):
         self.answer_run(self.work / "runs" / "base")
         code, ran, r, calls = self.go("speed", on={"query-replay": lambda: self.replay_run(self.run_dir)})
-        self.assertEqual((code, ran), (0, ["check", "query-replay", "diagnose", "package", "history"]))
+        self.assertEqual((code, ran), (0, ["check", "query-replay", "diagnose", "package"]))
         replay = next(c for c in calls if c[0] == "query-replay")
         self.assertEqual(replay[replay.index("--from") + 1], str(self.work / "runs" / "base"))
         self.assertNotIn("--baseline", replay)
@@ -230,7 +229,7 @@ class Kinds(unittest.TestCase):
         blocked = {"baseline": "old-perf", "rows_changed": ["a"], "broke": [], "blocked": True}
         code, ran, r, _ = self.go("speed", {"query-replay": 1},
                                   {"query-replay": lambda: self.replay_run(self.run_dir, compare=blocked)})
-        self.assertEqual((code, ran[-1]), (4, "history"))
+        self.assertEqual((code, ran[-1]), (4, "package"))
         self.assertIn("1 stored answer(s) changed rows", r["reason"])
         # Not shared, and not tomorrow's baseline: the change would read as settled.
         self.assertIn("not shared: 1 stored answer(s) changed rows", r["shared"])

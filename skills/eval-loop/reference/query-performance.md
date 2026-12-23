@@ -130,8 +130,9 @@ cached result, reading 0 bytes. When the warm-up read bytes and the repeats
 read none, the replay reports the warm-up's time (`result_cache: repeats`).
 When the warm-up read none too, no call timed it: the query is listed under
 `cached_every_call`. Replay queries the cache has not seen (the same views
-with other filter values), and compare a candidate only on queries its
-tables answer.
+with other filter values), or pass `--cold`, which sends each timed call of a
+query answered live with a new always-true filter. Compare a candidate only on
+queries its tables answer.
 
 ## 2. What counts as slow
 
@@ -334,7 +335,15 @@ the grain (`join_not_in_grain`). Run it on every candidate before building.
 
 The third (`--check ... --against`) sets a simulation against a replay of the
 built candidate: which table answered each query, and the time. Correct a
-wrong coverage or `table_read_ms` before the next simulation.
+wrong coverage or `table_read_ms` before the next simulation. `--against` and
+`--calibrate` refuse a replay made under simulated materialization.
+
+`simulate` cannot propose the tables of a change to the model's shape. Write
+them in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
+`answers` (the qids the change rewrote to read this table), `requires` (the
+tables it is built on), and `build_ms` and `build_bytes` (one build's cost).
+Such a table is shown as its own option, never picked unless
+`allow_model_changes = true`.
 
 ### Exact coverage under simulated materialization
 
@@ -362,6 +371,18 @@ predicted.
 `not_knowable_locally`. `options.csv` keeps queries and runs served, rows,
 size, build cost a day, time saved a day, and `changes_shape`. Show those,
 with their basis, before proposing a table.
+
+### Against a hosted Publisher
+
+Name the server with `--publisher`, `--environment` and `--package` (or
+`--target-version`). Set `EVAL_PUBLISHER_TOKEN` to a token for that
+environment first (your host's own skill or CLI covers getting one); it is
+sent as a bearer token and never printed. It is sent only over `https://`, or
+over `http://` to this machine. To any other host over plain `http://` the run
+stops, because the token could be read on the way; on a private network you
+trust, `EVAL_PUBLISHER_ALLOW_INSECURE_TOKEN=1` sends it anyway. A live hosted
+query can move more than the default band between two replays of an unchanged
+package: measure the band first (section 2).
 
 ## 5. Improve, and accept
 

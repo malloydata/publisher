@@ -20,8 +20,8 @@ From cheapest to dearest:
 3. **Full run**: the whole set, nightly or when a package version is
    published. It is the stored baseline a targeted run is compared against
    (`--baseline record`). Batch several fixes into one full run.
-   `eval.py routine --kind quality` runs check, verify, run, diagnose, package
-   and history, stopping at the first step that fails; `--kind speed` does the
+   `eval.py routine --kind quality` runs check, verify, run, diagnose and
+   package, stopping at the first step that fails; `--kind speed` does the
    same for a query replay. `reference/team-workflow.md` is the day-to-day
    version.
 

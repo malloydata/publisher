@@ -209,7 +209,7 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         model = r.get("modelPath") or default_model
         qid = line_qid(r, default_model)
         count = r.get("count", 1)
-        # A count is runs a day when workload_from_logs.py or build_set.py
+        # A count is runs a day when workload_from_logs.py
         # wrote the file, so a fraction (0.4286, three runs over a week) is valid.
         if (not isinstance(count, (int, float)) or isinstance(count, bool) or count != count
                 or count <= 0 or count == float("inf")):
