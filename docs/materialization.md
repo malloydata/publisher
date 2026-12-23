@@ -2005,7 +2005,8 @@ The access checks then run on the answer itself. One of them proves that each `w
 inherits still reads the field it was written against, and it can fail to find where a filter was
 declared: a rollup's source that inherits a `where:` from a base whose file the queried `index.malloy`
 does not import, or from a base in the same file as the source itself, for example. (With the base in
-a file of its own, a bare `import` of that file is enough; it need not be exported.) The query is then checked again in full as a live query, and answered live or
+a file of its own, a bare `import` of that file is usually enough; it need not be exported. The base
+must be a named source, and a rollup on an unexported source can still be answered live.) The query is then checked again in full as a live query, and answered live or
 refused as live refuses it. The skip is `ACCESS_UNPROVEN` in the path report, with `declineCode`
 `rollup_access_unproven`, `view_access_unproven`, `query_access_unproven` or
 `served_copy_access_unproven`. The package carries a `materialization-answer-unproven` warning naming

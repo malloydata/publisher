@@ -2244,6 +2244,8 @@ export class ModelServing {
                ? { ...governRequest.ceiling, answeredBy: undefined }
                : undefined,
             bypassAlreadyNoted: true,
+            // A refusal here is final: nothing runs after it.
+            unfollowedGoesLive: false,
          },
          { runnable: prepared.liveRunnable, live: prepared.liveRunnable },
       );

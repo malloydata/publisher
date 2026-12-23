@@ -922,7 +922,7 @@ export function unprovenAnswerWarnings(models: Models): ApiPackageWarning[] {
             `A query${queriedAs ? ` on \`${queriedAs}\`` : ""} was answered live instead of from ${LEG_TABLE[leg]}: ` +
             `a filter the source inherits could not be proven on the stored answer. ` +
             `The rows are right, but the stored table is not used. ` +
-            `Publisher finds the filter when it is declared in a file of its own that this file imports: a bare \`import\` is enough. ` +
+            `Publisher usually finds the filter when it is declared on a named source in a file of its own that this file imports; a bare \`import\` will do. ` +
             `The server log names the filter.`,
       })),
    );

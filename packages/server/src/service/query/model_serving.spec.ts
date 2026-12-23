@@ -586,7 +586,8 @@ describe("the query pipeline over a fake leg list", () => {
          answer: routedAnswer,
          governed: {
             runnable: failing,
-            request: { ceiling: undefined },
+            // As govern() leaves it for a stored answer.
+            request: { ceiling: undefined, unfollowedGoesLive: true },
             decision: { grafts: [], enforced: [] },
             compiledSource: "orders",
          },
@@ -599,6 +600,8 @@ describe("the query pipeline over a fake leg list", () => {
          graftScope: undefined,
          routedPastEntryPointGate: false,
          bypassAlreadyNoted: true,
+         // Its refusal is final, so it is counted and logged as a denial.
+         unfollowedGoesLive: false,
       });
    });
 
