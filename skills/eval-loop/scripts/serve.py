@@ -570,9 +570,9 @@ def lay_record(cfg: config.Config) -> str | None:
     form = history_model.form_of(cfg.set_dir)
     if not form:
         return None
-    import record
+    import record_schema
     have = home / "record.malloy"
-    if have.is_file() and have.read_text() == record.RECORD_FILES[form].read_text():
+    if have.is_file() and have.read_text() == record_schema.RECORD_FILES[form].read_text():
         return None
     return history_model.place_record(home, form)
 

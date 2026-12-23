@@ -24,6 +24,7 @@ import definitions  # noqa: E402
 import optimize  # noqa: E402
 import optimize_test  # noqa: E402
 import record  # noqa: E402
+import refusals  # noqa: E402
 
 VALUE = "4711931"           # a working golden's value, and no one may show it
 HELD = "how many are zz-held-out?"
@@ -130,7 +131,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         for f in self.out.glob("*.csv"):
             self.assertNotIn("is_active", f.read_text(), f.name)
         # Its cost counts, and R end lists it apart from the kept edit.
-        self.assertGreaterEqual(st["agent_usd"], 0.7)
+        self.assertEqual(st["definitions_usd"], 0.7)
         self.assertIn("new definition to approve, not measured: active user (q1)", self.err)
         self.assertIn("question for a person: churn (q1): When has a user churned?", self.err)
         self.assertEqual(json.loads((self.out / "optimize.json").read_text())["definitions"],
@@ -178,7 +179,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.killed("checked")
         (self.repo / "m.malloy").write_text("source: s\n// mine\n")   # an edit made since: never written over
         begin = ("begin", "--task", "improve-quality", "--target", optimize_test.TARGET, "--new")
-        with self.assertRaises(record.Refused) as e:
+        with self.assertRaises(refusals.Refused) as e:
             self.R(*begin)
         self.assertIn("the model's files have changed since", str(e.exception))
         self.git("checkout", "--", "m.malloy")
@@ -316,6 +317,10 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertIn("R definitions", record.end_steps(a, record.State.load(self.out), "done")[0])
         self.R("definitions")
         self.assertIn("a pull request of branch eval/", record.end_steps(a, record.State.load(self.out), "done")[0])
+        # What it cost is R definitions' own (a real run called it eval.py optimize's, which never ran).
+        steps = dict(record.spend_by_step(a, record.State.load(self.out)))
+        self.assertEqual(steps.get("R definitions"), 0.7)
+        self.assertFalse([k for k in steps if "optimize" in k])
         self.assertEqual(self.text(), "source: s\n// base\n")
         self.assertIn("tries no more", self.refused("candidate", "--targets", "q1", "--title", "t"))
 
@@ -333,14 +338,14 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
             with self.subTest(name):
                 was = (self.repo / name).read_text() if (self.repo / name).exists() else None
                 (self.repo / name).write_text(text)
-                with self.assertRaises(record.Refused) as e:
+                with self.assertRaises(refusals.Refused) as e:
                     model()
                 self.assertIn(name, str(e.exception))
                 self.assertIn("no answer check confirmed", str(e.exception))
                 # Committed, it is still a change nothing measured.
                 self.git("add", "-A")
                 self.git("commit", "-qm", "later")
-                self.assertRaises(record.Refused, model)
+                self.assertRaises(refusals.Refused, model)
                 self.git("reset", "-q", "--soft", "HEAD~1")
                 self.git("reset", "-q")
                 (self.repo / name).unlink() if was is None else (self.repo / name).write_text(was)
@@ -378,7 +383,7 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         with mock.patch.object(record, "confirm_due", lambda st: []):
             self.assertEqual(model_now(), ("candidate", "c1"))
             (model / "n.malloy").write_text("source: n\n")
-            with self.assertRaises(record.Refused) as e:
+            with self.assertRaises(refusals.Refused) as e:
                 model_now()
             self.assertIn("n.malloy", str(e.exception))
 

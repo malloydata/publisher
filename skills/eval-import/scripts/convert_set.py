@@ -177,13 +177,13 @@ def restamp(set_dir: pathlib.Path, cases: list[dict[str, Any]]) -> None:
     """A case pulled from storage names its stored golden row's hash
     (`goldenSha`); a converted golden is new content, so its stamp names the
     row it makes now (eval-loop set_store.golden_row)."""
-    import record  # noqa: E402
+    import record_io  # noqa: E402
     import set_store  # noqa: E402
     for c in cases:
         if c.get("goldenSha") and isinstance(c.get("golden"), dict):
             row = set_store.golden_row(c, ledger.read_gold_record(set_dir, c["qid"]), "t", "", "")
             if row:
-                c["goldenSha"] = record.content_sha(row)
+                c["goldenSha"] = record_io.content_sha(row)
 
 
 def convert(set_dir: pathlib.Path, write: bool = False) -> dict[str, Any]:

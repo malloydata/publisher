@@ -16,7 +16,7 @@ source: measurement_counted is measurement_totals extend {
   where: not voided
 }
 
-#(doc) The base each latency confirm replay was compared with, as the confirm stored its Comparison (record.py confirm_comparison): `base_kind` says which (record.BASE_KINDS: beside, same_run or baseline). The newest Comparison of a confirm.
+#(doc) The base each latency confirm replay was compared with, as the confirm stored its Comparison (record.py confirm_comparison): `base_kind` says which (record_schema.BASE_KINDS: beside, same_run or baseline). The newest Comparison of a confirm.
 source: confirm_base is comparison -> {
   where: instrument = 'replay' and candidate_run_id != ''
   group_by: candidate_run_id, base_run_id, base_kind, `at`, comparison_id
@@ -28,7 +28,7 @@ source: confirm_base is comparison -> {
   primary_key: candidate_run_id
 }
 
-#(doc) One row per candidate the history shows: where it got to (`status`, record.py EVENTS: its newest outcome, a release step when it was kept or never decided, else the furthest life event it reached), why (`reason`, decide_rules.REASONS), and its effect. Effect, defined once: measured when a candidate or confirm run is linked (a confirm wins: it measured the published version), else the prediction. Quality in questions passed over the whole set, for each of the two tries (`base_a` to `cand_a`, `base_b` to `cand_b`, of `out_of` asked); a try measured in parts is the sum of its parts. Latency in total milliseconds. `undecided`: still open though its run is no longer running, so the run stopped before the keep rule decided it; `stop_reason` says why, when the run stored a reason (the app says it in words).
+#(doc) One row per candidate the history shows: where it got to (`status`, record_schema.EVENTS: its newest outcome, a release step when it was kept or never decided, else the furthest life event it reached), why (`reason`, decide_rules.REASONS), and its effect. Effect, defined once: measured when a candidate or confirm run is linked (a confirm wins: it measured the published version), else the prediction. Quality in questions passed over the whole set, for each of the two tries (`base_a` to `cand_a`, `base_b` to `cand_b`, of `out_of` asked); a try measured in parts is the sum of its parts. Latency in total milliseconds. `undecided`: still open though its run is no longer running, so the run stopped before the keep rule decided it; `stop_reason` says why, when the run stored a reason (the app says it in words).
 source: candidate_status is candidate_as_stored extend {
   primary_key: candidate_id
   // A latency change's confirm replay and the base it was compared with: the stored facts confirm_run_id and baseline_run_id.

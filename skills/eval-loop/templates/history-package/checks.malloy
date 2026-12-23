@@ -1,6 +1,6 @@
 ##! experimental.aggregate_order_by
 // The checks: two tries of one model, and whether their number can be trusted (eval-loop/workflows/concepts.md,
-// "Check"). Each check, its runs and its pass rate per try and split are stored by R check (record.py SCHEMA
+// "Check"). Each check, its runs and its pass rate per try and split are stored by R check (record_schema.py SCHEMA
 // check, check_try_run, check_try_split), and each flip's class by the flip classifier (finding, finding_item).
 // The words for a failed test or a flip's class are the app's (rules.json check_tests, flip_classes).
 import "record.malloy"

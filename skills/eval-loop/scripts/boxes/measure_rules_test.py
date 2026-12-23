@@ -86,7 +86,7 @@ class OneHome(unittest.TestCase):
     """A second copy of a Measure rule fails here."""
 
     def test_the_old_copies_are_gone(self):
-        record = (SCRIPTS / "record.py").read_text()
+        record = "".join((SCRIPTS / f).read_text() for f in ("record.py", "record_schema.py"))
         for gone in ("CAP_MARGIN = ", "CAP_FLOOR_USD = ", "DEFAULT_ANSWER_USD = 0.25", '"--repeats", "3"',
                      "VOID_REASONS = "):
             self.assertNotIn(gone, record, gone)

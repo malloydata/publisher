@@ -459,6 +459,8 @@ class OneHome(unittest.TestCase):
                 "flip_table.py": [r"or 0\.2\b"],
                 "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
                               r"def accept_reasons"],
+                "record_schema.py": [r"^EXPLAIN_WORDS"],
+                "refusals.py": [r"^MAX_TRIES = "],
                 "optimize.py": [r">= 20\b"],
                 "routine.py": [r"default=3,", r"default=1,"],
                 "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],

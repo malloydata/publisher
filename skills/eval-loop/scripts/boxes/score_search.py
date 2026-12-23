@@ -577,7 +577,7 @@ def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
-    """A search verdict's columns beside its status (record.SCHEMA["verdict"]): the reading of the try
+    """A search verdict's columns beside its status (record_schema.SCHEMA["verdict"]): the reading of the try
     that decides it."""
     return {"split": v.get("split"), "search_outcome": v.get("status"), "search_source": v.get("source") or None,
             "search_rank": v.get("rank"), "search_ranked_by": v.get("ranked_by") or None,
