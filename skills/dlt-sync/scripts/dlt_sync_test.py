@@ -1799,6 +1799,12 @@ class RuleBreachTests(unittest.TestCase):
         self.assertEqual(self.breach(rule, {"type": "LEAKY"}), "settings.x.type is not one of its allowed values")
 
 
+    def test_a_key_that_property_names_refuses_is_named_by_its_object_only(self):
+        rule = {"type": "object", "propertyNames": {"pattern": "[a-z]+"}}
+        self.assertIsNone(self.breach(rule, {"a": 1, "b": 2}))
+        self.assertEqual(self.breach(rule, {"a": 1, "LEAKY": 2}), "settings.x holds a key that is not allowed")
+
+
 class ChangedDefaultsTests(unittest.TestCase):
     @staticmethod
     def manifest(header=True, skip=0, limit=None, extra=None):
@@ -1818,6 +1824,30 @@ class ChangedDefaultsTests(unittest.TestCase):
         self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(header=False, skip=1)), ["url.options.header", "url.options.skip"])
         self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(limit=10), older), ["url.limit"])
         self.assertEqual(dlt_sync.support.changed_defaults(older, self.manifest(skip=False)), ["url.options.skip"])  # False == 0, and is not the same default
+
+    def test_a_conditional_default_that_changes_or_goes_is_named_and_one_that_reaches_a_new_value_is_not(self):
+        def manifest(*cases):
+            return {"schema": 1, "builtins": [{"name": "api", "settings": {"p": {"type": "string", "defaults": list(cases)}}}]}
+
+        def case(value, *types, **when):
+            return {"value": value, "when": {"type": list(types), **when}}
+
+        changed = lambda older, newer: dlt_sync.support.changed_defaults(older, newer)
+        older = manifest(case("c", "cursor", "header", body=None))
+        self.assertEqual(changed(older, older), [])
+        self.assertEqual(changed(older, manifest(case("c", "header", "cursor", "new", body=None))), [])
+        self.assertEqual(changed(older, manifest(case("c", "cursor", body=None), case("c", "header", body=None))), [])
+        for newer in (
+            manifest(case("d", "cursor", "header", body=None)),
+            manifest(case("c", "cursor", body=None)),
+            manifest(case("c", "cursor", "header")),
+            manifest(case("c", "cursor", "header", other=None)),
+            manifest(),
+            {"schema": 1, "builtins": [{"name": "api", "settings": {"p": {"type": "string", "default": "c"}}}]},
+        ):
+            self.assertEqual(changed(older, newer), ["api.p"], newer)
+        for value, other in ((False, 0), (None, 0)):
+            self.assertEqual(changed(manifest(case(value, "offset")), manifest(case(other, "offset"))), ["api.p"])
 
     def test_a_setting_or_source_that_is_new_or_gone_changes_no_default(self):
         older = self.manifest()

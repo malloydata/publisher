@@ -13,7 +13,13 @@ from dlt_builtin_testing import SCRIPTS, Support
 COMMITTED = SCRIPTS / "sources" / "manifest.json"
 # What `check_manifest` and `rule_breach` read, and `default`, which the merge-base check compares.
 MANIFEST_KEYS = {"auth", "settings", "secrets", "atLeastOne", "streams"}
-RULE_KEYS = {"type", "required", "default", "enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties", "valueKey"}
+# `role` is what the server checks a credential against; `defaults` is a default that applies only `when`.
+RULE_KEYS = {"type", "required", "default", "defaults", "enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties", "valueKey", "propertyNames", "role"}
+ROLES = {"address", "method", "headers", "params"}
+
+
+def built_in_defaults(manifest: dict, name: str, setting: str) -> list:
+    return next(b for b in manifest["builtins"] if b["name"] == name)["settings"][setting]["defaults"]
 
 
 class ManifestTests(Support):
@@ -41,6 +47,8 @@ class ManifestTests(Support):
             inner = {**rule.get("properties", {})}
             if isinstance(rule.get("additionalProperties"), dict):
                 inner["*"] = rule["additionalProperties"]
+            if "propertyNames" in rule:
+                inner["(names)"] = rule["propertyNames"]
             for name, sub in inner.items():
                 found += unknown(sub, f"{where}.{name}")
             return found
@@ -49,6 +57,35 @@ class ManifestTests(Support):
             self.assertEqual(set(built) - {"name"} - MANIFEST_KEYS, set(), built["name"])
             for key, rule in built["settings"].items():
                 self.assertEqual(unknown(rule, f"{built['name']}.settings.{key}"), [])
+
+    def test_each_built_in_has_one_address_setting_and_names_no_other_role(self):
+        for built in self.manifest()["builtins"]:
+            roles = [rule["role"] for rule in built["settings"].values() if "role" in rule]
+            self.assertLessEqual(set(roles), ROLES, built["name"])
+            self.assertEqual(roles.count("address"), 1, built["name"])
+
+    def test_the_settings_a_credential_is_checked_against_have_their_roles(self):
+        built = {b["name"]: b["settings"] for b in self.manifest()["builtins"]}
+        roles = {name: {key: rule["role"] for key, rule in settings.items() if "role" in rule} for name, settings in built.items()}
+        self.assertEqual(roles["url"], {"url": "address", "params": "params"})
+        self.assertEqual(roles["rest_api"], {"base_url": "address", "method": "method", "headers": "headers", "params": "params"})
+
+    def test_a_default_that_applies_only_sometimes_says_when(self):
+        for built in self.manifest()["builtins"]:
+            pending = list(built["settings"].items())
+            while pending:
+                name, rule = pending.pop()
+                siblings = rule.get("properties", {})
+                pending.extend(siblings.items())
+                for option, inner in siblings.items():
+                    for case in inner.get("defaults", ()):
+                        self.assertEqual(sum(key in case for key in ("value", "from", "required")), 1, f"{name}.{option}")
+                        self.assertNotIn("default", inner, f"{name}.{option}")
+                        for key, value in case["when"].items():
+                            self.assertIn(key, siblings, f"{name}.{option}")
+                            self.assertTrue(value is None if key != "type" else set(value) <= set(siblings["type"]["enum"]), f"{name}.{option}")
+        types = {kind for case in built_in_defaults(self.manifest(), "rest_api", "cursor_format") for kind in case["when"]["$cursorType"]}
+        self.assertEqual(types, set(dlt_sync.CURSOR_TYPES))
 
     def test_the_declared_stream_is_what_the_source_plans(self):
         for built in self.manifest()["builtins"]:

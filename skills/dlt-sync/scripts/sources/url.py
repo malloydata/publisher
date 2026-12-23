@@ -55,7 +55,7 @@ MANIFEST: dict[str, Any] = {
     "auth": ["url"],
     "settings": {
         # https, a host with no userinfo, backslash, control character or space, and no query or fragment, either of which can carry a credential.
-        "url": {"type": "string", "required": False, "pattern": r"^https://[^\s\x00-\x1f\x7f/?#@\\]+(/[^\s\x00-\x1f\x7f?#]*)?$", "maxLength": 2048},
+        "url": {"type": "string", "required": False, "role": "address", "pattern": r"^https://[^\s\x00-\x1f\x7f/?#@\\]+(/[^\s\x00-\x1f\x7f?#]*)?$", "maxLength": 2048},
         "format": {"type": "string", "required": False, "enum": ["csv", "parquet", "xlsx", "json"]},
         "options": {
             "type": "object",
@@ -69,7 +69,7 @@ MANIFEST: dict[str, Any] = {
             },
             "additionalProperties": False,
         },
-        "params": {"type": "object", "required": False, "additionalProperties": {"type": "string"}},
+        "params": {"type": "object", "required": False, "role": "params", "additionalProperties": {"type": "string"}},
     },
     "secrets": {"url": {"required": False}},
     "atLeastOne": [["settings.url", "secrets.url"]],
@@ -124,8 +124,6 @@ SHARED_STRINGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spr
 TIMEOUT = (10, 60)
 
 
-# A number written in at most this many characters is at most 15 digits, which a double always prints back as written.
-EXACT_CHARS = 15
 
 # A duration is staged as float64 seconds, and only if the double's shortest decimal is the duration in the file (`_seconds_of`). A count under 10**15 ticks has
 # at most 15 significant digits, which a double always keeps, so only a count at or past it is tested one value at a time.
@@ -395,7 +393,7 @@ def _inexact(values: pa.Array) -> bool:
     """Whether a value is a number the child's rule refuses a double (it would round, or overflow): the text then stays text, so the digits arrive as they were written.
 
     Only a value that is long or has an exponent can be one, so only those are tried one at a time."""
-    tried = pc.filter(values, pc.or_kleene(pc.greater(pc.utf8_length(values), EXACT_CHARS), pc.match_substring_regex(values, "[eE]")))
+    tried = pc.filter(values, pc.or_kleene(pc.greater(pc.utf8_length(values), dlt_sync_support.EXACT_CHARS), pc.match_substring_regex(values, "[eE]")))
     for text in tried.to_pylist():
         try:
             dlt_sync_support.number_of_text(text)
@@ -492,16 +490,6 @@ def _json(path: Path, _options: dict[str, Any], limits: Limits) -> Iterator[pa.R
     yield from _row_batches(lambda: read(path), limits.maxColumns)
 
 
-def _exact_float(text: str) -> float | str:
-    """A JSON number that has a fraction or an exponent: a double when it prints back as written, else its own text, which types its key text and so keeps its digits as written."""
-    if len(text) <= EXACT_CHARS and "e" not in text and "E" not in text:
-        return float(text)
-    try:
-        return dlt_sync_support.number_of_text(text)
-    except Exception:  # noqa: BLE001 - the child's refusal: a double would round or overflow
-        return text
-
-
 def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
     """The objects of a newline-delimited JSON file with their sizes, one per line; a line is read only up to MAX_OBJECT_BYTES."""
     with open(path, "rb") as handle:
@@ -510,7 +498,7 @@ def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
                 raise StreamFailure("stream-too-large")
             if not line.strip():
                 continue
-            row = json.loads(line, parse_float=_exact_float)
+            row = json.loads(line, parse_float=dlt_sync_support.exact_float)
             if not isinstance(row, dict):
                 raise ValueError("a line is not an object")
             yield row, len(line)
@@ -518,7 +506,7 @@ def _ndjson_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
 
 def _array_rows(path: Path) -> Iterator[tuple[dict[str, Any], int]]:
     """The objects of a top-level JSON array with their text sizes, decoded one at a time."""
-    decoder = json.JSONDecoder(parse_float=_exact_float)
+    decoder = json.JSONDecoder(parse_float=dlt_sync_support.exact_float)
     buffer, pos, started = "", 0, False
     with open(path, encoding="utf-8-sig") as handle:
 

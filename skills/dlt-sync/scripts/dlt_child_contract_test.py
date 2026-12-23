@@ -1263,6 +1263,174 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "finished", "outcome": "failed", "code": events[-1].get("code")})
         return events[-1]["code"], stderr
 
+    # --- the rest_api source
+
+    ISSUE_COLUMNS = [("id", "string"), ("title", "string"), ("updated_at", "timestamptz")]
+
+    def api(self, respond):
+        """A TLS server over `respond(query, headers, mock)`; `mock.lines` and `mock.bodies` are what it was sent."""
+
+        def answer(path, query, headers):
+            status, sent, body = respond(query, headers, mock)
+            return status, sent, body if isinstance(body, bytes) else json.dumps(body).encode()
+
+        mock = self.tls_server(answer)
+        return mock
+
+    def rest_run(self, mock, settings, columns, *, credential=None, secrets=None, **stream):
+        settings = {"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}
+        credential = {} if credential is None else {"credential": {"hosts": [f"127.0.0.1:{mock.port}"], "auth": credential}, "secrets": secrets}
+        for path in self.out.iterdir():
+            path.unlink()
+        return self.run_to_end(self.run_input("rest_api", streams=[self.column_stream("rows", columns, **stream)], settings=settings, **credential))
+
+    def rows_and_codes(self, events):
+        return self.rows_by_stream(events).get("rows", []), [e["code"] for e in events if e["type"] == "stream_failed"]
+
+    def test_the_issue_tracker_tag_pages_a_graphql_query_and_keeps_offset_and_millisecond_rows(self):
+        query = """query($after: String) {
+  issues(after: $after, filter: { updatedAt: { gte: "{incremental.start_value}" } }) {
+    nodes { id title updatedAt } pageInfo { endCursor hasNextPage }
+  }
+}"""
+        stamps = [
+            "1999-12-31T23:59:59Z",  # before the window, and kept by a first pull
+            "2000-02-25T23:00:00-02:00",  # in it, though its text sorts before the bound's
+            "2000-02-26T00:00:00.500Z",  # the same, by milliseconds
+            "2000-03-01T01:00:00+02:00",  # before asOf, though its text sorts after it
+            "2000-03-01T00:00:00Z",  # at asOf
+        ]
+        nodes = [{"id": str(i), "title": f"t{i}", "updatedAt": at} for i, at in enumerate(stamps)]
+
+        def respond(_query, headers, mock):
+            after = json.loads(mock.bodies[-1])["variables"].get("after")
+            some = nodes[:2] if after is None else nodes[2:]
+            return 200, {}, {"data": {"issues": {"nodes": some, "pageInfo": {"endCursor": "c1" if after is None else "c2", "hasNextPage": after is None}}}}
+
+        mock = self.api(respond)
+        settings = {
+            "base_url": f"{mock.base}/",
+            "path": "graphql",
+            "method": "POST",
+            "json": {"query": query, "variables": {"first": 100}},
+            "data_selector": "data.issues.nodes",
+            "columns": {"updated_at": "updatedAt"},
+            "primary_key": ["id"],
+            "cursor": "updated_at",
+            "paginator": {"type": "cursor", "cursor_path": "data.issues.pageInfo.endCursor", "cursor_body_path": "variables.after", "has_more_path": "data.issues.pageInfo.hasNextPage"},
+        }
+        events, stderr = self.rest_run(mock, settings, self.ISSUE_COLUMNS, credential={"type": "bearer"}, secrets={"token": TOKEN}, boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")
+        self.assert_clean(events, stderr)
+        (plan,) = [e for e in events if e["type"] == "planned"]
+        self.assertEqual((plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("merge", "updated_at", ["id"], 1))
+        rows, _ = self.rows_and_codes(events)
+        self.assertEqual([row["id"] for row in rows], ["1", "2", "3"])
+        self.assertEqual(rows[1], {"id": "2", "title": "t2", "updated_at": datetime(2000, 2, 26, 0, 0, 0, 500000, tzinfo=UTC)})
+        sent = query.replace("{incremental.start_value}", "2000-02-26T00:00:00Z")
+        self.assertEqual(mock.lines, ["POST /graphql", "POST /graphql"])
+        self.assertEqual([json.loads(body) for body in mock.bodies], [{"query": sent, "variables": {"first": 100}}, {"query": sent, "variables": {"first": 100, "after": "c1"}}])
+        del mock.bodies[:]
+        events, stderr = self.rest_run(mock, settings, self.ISSUE_COLUMNS, credential={"type": "bearer"}, secrets={"token": TOKEN})
+        self.assert_clean(events, stderr)
+        self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], ["0", "1", "2", "3"], "a first pull is one range with no lower bound")
+        self.assertIn("1970-01-01T00:00:00Z", json.loads(mock.bodies[0])["query"])
+
+    def test_a_coarser_cursor_format_widens_the_request_and_the_rows_outside_the_range_are_dropped(self):
+        stamps = ["2000-02-25T23:59:59Z", "2000-02-26T00:00:00Z", "2000-03-01T11:00:00Z", "2000-03-01T12:00:00Z"]
+        mock = self.api(lambda *_: (200, {}, {"items": [{"id": i, "at": at} for i, at in enumerate(stamps)]}))
+        settings = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until", "cursor_format": "date"}
+        for path in self.out.iterdir():
+            path.unlink()
+        events, stderr = self.run_to_end(self.run_input("rest_api", asOf="2000-03-01T12:00:00Z", settings={"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}, streams=[self.column_stream("rows", [("id", "number"), ("at", "timestamptz")], boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")]))
+        self.assert_clean(events, stderr)
+        self.assertEqual(mock.lines, ["GET /data?since=2000-02-26&until=2000-03-02"])
+        self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], [1.0, 2.0])
+
+    def test_a_first_pull_of_a_number_cursor_that_is_milliseconds_fails_whether_or_not_an_end_is_sent(self):
+        def respond(query, headers, mock):
+            until = query.get("until")
+            return 200, {}, {"items": [{"id": 1, "at": 951000000000}] if until is None or 951000000000 < int(until) else []}
+
+        mock = self.api(respond)
+        for extra in ({}, {"cursor_end_param": "until"}):
+            with self.subTest(extra):
+                events, stderr = self.rest_run(mock, {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", **extra}, [("id", "number"), ("at", "number")])
+                self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
+        mock = self.api(lambda *_: (200, {}, {"items": [{"id": 1, "at": 951868801}]}))  # a second past asOf
+        events, stderr = self.rest_run(mock, {"cursor": "at", "primary_key": ["id"], "cursor_param": "since"}, [("id", "number"), ("at", "number")])
+        self.assert_clean(events, stderr)
+        self.assertEqual((self.rows_and_codes(events), len([e for e in events if e["type"] == "range_complete"])), (([], []), 1))
+
+    def test_a_replace_keyed_by_a_primary_key_keeps_every_row(self):
+        mock = self.api(lambda *_: (200, {}, {"items": [{"id": 1, "note": "a"}]}))
+        events, stderr = self.rest_run(mock, {"primary_key": ["id"]}, [("id", "number"), ("note", "string")])
+        self.assert_clean(events, stderr)
+        (plan,) = [e for e in events if e["type"] == "planned"]
+        self.assertEqual((plan["mode"], plan["cursor"], plan["key"]), ("replace", None, ["id"]))
+        self.assertEqual(self.rows_and_codes(events)[0], [{"id": 1.0, "note": "a"}])
+
+    def test_a_rest_api_pull_fails_by_the_code_of_what_went_wrong_and_stages_nothing(self):
+        other = self.api(lambda *_: (200, {}, {"items": []}))
+        cases = [
+            ("unauthorized", (401, {}, {}), {}, "credential-rejected"),
+            ("forbidden", (403, {}, {}), {}, "source-inaccessible"),
+            ("not found", (404, {}, {}), {}, "source-inaccessible"),
+            ("rate limited", (403, {"Retry-After": "1"}, {}), {}, "source-error"),
+            ("too many requests", (429, {"Retry-After": "1"}, {}), {}, "source-error"),
+            ("only an error", (200, {}, {"error": "no"}), {}, "source-error"),
+            ("a null list", (200, {}, {"items": None}), {"missing_is_empty": True}, "source-error"),
+            ("a repeated next link", (200, {}, {"items": [{"id": 1}], "next": "/data"}), {"paginator": {"type": "json_link"}}, "source-error"),
+            ("a next link to another host", (200, {}, {"items": [], "next": f"{other.base}/data"}), {"paginator": {"type": "json_link"}}, "credential-host-refused"),
+            ("two fields for one column", (200, {}, {"items": [{"updated_at": 1, "updatedAt": 2}]}), {}, "type-mismatch"),
+        ]
+        for label, answer, settings, code in cases:
+            with self.subTest(label):
+                mock = self.api(lambda *_: answer)
+                events, stderr = self.rest_run(mock, settings, [("id", "number"), ("updated_at", "number")])
+                self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
+                self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(other.lines, [])
+        mock = self.api(lambda *_: (200, {}, {"total": 0}))
+        events, stderr = self.rest_run(mock, {"missing_is_empty": True}, [("id", "number")])
+        self.assert_clean(events, stderr)
+        self.assertEqual(self.rows_and_codes(events), ([], []))
+
+    def test_each_rest_api_auth_types_secret_fails_in_a_row_and_is_said_nowhere(self):
+        """The secret sent is echoed in a row, then in the body of an error, then in a next link, which alone stages."""
+
+        def respond(query, headers, mock):
+            if mock.lines[-1].startswith("POST /token"):
+                return 200, {}, {"access_token": ISSUED, "expires_in": 3600}
+            said = f"{headers.get('Authorization') or headers.get('X-Api-Key') or ''} {mock.lines[-1]}"
+            if headers.get("Authorization", "").startswith("Basic "):
+                said += " " + base64.b64decode(headers["Authorization"][6:]).decode()
+            if mock.mode == "row":
+                return 200, {}, {"items": [{"id": 1, "note": said}]}
+            if mock.mode == "error":
+                return 400, {}, {"error": said}
+            return 200, {}, {"items": [{"id": 1, "note": "n"}], "next": None if "page=2" in mock.lines[-1] else f"/data?page=2&echo={quote(said, safe='')}"}
+
+        mock = self.api(respond)
+        for auth, secrets in (
+            ({"type": "bearer"}, {"token": TOKEN}),
+            ({"type": "api_key", "name": "X-Api-Key", "location": "header"}, {"apiKey": TOKEN}),
+            ({"type": "api_key", "name": "key", "location": "query"}, {"apiKey": "k3y 0123/+&=abc"}),
+            ({"type": "http_basic"}, {"username": "user-0123456789", "password": "pass-0123456789"}),
+            ({"type": "oauth2_client_credentials", "accessTokenUrl": f"{mock.base}/token"}, {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}),
+        ):
+            for mock.mode in ("row", "error", "next"):
+                with self.subTest(auth=auth, mode=mock.mode):
+                    events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link"}}, [("id", "number"), ("note", "string")], credential=auth, secrets=secrets)
+                    if mock.mode == "row":
+                        self.assert_secret_in_rows(events, stderr, secrets)
+                    elif mock.mode == "error":
+                        self.assertEqual(self.rows_and_codes(events), ([], ["source-error"]), stderr)
+                        self.assert_not_said(stderr, secrets)
+                    else:
+                        self.assert_clean(events, stderr)
+                        self.assertEqual(len(self.rows_and_codes(events)[0]), 2)
+                        self.assert_not_said(stderr, secrets)
+
     # --- a credential's secret, in what a run stages and what it says
 
     def echo_server(self):

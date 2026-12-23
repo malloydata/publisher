@@ -36,28 +36,32 @@
                "size": 34090
             },
             "scripts/dlt_sync.py": {
-               "digest": "sha256:88ada84411bfd8f44d406c74963eeeed5c2483187b342bc452dadc0bfc6342e4",
-               "size": 155836
+               "digest": "sha256:518570ba854b50816738c511b0644efbb1022ef859cf9dd3bd7a0601c17ed8aa",
+               "size": 156138
             },
             "scripts/dlt_sync.py.lock": {
                "digest": "sha256:fd9ff9fb8504d1fb1ec4c1d189750ccb1618097aad058b3f86618d015d1a0221",
                "size": 192005
             },
             "scripts/dlt_sync_credentials.py": {
-               "digest": "sha256:1a36c2dfbbcd12f4350752a9c331e19adaca7eb9077e9c53b21ae26f765a1364",
-               "size": 14381
+               "digest": "sha256:642b3d363aedc4d30114dce7289e5076832948fa52d03b6e95047c5a89fcec52",
+               "size": 14056
             },
             "scripts/dlt_sync_support.py": {
-               "digest": "sha256:06c1d1b54a4cb4e6d3e0d9d9716b746925576a3637437cadd58608350a65da03",
-               "size": 12351
+               "digest": "sha256:34542306b2fb1e31c7f948c22c02976e6597e75de11a9b82eeb500c11c971ed3",
+               "size": 15014
             },
             "scripts/sources/manifest.json": {
-               "digest": "sha256:c028340b9ca5ecd3b87537364a364f4ae5df93baf413cde775850a516f3bad17",
-               "size": 1729
+               "digest": "sha256:2c449d4b1826e7c5c3578246b545480bf42481dae2ade3bdf13f0cb6a0e2431d",
+               "size": 15188
+            },
+            "scripts/sources/rest_api.py": {
+               "digest": "sha256:838c96ec80d61ef148faf5cdab4e5b7d492a7b4fdc7df7b47ee434145c2b51e1",
+               "size": 25998
             },
             "scripts/sources/url.py": {
-               "digest": "sha256:bc5baa62fe8629fc8c390361d8108fa92afb3d0020f96c9cc3ac15cbbc5ce080",
-               "size": 41910
+               "digest": "sha256:f63cf6e6b451fccf96ae621a7f4ae1748161a531c19b5f70193795b201292310",
+               "size": 41357
             }
          },
          "bodies": {

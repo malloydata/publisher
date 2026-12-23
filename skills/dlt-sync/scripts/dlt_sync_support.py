@@ -6,6 +6,7 @@ Internal to the skill. `dlt_sync.py` runs as `__main__`, so a source cannot impo
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import math
 import re
@@ -19,6 +20,8 @@ INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 HEX_TEXT = re.compile(r"0x[0-9a-fA-F]+")
 DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 MAX_EXACT_INT = 2**53
+# A number written in at most this many characters is at most 15 digits, which a double always prints back as written.
+EXACT_CHARS = 15
 # The JSON types a manifest rule's `type` names.
 MANIFEST_TYPES = {"string": str, "object": dict, "boolean": bool, "integer": int, "array": list}
 # Arrow bytes of nested values converted to Python objects at once: those objects run from 4 to over 100 times the arrow size.
@@ -144,6 +147,16 @@ def number_of_text(text: str) -> float:
         raise mismatch(f"{named} is not a number a double holds exactly") from None
 
 
+def exact_float(text: str) -> float | str:
+    """A JSON number that has a fraction or an exponent: a double when it prints back as written, else its own text, which types its key text and so keeps its digits as written."""
+    if len(text) <= EXACT_CHARS and "e" not in text and "E" not in text:
+        return float(text)
+    try:
+        return number_of_text(text)
+    except Exception:  # noqa: BLE001 - the child's refusal: a double would round or overflow
+        return text
+
+
 def dense_type(kind: Any) -> Any:
     import pyarrow as pa
 
@@ -231,7 +244,7 @@ def nested_to_json(item: Any) -> Iterator[Any]:
 
 
 def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
-    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties, additionalProperties and valueKey), as text that names `path` and never quotes the value or a key the rule does not name."""
+    """What a present value breaks of its manifest rule (type, enum, pattern, maxLength, minimum and, for an object, properties, additionalProperties, valueKey and propertyNames), as text that names `path` and never quotes the value or a key the rule does not name."""
     kind = MANIFEST_TYPES.get(rule.get("type", ""))
     if kind and (not isinstance(value, kind) or (kind is not bool and isinstance(value, bool))):
         return f"{path} must be of type {rule['type']}"
@@ -252,6 +265,8 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
             return f"{path} holds a key the source does not read"
         if "valueKey" in rule and value.get(rule["valueKey"]) in (None, ""):
             return f"{path}.{rule['valueKey']} is missing"
+        if "propertyNames" in rule and any(rule_breach(rule["propertyNames"], name, path) for name in value):
+            return f"{path} holds a key that is not allowed"
         for name, inner in known.items():
             if value.get(name) is not None and (fault := rule_breach(inner, value[name], f"{path}.{name}")):  # a null is unset
                 return fault
@@ -265,15 +280,24 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
 def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
     """Each setting, nested ones included, that both manifests have and whose older default the current one changes or drops, as `<source>.<setting>`."""
 
-    def defaults(manifest: Mapping[str, Any]) -> dict[str, str | None]:
-        found: dict[str, str | None] = {}
+    def defaults_of(rule: Mapping[str, Any]) -> dict[tuple, str]:
+        """The default under each combination of conditions, `()` for an unconditional one; as text, so False is not 0."""
+        found = {(): json.dumps(rule["default"], sort_keys=True)} if "default" in rule else {}
+        for case in rule.get("defaults", ()):
+            outcome = json.dumps({name: value for name, value in case.items() if name != "when"}, sort_keys=True)
+            for conditions in itertools.product(*([(name, value) for value in allowed or [None]] for name, allowed in sorted(case["when"].items()))):
+                found[conditions] = outcome
+        return found
+
+    def defaults(manifest: Mapping[str, Any]) -> dict[str, dict[tuple, str]]:
+        found: dict[str, dict[tuple, str]] = {}
         pending = [(entry["name"], entry.get("settings", {})) for entry in manifest["builtins"]]
         while pending:
             path, settings = pending.pop()
             for name, rule in settings.items():
-                found[f"{path}.{name}"] = json.dumps(rule["default"], sort_keys=True) if "default" in rule else None  # as text, so False is not 0
+                found[f"{path}.{name}"] = defaults_of(rule)
                 pending.append((f"{path}.{name}", rule.get("properties", {})))
         return found
 
     before, after = defaults(older), defaults(current)
-    return sorted(path for path in before.keys() & after.keys() if before[path] is not None and before[path] != after[path])
+    return sorted(path for path in before.keys() & after.keys() if any(after[path].get(key) != value for key, value in before[path].items()))

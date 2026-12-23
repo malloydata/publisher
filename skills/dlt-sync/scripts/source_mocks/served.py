@@ -17,12 +17,14 @@ Respond = Callable[[str, dict[str, str], dict[str, str]], tuple[int, dict[str, s
 class Served:
     def __init__(self, respond: Respond, certfile: str | None = None, keyfile: str | None = None) -> None:
         bodies = self.bodies = []  # each POST's body, in turn
+        lines = self.lines = []  # each request's method and target as sent, in turn
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def do_GET(self) -> None:  # noqa: N802
                 parts = urlsplit(self.path)
+                lines.append(f"{self.command} {self.path}")
                 status, headers, body = respond(parts.path, dict(parse_qsl(parts.query)), {k: v for k, v in self.headers.items()})
                 self.send_response(status)
                 for name, value in {"Content-Type": "application/json", **headers}.items():
