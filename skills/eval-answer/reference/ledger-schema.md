@@ -73,7 +73,7 @@ Rules:
 | `targetModelPath` | Model path within the package. |
 | `truthPackage` | Name of the package holding the semantics-free sources every golden is re-derived from: a package name, not an object. Without it `verify_goldens.py` re-derives nothing and **exits 3** (unverified, not a pass); the checks that need no truth server still run. `init_truth_package.py` scaffolds the package. |
 | `truthModel` | Model file inside that package. Default `truth.malloy`. |
-| `targetPackage` | Name of the package UNDER TEST. `verify_goldens.py` refuses a "truth" server that also serves it. `run_baseline.py` and `improve.py` pass the package they were given; this field is the fallback for a direct call. |
+| `targetPackage` | Name of the package UNDER TEST. `verify_goldens.py` refuses a "truth" server that also serves it. `run_baseline.py` passes the package it was given; this field is the fallback for a direct call. |
 | `truthTableRewrite` | Boolean, default false. Rewrites `duckdb.table('data/x.parquet')` refs to bare `x` in canonical queries, for a truth package whose tables are registered rather than read from files. |
 | `conventions` | A list of objects, each a term the business defines: `id`, `term`, `means`, `source` (`by` a person or `document`, and `when`) and `questions`, the questions whose goldens rest on it, which `import_cases.py --stamp` writes from their `definitions`. eval-import `reference/case-format.md`. |
 | `unclearPolicy` | What a right answer does with an unclear question: `answer_and_state` (the default), `every_reading` or `ask` (eval-loop `boxes/golden_rules.UNCLEAR_POLICIES`). A golden's own `unclearPolicy` wins. |

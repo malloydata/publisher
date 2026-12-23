@@ -14,10 +14,9 @@ From cheapest to dearest:
 2. **Targeted run** on a slice (`--slice <name>` or `--tag <t>` on
    `run_baseline.py`, `diagnose.py` and `flip_table.py`): ten to twenty cases
    that share the failure, plus a few passing cases with the same tags. Watch
-   them fail, fix, watch them pass. Serve the fix as an experiment
-   (`eval.py experiment start <name>`, then `--experiment <name>` on the run)
-   so the main package and its record stay as they are, and run
-   `eval.py accept` (`reference/acceptance-check.md`).
+   them fail, fix, watch them pass. Publish the fix
+   (`eval.py publish`), then run `eval.py accept`
+   (`reference/acceptance-check.md`).
 3. **Full run**: the whole set, nightly or when a package version is
    published. It is the stored baseline a targeted run is compared against
    (`--baseline record`). Batch several fixes into one full run.

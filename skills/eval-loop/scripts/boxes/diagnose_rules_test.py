@@ -428,7 +428,7 @@ class FailureGroups(unittest.TestCase):
 
 
 class ToImprove(unittest.TestCase):
-    """Which open issues an improve agent is paid for unasked."""
+    """Which open issues an edit is made for unasked."""
 
     def issue(self, iid, code, subject, qids=("q",), **kw):
         return {"kind": "issue", "issue_id": iid, "qids": list(qids), "owner": "model", "primary_code": code,

@@ -11,10 +11,10 @@ server builds its tables (`malloy-pub materialize`) and a confirm replay
 (`R measure --confirm`) measures them (`improve-latency.md`, step 3.7). Over a
 proxy to a host the tables are the host's: the candidate stays `predicted`
 until a person publishes and a confirm replay runs on the host.
-`eval.py publish`, `experiment start` and `experiment sync` refuse when the
+`eval.py publish` refuses when the
 model server reaches its data through a proxy to a host (`type: "publisher"`)
 or its connection list cannot be read; `--allow-proxy-connections` overrides
-both. A quality loop is not affected.
+it. A quality loop is not affected.
 
 ## The commands, start to finish
 

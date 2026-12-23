@@ -309,8 +309,7 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         change for the agent>"`. It prints which rule kept each target.
         Report a question you leave out with diagnose's evidence.
       - Stable failures, largest cluster first. Never repeat a dropped
-        candidate unless you can say what differs (with `improve.py`,
-        `--repeat-ok <issue> --why "<what differs>"`). A question a kept
+        candidate unless you can say what differs (`--why "<what differs>"`). A question a kept
         edit targeted may be targeted again while it is still wrong; `R
         candidate` leaves out one the base now gets right, unless
         `--target-ok <qid> --why "..."`.

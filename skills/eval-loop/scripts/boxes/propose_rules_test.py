@@ -1,13 +1,14 @@
 """Propose's rules, from their one home (boxes/propose_rules.py)."""
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
+import json
 import pathlib
+import tempfile
 import unittest
 
 from boxes import propose_rules as pr
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
-SKILLS = SCRIPTS.parent.parent
 
 
 def issue(iid, owner="model", qids=("q1",), component="get_context/model", code="MISSING"):
@@ -37,14 +38,37 @@ class OpenFindings(unittest.TestCase):
         events = found + [{"kind": "issue_status", "issue_id": e["issue_id"], "status": "open"} for e in found]
         self.assertEqual([e["issue_id"] for e in pr.open_findings(events)], ["a", "p", "w"])
 
-    def test_no_second_copy_of_which_findings_are_open(self):
-        improve_mode = (SCRIPTS / "improve_mode.py").read_text()
-        self.assertNotIn('NO_EDIT_CODES = ("', improve_mode)
-        self.assertNotIn('status.get(e["issue_id"]', improve_mode)
-        improve = (SKILLS / "eval-improve" / "scripts" / "improve.py").read_text()
-        self.assertNotIn("def golden_keys(", improve)
-        self.assertNotIn("HELD_OUT_LEAK = {", improve)
-        self.assertNotIn('status.get(e["issue_id"], "open")', improve)
+
+class Leaks(unittest.TestCase):
+    """What an edit's diff says of the set's goldens, as the conductor may see it (propose_rules.leaks)."""
+    QUERY = "run: orders -> { where: status != 'Returned' aggregate: net is sale_price.sum() }"
+    GOLDEN = {"kind": "scalar", "value": {"n": 464861.37}, "canonicalQuery": QUERY,
+              "rubric": "Accept $440,000-$450,000 (the realised basis). Reject $512,300."}
+
+    def leaks(self, line):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+                {"qid": "q1", "question": "net sales?", "golden": self.GOLDEN},
+                {"qid": "h1", "question": "Held?", "split": "holdout",
+                 "golden": {"kind": "scalar", "status": "verified", "value": {"n": 731942}}})))
+            return pr.leaks("+  " + line + "\n", pathlib.Path(d))
+
+    def test_a_value_a_figure_the_rubric_accepts_and_a_golden_query_are_leaks(self):
+        for line, kind in (("#(doc) Net sales, about 464,861 last year", "value"),
+                           ("#(doc) Realised net sales were about 445K", "value"), ("// " + self.QUERY, "query")):
+            self.assertIn(("q1", kind), [(x["qid"], x["kind"]) for x in self.leaks(line)], line)
+        self.assertEqual(self.leaks("#(doc) Net sales. Excludes returned lines."), [])
+
+    def test_a_held_out_answer_is_reported_without_its_case_or_figure(self):
+        line = "#(doc) Orders were about 732K last year"
+        [leak] = self.leaks(line)
+        self.assertEqual(leak, {**pr.HELD_OUT_LEAK, "line": line})
+        # Nothing from the held-out record, and not which figure of the edit's own line matched it.
+        self.assertIsNone(leak["found"])
+        for secret in ("h1", "731942", "731,942"):
+            self.assertNotIn(secret, json.dumps(leak))
+        self.assertEqual(pr.leak_said(leak), f"an edit states a held-out answer in the line {line!r}: take the "
+                                             "figures in that line out")
 
 
 class CheckCandidate(unittest.TestCase):
@@ -239,7 +263,6 @@ class ProposedDefinitions(unittest.TestCase):
         self.assertEqual([r["passable"] for r in pr.stated_edit(
             "structure", "", conventions, unattended=True, goldens=goldens,
             diff="diff --git a/m.malloy b/m.malloy\n+  measure: best is max(x)\n")[2]], [False])
-        # improve.py --unattended goes through stated_edit; with a person there it is as it was.
         self.assertEqual([r["passable"] for r in pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL,
                                                                  unattended=True)[2]], [False])
         self.assertEqual(pr.stated_edit("define", "the finance handbook", diff=DIFF_MODEL)[2], [])

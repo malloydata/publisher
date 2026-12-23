@@ -295,36 +295,6 @@ class Kinds(unittest.TestCase):
             code, ran, _, _ = self.go("quality", {"serve model": 2}, None, "--serve")
         self.assertEqual((code, ran), (1, ["serve model", "stop model"]))
 
-    def test_improve_mode_with_a_dirty_repository_stops_before_anything_runs(self):
-        # Found live: a run and its diagnosis were paid for, and only then did
-        # improve mode find it had nowhere to leave an edit.
-        (self.set / "eval.toml").write_text(
-            (self.set / "eval.toml").read_text().replace('package = "p"', 'package = "p"\nrepo = "."'))
-        with mock.patch("improve_mode.repo_not_ready", return_value="the repository at /r "
-                        "has uncommitted changes (3 path(s))"):
-            code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
-        self.assertEqual((code, ran), (routine.CANNOT_START, []))
-        self.assertIn("improve mode cannot start: the repository at /r", result["reason"])
-
-    def test_improve_mode_over_a_proxied_connection_stops_before_anything_runs(self):
-        (self.set / "eval.toml").write_text(
-            (self.set / "eval.toml").read_text().replace('package = "p"', 'package = "p"\nrepo = "."'))
-        with mock.patch("improve_mode.repo_not_ready", return_value=None), \
-                mock.patch("publish.proxy_connections", return_value=["wh"]):
-            code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
-        self.assertEqual((code, ran), (routine.CANNOT_START, []))
-        self.assertIn("--allow-proxy-connections", result["reason"])
-
-    def test_improve_mode_with_no_repo_named_cannot_start(self):
-        code, ran, result, _ = self.go("quality", None, None, "--mode", "improve")
-        self.assertEqual((code, ran), (routine.CANNOT_START, []))
-        self.assertIn("no [model] repo in", result["reason"])
-
-    def test_run_mode_does_not_ask_about_the_repository(self):
-        with mock.patch("improve_mode.repo_not_ready", side_effect=AssertionError("asked")):
-            code, _, _, _ = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)})
-        self.assertEqual(code, routine.DONE)
-
     def test_with_no_truth_package_the_keys_go_unchecked_and_the_routine_says_so(self):
         (self.set / "eval.toml").write_text(
             (self.set / "eval.toml").read_text().replace("[truth]\n", ""))
@@ -343,22 +313,15 @@ class Kinds(unittest.TestCase):
         code, ran, _, _ = self.go("quality", {"verify": 3})
         self.assertEqual((code, ran[-1]), (routine.STEP_FAILED, "verify"))
 
-    def test_the_improve_sentence_names_the_edits_cost_and_the_cap(self):
-        said = routine.improve_said({"branch": "eval/n", "kept": 1, "measured": 1,
-                                     "edits": [{"outcome": "kept"}], "costUsd": 3.25,
-                                     "capped": "stopped before edit 2 of 2: $9.00 spent"})
-        self.assertEqual(said, "1 of 1 edit(s) kept, on the branch eval/n. Nothing is pushed "
-                               "or published: open a pull request from it. The edits cost $3.25. "
-                               "Stopped before edit 2 of 2: $9.00 spent")
-        self.assertEqual(routine.improve_said({"edits": [], "capped": "stopped before edit 1 of 1"}),
-                         "No edit was tried: stopped before edit 1 of 1")
-
     def test_the_kind_is_required(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             routine.main(["--set", str(self.set)])
 
 
 class Secondary(unittest.TestCase):
+    def test_a_case_with_no_figure_is_left_out_of_the_median(self):
+        self.assertEqual(routine.median([3.0, None, 1.0, 2.0, 10.0]), 2.5)
+
     def test_coverage_refusals_and_effort_to_a_right_answer(self):
         import routine
         root = pathlib.Path(tempfile.mkdtemp())
@@ -392,27 +355,6 @@ class Secondary(unittest.TestCase):
         (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         self.assertEqual(routine.secondary(root, root)["unkeyed"],
                          {"cases": 3, "answered": 1, "toolCalls": 3.0, "failedQueries": 1.0})
-
-
-class ImproveBlocked(unittest.TestCase):
-    def test_an_edit_stopped_before_measuring_needs_a_person(self):
-        self.assertTrue(routine.improve_blocked({"edits": [{"why": "key check failed"}], "measured": 0}))
-        self.assertFalse(routine.improve_blocked({"edits": [{"outcome": "dropped"}], "measured": 1}))
-        # Every edit inconclusive: the check could not decide, so a person looks.
-        self.assertTrue(routine.improve_blocked(
-            {"edits": [{"outcome": "undecided", "why": "the acceptance check could not check"}],
-             "measured": 1, "kept": 0}))
-        self.assertFalse(routine.improve_blocked(
-            {"edits": [{"outcome": "undecided"}, {"outcome": "dropped"}], "measured": 2}))
-        self.assertFalse(routine.improve_blocked({"edits": []}))
-        self.assertFalse(routine.improve_blocked(None))
-        # The agent looked and declined: a correct no-op, not a page.
-        self.assertFalse(routine.improve_blocked(
-            {"edits": [{"outcome": "skipped", "why": "the agent made no edit: 7 ms", "noEdit": True}],
-             "measured": 0}))
-        self.assertTrue(routine.improve_blocked(
-            {"edits": [{"noEdit": True}, {"why": "the edit states a case's answer"}], "measured": 0}))
-        self.assertEqual(routine.median([3.0, None, 1.0, 2.0, 10.0]), 2.5)
 
 
 if __name__ == "__main__":

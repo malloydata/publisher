@@ -467,13 +467,13 @@ before its first candidate.
 
 ## One path, one writer
 
-A decision is asked for four ways: `box.py decide`, `R` (`R decide`, `R measure --confirm`,
-`R measure --search`), `eval.py optimize` (which drives R) and the scheduled routine (`improve_mode.py`).
-All four go one way. Compare makes a Comparison. `boxes/decide.py` (`decide`) applies the instrument's
+A decision is asked for three ways: `box.py decide`, `R` (`R decide`, `R measure --confirm`,
+`R measure --search`) and `eval.py optimize` (which drives R).
+All three go one way. Compare makes a Comparison. `boxes/decide.py` (`decide`) applies the instrument's
 rule to it: `answer_rule`, `confirm_rule`, `SEARCH_RULE` or `replay_rule`. `boxes/store.py`
 (`write_decision`) stores the Decision, and it is the only writer of a `decision` row.
 `boxes/chain.py` (`confirm_replay`) is the whole latency path in one function, which `R measure
---confirm` and the routine both call.
+--confirm` calls.
 
 No caller reads a rule's result its own way. The reason code is `decide.reason_code`. What only a
 workflow knows rides in the rule as data: the earlier kept edits the flip trigger reads, and the edits

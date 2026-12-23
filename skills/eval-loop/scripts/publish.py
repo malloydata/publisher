@@ -2,7 +2,6 @@
 """Put the model on disk in front of the answerer, built. Stdlib only.
 
   python3 eval.py publish --set <set-dir>                 # the [model] package
-  python3 eval.py publish --set <set-dir> --dir <dir> --as tip-fix   # an experiment
 
 After an edit, the model server still answers from its copy of the package.
 This replaces the steps that close that gap by hand:
@@ -19,10 +18,6 @@ This replaces the steps that close that gap by hand:
    It waits for the build and reports what it built, reused, refused or lost.
 4. Warm the retrieval index when PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is set, as `serve` does, so
    the first questions of the next run are ranked semantically.
-
-`--as <name>` publishes under the package name `<package>.<name>` instead, on
-the same server, so an experiment is answered beside the main line rather than
-in place of it (`experiment.py`).
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -45,14 +40,6 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 
 TERMINAL = ("MANIFEST_FILE_READY", "FAILED", "CANCELLED")
-# Not `--`: the served directory's path would then hold `--`, which Publisher
-# refuses in a DuckDB file path (it reads as a SQL comment). Not `__` either,
-# which runs into the `___` Publisher reserves for `<package>___<version>`.
-SEPARATOR = "."
-
-
-def experiment_package(package: str, name: str) -> str:
-    return f"{package}{SEPARATOR}{name}"
 
 
 def send(base: str, method: str, path: str, body: Any = None,
@@ -223,8 +210,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--dir", type=pathlib.Path, default=None,
                     help="the package directory to publish (default: [model] repo)")
-    ap.add_argument("--as", dest="as_name", default=None,
-                    help="publish as <package>.<name>, beside the main package")
     ap.add_argument("--no-build", action="store_true",
                     help="skip the materialization build; queries on persisted "
                          "sources then compute live")
@@ -236,9 +221,8 @@ def main(argv: list[str] | None = None) -> int:
     base = cfg.model_publisher()
     env = cfg.need(None, "model", "environment")
     refuse_proxies(base, env, a.allow_proxy)
-    pkg = cfg.need(None, "model", "package")
+    name = cfg.need(None, "model", "package")
     location = a.dir or cfg.need(None, "model", "repo")
-    name = experiment_package(pkg, a.as_name) if a.as_name else pkg
     if not (pathlib.Path(location) / "publisher.json").exists():
         raise SystemExit(f"no publisher.json in {location}: not a package directory")
     out = publish(base, env, name, pathlib.Path(location), server_versioning(base))

@@ -1911,7 +1911,7 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/packages/{p}/connections/{c}/*` (6 ops) | – | – | – | R |
 | `…/packages` GET | U `client.ts:111` | U `Environment.tsx:30` | U | R |
 | `…/packages` POST | U `client.ts:137` | U `AddPackageDialog.tsx:28` | U `build_run_package.py:613` | CP (`WorkerCalls.java:337`, `dryRun :358`) |
-| `…/packages/{p}` GET | U `client.ts:120` | U `Package.tsx:206` | U `?reload=true` `improve.py:85` | CP (`DataplaneMaterializationClient.java:156, 221`); R |
+| `…/packages/{p}` GET | U `client.ts:120` | U `Package.tsx:206` | U `?reload=true` `record.py:11529` | CP (`DataplaneMaterializationClient.java:156, 221`); R |
 | `…/packages/{p}` PATCH (deprecated) | U `packages.ts:65`, `schedule.ts:68, 110` | U `EditPackageDialog.tsx:42`, `Materializations.tsx:220, 249` | – | – (501 stub in the mirror spec) |
 | `…/packages/{p}` DELETE | U `client.ts:177` | U `DeletePackageDialog.tsx:34` | U `build_run_package.py:595` | – |
 | `…/versions` GET | – (not in CLI client) | U `usePackageVersions.ts:48` | – | – |
@@ -1928,7 +1928,7 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/reports` GET | – | U `useDocumentLocation.ts:34` | U | R |
 | `…/reports/{path}` GET | – | U `reportQuery.ts:40` | U `skills/malloy-reports/SKILL.md:26` | R |
 | `…/skills` GET, `…/skills/{n}` GET | – | – | U `docs/ai-agents.md:103`, `publisher_rest.py:182` | – |
-| `…/packages/{p}/status` GET | – | – | U `improve.py:99`, `publisher_rest.py:227` | – |
+| `…/packages/{p}/status` GET | – | – | U `publisher_rest.py:227` | – |
 | `…/entities` GET | – | – | U `skills/malloy-compliance-review/SKILL.md:61` | CP (`WorkerCalls.java:299`) |
 | `…/build-plan` GET | – | U `Materializations.tsx:112` | U `skills/malloy-materialization/SKILL.md:90` | CP (`:322`) |
 | `…/embedding-index` GET | – | – | U `check_findable.py:218` | – |

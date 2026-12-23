@@ -3,8 +3,7 @@
 The loop is not a box: it decides nothing about a candidate (that is
 Decide's, boxes/decide_rules.py). It counts what was decided and says when
 to stop trying. Every loop asks here: the search loop (boxes/search_loop.py),
-the attended improve run under optimize.py and R candidate, and the nightly
-routine's improve mode (improve_mode.py).
+and the improve run under optimize.py and R candidate.
 
 A loop stops at the first of these that holds (`stops`):
 
@@ -30,16 +29,12 @@ from typing import Any, Iterable
 from boxes import compare_rules, decide_rules, measure_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
-# Candidates that cost an answer check one attended improve run
+# Candidates that cost an answer check one improve run
 # (optimize.py, R candidate) tries before it stops; R candidate asks for
 # --why past it. A candidate decided at the search check is not
 # counted: the search loop has its own limits (SEARCH). Chosen by judgement:
 # three edits cover the largest clusters a run usually finds.
 MAX_CANDIDATES = 3
-# The nightly routine: edits a night tries (each costs two answer runs and
-# the reruns), and the drops in a row after which it stops.
-ROUTINE_MAX_EDITS = 1
-ROUTINE_MAX_DROPPED_IN_A_ROW = 3
 # The search loop (the search-first design, "Decided"; the owner's goal of 2026-12-15): up to ten
 # candidates, and stalled after two changes in a row that gave no question a better search outcome. The
 # bar: the share of working items search finds rose by at least five points and two items with no found

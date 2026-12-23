@@ -153,10 +153,7 @@ in a browser. It needs node and Playwright's headless browser, and says how
 to get them when they are missing.
 
 **Agents that hold every golden**: the judge, the flip classifier, the golden
-deriver, diagnose's agents, the improver `improve.py` starts (it is pointed at
-the set's `cases.jsonl`, which holds held-out goldens unless the set is sealed,
-and opens it only after its edit is final; eval-improve Step 4) (all started
-by scripts), and the repair agent (started by you). The answerer sees no golden, working ones included.
+deriver, diagnose's agents (all started by scripts), and the repair agent (started by you). The answerer sees no golden, working ones included.
 
 **What anyone writes into the model**: never a golden's value, rows or
 query, a working golden included; describe how to compute the answer. Every
@@ -164,8 +161,7 @@ quality candidate's edit, whoever wrote it, is checked against every golden
 when `R candidate` opens it and again at `R decide`
 (`propose_rules.check_candidate`, `leaked_golden`). A held-out golden in the
 edit refuses and cannot be passed. A working golden needs `--why "business
-constant: ..."` when the figure is not the answer. `improve.py` runs the same
-check on its own edits (`--leak-ok <qid> --why "..."`).
+constant: ..."` when the figure is not the answer.
 
 **The golden audit.** It reads the conductor's own transcript since `R
 begin` (`scripts/golden_audit.py`), found by the mark `R begin` prints last,
@@ -360,16 +356,14 @@ It is never a drop and can be decided again.
   before publishing (`improve-latency.md`, step 3.7).
 
 **When the loop stops** is a script's rule (`../scripts/boxes/loop_rules.py`):
-an attended improve run stops at `MAX_CANDIDATES` candidates that cost an
+an improve run stops at `MAX_CANDIDATES` candidates that cost an
 answer check (`R candidate` refuses one more without `--max-tries` and
 `--why`); edits decided at the search check count only against the
 search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
 cap (`eval.py optimize --budget-usd`), when every working question is right
 on every try (with the objective `first_search`, only once the search phase
 has ended: `improve-quality.md`, "The objective"), or when no open finding owned by
-`model` or `package-skill` is left. The nightly routine tries 1 edit and
-stops after 3 dropped in a row. A kept candidate resets the count of drops in
-a row; an undecided one counts as tried, never as a drop. Stopping for any
+`model` or `package-skill` is left. Stopping for any
 other reason (a check INVALID twice, a blocker you cannot clear) is your
 judgement: end with `R end --status stopped --reason <code>` and say why. Before each candidate, read the
 dropped candidates for this target, and do not repeat one unless you can say

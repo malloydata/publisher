@@ -291,7 +291,7 @@ class OneHome(unittest.TestCase):
 
 
 class CheckFailures(unittest.TestCase):
-    """R check's tests, one function for R check and improve mode."""
+    """R check's tests, one function."""
 
     def test_each_test_at_its_boundary(self):
         ok = dict(items=40, unscored=2, doubted=2, voided=0, run_failed_flips=0)

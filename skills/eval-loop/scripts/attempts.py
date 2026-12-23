@@ -6,9 +6,8 @@
 A run records what one night measured. This file records what was TRIED across
 all of them: the edit, the cases it aimed at, whether it was kept, dropped or left undecided, and why
 not when it was not. `eval.py accept` appends a line every time it checks an
-edit, kept, dropped or undecided. `improve.py` shows the lines that bear on a cluster
-to the agent editing for it, so an edit that was already tried and rejected is
-not proposed again, and one that worked on a neighbouring cluster is seen.
+edit, kept, dropped or undecided. `R candidate` and `R decide` read it, so an
+edit that was already tried and dropped is not measured again.
 
 A set version built from production (`eval.py build-set`) names a shared file
 in its optimization package instead (`attemptsFile` in set.json), so every

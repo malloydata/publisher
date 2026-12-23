@@ -185,8 +185,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # Where a materialized table may live: "warehouse" (the
                     # source's own), "lake" (an `#(extract)` in the
                     # managed lake), or "either". `serving` is the newer key,
-                    # "lake" by default. Improve mode refuses an edit that
-                    # puts one anywhere else, and `storage=` everywhere.
+                    # "lake" by default. An option that puts one anywhere
+                    # else is dropped (`R reject --reason serving_rule`).
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
                     # how old each domain's data may be, and how slow its

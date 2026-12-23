@@ -836,9 +836,6 @@ class RoleFiles(unittest.TestCase):
                           "eval-loop/reference/query-performance.md"])
         self.assertEqual([n for n in self.installed("cluster")[0]],
                          ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
-        self.assertEqual([n for n in self.installed("improver")[0] if n.startswith("eval-")],
-                         ["eval-improve/SKILL.md", "eval-improve/reference/output-contract.md",
-                          "eval-loop/reference/latency-concepts.md", "eval-loop/reference/query-performance.md"])
         self.assertEqual([n for n in self.installed("deriver")[0] if n.startswith("eval-")],
                          ["eval-import/reference/deriving-a-golden.md", "eval-loop/reference/framework.md"])
         # The rubric goes in the reviewer's prompt; the default one is not installed beside it.

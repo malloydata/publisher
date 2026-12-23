@@ -240,7 +240,7 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # are matched by. `leakOk` and `repeatOk` are the
                      # conductor's reasons to go on past either one.
                      "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk",
-                     # The kind of edit the improver stated (describe, define, curate), the source it named
+                     # The kind of edit its author stated (describe, define, curate), the source it named
                      # for a definition, what its check found, and the reason to go on past that.
                      "editKind", "attestedBy", "kindStops", "kindOk"},
     },
@@ -279,7 +279,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # Who signs off a change to a golden's fixed part: eval.toml
                 # [signoff] as eval-loop's golden_rules.signoff reads it.
                 "signoff",
-                "serverVersion", "improverModel",
+                "serverVersion",
                 # The state of the search index the run answered on, as the
                 # server gave it when the run began (eval-loop's
                 # pin_rules.index_state): its counts and one line.
@@ -362,7 +362,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "judgeCostCopiedFrom",
                 "skillsRoot", "harnessVersion",
                 "judgeSkills",
-                "improverManifest", "doubtedGoldens",
+                "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha", "heldOut",
                 # Which start of the server answered (GET /api/v0/status).
                 "bootId",

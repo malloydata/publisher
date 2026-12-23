@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for publish.py and experiment.py, with the server's replies stubbed."""
-import json
-import os
+"""Tests for publish.py, with the server's replies stubbed."""
 import pathlib
 import shutil
 import sys
@@ -10,7 +8,6 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import experiment  # noqa: E402
 import publish  # noqa: E402
 
 
@@ -58,11 +55,6 @@ class Publish(unittest.TestCase):
             self.assertIsNone(publish.build("http://s", "e", "p", None))
         self.assertFalse(any(m == "POST" for m, _ in calls))
 
-    def test_an_experiment_package_name_holds_no_double_dash(self):
-        # Publisher refuses `--` in a DuckDB file path, and the served directory is
-        # named after the package.
-        self.assertEqual(publish.experiment_package("nyc-taxi", "tip-fix"), "nyc-taxi.tip-fix")
-
 
 class ProxyConnections(unittest.TestCase):
     """A local speed loop predicts; it never builds through a host's proxy."""
@@ -81,16 +73,14 @@ class ProxyConnections(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.set, ignore_errors=True)
 
-    def test_publish_and_experiment_start_refuse_a_proxy_with_the_fix(self):
+    def test_publish_refuses_a_proxy_with_the_fix(self):
         with mock.patch.object(publish, "send", side_effect=replies(self.CONNS)):
-            for run in (lambda: publish.main(["--set", str(self.set)]),
-                        lambda: experiment.main(["start", "x", "--set", str(self.set)])):
-                with self.assertRaises(SystemExit) as e:
-                    run()
-                msg = str(e.exception)
-                self.assertIn("bq", msg)
-                self.assertIn("Fix:", msg)
-                self.assertIn("--allow-proxy-connections", msg)
+            with self.assertRaises(SystemExit) as e:
+                publish.main(["--set", str(self.set)])
+        msg = str(e.exception)
+        self.assertIn("bq", msg)
+        self.assertIn("Fix:", msg)
+        self.assertIn("--allow-proxy-connections", msg)
 
     def test_the_flag_or_direct_connections_let_it_through(self):
         with mock.patch.object(publish, "send", side_effect=replies(self.CONNS)):
@@ -106,40 +96,6 @@ class ProxyConnections(unittest.TestCase):
                 publish.refuse_proxies("http://h", "e", allow=False)
             self.assertIn("could not be read", str(e.exception))
             publish.refuse_proxies("http://h", "e", allow=True)
-
-    def test_experiment_sync_refuses_a_proxy_before_it_publishes(self):
-        with mock.patch.object(publish, "send", side_effect=replies(self.CONNS)), \
-                mock.patch.object(experiment, "sync") as sync:
-            with self.assertRaises(SystemExit) as e:
-                experiment.main(["sync", "x", "--set", str(self.set), "--dir", str(self.set / "pkg")])
-            self.assertIn("bq", str(e.exception))
-            sync.assert_not_called()
-
-
-class Experiment(unittest.TestCase):
-    def test_names_that_would_put_a_double_dash_in_a_path_are_refused(self):
-        cfg = mock.Mock()
-        for bad in ("a--b", "-a", "a b", "a__b"):
-            with self.subTest(bad), self.assertRaises(SystemExit):
-                experiment.start(cfg, bad, None, None, build=False)
-
-    def test_a_snapshot_copies_small_files_and_links_data(self):
-        src, dst = pathlib.Path(tempfile.mkdtemp()), pathlib.Path(tempfile.mkdtemp()) / "x"
-        try:
-            (src / "m.malloy").write_text("source: s is duckdb.table('data/t.parquet')")
-            (src / "data").mkdir()
-            (src / "data" / "t.parquet").write_bytes(b"0" * (experiment.LINK_OVER_BYTES + 1))
-            experiment.snapshot(src, dst)
-            self.assertFalse((dst / "m.malloy").is_symlink())
-            # A hard link, a real file inside the copy: Publisher refuses to
-            # read data through a symlink that leaves the package.
-            got = dst / "data" / "t.parquet"
-            self.assertFalse(got.is_symlink())
-            self.assertEqual(got.stat().st_ino, (src / "data" / "t.parquet").stat().st_ino)
-            self.assertNotEqual((dst / "m.malloy").stat().st_ino, (src / "m.malloy").stat().st_ino)
-        finally:
-            shutil.rmtree(src, ignore_errors=True)
-            shutil.rmtree(dst.parent, ignore_errors=True)
 
 
 if __name__ == "__main__":

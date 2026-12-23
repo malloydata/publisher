@@ -5,7 +5,6 @@
   python3 eval.py serve model --set <set-dir>      # the server the answerer queries
   python3 eval.py serve truth --set <set-dir>      # the golden's server
   python3 eval.py publish  --set <set-dir>         # an edit, served and built
-  python3 eval.py experiment start tip-fix --set <set-dir>   # a variant beside it
   python3 eval.py verify   --set <set-dir>         # goldens still re-derive
   python3 eval.py run      --set <set-dir> --label baseline-01
   python3 eval.py replay   --set <set-dir> --label replay-01   # retrieval only, no answerer
@@ -13,7 +12,6 @@
   python3 eval.py simulate --set <set-dir> --from perf-01   # predict what a table would do, before building it
   python3 eval.py accept   --set <set-dir> --run fix-01 --run fix-02   # the acceptance rules
   python3 eval.py diagnose --set <set-dir> --label baseline-01
-  python3 eval.py improve  --set <set-dir> --label baseline-01 --experiment fix1   # one edit per cluster
   python3 eval.py package  --set <set-dir> --label baseline-01
   python3 eval.py history  --set <set-dir>         # every run as one servable page
   python3 eval.py optimize --set <set-dir> --budget-usd 80   # a whole improve-quality run, to a decision, unattended
@@ -55,8 +53,8 @@ for d in ("eval-answer", "eval-loop", "eval-diagnose"):
 
 import config  # noqa: E402
 
-VERBS = ("check", "serve", "publish", "experiment", "verify", "run", "replay",
-         "query-replay", "accept", "diagnose", "improve", "package", "history", "push", "pull",
+VERBS = ("check", "serve", "publish", "verify", "run", "replay",
+         "query-replay", "accept", "diagnose", "package", "history", "push", "pull",
          "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
          "history-export", "optimize")
 
@@ -151,16 +149,6 @@ def drop_flag(args: list[str], flag: str) -> list[str]:
     return out
 
 
-def with_experiment(verb: str, args: list[str]) -> list[str]:
-    """`--experiment <name>` becomes the flags that point a verb at it."""
-    name = flag_value(args, "--experiment")
-    if name is None:
-        return args
-    import experiment
-    cfg = config.load(pathlib.Path(flag_value(args, "--set")))
-    return [*drop_flag(args, "--experiment"), *experiment.run_flags(cfg, name, verb)]
-
-
 def record_baseline(args: list[str], kind: str) -> list[str]:
     """`--baseline record` becomes the newest record run's directory, after
     pulling anything new from the store."""
@@ -251,9 +239,6 @@ def dispatch(argv: list[str]) -> int:
     if verb == "publish":
         import publish
         return publish.main(rest)
-    if verb == "experiment":
-        import experiment
-        return experiment.main(rest)
     if verb == "accept":
         import accept
         return accept.main(rest)
@@ -293,8 +278,6 @@ def dispatch(argv: list[str]) -> int:
     if verb == "history-export":
         import history_export
         return history_export.main(rest)
-    if verb in ("run", "replay", "query-replay"):
-        rest = with_experiment(verb, rest)
     if verb == "verify":
         import verify_goldens
         return verify_goldens.main(rest)
@@ -330,10 +313,6 @@ def dispatch(argv: list[str]) -> int:
         import run_index
         pull_shared(rest)
         return run_index.main([verb, *rest])
-    if verb == "improve":
-        sys.path.insert(0, str(SKILLS / "eval-improve" / "scripts"))
-        import improve
-        return improve.main(run_dir_from_label(rest))
     if verb == "diagnose":
         import diagnose
         return diagnose.main(run_dir_from_label(rest))

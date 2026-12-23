@@ -202,7 +202,7 @@ option's result per domain is in `domains.csv`, which `R options` stores as
 only `#(extract)` copies; `warehouse` keeps every table in the source's
 warehouse; the older `table_storage` also allows `either`. Setting both to
 different places is refused. `simulate` prices a table read where it will
-live, and improve mode refuses an edit that puts one anywhere else.
+live.
 
 Pick `budget_ms` for the warehouse and the people waiting on it. Left unset,
 the replay only reports times.
@@ -374,7 +374,7 @@ trade.
 
 For a speed edit:
 
-1. Compile, save, `eval.py publish` (or `eval.py experiment start <name>`),
+1. Compile, save, `eval.py publish`,
    and confirm the build made the table and did not refuse it.
 2. Query replay, `--from` the stored replay, over **every** stored query that
    reads the changed source. Every row stays the same.
@@ -391,27 +391,6 @@ To read it or hand it on, package the replays, baseline first:
 `eval.py package --set <set> --run <runs>/perf-01 --run <runs>/perf-02`. That
 builds `speed-perf-02` on the truth server: timings per replay and per source,
 and each query's time before and after, changed rows first.
-
-### Unattended
-
-`eval.py routine --kind speed --mode improve` does section 5 with nobody
-watching, for the finding whose source costs most (`--max-edits` of them).
-`TABLE-NOT-BUILT` and `LIVE-FALLBACK` are skipped: they need a build or a
-look at the server, not an edit.
-
-1. One agent adds the table annotation, told nobody will answer.
-2. The edit is committed on a new branch, `eval/<label>`, then served and
-   built as an experiment beside the main package.
-3. The night's replay is replayed against it twice.
-4. The latency keep rule decides each replay. The edit is kept only when both
-   keep it, dropped when either drops it, undecided otherwise. When the first
-   replay shows no targeted query answered by a table, the second is not run,
-   and the server's reason is recorded.
-5. A kept edit stays on the branch, with the time saved and the build cost in
-   its commit message. A dropped or undecided one is taken off. Either way the
-   attempt is a line in `attempts.jsonl` on that branch.
-
-The person's approval is the merge: nothing is published.
 
 Checkpoint as for any edit: a commit naming the replay's run id. Publishing it
 as a new package version puts the speedup in `eval.py versions`.

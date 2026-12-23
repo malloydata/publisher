@@ -603,8 +603,8 @@ def from_comparison(c: Any, aims: list[str] | None, final: bool = False,
     """`keep` over a pooled Comparison: the keep rule's reading of it. Every
     caller reads the same facts from the Comparison: the settings that moved
     are the Scorecards' (`settings_moved`), and a doubted golden a candidate
-    try matched is counted from the tries. So accept.py, R decide, the
-    scheduled routine and box.py reach the same reading of the same
+    try matched is counted from the tries. So accept.py, R decide
+    and box.py reach the same reading of the same
     Comparison. `extra_rules` is the replay's rule, which only the standalone
     `eval.py accept --replay` adds. `other_pins` and `matched` are for a
     test that plants them."""

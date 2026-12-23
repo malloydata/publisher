@@ -34,9 +34,6 @@ test("an improve run opens one pull request and never merges or publishes", asyn
     const text = await read(f);
     assert.match(text, /one pull request/, f);
     assert.match(text, /push that branch/, f);
-    // R pr records a pull request against an R-recorded run's kept
-    // candidates. A routine records none, so R pr always refuses after it.
-    assert.doesNotMatch(text, /R pr\b/, f);
     assert.match(text, /[Nn]ever merge/, f);
     assert.match(text, /never publish/, f);
     assert.doesNotMatch(text, /Do not push|Never publish, push or merge|a person pushes it/, f);
@@ -45,12 +42,16 @@ test("an improve run opens one pull request and never merges or publishes", asyn
   for (const f of workflows.filter((w) => w.includes("-run/"))) assert.doesNotMatch(await read(f), /pull request/, f);
 });
 
-test("the quality pull request's body is the routine's own, which keeps production questions out", async () => {
+test("the quality pull request's body is the run's own, which keeps production questions out", async () => {
   for (const f of ["workflows/quality-nightly-improve/instructions.md",
                    "skill_sets/quality-optimizer/quality-optimizer/SKILL.md"]) {
-    assert.match(await read(f), /`prBody`/, f);
+    assert.match(await read(f), /<out>\/pull-request\.md/, f);
   }
-  assert.match(await read("workflows/quality-nightly-improve/instructions.md"), /<workdir>\/routines\/<label>\.pr\.md/);
+});
+
+test("each improve workflow follows the eval-loop workflow of its kind", async () => {
+  assert.match(await read("workflows/quality-nightly-improve/instructions.md"), /workflows\/improve-quality\.md/);
+  assert.match(await read("workflows/latency-cost-nightly-improve/instructions.md"), /workflows\/improve-latency\.md/);
 });
 
 test("questions from the logs come in through sample-logs, with personal data dropped", async () => {

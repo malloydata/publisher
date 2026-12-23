@@ -19,9 +19,8 @@ Every edit, in order:
    Where `append` answers 403 `INHERITED_FILTER_UNVERIFIED` (a Publisher bug on
    a source imported from a file whose base has a `where:`), check at `file`
    and say so.
-2. **Publish.** Save, then `eval.py publish` (or `eval.py experiment start
-   <name>` to serve it beside the main package). It publishes, confirms the
-   package is not stale, and builds anything persisted.
+2. **Publish.** Save, then `eval.py publish`. It publishes, confirms the package
+   is not stale, and builds anything persisted.
 3. **Replay stored queries.** The stored final queries of cases that passed
    must still run, and still match. `eval.py query-replay --from <stored
    replay> --baseline <stored replay>` does it: a query whose rows are

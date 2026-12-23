@@ -85,9 +85,9 @@ def score_of(run: pathlib.Path) -> tuple[int, int]:
 
 
 def experiment_of(package: str | None, main: str | None) -> str | None:
-    """The experiment a run measured: None for the set's own package. An
-    experiment is served as `<package>.<name>` (experiment.py); any other
-    package than the set's is reported by its whole name."""
+    """The other package a run measured: None for the set's own package. One
+    served as `<package>.<name>` is reported as `<name>`, any other by its
+    whole name."""
     if not package or not main or package == main:
         return None
     return package[len(main) + 1:] if package.startswith(main + ".") else package

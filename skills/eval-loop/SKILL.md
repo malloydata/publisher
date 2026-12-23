@@ -180,8 +180,7 @@ overwritten restored files; use watch-mounted packages for this loop.
 
 - A published version is not a checkpoint. Scores live in the ledger.
 - No script decides what to do next. `eval.py routine` runs a fixed sequence
-  with its own stops (the turn cap, `--max-edits`, `--max-rejected`,
-  `--max-cost-usd`) and stops for a person when a result needs judgement.
+  with its own stops (the turn cap, `--max-cost-usd`) and stops for a person when a result needs judgement.
 - No string-diffing rows in place of the judge.
 - Do not wait for a bigger set; working and holdout on what exists is enough.
 - No eval MCP tools or eval API.

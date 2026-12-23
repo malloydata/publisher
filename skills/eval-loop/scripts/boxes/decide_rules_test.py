@@ -210,22 +210,7 @@ class LatencyKeep(unittest.TestCase):
         self.assertIsNone(dr.spread([155]))
 
 
-class ReplaysAgree(unittest.TestCase):
-    """The scheduled routine's rule over the Decisions of its replays of one edit."""
-
-    def test_kept_only_when_every_one_of_two_replays_kept_it(self):
-        kept, short = ("kept", dr.LATENCY_HELD), ("undecided", "no_measured_gain")
-        self.assertEqual(dr.replays_agree([kept, kept]), ("kept", dr.LATENCY_HELD, None))
-        self.assertEqual(dr.replays_agree([kept]), ("undecided", "more_runs", None))
-        self.assertEqual(dr.replays_agree([]), ("undecided", "more_runs", None))
-        self.assertEqual(dr.replays_agree([kept, short]), ("undecided", "no_measured_gain", 2))
-
-    def test_a_drop_on_either_replay_drops_it_whatever_the_other_said(self):
-        kept, unsure, drop = ("kept", dr.LATENCY_HELD), ("undecided", "simulated"), ("dropped", "rows_changed")
-        self.assertEqual(dr.replays_agree([kept, drop]), ("dropped", "rows_changed", 2))
-        self.assertEqual(dr.replays_agree([unsure, drop]), ("dropped", "rows_changed", 2))
-        self.assertEqual(dr.replays_agree([drop]), ("dropped", "rows_changed", 1))
-
+class BoundsOf(unittest.TestCase):
     def test_a_replay_is_decided_by_the_band_and_floor_it_compared_with(self):
         self.assertEqual(dr.bounds_of({"latencyBand": 0.3, "minDeltaMs": 9}), (0.3, 9.0))
         self.assertEqual(dr.bounds_of({}), (dr.LATENCY_BAND, dr.MIN_DELTA_MS))
@@ -455,14 +440,12 @@ class OneHome(unittest.TestCase):
     def test_no_second_copy_of_a_rule_or_its_numbers(self):
         # Each pattern was a copy that now lives in the home: it must not come back.
         gone = {"query_replay.py": [r"DEFAULT_MIN_DELTA_MS", r"--repeats 5", r"repeats, 5"],
-                "improve_mode.py": [r"RERUN_TRIES_MAX", r"total_ratio.*band", r"or 0\.2"],
                 "flip_table.py": [r"or 0\.2\b"],
                 "record.py": [r"^MAX_TRIES = ", r"^RERUNS = ", r"^MAX_RERUN_ROUNDS = ", r"^EXPLAIN_WORDS",
                               r"def accept_reasons"],
                 "record_schema.py": [r"^EXPLAIN_WORDS"],
                 "refusals.py": [r"^MAX_TRIES = "],
                 "optimize.py": [r">= 20\b"],
-                "routine.py": [r"default=3,", r"default=1,"],
                 "boxes/keep_answer.py": [r"^MIN_ATTEMPTS", r"^REGRESSION_", r"^CHURN_LOST_PER_NET", r"^NUMBERS ="],
                 "boxes/decide.py": [r"def speed\(", r"0\.2, 10\.0"],
                 "boxes/search_loop.py": [r'"max_candidates": 10'],

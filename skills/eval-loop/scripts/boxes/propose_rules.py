@@ -2,8 +2,7 @@
 
 Propose makes one change to the model from the Findings. These are its rules:
 which findings may be acted on, and the checks every Candidate must pass,
-whichever path made it (improve.py's agents, `eval.py optimize`'s conductor,
-or a conductor in an agent session running `R candidate`):
+whichever path made it (`eval.py optimize`'s conductor, or a conductor in an agent session running `R candidate`):
 
   not_working     every target is a working question
   not_actionable  every target is in an open finding owned by the model or a

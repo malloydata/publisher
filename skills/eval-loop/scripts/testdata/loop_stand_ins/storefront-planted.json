@@ -1,5 +1,5 @@
 {
- "source": "Written by hand, not recorded: the replies of the agents the recorded run did not have, and one defect of the storefront set from its diagnosis to the answer after the fix, so an improve-quality run has a candidate to decide. The edit is real Malloy and its query runs on the server; only the words are planted.",
+ "source": "Written by hand, not recorded: the replies of the agents the recorded run did not have, and one defect of the storefront set from its diagnosis to the answer after the fix, so an improve-quality run has a candidate to decide. The edit, which the test makes, is real Malloy and its query runs on the server; only the words are planted.",
  "goldenAgent": {
   "storefront-tour-best-customers": {
    "authority": "nobody",
@@ -98,28 +98,7 @@
  "edit": {
   "file": "storefront.malloy",
   "after": "    customer_city is customers.city\n",
-  "insert": "    #(doc) True when the order was placed in the summer sales season: 25 May to 15 September inclusive, every year. \"Summer\" always means this window\n    # label=\"Summer season\"\n    is_summer_season is\n      (month(created_at) = 5 and day(created_at) >= 25)\n      or (month(created_at) > 5 and month(created_at) < 9)\n      or (month(created_at) = 9 and day(created_at) <= 15)\n",
-  "reply": {
-   "files": [
-    "storefront.malloy"
-   ],
-   "probes": [
-    {
-     "why": "the window's sales in 2025",
-     "query": "run: order_items -> {\n  where: created_at ? @2025, is_summer_season\n  aggregate: total_sales\n}",
-     "result": "267422.53"
-    }
-   ],
-   "edit": "define the summer sales season as order_items.is_summer_season",
-   "editTier": 2,
-   "editKind": "define",
-   "attestedBy": "summer",
-   "disagreement": "NONE",
-   "compiled": true,
-   "syncedShaChanged": true,
-   "meaningChanged": [],
-   "goldenSuspect": []
-  }
+  "insert": "    #(doc) True when the order was placed in the summer sales season: 25 May to 15 September inclusive, every year. \"Summer\" always means this window\n    # label=\"Summer season\"\n    is_summer_season is\n      (month(created_at) = 5 and day(created_at) >= 25)\n      or (month(created_at) > 5 and month(created_at) < 9)\n      or (month(created_at) = 9 and day(created_at) <= 15)\n"
  },
  "after": {
   "storefront-tour-summer-sales-2025": {
