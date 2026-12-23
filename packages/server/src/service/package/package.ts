@@ -828,8 +828,8 @@ export interface InputCheck {
    reads: readonly CheckRead[];
    /** Absent for a version with no contract. */
    inputs?: BindingCheckResult;
-   /** Absent when no extract was described. */
-   extracts?: OriginCheck;
+   /** Absent when no extract was described; `unread` when describing them failed. */
+   extracts?: OriginCheck | "unread";
    /** When it started, a `performance.now()` instant. */
    started: number;
 }
@@ -972,6 +972,8 @@ export class Package implements LoadGatedPackage {
    private inputsCheckedAt: string | undefined;
    /** Whether a check has read what the models installed now are bound to. */
    private inputsCheckedNow = false;
+   /** The last check failed, or could not describe the extracts. */
+   private inputCheckFailed = false;
    /**
     * The `load-contract-unreadable` finding for the inputs of a handed
     * contract this release could not decode, which compile live: kept
@@ -3146,7 +3148,15 @@ export class Package implements LoadGatedPackage {
                   : undefined,
                options.extracts === false
                   ? undefined
-                  : binder?.describeOrigins(),
+                  : // Apart from the tables, whose results stand without it.
+                    binder?.describeOrigins().catch((error: unknown) => {
+                       logger.warn("A version's extracts were not described", {
+                          packageName: this.packageName,
+                          versionId: this.getVersionId(),
+                          code: errorCodeOf(error),
+                       });
+                       return "unread" as const;
+                    }),
             ]),
       );
       return { reads, inputs, extracts, started };
@@ -3167,7 +3177,9 @@ export class Package implements LoadGatedPackage {
       if (check.reads !== this.inputReads) return false;
       this.findingPhase = phase;
       this.inputsCheckedNow = true;
-      if (check.extracts) {
+      // Each extract keeps what an earlier check found of it.
+      this.inputCheckFailed = check.extracts === "unread";
+      if (check.extracts && check.extracts !== "unread") {
          extractBinderOf(this.malloyConfig)?.holdOriginFindings(check.extracts);
       }
       this.inputsCheckedAt = at.toISOString();
@@ -3260,9 +3272,15 @@ export class Package implements LoadGatedPackage {
       );
    }
 
+   /** A check of this copy failed: it is unfinished until one installs. */
+   public noteInputCheckFailed(): void {
+      this.inputCheckFailed = true;
+   }
+
    /** Whether the last check could not read all it checks: it is run again until it does. */
    public inputCheckUnfinished(): boolean {
       return (
+         this.inputCheckFailed ||
          this.checkFindings.some((f) => f.code === "load-check-incomplete") ||
          extractBinderOf(this.malloyConfig)?.originsUnread() === true
       );

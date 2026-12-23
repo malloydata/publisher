@@ -450,6 +450,30 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       }
    });
 
+   it("keeps each extract's finding, and is unfinished, when a check cannot describe them", async () => {
+      const pkg = await load({ contract, check: "later" });
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockRejectedValue(new Error("the catalog did not attach"));
+      const check = async () =>
+         pkg.applyInputCheck(
+            await pkg.readInputCheck(),
+            new Date(),
+            "load",
+            "recheck",
+         );
+      try {
+         await check();
+         expect(pkg.inputCheckState()?.checked).not.toEqual([]);
+         expect(pkg.inputCheckUnfinished()).toBe(true);
+      } finally {
+         describes.mockRestore();
+      }
+      await check();
+      expect(pkg.inputCheckUnfinished()).toBe(false);
+   });
+
    it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {
       const pkg = await load();
       const upstream = await pkg.readUpstreamSchemas(

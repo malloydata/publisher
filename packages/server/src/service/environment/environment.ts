@@ -260,6 +260,7 @@ import {
    backoffAfter,
    type ConfiguredPublishRetry,
 } from "../package/configured_publish_retry";
+import { InputCheckQueue } from "./input_check_queue";
 import {
    type PlanRefreshOutcome,
    PlanRefreshQueue,
@@ -311,9 +312,8 @@ import {
    throwIfLoadAborted,
    waitUnlessAborted,
    withPackageLoadDeadline,
-   MAX_TIMER_MS,
 } from "../sessions/package_load_deadline";
-import { BoundedSemaphore, Lock, locks } from "../locks";
+import { Lock, locks } from "../locks";
 import {
    ownedVersionOf,
    ServingReader,
@@ -5517,12 +5517,9 @@ export class Environment {
    /** The content each version's copy was loaded for: what its check is stored for. */
    private readonly contentOf = new WeakMap<Package, string>();
 
-   /** The versions whose background check waits its turn, by package and version. */
-   private readonly checksWaiting = new Set<string>();
-   /** The background checks running at once: a connection edit starts one per loaded version. */
-   private readonly backgroundChecks = new BoundedSemaphore(
-      BACKGROUND_CHECK_CONCURRENCY,
-      MAX_TIMER_MS,
+   /** The background checks, by package and version: a connection edit starts one per loaded version. */
+   private readonly inputCheckQueue = new InputCheckQueue(
+      BACKGROUND_CHECK_LIMITS,
    );
 
    /**
@@ -5553,38 +5550,40 @@ export class Environment {
          recheck.again = true;
          return;
       }
-      const key = JSON.stringify([packageName, versionId]);
-      if (this.checksWaiting.has(key)) return;
-      this.checksWaiting.add(key);
-      locks.detach(() =>
-         trackBackgroundWork(async () => {
-            const release = await this.backgroundChecks.acquire();
-            this.checksWaiting.delete(key);
-            try {
-               const served = this.versionService?.cache.peek(
-                  packageName,
-                  versionId,
-               );
-               if (this.closed || !served) return;
-               await this.recheckVersion(packageName, versionId, "background");
-            } catch (error) {
-               if (error instanceof StaleRecheckError || this.closed) return;
-               logger.warn("A background check of a version's inputs failed", {
-                  packageName,
-                  versionId,
-                  code: errorCodeOf(error),
-               });
-            } finally {
-               release?.();
-            }
+      const served = () =>
+         this.versionService?.cache.peek(packageName, versionId);
+      locks.detach(async () =>
+         this.inputCheckQueue.add(JSON.stringify([packageName, versionId]), {
+            connections: () => served()?.checkedConnections() ?? new Set(),
+            run: async () => {
+               if (this.closed || !served()) return;
+               try {
+                  await this.recheckVersion(
+                     packageName,
+                     versionId,
+                     "background",
+                  );
+               } catch (error) {
+                  if (error instanceof StaleRecheckError || this.closed) return;
+                  logger.warn(
+                     "A background check of a version's inputs failed",
+                     { packageName, versionId, code: errorCodeOf(error) },
+                  );
+                  // Nobody waits for it, so the timer runs it again.
+                  const copy = served();
+                  copy?.noteInputCheckFailed();
+                  if (copy) this.reconcileRefusedRecheck(packageName, copy);
+               }
+            },
          }),
       );
    }
 
    /**
-    * What `version`'s last check found: the copy served of it, else this
-    * server's store. A store that cannot be read has none, and the load
-    * starts from the verdicts in memory.
+    * What `version`'s last check found: the copy served of it, else the
+    * check the store could not take, else this server's store. A store that
+    * cannot be read has none, and the load starts from the verdicts in
+    * memory.
     */
    private async lastInputCheck(
       packageName: string,
@@ -5597,6 +5596,9 @@ export class Environment {
          const held = served.inputCheckState();
          if (held) return held;
       }
+      const unsaved = this.peekSlot(packageName, versionId)?.inputs
+         .unsavedCheck;
+      if (unsaved?.contentHash === contentHash) return unsaved.state;
       const environmentId = this.boundEnvironmentId;
       if (!this.contractStore || environmentId === null) return undefined;
       try {
@@ -5620,7 +5622,8 @@ export class Environment {
 
    /**
     * Keep what `loaded`'s last check found, for the version's next load. A
-    * failed write is logged: that load starts from the check before.
+    * failed write is logged, and that load starts from the check held in
+    * memory: the store still has the one before.
     */
    private async keepInputCheck(
       packageName: string,
@@ -5631,6 +5634,7 @@ export class Environment {
       const contentHash = this.contentOf.get(loaded);
       const state = loaded.inputCheckState();
       if (
+         this.closed ||
          !this.contractStore ||
          environmentId === null ||
          contentHash === undefined ||
@@ -5638,6 +5642,9 @@ export class Environment {
       ) {
          return;
       }
+      // Read before the store until the write is in.
+      const unsavedCheck = { contentHash, state };
+      this.stateSlot(packageName, versionId).inputs.unsavedCheck = unsavedCheck;
       try {
          await this.contractStore.putVersionInputChecks(
             environmentId,
@@ -5645,6 +5652,11 @@ export class Environment {
             versionId,
             { contentHash, checkState: encodeCheckState(state) },
          );
+         const slot = this.peekSlot(packageName, versionId);
+         if (slot?.inputs.unsavedCheck === unsavedCheck) {
+            slot.inputs.unsavedCheck = undefined;
+         }
+         this.settleSlots(packageName);
       } catch (error) {
          logger.warn("Could not keep a version's input check", {
             packageName,
@@ -5678,7 +5690,9 @@ export class Environment {
     * after a refusal is healed. A version not loaded is loaded first, and so
     * is one whose copy no check settles ({@link recheckNeedsLoad}), under
     * the package's lock and then the version's, as a reload is. Returns the
-    * copy now served.
+    * copy now served. One runs at a time per version: a caller that waits for
+    * the answer gets one read after it asked, so while one runs it shares the
+    * next with any other such caller; the rest join the one running.
     */
    public recheckVersion(
       packageName: string,
@@ -5691,11 +5705,21 @@ export class Environment {
        */
       scheduledFor?: Package,
    ): Promise<Package> {
-      // One re-check of a version at a time: a second joins it.
       const recheck = this.peekSlot(packageName, versionId)?.inputs.recheck;
       const running = recheck?.running;
       if (running) {
          if (scheduledFor !== undefined) return running;
+         if (AWAITED_TRIGGERS.has(trigger)) {
+            const next = () =>
+               this.recheckVersion(packageName, versionId, trigger);
+            recheck.next ??= running
+               .then(
+                  () => undefined,
+                  () => undefined,
+               )
+               .then(next);
+            return recheck.next;
+         }
          // A timed re-check it joined may find its copy gone and check
          // nothing: that is no answer to this caller, which then runs its
          // own (or joins the one started since).
@@ -5724,6 +5748,7 @@ export class Environment {
          running: started,
          background: trigger === "background" ? true : undefined,
          again: undefined,
+         next: undefined,
       };
       const done = () => {
          const recheck = slot.inputs.recheck;
@@ -5732,8 +5757,16 @@ export class Environment {
          recheck.background = undefined;
          const again = recheck.again === true;
          recheck.again = undefined;
+         const next = recheck.next;
+         recheck.next = undefined;
          this.dropEmptyRecheck(slot);
-         if (again) this.startInputCheck(packageName, versionId);
+         this.settleSlots(packageName);
+         if (!again) return;
+         // The next one reads after what asked again; if it fails, a
+         // background one still does.
+         const start = () => this.startInputCheck(packageName, versionId);
+         if (next) next.catch(start);
+         else start();
       };
       void started.then(done, done);
       return started;
@@ -5878,7 +5911,9 @@ export class Environment {
          await this.keepInputCheck(packageName, versionId, copy);
       }
       // The build plan and `/status` say what each extract's origin holds.
-      if (check.extracts) await copy.refreshExtracts();
+      if (check.extracts && check.extracts !== "unread") {
+         await copy.refreshExtracts();
+      }
       return copy;
    }
 
@@ -13260,6 +13295,9 @@ export class Environment {
       // settles, and closed with the rest below.
       for (const node of this.packageNodes.allNodes()) {
          for (const slot of node.versionSlots()) {
+            // Kept for a next load, which there is none of.
+            slot.inputs.lastVerdicts = undefined;
+            slot.inputs.unsavedCheck = undefined;
             for (const copy of slot.copies.retired.splice(0)) {
                this.retireConnectionGeneration(
                   `package ${node.name} version ${slot.versionId}`,
@@ -13549,8 +13587,15 @@ type RecheckTrigger =
    | "sweep"
    | "timer";
 
-/** The most background checks at once, per environment. */
-const BACKGROUND_CHECK_CONCURRENCY = 4;
+/** What waits for a re-check's answer, which must be read after it asked. */
+const AWAITED_TRIGGERS: ReadonlySet<RecheckTrigger> = new Set([
+   "handles",
+   "reload",
+   "route",
+]);
+
+/** The most background checks at once, per environment and per connection of it. */
+const BACKGROUND_CHECK_LIMITS = { total: 4, perConnection: 2 };
 
 function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
    for (const name of a) if (b.has(name)) return true;

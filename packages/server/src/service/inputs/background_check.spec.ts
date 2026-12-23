@@ -30,6 +30,7 @@ import {
 } from "../../test_helpers/temp_storage";
 import { parsePackageName, VersionRef } from "../core/identity";
 import { Environment } from "../environment/environment";
+import { ExtractBinder } from "../extracts/extract_binding";
 import { Package } from "../package/package";
 import { getPackageLoadPool } from "../package/load/package_load_pool";
 import * as bindingCheck from "../package/load/run_binding_check";
@@ -130,6 +131,14 @@ function heldChecks() {
    return { spy, release };
 }
 
+/** Re-checks on the timer come at once. */
+function quickTimer(env: Environment): void {
+   Object.assign(env as unknown as Record<string, number>, {
+      refusedRecheckBaseMs: 50,
+      refusedRecheckMaxMs: 50,
+   });
+}
+
 /** A check that could read none of the version's inputs. */
 function unfinishedChecks() {
    const original = bindingCheck.runBindingCheck;
@@ -200,10 +209,7 @@ describe("a published version loaded after a restart", () => {
       table(AS_PUBLISHED);
 
       const env = await server();
-      Object.assign(env as unknown as Record<string, number>, {
-         refusedRecheckBaseMs: 50,
-         refusedRecheckMaxMs: 50,
-      });
+      quickTimer(env);
       const unfinished = unfinishedChecks();
       const loaded = await load(env);
       await inputChecksSettled(env, PKG, V);
@@ -227,10 +233,7 @@ describe("a published version loaded after a restart", () => {
    it("retries a check that never finished though nothing is refused, and refuses the drift it then reads", async () => {
       await published();
       const env = await server();
-      Object.assign(env as unknown as Record<string, number>, {
-         refusedRecheckBaseMs: 50,
-         refusedRecheckMaxMs: 50,
-      });
+      quickTimer(env);
       const unfinished = unfinishedChecks();
       const loaded = await load(env);
       await inputChecksSettled(env, PKG, V);
@@ -246,6 +249,55 @@ describe("a published version loaded after a restart", () => {
       expect(loaded.getInputFindings().map((f) => f.code)).toContain(
          "load-type-field-mismatch",
       );
+   }, 60_000);
+
+   it("keeps what it read of the tables when the extracts could not be described, and checks again until they are", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const env = await server();
+      quickTimer(env);
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockRejectedValue(new Error("the catalog did not attach"));
+      try {
+         const loaded = await load(env);
+         await inputChecksSettled(env, PKG, V);
+         expect(loaded.refusedInputCount()).toBe(1);
+         expect((await stored())?.verdicts?.map((v) => v.verdict)).toEqual([
+            "refused",
+         ]);
+         expect(loaded.inputCheckUnfinished()).toBe(true);
+         describes.mockRestore();
+         expect(
+            await pollUntil(() => !loaded.inputCheckUnfinished(), 20_000),
+         ).toBe(true);
+         expect(loaded.refusedInputCount()).toBe(1);
+      } finally {
+         describes.mockRestore();
+      }
+   }, 60_000);
+
+   it("runs again on the timer after a check that failed", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const env = await server();
+      quickTimer(env);
+      const read = spyOn(
+         Package.prototype,
+         "readInputCheck",
+      ).mockRejectedValueOnce(new Error("broken"));
+      try {
+         const loaded = await load(env);
+         await inputChecksSettled(env, PKG, V);
+         expect(loaded.refusedInputCount()).toBe(0);
+         expect(
+            await pollUntil(() => loaded.refusedInputCount() === 1, 20_000),
+         ).toBe(true);
+         expect(loaded.inputCheckUnfinished()).toBe(false);
+      } finally {
+         read.mockRestore();
+      }
    }, 60_000);
 
    it("starts from no check of other content, and none it cannot read", async () => {
@@ -300,6 +352,40 @@ describe("a published version loaded after a restart", () => {
    });
 });
 
+describe("a check the store could not take", () => {
+   it("is what the next load starts from, not the older one stored", async () => {
+      await published();
+      const env = await server();
+      await load(env);
+      await inputChecksSettled(env, PKG, V);
+      table(COLUMN_GONE);
+      const put = spyOn(store, "putVersionInputChecks").mockRejectedValue(
+         new Error("store down"),
+      );
+      try {
+         await env.recheckVersion(PKG, V, "reload");
+      } finally {
+         put.mockRestore();
+      }
+      expect((await stored())?.verdicts?.map((v) => v.verdict)).toEqual([
+         "bound",
+      ]);
+      env.getVersionService()!.cache.evict(PKG, V);
+      const { spy, release } = heldChecks();
+      try {
+         expect((await load(env)).refusedInputCount()).toBe(1);
+         release();
+         await inputChecksSettled(env, PKG, V);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+      expect((await stored())?.verdicts?.map((v) => v.verdict)).toEqual([
+         "refused",
+      ]);
+   });
+});
+
 describe("a loaded version", () => {
    it("is checked after an edit of a connection it reads, and not of another", async () => {
       await published();
@@ -338,6 +424,39 @@ describe("a loaded version", () => {
          await inputChecksSettled(env, PKG, V);
          expect(spy.mock.calls.length).toBe(2);
          expect(loaded.refusedInputCount()).toBe(1);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("answers a reload and a re-check that came during a check from one check started after them", async () => {
+      await published();
+      const env = await server();
+      const original = bindingCheck.runBindingCheck;
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      let read = false;
+      const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementationOnce(
+         async (job) => {
+            const found = await original(job);
+            read = true;
+            await held;
+            return found;
+         },
+      );
+      try {
+         await load(env);
+         expect(await pollUntil(() => read)).toBe(true);
+         table(COLUMN_GONE);
+         const asked = [
+            env.recheckVersion(PKG, V, "reload"),
+            env.recheckVersion(PKG, V, "route"),
+         ];
+         release();
+         for (const answered of await Promise.all(asked)) {
+            expect(answered.refusedInputCount()).toBe(1);
+         }
+         expect(spy.mock.calls.length).toBe(2);
       } finally {
          release();
          spy.mockRestore();
