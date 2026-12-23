@@ -525,43 +525,15 @@ class WhatTheScoreRestsOn(unittest.TestCase):
         return {"qid": "q", "golden": g,
                 "expectedEntities": {"required": list(ids)}}
 
-    def setUp(self):
-        self.set_dir = pathlib.Path(tempfile.mkdtemp())
-
-    def tearDown(self):
-        shutil.rmtree(self.set_dir, ignore_errors=True)
-
     def basis(self, case, ledger=None, stale=()):
-        return vd.case_basis(case, ledger or {}, set(stale), self.set_dir)
+        return vd.case_basis(case, ledger or {}, set(stale))
 
-    def derived_twice(self):
-        """gold/q.json holding the rows of both derivations of the golden's own query."""
-        (self.set_dir / "gold").mkdir(exist_ok=True)
-        (self.set_dir / "gold" / "q.json").write_text(json.dumps({
-            "truthQuery": "run: s -> m", "truthRows": [{"m": 1}], "verifyRows": [{"m": 1}]}))
-
-    def test_a_second_derivation_makes_a_key_independent(self):
-        # It was established twice, in differently shaped ways, so no single
-        # model bug could have certified it. A verification note alone names
-        # a route nobody ran, and does not count.
-        c = self.case()
-        c["golden"]["verification"] = {"primaryAxis": "a", "variesAxis": "b"}
-        self.assertEqual(self.basis(c), "unchecked")
-        self.derived_twice()
-        self.assertEqual(self.basis(c), "independent")
-        # Of a value the golden no longer holds, or by a query it no longer has, it is not.
-        for change in ({"value": {"m": 2}}, {"canonicalQuery": "run: s -> other"}):
-            self.assertEqual(self.basis(self.case(**change)), "unchecked")
-
-    def test_free_text_verifiedby_is_not_the_signal(self):
-        # The regression: matching `verifiedBy` by prefix classified 34 goldens
-        # of the ecommerce set as unchecked, every one of which reads "authored
-        # and re-derived against ecommerce-truth". A well-founded set reading as
-        # unvalidated is the same over-claim, pointed the other way.
-        c = self.case(verifiedBy="authored and re-derived against ecommerce-truth")
-        self.assertEqual(self.basis(c, self.ledger()), "unchecked")
-        self.derived_twice()
-        self.assertEqual(self.basis(c, self.ledger()), "independent")
+    def test_only_raw_data_makes_a_key_independent_of_the_definitions(self):
+        # A golden confirmed on the model alone would hold a wrong definition's value too.
+        rests = vd.golden_rules.VERIFIED_BY_CONFIRMED
+        self.assertEqual({k: self.basis(self.case(verifiedBy=v)) for k, v in rests.items()},
+                         {"model": "unchecked", "raw": "independent", "both": "independent"})
+        self.assertEqual(self.basis(self.case(verifiedBy="checked by hand")), "unchecked")   # it says nothing here
 
     def test_a_value_free_golden_is_independent(self):
         # Nothing to re-derive, so nothing a model bug could get wrong.
@@ -608,7 +580,7 @@ class WhatTheScoreRestsOn(unittest.TestCase):
              "expectedEntities": {"requiredAnyOf": [["dimension:s:raw",
                                                      "dimension:s:alias"]]}}
         led = {"dimension:s:alias": {"verdict": "agrees", "exprSha": "x"}}
-        self.assertEqual(vd.case_basis(c, led, set(), self.set_dir), "definitions")
+        self.assertEqual(vd.case_basis(c, led, set()), "definitions")
 
     def test_a_passthrough_column_counts_as_validated(self):
         # A raw column exposed as-is has no expression that could be wrong.
@@ -618,13 +590,13 @@ class WhatTheScoreRestsOn(unittest.TestCase):
              "expectedEntities": {"required": ["dimension:s:runtimeMinutes"]}}
         led = {"dimension:s:runtimeMinutes": {"verdict": "no_definition",
                                               "exprSha": None}}
-        self.assertEqual(vd.case_basis(c, led, set(), self.set_dir), "definitions")
+        self.assertEqual(vd.case_basis(c, led, set()), "definitions")
 
     def test_an_anyof_group_with_no_validated_member_is_unchecked(self):
         c = {"qid": "q", "golden": {"kind": "scalar", "value": 1},
              "expectedEntities": {"requiredAnyOf": [["dimension:s:a",
                                                      "dimension:s:b"]]}}
-        self.assertEqual(vd.case_basis(c, {}, set(), self.set_dir), "unchecked")
+        self.assertEqual(vd.case_basis(c, {}, set()), "unchecked")
 
     def test_requiredanyof_members_count_as_tested(self):
         c = {"qid": "q", "golden": {"kind": "scalar", "value": 1},
@@ -635,16 +607,15 @@ class WhatTheScoreRestsOn(unittest.TestCase):
         # The golden was derived from raw tables and is trustworthy; the model's
         # own total_sales still contradicts its docs. Both are true, and the
         # second is the finding the run exists to surface.
-        c = self.case()
-        self.derived_twice()
+        c = self.case(verifiedBy=vd.golden_rules.VERIFIED_BY_CONFIRMED["raw"])
         ev = vd.evidence_basis([c], self.ledger(**{"measure:s:m": "disagrees"}),
-                               set(), self.set_dir)
+                               set())
         self.assertEqual(ev["counts"], {"independent": 1})
         self.assertEqual(ev["disagreeing"], ["measure:s:m"])
 
     def test_the_basis_totals_cover_every_case(self):
         cases = [self.case(kind="criteria"), self.case(), self.case()]
-        ev = vd.evidence_basis(cases, self.ledger(), set(), self.set_dir)
+        ev = vd.evidence_basis(cases, self.ledger(), set())
         self.assertEqual(sum(ev["counts"].values()), len(cases))
 
 

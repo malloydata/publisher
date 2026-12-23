@@ -75,7 +75,7 @@ def redo(st: Any, scorecard_id: str, scorer_for: Callable[..., values.Scorer],
         return made[sid]
 
     # Every Scorecard is made first, so a refusal writes nothing.
-    comps = [st.comparison(cid) for cid in used]
+    comps = [st.comparison_to_decide(cid) for cid in used]
     again(old.id)
     for c in comps:
         for sid in [*(c.base_scorecard_ids or [c.base_scorecard_id]), *(c.candidate_scorecard_ids or [c.candidate_scorecard_id])]:

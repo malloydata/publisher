@@ -610,10 +610,47 @@ def public_url(url: str | None) -> str | None:
 
 def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
     """Where a question's derivation record is: `gold/<qid>.json`, else the
-    sealed `held-out/gold/<qid>.json`. The path may not exist."""
+    sealed `held-out/gold/<qid>.json`. The path may not exist: a first record
+    of a question whose golden is sealed goes to the sealed folder."""
     work = set_dir / "gold" / f"{qid}.json"
     sealed = set_dir / SEALED / "gold" / f"{qid}.json"
-    return sealed if not work.is_file() and sealed.is_file() else work
+    return sealed if not work.is_file() and (sealed.is_file() or qid in sealed_keys(set_dir)) else work
+
+
+def write_gold_record(set_dir: pathlib.Path, qid: str, **fields: Any) -> None:
+    """Set `fields` in a question's derivation record, and keep the rest of it."""
+    f = gold_record(set_dir, qid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(f, json.dumps({**(read_gold_record(set_dir, qid) or {}), **fields}, indent=1, ensure_ascii=False,
+                              default=str) + "\n")
+
+
+def read_gold_record(set_dir: pathlib.Path, qid: str) -> dict[str, Any] | None:
+    """A question's derivation record, or None when it has none. A damaged one is refused: it may hold what a paid
+    call said. A held-out question's file is not named, since its name is the question's id."""
+    f = gold_record(set_dir, qid)
+    if not f.is_file():
+        return None
+    try:
+        rec = json.loads(f.read_text())
+    except ValueError:
+        rec = None
+    if isinstance(rec, dict):
+        return rec
+    held = f.parent.parent.name == SEALED
+    raise SystemExit(f"Refused: {f'a held-out record in {f.parent}' if held else f} is damaged: it is not whole JSON.\n"
+                     f"Fix: restore it from git or a backup. With no copy of it, delete it: what an agent said of that "
+                     f"golden is lost with it, and confirming the golden again is a new paid call")
+
+
+def write_whole(path: pathlib.Path, text: str) -> None:
+    """Replace a file whole, by a rename: a kill while it writes leaves the file as it was."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def line_sha(line: str) -> str:
@@ -655,6 +692,41 @@ def hide_sealed_from_git(set_dir: pathlib.Path) -> bool:
         return False
     f.write_text(have + ("" if not have or have.endswith("\n") else "\n") + GIT_HIDES_SEALED + "\n")
     return True
+
+
+def sealed_line(c: dict[str, Any], original: str | None) -> tuple[str, dict[str, Any]]:
+    """A held-out question's line in the working file, and its golden's in the sealed one. `original`: the line as it
+    read with the golden in it, kept with the golden; None when it is not known."""
+    new = json.dumps({**{k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}, "keySealed": True},
+                     ensure_ascii=False) + "\n"
+    return new, {"qid": c["qid"], **{k: c[k] for k in KEY_FIELDS if k in c},
+                 **({"line": original, "sealedSha": line_sha(new)} if original else {})}
+
+
+def write_sealed(set_dir: pathlib.Path, sealed: dict[str, dict[str, Any]]) -> None:
+    (set_dir / SEALED).mkdir(exist_ok=True)
+    write_whole(set_dir / SEALED / "cases.jsonl",
+                "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+
+
+def rewrite_goldens(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> None:
+    """Write the cases `changed` ({qid: the whole case}) into the set, each other line as it is now. A held-out
+    question's golden goes straight to the sealed folder: it is never in the working file, not for a moment."""
+    f, sealed = set_dir / "cases.jsonl", sealed_keys(set_dir)
+    lines, held = [], False
+    for line in f.read_text().splitlines(keepends=True):
+        c = json.loads(line) if line.strip() else None
+        if isinstance(c, dict) and c.get("qid") in changed:
+            full = changed[c["qid"]]
+            line = json.dumps(full, ensure_ascii=False) + "\n"
+            if is_held_out(full):
+                line, sealed[c["qid"]] = sealed_line(full, line)
+                held = True
+        lines.append(line)
+    if held:
+        write_sealed(set_dir, sealed)   # first: until the working line says it is sealed, the golden there counts
+    write_whole(f, "".join(lines))
+    seal_set(set_dir)
 
 
 def seal_set(set_dir: pathlib.Path) -> int:
@@ -723,10 +795,7 @@ def seal_set(set_dir: pathlib.Path) -> int:
         else:
             lines.append(line)  # a held-out question with no golden: nothing to seal
             continue
-        rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
-        new = json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n"
-        sealed[qid] = {"qid": qid, **key,
-                       **({"line": original, "sealedSha": line_sha(new)} if original else {})}
+        new, sealed[qid] = sealed_line({**c, **key}, original)
         lines.append(new)
     gold, sgold = set_dir / "gold", set_dir / SEALED / "gold"
     for qid in sorted(held):
@@ -744,14 +813,12 @@ def seal_set(set_dir: pathlib.Path) -> int:
             elif g.stem not in held and g.stem not in sealed:
                 g.unlink()
     if sealed or old:
-        (set_dir / SEALED).mkdir(exist_ok=True)
-        (set_dir / SEALED / "cases.jsonl").write_text(
-            "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+        write_sealed(set_dir, sealed)
     # Whatever is sealed, git prints none of it (hide_sealed_from_git): asked on every call, so a set sealed
     # before this line existed gets it the next time anything seals it (R begin does).
     hide_sealed_from_git(set_dir)
     if moved:
-        work.write_text("".join(lines))
+        write_whole(work, "".join(lines))
     return moved
 
 

@@ -593,9 +593,9 @@ def set_audit(set_dir: pathlib.Path, *, baseline: list[dict] | None = None,
 
 # ---------------------------------------------------------------- routes
 
-# The routes of a model version: the newest Routes value stored for its Subject. Store.routes_of and the stored
-# fact (measurement.routes_id) both ask here.
-ROUTES_OF_VERSION = 1
+# The version of the rule of the stored fact measurement.routes_id (routes_read). 2: routes that stand in for ones
+# never stored are of the same questions and goldens, not only of the same model version.
+ROUTES_OF_VERSION = 2
 
 
 def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
@@ -676,12 +676,26 @@ def _seconds(at: Any) -> float:
     return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
 
 
-def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]]) -> str | None:
-    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored, else the
-    newest stored for the Scorecard's Subject. An answer run scored from the set's routes files names a Routes
-    value that was never stored; the same model version's stored routes stand in, so a page never says a
-    question has no route when the record holds one."""
+def asked(item: dict[str, Any]) -> str:
+    """What a Workload item asks, as one text to compare: a question under the same qid that differs in it is another
+    question. Its split, its tags, whose searches it is measured with and how many tries it takes are not part."""
+    return json.dumps({k: v for k, v in item.items() if v and k not in ("qid", "split", "tags", "searchesFrom", "tries")},
+                      sort_keys=True)
+
+
+def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]],
+                scored: dict[str, tuple[str, str]], checked: dict[str, dict[str, tuple[str, str]]]) -> str | None:
+    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored. An older
+    Scorecard scored from the set's routes files names a Routes value that was never stored; the newest stored for
+    its Subject stands in, when each question in both is the same question with the same golden. `scored` gives each
+    question the Scorecard scored as (asked, golden_sha), and `checked` the same for each Routes value; "" is not
+    known, and matches nothing. Otherwise None: routes of another set's question, or of a golden repaired since, are
+    not how these questions were scored."""
     if routes_id and any(r.get("routes_id") == routes_id for r in rows):
         return routes_id
-    got = newest_routes(rows, subject_id or "") if subject_id else None
-    return got["routes_id"] if got else None
+    for r in sorted((r for r in rows if subject_id and r.get("subject_id") == subject_id),
+                    key=lambda r: str(r.get("at") or ""), reverse=True):
+        both = [(it, scored[q]) for q, it in (checked.get(r["routes_id"]) or {}).items() if q in scored]
+        if both and all(all(a) and a == b for a, b in both):
+            return r["routes_id"]
+    return None

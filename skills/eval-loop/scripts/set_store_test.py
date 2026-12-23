@@ -19,7 +19,7 @@ CASES = [
     {"qid": "t-scalar", "question": "How many?", "questionSha": "s1", "split": "dev", "state": "selected",
      "source": "authored", "tags": ["count"], "paraphrases": ["how many"], "goldenRevision": 2,
      "golden": {"kind": "scalar", "value": {"n": 3}, "status": "verified", "canonicalQuery": "run: a",
-                "mustState": "3", "verification": {"verifyQuery": "run: b", "primaryAxis": "x", "variesAxis": "y"},
+                "mustState": "3", "verification": {"verifyQuery": "run: b"},
                 "verifiedBy": "verify_goldens.py --promote"}},
     {"qid": "t-rows", "question": "Which?", "split": "holdout", "weight": 2,
      "expectedEntities": {"required": ["dimension:s:x"]},
@@ -71,7 +71,7 @@ class RoundTrip(unittest.TestCase):
 
     def test_a_record_of_another_query_comes_back_saying_so(self):
         """The record's truthQuery was dropped when stored and read back as the golden's current one, so a record of
-        an older query came back as evidence of the new one (verify_goldens.promotion_blocker)."""
+        an older query came back as evidence of the new one."""
         for query in ("run: older", None):
             make_set(self.tmp / "a")
             rec = {k: v for k, v in {**RECORD, "truthQuery": query}.items() if v is not None}
@@ -419,25 +419,24 @@ class SetBehindTest(unittest.TestCase):
 
 class ShippedSets(unittest.TestCase):
     """Every set shipped under examples/ seeds an empty store from its file
-    alone: each caseSha and goldenSha stamp names the row the file makes."""
+    alone: a caseSha or goldenSha stamp names the row the file makes. A golden
+    written again has no stamp (golden_routes.rewrite_cases), so there may be none."""
 
     def test_each_stamp_names_the_row_its_set_file_makes(self):
         import record
         root = pathlib.Path(__file__).resolve().parents[3] / "examples"
         sets = sorted(p.parent for p in root.glob("*/**/set.json") if (p.parent / "cases.jsonl").is_file())
         self.assertIn(root / "feederwatch-evals" / "quality", sets)
-        stale, n = [], 0
+        stale = []
         for d in sets:
             rows = set_store.rows_from_set(d, "t", "", "")
             cases = {c["qid"]: c for c in set_store.read_cases(d)}
             for t, stamp in (("case", "caseSha"), ("golden", "goldenSha")):
                 for r in rows[t]:
                     want = cases[r["qid"]].get(stamp)
-                    n += bool(want)
                     if want and want != record.content_sha(r):
                         stale.append(f"{d.name}/{r['qid']} {stamp}")
         self.assertEqual(stale, [])
-        self.assertEqual(n, 6)
 
 
 if __name__ == "__main__":

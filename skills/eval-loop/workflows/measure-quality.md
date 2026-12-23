@@ -31,9 +31,19 @@ an `improve-quality` run on this set must start in a fresh session
    (`../reference/roles.md`, "Golden agent"). It prints how many have none, and
    how many goldens a route disagreed with: those need review and are not
    scored. The routes are lines in the set's files: commit them with the set.
+   A golden that takes a definition from the model here is scored once an
+   agent that did not write it confirms its value, one more paid call for
+   each. A golden still `provisional` is not scored: the one command that
+   verifies it is `verify_goldens.py --set <set> --promote` (eval-import
+   `reference/deriving-a-golden.md`). `R check` says what the scored goldens
+   rest on: repeat that line with the number.
 4. `R check` (classifies flips, tests validity: `concepts.md`, "When a
    quality number counts"). Then `R judge-check`, once per set version and
    judge (`../reference/checking-the-judge.md`).
+   To say why answers were wrong, diagnose the check (paid; it prints its
+   cost first), with each run named as `R check` prints it: `R exec -- EVAL
+   diagnose --set <set> --run <run a> --compare-run <run b> --both-arms`.
+   `R show` then prints each cause.
 5. **Decide whether the number stands.** INVALID: clear what you can
    (`concepts.md`, "When something is stuck") and measure again once. Still
    INVALID: say which test failed and who fixes it. A doubted golden: start

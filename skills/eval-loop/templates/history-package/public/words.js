@@ -333,6 +333,10 @@ export const tokenWords = (read, written) => (count(read) === null && count(writ
 export const pct = (x) => `${Math.round(Number(x) * 100)}%`
 /** "9 of 10"; null when there is no first number. */
 export const of = (v, n) => (v === null || v === undefined ? null : n === null || n === undefined ? `${v}` : `${v} of ${n}`)
+/** A check's two tries, each "9 of 11": over the questions it could score, as each try's own page counts them. */
+export const checkTries = (k) => [k.passed_a, k.passed_b].map((v) => of(v, k.cases == null ? null : k.cases - (k.no_golden || 0)) ?? '?')
+/** The questions of a check no try answered, as they have no verified golden; null with none. */
+export const checkLeftOut = (k) => (k.no_golden ? `${k.no_golden} of its ${plural(k.cases, 'question')} ${k.no_golden === 1 ? 'is left out: it has' : 'are left out: they have'} no verified golden` : null)
 /** "49% to 97%" for a stored range; "" for none. */
 export const range = (low, high) => (low === null || low === undefined ? '' : `${pct(low)} to ${pct(high)}`)
 /** "70 to 75 of 82" for the two runs of a check, or "70 of 82" when they agree. */
@@ -625,7 +629,7 @@ export function notScored(q, latest) {
   const why = reviewBecause(because) || 'a person has to decide its golden'
   if (q.effective_status === 'needs_review' && because === 'held') return { why, todo: `Read why below${g.repair?.reason ? ` (“${g.repair.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with \`R repair --decide\`; it records that it chose).` }
   if (q.effective_status === 'needs_review') return { why, todo: 'Read the golden below. If it is right, accept it with the review-set workflow (`R review --accept`); if not, reject it (`R review --reject`). An accepted golden is scored from the next run on.' }
-  return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
+  return { why: disagreed ? 'the queries for its answer disagreed, so no golden was trusted' : 'nobody has checked its golden (it is provisional)', todo: 'A provisional golden is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (`R review --retire`) so runs stop listing it.' }
 }
 
 // ---- Did search find what each answer needed (score_rules.SEARCH_SPLIT) ----
@@ -2659,9 +2663,13 @@ export function rubricParts(rubric) {
   if (!notes && !readings.length && !traps.length && !tolerance) return null
   return { notes: notes || null, readings, tolerance: tolerance ? `A figure is right ${tolerance}.` : null, traps }
 }
+/** How an agent that did not write a right answer confirmed it, from `verified_by` (golden_rules.VERIFIED_BY_CONFIRMED). Null when none did. */
+const confirmedLine = (r) => (Object.values(RULES?.framework?.confirmed || {}).includes(r?.verified_by) ? `${r.verified_by[0].toUpperCase()}${r.verified_by.slice(1)}.` : null)
+/** What gave a verified golden's value, for a table's cell: the model, the raw data, or both. Empty when no query did, or the row does not say. */
+export const restsOnWords = (by) => ({ model: 'The model', raw: 'The raw data', both: 'The model and the raw data' })[Object.entries(RULES?.framework?.confirmed || {}).find(([, words]) => words === by)?.[0]] || ''
 /** How the right answer was worked out, in one sentence: `agree` is whether the two ways returned the same rows. */
 export const workedOutLine = (agree) => (agree === true ? 'Worked out two ways from the raw data, without the model. Both agree.'
-  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out from the raw data, without the model.')
+  : agree === false ? 'Worked out two ways from the raw data, without the model, and the two disagree.' : 'Worked out with one query.')
 /**
  * Whether a golden revision's two ways agreed, as a page may say it: true or false only when the second query is
  * stored with the revision, so "two ways ... Both agree" never stands above a second way with no query. A row that
@@ -2687,22 +2695,22 @@ export function askedAgainLine(targets) {
 // whether they agreed (true, false, or null when that is not stored).
 const CHECKED_BY_RAW = { true: 'Two queries on the raw data, without the model, check it. Both agree.', false: 'Two queries on the raw data, without the model, check it, and the two disagree.', null: '' }
 const UNDER_A_DEFINITION = { true: 'Under that definition, the value was worked out two ways from the raw data, without the model. Both agree.',
-  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out from the raw data, without the model.' }
+  false: 'Under that definition, the value was worked out two ways from the raw data, without the model, and the two disagree.', null: 'Under that definition, the value was worked out with one query.' }
 /**
  * Under a right answer's value: who settles it, each definition it rests on that the model does not hold with where it
- * comes from, and what the queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
+ * comes from, and how it was confirmed (confirmedLine), or what a repair's two queries on the raw data did. `r` is a golden revision (golden_history: `authority`, `agree`,
  * `golden_json`); `conventions` are the set's (set.json). The data settles a golden that states no authority, or the
- * data: then the two derivations are the whole story, in workedOutLine's words. Any other names its authority
+ * data: then how it was checked is the whole story. Any other names its authority
  * (golden_rules.AUTHORITIES) and, for a business definition, its attested source: it never reads as raw data alone.
  */
 export function settledLines(r, conventions = []) {
   const who = authorityWords(r?.authority)
-  if (!who || r.authority === 'data') return [workedOutLine(agreeShown(r))]
+  if (!who || r.authority === 'data') return [confirmedLine(r) ?? workedOutLine(agreeShown(r))]
   const golden = (typeof r.golden_json === 'string' ? parse(r.golden_json) : r.golden_json) || {}
   const given = (Array.isArray(golden.definitions) ? golden.definitions : []).filter((d) => d && d.term && d.source !== 'model')
   const terms = restsOn({ definitions: given }, [], conventions).map((t) => `${t.term}: ${t.text}`)
   const agree = String(agreeShown(r))
-  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree]
+  const derived = r.authority === 'nobody' ? 'A right answer says which reading it took.' : confirmedLine(r) ?? (r.authority === 'business_definition' ? UNDER_A_DEFINITION[agree] : CHECKED_BY_RAW[agree])
   return [`Who settles it: ${lowerFirst(who)}.`, ...terms, derived].filter(Boolean)
 }
 

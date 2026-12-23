@@ -17,5 +17,290 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:21:22Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "87800ff7d14d8696",
+  "query": "run: sites -> { where: season = 2023; aggregate: avg_feeders }\n-> { select: `value` is `avg_feeders` }",
+  "costUsd": 0.2071368,
+  "verdict": "confirmed",
+  "why": "Season 2023 has 16,864 descriptions from 16,864 distinct sites, with no joins and no duplicates. They total 104,830 feeders, which gives 6.216 per site. The model states that a site leaving every feeder question blank counts as zero, so keeping the 706 zero-feeder sites is settled.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: sites -> { group_by: season; aggregate: n is count(), locs is count(site_id), a is avg_feeders, s is total_feeders.sum(), zero is count() {where: total_feeders = 0}, mx is total_feeders.max(), mn is total_feeders.min(), big is count() {where: total_feeders > 50}; order_by: season }",
+    "shows": "For season 2023 the row count equals the distinct site count (16,864), and the feeder sum of 104,830 divided by that count gives 6.2162; the season is present and distinct from 2020-2022, whose averages are 7.21, 6.94 and 6.23.",
+    "rows": [
+     {
+      "season": 2020,
+      "n": 13462,
+      "locs": 13462,
+      "a": 7.208735700490269,
+      "s": 97044,
+      "zero": 125,
+      "mx": 69,
+      "mn": 0,
+      "big": 5
+     },
+     {
+      "season": 2021,
+      "n": 11709,
+      "locs": 11709,
+      "a": 6.9419250149457685,
+      "s": 81283,
+      "zero": 205,
+      "mx": 61,
+      "mn": 0,
+      "big": 2
+     },
+     {
+      "season": 2022,
+      "n": 19347,
+      "locs": 19347,
+      "a": 6.234868455057632,
+      "s": 120626,
+      "zero": 780,
+      "mx": 64,
+      "mn": 0,
+      "big": 3
+     },
+     {
+      "season": 2023,
+      "n": 16864,
+      "locs": 16864,
+      "a": 6.21620018975332,
+      "s": 104830,
+      "zero": 706,
+      "mx": 112,
+      "mn": 0,
+      "big": 10
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { where: season = 2023; group_by: total_feeders; aggregate: n is count(); order_by: total_feeders }",
+    "shows": "The 2023 distribution of total feeders has no null or negative values, includes the 706 zero-feeder sites, and has only a few extreme values (maximum 112), so outliers do not drive the average.",
+    "rows": [
+     {
+      "total_feeders": 0,
+      "n": 706
+     },
+     {
+      "total_feeders": 1,
+      "n": 664
+     },
+     {
+      "total_feeders": 2,
+      "n": 1322
+     },
+     {
+      "total_feeders": 3,
+      "n": 1925
+     },
+     {
+      "total_feeders": 4,
+      "n": 2067
+     },
+     {
+      "total_feeders": 5,
+      "n": 2042
+     },
+     {
+      "total_feeders": 6,
+      "n": 1811
+     },
+     {
+      "total_feeders": 7,
+      "n": 1488
+     },
+     {
+      "total_feeders": 8,
+      "n": 1109
+     },
+     {
+      "total_feeders": 9,
+      "n": 883
+     },
+     {
+      "total_feeders": 10,
+      "n": 694
+     },
+     {
+      "total_feeders": 11,
+      "n": 495
+     },
+     {
+      "total_feeders": 12,
+      "n": 398
+     },
+     {
+      "total_feeders": 13,
+      "n": 287
+     },
+     {
+      "total_feeders": 14,
+      "n": 193
+     },
+     {
+      "total_feeders": 15,
+      "n": 155
+     },
+     {
+      "total_feeders": 16,
+      "n": 131
+     },
+     {
+      "total_feeders": 17,
+      "n": 89
+     },
+     {
+      "total_feeders": 18,
+      "n": 85
+     },
+     {
+      "total_feeders": 19,
+      "n": 55
+     },
+     {
+      "total_feeders": 20,
+      "n": 48
+     },
+     {
+      "total_feeders": 21,
+      "n": 36
+     },
+     {
+      "total_feeders": 22,
+      "n": 29
+     },
+     {
+      "total_feeders": 23,
+      "n": 25
+     },
+     {
+      "total_feeders": 24,
+      "n": 22
+     },
+     {
+      "total_feeders": 25,
+      "n": 14
+     },
+     {
+      "total_feeders": 26,
+      "n": 16
+     },
+     {
+      "total_feeders": 27,
+      "n": 7
+     },
+     {
+      "total_feeders": 28,
+      "n": 12
+     },
+     {
+      "total_feeders": 29,
+      "n": 7
+     },
+     {
+      "total_feeders": 30,
+      "n": 8
+     },
+     {
+      "total_feeders": 31,
+      "n": 6
+     },
+     {
+      "total_feeders": 32,
+      "n": 3
+     },
+     {
+      "total_feeders": 33,
+      "n": 2
+     },
+     {
+      "total_feeders": 35,
+      "n": 3
+     },
+     {
+      "total_feeders": 36,
+      "n": 4
+     },
+     {
+      "total_feeders": 37,
+      "n": 2
+     },
+     {
+      "total_feeders": 38,
+      "n": 2
+     },
+     {
+      "total_feeders": 39,
+      "n": 3
+     },
+     {
+      "total_feeders": 41,
+      "n": 1
+     },
+     {
+      "total_feeders": 42,
+      "n": 2
+     },
+     {
+      "total_feeders": 43,
+      "n": 1
+     },
+     {
+      "total_feeders": 45,
+      "n": 1
+     },
+     {
+      "total_feeders": 47,
+      "n": 1
+     },
+     {
+      "total_feeders": 52,
+      "n": 1
+     },
+     {
+      "total_feeders": 56,
+      "n": 1
+     },
+     {
+      "total_feeders": 58,
+      "n": 1
+     },
+     {
+      "total_feeders": 64,
+      "n": 1
+     },
+     {
+      "total_feeders": 70,
+      "n": 1
+     },
+     {
+      "total_feeders": 72,
+      "n": 2
+     },
+     {
+      "total_feeders": 95,
+      "n": 1
+     },
+     {
+      "total_feeders": 99,
+      "n": 1
+     },
+     {
+      "total_feeders": 112,
+      "n": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

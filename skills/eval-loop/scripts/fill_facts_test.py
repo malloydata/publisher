@@ -8,6 +8,7 @@ import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this pac
 import contextlib
 import csv
 import io
+import json
 import pathlib
 import tempfile
 import unittest
@@ -326,6 +327,27 @@ class ReviewedRules(unittest.TestCase):
                                        stored["scorecard"])
         self.assertEqual(rule, {(f"{WF}_c1", "q1"): "rt-x"})
         self.assertEqual({k: r["routes_id"] for k, r in derive(stored)[facts.CANDIDATE_ROUTE[0]].items()}, rule)
+
+    def test_routes_stand_in_only_for_the_same_question_with_the_same_golden(self):
+        """A Scorecard whose Routes value is not stored read the newest of its model version: another set's under the
+        same id, or ones checked against a golden repaired since. The Quality page then showed them as its own."""
+        def read(question="How many?", golden="g1", scored="g1", workloads=("wl-set", "wl-one")):
+            stored = self.change()
+            stored["scorecard"] = [{**c, "routes_id": "rt-gone", "subject_id": "s1", "workload_id": "wl-one"}
+                                   for c in stored["scorecard"]]
+            stored["verdict"] = [{**v, "golden_sha": scored} for v in stored["verdict"]]
+            stored["routes"] = [{"routes_id": "rt-a", "subject_id": "s1", "workload_id": "wl-set", "at": AT}]
+            stored["route"] = [{"routes_id": "rt-a", "qid": q, "seq": 1, "golden_sha": golden} for q in ("q1", "q2")]
+            asks = {"wl-set": [("q1", question, ["a"]), ("q2", "Which?", [])], "wl-one": [("q1", "How many?", [])]}
+            stored["workload_item"] = [{"workload_id": w, "qid": q, "item_json": json.dumps(
+                {"qid": q, "question": text, "split": "dev", "tags": tags})} for w in workloads for q, text, tags in asks[w]]
+            return derive(stored)["measurement"][("k",)]["routes_id"]
+        # The run asked one question of the set the routes were written for: they are its routes.
+        self.assertEqual(read(), "rt-a")
+        self.assertIsNone(read(question="Another set's q1?"))
+        self.assertIsNone(read(golden="g0"))
+        self.assertIsNone(read(golden="", scored=""))
+        self.assertIsNone(read(workloads=("wl-one",)))
 
     def test_a_hosted_fill_writes_the_routes_its_own_scorecard_read(self):
         """A run's own folder holds the Routes value its Scorecard read: that routes_id needs no other run and is

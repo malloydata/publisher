@@ -472,7 +472,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True,
-                unattended=False):
+                unattended=False, isolate=True):
         def agent(prompt, **kw):
             self.prompt = prompt
             self.helper = (self.model / improve.SYNC_HELPER).read_text()
@@ -483,13 +483,42 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         a = argparse.Namespace(
             rest_url="http://x", environment="e", package="p", watch_mode=watch, server_root=None,
             model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
-            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=isolate, force=False,
             prior=list(prior), experiment=experiment, run=run, unattended=unattended)
         a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
         with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
                 mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
             return improve.improve_cluster(issue or {"issue_id": "r:c1", "qids": ["q1"]},
                                            self.cases, a, self.root / "run" / "artifacts")
+
+    def test_a_stored_edit_is_reused_only_for_the_same_diagnosis_golden_and_model(self):
+        """It was reused by its issue id alone: after a golden was repaired, a diagnosis written again or the
+        model changed, the edit made before that came back as this one's."""
+        doc, issue = "  #(doc) net", {"issue_id": "r:c1", "qids": ["q1"], "diagnosis": "no doc"}
+        run = lambda **kw: "_cached" not in self.improve(doc, issue={**issue, **kw})  # noqa: E731
+        self.assertTrue(run())
+        self.assertFalse(run())
+        self.assertTrue(run(diagnosis="the wrong field"))
+        self.assertFalse(run(diagnosis="the wrong field"))
+        self.cases["q1"]["golden"]["value"] = 12.5
+        self.assertTrue(run(diagnosis="the wrong field"))
+        (self.model / "new.malloy").write_text("source: more is t\n")
+        subprocess.run(["git", "add", "."], cwd=self.model, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "more"],
+                       cwd=self.model, check=True)
+        self.assertTrue(run(diagnosis="the wrong field"))
+        # One stored before a result said what it was made for says nothing of it.
+        f = self.root / "run" / "artifacts" / "clusters" / "r:c1" / "result.json"
+        f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "asked"}))
+        self.assertTrue(run(diagnosis="the wrong field"))
+
+    def test_an_edit_left_in_the_tree_is_still_its_own_after_a_later_cluster_s(self):
+        """--no-isolate, then the same command with --leak-ok: each edit is in the model it is read on."""
+        one, two = {"issue_id": "r:c1", "qids": ["q1"]}, {"issue_id": "r:c2", "qids": ["q1"]}
+        for issue in (one, two):
+            self.assertNotIn("_cached", self.improve(f"  #(doc) {issue['issue_id']}", issue=issue, isolate=False))
+        for issue in (one, two):
+            self.assertIn("_cached", self.improve("  #(doc) x", issue=issue, isolate=False))
 
     def test_the_case_file_it_is_handed_holds_no_held_out_golden(self):
         # Before: the prompt named the set's own cases.jsonl, which in a set
