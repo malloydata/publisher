@@ -6604,6 +6604,20 @@ class StepsTest(Base):
                 self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run <a run's name", msg)
         self.assertEqual(self.fake.calls, [])
 
+    def test_a_diagnosis_of_another_set_or_another_workflows_run_is_refused_before_the_call(self):
+        self.baseline(task="measure-quality")
+        run = f"q-{self.state()['workflow']}-1a"
+        other = self.tmp / "other-set"
+        other.mkdir()
+        self.fake.calls.clear()
+        for words in (["--set", str(other), "--run", run], ["--set", str(self.set), f"--set={other}", "--run", run]):
+            with self.subTest(words=words):
+                self.assertIn("is not this workflow's set", self.refused("exec", "--", "EVAL", "diagnose", *words))
+        self.R("end")
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+        self.assertIn(f"{run} is a run of another workflow", self.refused("exec", "--", "EVAL", "diagnose", "--run", run))
+        self.assertEqual(self.fake.calls, [])
+
     def goldens(self, **status):
         """The set, every golden verified but the ones named."""
         (self.set / "cases.jsonl").write_text("".join(json.dumps(

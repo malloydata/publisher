@@ -5553,7 +5553,7 @@ def audit_first(a) -> None:
         raise void_refusal(a, st, then)
 
 
-def diagnosed_run(a, words: list[str]) -> tuple[list[str], pathlib.Path]:
+def diagnosed_run(a, st: State, words: list[str]) -> tuple[list[str], pathlib.Path]:
     """The run an `EVAL diagnose` reads, by --run or --label, and the command with that run's folder and the
     set in it, so what is diagnosed is the run its findings are stored on. Refuses before the call, which is
     paid for, when the command names no run R knows: its findings would be stored nowhere."""
@@ -5565,14 +5565,20 @@ def diagnosed_run(a, words: list[str]) -> tuple[list[str], pathlib.Path]:
                       + ", so R could not store what it finds. Nothing was run.",
                       f"R exec -- EVAL diagnose --set {shlex.quote(str(a.set_dir))} --run <a run's name, as R check "
                       f"prints it, or its folder>")
+    for i, w in enumerate(words):
+        other = flag_value(words[i:i + 2], "--set") if w.split("=", 1)[0] == "--set" else None
+        if other and pathlib.Path(other).resolve() != pathlib.Path(a.set_dir).resolve():
+            raise Refused(f"{other} is not this workflow's set. Nothing was run.", f"--set {a.set_dir}")
+    of = {m.get("workflow_run_id") for m in stored_rows(a, "measurement") if m.get("run_id") == run.name}
+    if of and st.wf not in of:
+        raise Refused(f"{run.name} is a run of another workflow ({', '.join(sorted(map(str, of)))}), and its findings "
+                      f"would be stored on this one. Nothing was run.", "name a run of this workflow (R show)")
     out, skip = [], False
     for w in words:
-        if not skip and w.split("=", 1)[0] not in ("--run", "--label"):
+        if not skip and w.split("=", 1)[0] not in ("--run", "--label", "--set"):
             out.append(w)
-        skip = not skip and w in ("--run", "--label")
-    if flag_value(out, "--set") is None:
-        out += ["--set", str(a.set_dir)]
-    return [*out, "--run", str(run)], run
+        skip = not skip and w in ("--run", "--label", "--set")
+    return [*out, "--set", str(a.set_dir), "--run", str(run)], run
 
 
 def cmd_exec(a) -> int:
@@ -5583,7 +5589,7 @@ def cmd_exec(a) -> int:
         raise Refused("nothing to run.", "R exec -- <command ...>")
     diagnosed = None
     if words[:2] == ["EVAL", "diagnose"]:
-        words, diagnosed = diagnosed_run(a, words)
+        words, diagnosed = diagnosed_run(a, st, words)
     rc, _, _ = command_step(a, st, words, run_id=diagnosed.name if diagnosed else "")
     # A diagnosis adds issues to a run: record them, as ids and codes only.
     if diagnosed and rc == 0:
