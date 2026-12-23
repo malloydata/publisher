@@ -373,7 +373,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # How many answers fell back to search's order, and which
                 # model version's routes a replay read, or why it read none.
                 "rankingFallback", "routesModel", "routeScoring",
-                "reExecution", "coverageReport",
+                "reExecution",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash
                 # of the tree they came from. Two runs can differ ONLY in

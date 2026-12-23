@@ -9750,14 +9750,14 @@ class AbandonTest(Base):
                       f"were paid for and saved", self.err)
         self.assertIn("Do not run R measure yet. Fix: rebuild the run from what is saved: R exec -- EVAL run "
                       f"--set {self.set} --label {label} --out {self.work / 'runs' / label} --rebuild "
-                      f"--skip-golden-check --no-coverage --conducted. It calls no model.", self.err)
+                      f"--skip-golden-check --conducted. It calls no model.", self.err)
         self.assertNotIn("R measure runs it again", self.err)
         # Measuring again is refused, pays for nothing and leaves the paid run where the rebuild reads it.
         self.fake.after_run = None
         calls = len(self.fake.calls)
         msg = self.refused("measure")
         self.assertIn("Measuring it again would pay for them again", msg)
-        self.assertIn("--rebuild --skip-golden-check --no-coverage", msg)
+        self.assertIn("--rebuild --skip-golden-check", msg)
         self.assertEqual(len(self.fake.calls), calls)
         self.assertFalse((self.work / "set-aside").exists())
         self.assertTrue((self.work / "runs" / label / "artifacts" / "q1" / "answerer.jsonl").is_file())
@@ -9777,7 +9777,7 @@ class AbandonTest(Base):
         a = argparse.Namespace(set_dir=self.set)
         said, fix = record.stopped_after_paying(a, d, 1)
         self.assertIn("after 1 answer(s) and 0 verdict(s) were paid for", said)
-        self.assertIn("--rejudge --skip-golden-check --no-coverage --conducted. It pays for the judging only", fix)
+        self.assertIn("--rejudge --skip-golden-check --conducted. It pays for the judging only", fix)
         # Short of answers, or ended by its own account, it is run again as before.
         self.assertIsNone(record.stopped_after_paying(a, d, 2))
         (d / "run.json").write_text('{"status": "incomplete"}')

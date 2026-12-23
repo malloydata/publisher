@@ -628,7 +628,7 @@ def stopped_after_paying(a, run: pathlib.Path, asked: int) -> tuple[str, str] | 
     return (f"{run.name} stopped before it recorded how it ended, after {answers} answer(s) and {verdicts} "
             f"verdict(s) were paid for and saved in {run}. Measuring it again would pay for them again.",
             f"rebuild the run from what is saved: R exec -- EVAL run --set {shlex.quote(str(a.set_dir))} "
-            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check --no-coverage {CONDUCTED}. "
+            f"--label {run.name} --out {shlex.quote(str(run))} {how} --skip-golden-check {CONDUCTED}. "
             f"{cost}. "
             f"Then the same R measure command again: it records the rebuilt run and asks nothing again. If the "
             f"rebuild stops the same way, the fault is in the scripts: report it, and R check --abandon drops "
@@ -5926,7 +5926,7 @@ def auto_recover(a, st: State, labels: list[str]) -> None:
         print(f"# {label}: answering {len(todo)} voided answer(s) once more before the check: "
               + named_voided(a, todo, voided), file=sys.stderr)
         call([*eval_run(a, label), "--rebuild", "--recover",
-              "--skip-golden-check", "--no-coverage", "--parallel", "5",
+              "--skip-golden-check", "--parallel", "5",
               "--max-turns", str(meta.get("maxTurns") or 30)], a.env_file)
         # As R check --recover: answers given on another model make the run mixed.
         after = json.loads((run / "run.json").read_text())
@@ -6003,7 +6003,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         routes_before_answers(a, st, cand)
         search_before_answers(a, st, cand)
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--no-coverage", "--parallel", "5", "--recover",
+                         "--parallel", "5", "--recover",
                          *(["--slice", a.slice] if a.slice else []),
                          *(["--only", ",".join(p["members"])] if p.get("selection") == "focus" else []), *extra],
                      size)
@@ -8125,7 +8125,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
           file=sys.stderr)
     budget_refusal(a, st, len(qs) * answer_cost(a), f"rerun {i} on the {side}")
     words = with_cap(a, [*eval_run(a, label), "--skip-golden-check",
-                         "--no-coverage", "--parallel", "5", "--recover", "--only", ",".join(qs), *extra],
+                         "--parallel", "5", "--recover", "--only", ",".join(qs), *extra],
                      len(qs))
     rc = 0
     task = st.task()
@@ -9139,7 +9139,7 @@ def recover_check(a, st: State, p: dict | None, slices: dict[str, str]) -> dict:
         print(f"# {label}: answering {len(todo)} voided answer(s) once more: "
               + named_voided(a, todo, voided), file=sys.stderr)
         words = [*eval_run(a, label), "--rebuild", "--recover",
-                 "--skip-golden-check", "--no-coverage", "--parallel", "5",
+                 "--skip-golden-check", "--parallel", "5",
                  "--max-turns", str(meta.get("maxTurns") or 30)]
         rc, _ = call(words, a.env_file)
         after = json.loads((run / "run.json").read_text())
@@ -11792,7 +11792,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
             taken = {r["run_id"] for r in record_io.read_rows(a.out, "measurement", workflow_run_id=st.wf)}
             label = confirm_rerun_label(st.wf, int(cf["check"]), round_, i, taken)
             run = run_dir(a, label)
-            words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--no-coverage", "--parallel", "5",
+            words = with_cap(a, [*eval_run(a, label), "--skip-golden-check", "--parallel", "5",
                                  "--recover", "--only", ",".join(qs)], len(qs))
             set_aside_bound(a, label, "R decide again")
             moved_run_guard(a, st, run, label, "R decide again")
@@ -14465,7 +14465,7 @@ def rejudge_runs(a, st: State, labels: list[str], qids: list[str], suffix: str) 
         if not dst.exists():
             shutil.copytree(src, dst)
             rc, _ = call([*eval_run(a, new), "--rejudge", "--only",
-                          ",".join(qids), "--skip-golden-check", "--no-coverage"], a.env_file)
+                          ",".join(qids), "--skip-golden-check"], a.env_file)
             if rc != 0:
                 shutil.rmtree(dst, ignore_errors=True)
                 missing.append(lab)
@@ -14571,8 +14571,8 @@ def reanswer_base(a, st: State, qid: str, k: int, reason: str) -> None:
             if task:
                 write_step(a, st, seq, "started", task, command=True, run_id=tiny, label=said)
             try:
-                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid, "--skip-golden-check",
-                                                    "--no-coverage"], 1), t, seq, task, tiny, said,
+                rc = answer_run(a, st, with_cap(a, [*eval_run(a, tiny), "--only", qid,
+                                                    "--skip-golden-check"], 1), t, seq, task, tiny, said,
                                 "measure")
             except Refused as exc:
                 moved.append(str(exc).split("\nFix:")[0].removeprefix("Refused: "))

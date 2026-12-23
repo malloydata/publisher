@@ -158,7 +158,7 @@ from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
                             package_version, served_model_bytes,
                             served_package_dir)
 from score_retrieval import (  # noqa: E402
-    cascade, coverage_report_summary, load_coverage_report, score_case,
+    cascade, score_case,
     split_counts, split_line, summarise)
 import verify_goldens  # noqa: E402
 import verify_definitions  # noqa: E402
@@ -595,59 +595,6 @@ def resolve_target_version(scope: str | None, target_version: str | None
     return _strip_v(target_version, "--target-version")
 
 
-def measure_coverage(a: argparse.Namespace) -> str | None:
-    """Run check_coverage.py for this model version, into the run directory.
-
-    Coverage is the first of the four things a run reports -- can the model
-    express an answer at all, did retrieval deliver it, did the agent get it
-    right, what did it cost -- and the only one that says whether a failure
-    was ever winnable. A run that skips it cannot tell a model gap from a
-    retrieval miss from a bad answer, so it is measured rather than left to a
-    follow-up command nobody runs.
-
-    It reads the MODEL through the REST API, not the answers and not a local
-    checkout, so it needs no `--model-repo` and is valid for every arm against
-    this model version: keep the file and pass `--coverage` next time.
-
-    A failure here does not stop the arm. Coverage is one step of the report,
-    and losing it is worth saying loudly and continuing; killing a run over a
-    side measurement would cost the answerers instead.
-    """
-    out = a.out / "coverage.json"
-    script = (pathlib.Path(__file__).resolve().parent.parent.parent
-              / "eval-answer" / "scripts" / "check_coverage.py")
-    cmd = [sys.executable, str(script), "--set", str(a.set_dir),
-           "--publisher", a.publisher, "--environment", a.environment,
-           "--package", a.package, "--out", str(out),
-           "--parallel", str(a.parallel),
-           *(["--mcp-url", a.mcp_url] if getattr(a, "mcp_url", None) else [])]
-    # `--only` narrows the arm, so it must narrow this too: without it a
-    # one-case re-run paid a claude -p call for every case in the set.
-    if a.only:
-        cmd += ["--only", a.only]
-    print("measuring coverage: can the model express each answer at all "
-          "(reads the model; no answerer, no judge, no warehouse)", flush=True)
-    try:
-        # A guard against a hang. A model read in parts asks up to about seven times for a gap, not once.
-        r = subprocess.run(cmd, timeout=a.timeout * 6)
-    except Exception as e:  # noqa: BLE001 -- any failure is the same call here
-        a.coverage_failed = str(e)
-        print(f"  ! coverage not measured ({e}); the covered? step will be "
-              f"blank and no failure can be attributed to a model gap",
-              flush=True)
-        return None
-    if r.returncode != 0 or not out.exists():
-        try:
-            first = json.loads(out.read_text()).get("firstError")
-        except (OSError, ValueError, AttributeError):
-            first = None
-        a.coverage_failed = f"check_coverage.py exited {r.returncode}" + (f"; its first error: {first}" if first else "")
-        print(f"  ! coverage not measured ({a.coverage_failed}); the covered? step will be blank and no "
-              "failure can be attributed to a model gap", flush=True)
-        return None
-    return str(out)
-
-
 def run_retrieval_gate(a: argparse.Namespace) -> str:
     """Hold the arm until the server is ready to measure, and say what happened.
 
@@ -958,7 +905,7 @@ def ranking_fallback(attempts) -> int:
 GAP_BY_LABEL = "the set's own `coverage` label says a gap; not measured"
 
 
-def cascade_lines(c: dict | None, measured: bool = True) -> list[str]:
+def cascade_lines(c: dict | None) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
 
     Each step conditions the next, because three flat percentages read as three
@@ -968,9 +915,9 @@ def cascade_lines(c: dict | None, measured: bool = True) -> list[str]:
     No step names an owner the run has not established. The retrieval algorithm
     is fixed, so a miss is the docs or the search wording, and only diagnose can
     tell those apart; a delivered-but-wrong answer is the agent's or the docs'
-    for the same reason. Without a coverage report (`measured` False) a "no" is
-    the label the set's author wrote on the case, and the line says so. An earlier version asserted the docs on a retrieval
-    miss and was wrong on the first real run: the agent had searched only for a
+    for the same reason. A "no" at the first step is the label the set's author
+    wrote on the case, and the line says so. An earlier version asserted the
+    docs on a retrieval miss and was wrong on the first real run: the agent had searched only for a
     source and a dimension, so the measure it needed could not come back, and
     the documented measure was blamed. The one mechanical exception is that
     case, `never asked`, which is labelled per case because it cannot be the
@@ -1007,7 +954,7 @@ def cascade_lines(c: dict | None, measured: bool = True) -> list[str]:
     scored_tail = f", {c['not scored']} not scored" if c["not scored"] else ""
     lines = [f"  cascade       {c['total']} cases",
              f"    covered?      {covered} yes, {c['not covered']} no ("
-             f"{'model gap' if measured else GAP_BY_LABEL}{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
+             f"{GAP_BY_LABEL}{anyway(c.get('passed_not_covered', 0))})" + covered_tail,
              f"    retrieved?    {retrieved} yes, {not_retrieved} no "
              f"(the entity exists and did not come back: the docs, or the "
              f"search wording; diagnose decides"
@@ -1165,8 +1112,6 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   retrieval_mode: str, tally: dict, rs: dict,
                   answerer_cost: float, judge_cost: float,
                   evidence: dict | None = None,
-                  coverage_report: dict | None = None,
-                  coverage_failed: str | None = None,
                   cascade: dict | None = None,
                   skill_uses: dict | None = None,
                   source: str = "spawned",
@@ -1392,7 +1337,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     lines += evidence_lines(evidence)
 
     lines += ["", "COVERAGE & RETRIEVAL"]
-    lines += cascade_lines(cascade, bool(coverage_report))
+    lines += cascade_lines(cascade)
     lines += [f"  retrieval     {retrieval_mode} (semantic {tally['semantic']},"
               f" lexical {tally['lexical']},"
               f" indexing {tally.get('indexing', 0)}, error {tally.get('error', 0)},"
@@ -1444,38 +1389,13 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         lines += ["  where to fix  " + ", ".join(
             f"{k} {v}" for k, v in
             sorted(rs["failures_by_where_to_fix"].items()))]
-    if coverage_report:
-        # A report was consumed, so "not measured here" would be false. Name
-        # it, and say how much of the set it actually decided: 4 of 49 is a
-        # sample size, not a coverage number.
-        cr = coverage_report
-        lines += [f"  coverage      from {cr.get('path')} (version "
-                  f"{cr.get('version') or '?'}, judge "
-                  f"{cr.get('agentModel') or '?'}): {cr.get('decided')} of "
-                  f"{cr.get('cases')} cases decided; its per-case verdict "
-                  f"charged the failures above"]
-        if (cr.get("decided") or 0) < (cr.get("cases") or 0):
-            lines += ["                ! undecided cases fell back to the "
-                      "authored label, or to nobody; `coverage_source` on "
-                      "each retrieval row says which"]
-        if cr.get("modelPartial"):
-            lines += [f"                ! {cr['modelPartial']}, so it names no gap"]
-        if cr.get("errors"):
-            lines += [f"                ! {cr['errors']} of the coverage calls failed, which says nothing about "
-                      f"the model. The first error: {cr.get('firstError')}"]
-    elif coverage_failed:
-        lines += [f"  coverage      FAILED, so no gap above was measured: {coverage_failed}. Fix that, run "
-                  f"check_coverage.py --set {set_dir}, and hand its --out report back with --coverage"]
-    else:
-        lines += ["  coverage      not measured here: it reads the MODEL, not "
-                  "the answers, and asks whether a",
-                  "                correct answer is expressible at all. Ask "
-                  "it when the score is low, then hand the",
-                  "                report back with --coverage so it charges "
-                  "the failures:",
-                  f"                python3 skills/eval-answer/scripts/"
-                  f"check_coverage.py --set {set_dir} --model <package-dir> "
-                  f"--out coverage.json"]
+    lines += ["  coverage      not measured here: it reads the MODEL, not "
+              "the answers, and asks whether a",
+              "                correct answer is expressible at all. Ask "
+              "it when the score is low:",
+              f"                python3 skills/eval-answer/scripts/"
+              f"check_coverage.py --set {set_dir} --model <package-dir> "
+              f"--out coverage.json"]
 
     # The register command and the two URLs are printed by the builder, the
     # one place that knows the package's path and which server it goes on.
@@ -2405,17 +2325,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="a definition ledger (verify_definitions.py --out). "
                          "Without it the run reports no EVIDENCE block, which "
                          "is a different fact from reporting a clean one")
-    ap.add_argument("--coverage", default=None,
-                    help="a check_coverage.py --out report for this model version. "
-                         "Its per-case verdict beats the authored `coverage` label "
-                         "in retrieval attribution, and run.json records which "
-                         "report was read. Without it an unlabelled case is "
-                         "attributed to nobody, not to the model")
-    ap.add_argument("--no-coverage", action="store_true",
-                    help="skip measuring coverage. The covered? step goes "
-                         "blank and no failure can be attributed to a model "
-                         "gap, so a low score cannot be told from an "
-                         "unanswerable set")
     ap.add_argument("--parallel", type=int, default=measure_rules.PARALLEL)
     ap.add_argument("--max-turns", type=int, default=measure_rules.MAX_TURNS)
     ap.add_argument("--timeout", type=int, default=measure_rules.ANSWER_TIMEOUT_S)
@@ -2900,30 +2809,6 @@ def main(argv: list[str] | None = None) -> int:
 
     retrieval_gate = run_retrieval_gate(a)
 
-    # Coverage is one of the four things a run measures -- whether the model
-    # can express an answer AT ALL, before any question of whether retrieval
-    # found it or the agent got it right. A model that cannot express an answer
-    # cannot succeed at it, so a run without coverage cannot say whether a
-    # failure was ever winnable. It is measured by default for that reason.
-    #
-    # It reads the MODEL, not the answers, so it is the same for every arm
-    # against one model version: pass `--coverage` to reuse a report you
-    # already have, and it is used as given. Otherwise the run measures it
-    # once, here, before the answerers are paid for -- a `claude -p` per case
-    # with no warehouse, no judge and no answerer. `--no-coverage` skips it.
-    if a.coverage and not pathlib.Path(a.coverage).exists():
-        raise SystemExit(
-            f"--coverage {a.coverage} does not exist. It should be a "
-            f"check_coverage.py --out report for the model version this run "
-            f"answers from.")
-    # `--rejudge` re-scores saved answers and calls no answerer, so it must
-    # not re-measure coverage either; it does not set `rebuild` (only
-    # `--from` does), so it needs naming here.
-    if not a.coverage and not a.no_coverage and not a.rebuild \
-            and not getattr(a, 'rejudge', False):
-        a.coverage = measure_coverage(a)
-    coverage_report = coverage_report_summary(a.coverage) if a.coverage else None
-
     # BEFORE the fresh run.json overwrites it: a rebuild reuses saved verdicts
     # and spends nothing on judging, and `run_config` does not carry the
     # previous judging spend forward. Read at the end, this is already gone.
@@ -2939,7 +2824,6 @@ def main(argv: list[str] | None = None) -> int:
         retrievalGate=retrieval_gate,
         # The state of the search index the run answered on, when it was read (index_pin).
         **({"searchIndex": index_pin(a, answers_exist)} if index_pin(a, answers_exist) else {}),
-        coverageReport=coverage_report,
         runId=a.out.name, label=label, target=a.target,
         targetVersion=a.target_version,
         packageVersion=version_block,
@@ -3168,14 +3052,8 @@ def main(argv: list[str] | None = None) -> int:
     # tool_call event, but scoring them only happened in build_run_package, so a
     # run you never packaged had no attribution at all. That is the half of the
     # verdict that says WHERE to fix a failure, so it belongs in the run summary.
-    # A measured coverage verdict per case, when a report was given. The label
-    # on the case is a standing hand judgement about the question; the report
-    # is a measurement against this build, which is what an attribution is
-    # about. Loaded once here, never re-derived per row.
-    measured = load_coverage_report(a.coverage) if a.coverage else {}
     retr = [score_case(c, events, (c["qid"], None, a.phase),
-                       verdicts.get(c["qid"], {}).get("verdict"),
-                       measured.get(c["qid"]))
+                       verdicts.get(c["qid"], {}).get("verdict"))
             for c in cases]
     rs = summarise(retr)
     funnel = cascade(retr)
@@ -3276,7 +3154,7 @@ def main(argv: list[str] | None = None) -> int:
             contamination_reasons=contamination_reasons,
             max_turns=a.max_turns, rerun_flags=a.rerun_flags,
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
-            coverage_report=coverage_report, coverage_failed=getattr(a, "coverage_failed", None), cascade=funnel,
+            cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
             by_tag=tag_breakdown(cases, verdicts), split=split,
             not_scored={**{q: w.removeprefix("golden_") for q, w in skipped_unscorable.items()},
