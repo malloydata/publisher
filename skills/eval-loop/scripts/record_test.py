@@ -1682,6 +1682,17 @@ class TwoCommandsAtOnceTest(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.state()["workflow_row"]["caveat"], "by a child")
 
+    def test_a_begin_that_cannot_go_on_leaves_no_lock(self):
+        rows = self.tmp / "rows"
+        rows.mkdir()
+        (rows / "workflow.parquet").write_bytes(b"x")
+        err, rc = self.said("begin", "--resume", "261223170000_aaaaaa", "--rows", str(rows), PATH=str(self.tmp / "none"))
+        self.assertEqual(rc, 1)
+        self.assertIn("Fix: install the DuckDB CLI", err)
+        with mock.patch.object(record, "begin", side_effect=SystemExit("stopped")), self.assertRaises(SystemExit):
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertFalse((self.out / record.LOCK_NAME).exists())
+
     def two(self, **state):
         self.out.mkdir(exist_ok=True)
         (self.out / "state.json").write_text(json.dumps({"workflow": "w", **state}))
@@ -14810,6 +14821,19 @@ class MissingDuckDBTest(Base):
                 with self.subTest(name), self.assertRaises(refusals.NoDuckDB) as e:
                     read()
                 self.assertIn("Fix: install the DuckDB CLI", str(e.exception))
+
+    def test_a_command_that_reads_stored_rows_refuses_before_it_does_anything(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("measure")
+        (self.out / "verdict.parquet").write_bytes(b"x")
+        before = self.state()
+        # Dropping the check read its runs, and took a missing DuckDB for runs that scored nothing.
+        p = subprocess.run([sys.executable, "-B", str(HERE / "record.py"), "check", "--abandon", "--out", str(self.out),
+                            "--set", str(self.set), "--workdir", str(self.work)], capture_output=True, text=True,
+                           env={**os.environ, "PATH": str(self.tmp / "empty-bin")})
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("Fix: install the DuckDB CLI", p.stderr)
+        self.assertEqual(self.state(), before)
 
     def test_a_refusal_is_one_class_whichever_copy_of_record_raises_it(self):
         # `python3 record.py` runs as __main__ and is imported too: two copies, which must share the class.

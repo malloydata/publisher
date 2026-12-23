@@ -92,8 +92,7 @@ class Refused(SystemExit):
 
 class NoDuckDB(SystemExit):
     """The stored rows cannot be read or written: no DuckDB here. Not a Refused, so `except Refused` (nothing
-    recorded yet) lets it stop the command. A handler that takes any SystemExit around a read of stored rows
-    raises it again first."""
+    recorded yet) lets it stop the command. R looks for it before a command starts (record.need_duckdb)."""
 
     def __init__(self, why: str, fix: str):
         super().__init__(f"Refused: {why}\nFix: {fix}")

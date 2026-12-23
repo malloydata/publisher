@@ -320,21 +320,24 @@ def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dic
     return list(out.values())
 
 
-def duckdb(sql: str) -> None:
-    """Run DuckDB SQL: the `duckdb` command where there is one (a laptop),
-    else `uv run --with duckdb` (where there is no `duckdb` command).
-    Parquet needs DuckDB to write and to read, so with neither it refuses."""
+def duckdb_command() -> list[str]:
+    """The command that runs DuckDB SQL from its input: `duckdb` where there is one (a laptop), else `uv run
+    --with duckdb`. Parquet needs DuckDB to write and to read, so with neither it refuses."""
     import shutil
     if shutil.which("duckdb"):
-        argv = ["duckdb", "-batch", "-bail"]
-    elif shutil.which("uv"):
-        argv = ["uv", "run", "-q", "--with", "duckdb", "python3", "-c",
+        return ["duckdb", "-batch", "-bail"]
+    if shutil.which("uv"):
+        return ["uv", "run", "-q", "--with", "duckdb", "python3", "-c",
                 "import duckdb, sys; duckdb.connect().execute(sys.stdin.read())"]
-    else:
-        raise NoDuckDB("the stored record is Parquet, and neither the `duckdb` command nor `uv` is on PATH, so "
-                       "it cannot be written or read.",
-                       "install the DuckDB CLI (https://duckdb.org/docs/installation), or uv, which runs DuckDB "
-                       "from Python")
+    raise NoDuckDB("the stored record is Parquet, and neither the `duckdb` command nor `uv` is on PATH, so "
+                   "it cannot be written or read.",
+                   "install the DuckDB CLI (https://duckdb.org/docs/installation), or uv, which runs DuckDB "
+                   "from Python")
+
+
+def duckdb(sql: str) -> None:
+    """Run DuckDB SQL (duckdb_command)."""
+    argv = duckdb_command()
     r = subprocess.run(argv, input=sql, capture_output=True, text=True)
     if r.returncode != 0:
         raise OSError(f"DuckDB failed: {(r.stderr or r.stdout).strip()[-600:]}")
