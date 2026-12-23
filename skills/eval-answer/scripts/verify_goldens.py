@@ -189,7 +189,8 @@ def needs_value_check(case: dict[str, Any]) -> bool:
     asks nothing of one.
     """
     g = case.get("golden") or {}
-    if golden_rules.rests_on_model_alone(g) and not g.get("canonicalQuery"):
+    if not g.get("canonicalQuery") and (golden_rules.rests_on_model_alone(g) or (
+            g.get("modelQuery") and golden_rules.status_of(g) in golden_rules.SCORED)):
         return False  # verified from the model, and no raw query exists to run
     return g.get("kind") not in ("unanswerable", "criteria")
 
@@ -336,7 +337,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                 f"{g['status']}: settled by a person through the golden side "
                 f"door, not re-derived", None)
     if not needs_value_check(case):
-        return "skipped", "it rests on the model's own field, and no raw query exists to run", None
+        return "skipped", "no raw query to compare: it was verified on the model", None
     if not q:
         # A PROVISIONAL golden with no query is young, not wrong, and it is
         # exactly what `eval-import` produces from a set that arrived as
@@ -1392,7 +1393,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            hosted: dict[str, Any] | None = None,
            truth_version: str | None = None,
            show_values: bool = False, minutes: float | None = None,
-           confirm_model: str = "opus", max_usd: float = 1.0) -> dict[str, Any]:
+           confirm_model: str = "opus", max_usd: float = golden_rules.CONFIRM_USD) -> dict[str, Any]:
     """Run every check. Returns a summary; `drifted` is the count that should
     stop a run.
 
@@ -1838,7 +1839,9 @@ def main(argv: list[str] | None = None) -> int:
                          "(about $0.20 each). Without it an imported set is never "
                          "scored. Prints why each unpromoted golden was left alone")
     ap.add_argument("--confirm-model", default="opus", help="with --promote: the confirming agent's model")
-    ap.add_argument("--max-usd-each", type=float, default=1.0, help="with --promote: the most one agent call may cost")
+    ap.add_argument("--max-usd-each", type=float, default=golden_rules.CONFIRM_USD,
+                    help="with --promote: the most confirming one golden may cost, all its tries together. The CLI "
+                         "stops after the turn that passes it")
     ap.add_argument("--minutes", type=float, default=None,
                     help="with --promote: start no agent call after this many minutes (the first few always "
                          "start). Run it again for the rest")

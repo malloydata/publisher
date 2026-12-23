@@ -1001,6 +1001,15 @@ class Promotion(PromoteBase):
             got = verify_goldens.value_against(self.case(kind="rows", value=[row]), [{"x": 42}], self.tmp)[0]
             self.assertEqual(got, want, row)
 
+    def test_a_golden_verified_on_the_model_with_no_raw_query_is_no_error(self):
+        """Whatever words an earlier version said it with. One with no query at all still is."""
+        self.raw = [{"x": 42}]
+        for more, drifted in (({"modelQuery": "run: t -> x"}, 0), ({}, 1), ({"modelQuery": "run: t -> x", "status": "provisional"}, 0)):
+            case = self.case(status="verified", verifiedBy="other words")
+            case["golden"] = {**case["golden"], "canonicalQuery": None, **more}
+            r = self.promote(case, promote=False)
+            self.assertEqual(r["drifted"], drifted, more)
+
     def test_the_audit_does_not_call_a_query_written_on_the_model_drift(self):
         """The raw data cannot run it, and no raw data is needed."""
         self.raw = []
