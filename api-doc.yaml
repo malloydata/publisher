@@ -10053,12 +10053,14 @@ components:
           description: >-
             Set on every refusal warning (a `*-not-built` code,
             `extract-refused`), also when the plan keeps the table but no run
-            can build it, and on no other finding: whether that
-            table is the only answer its readers may get. `true`: its resolved
+            can build it, and on no other finding: whether its
+            declared policy refuses a live answer. `true`: its resolved
             `freshness.fallback` is `refuse`, as every extract's is. `false`:
-            it may be answered live. `null`: not known, because its
+            it is not. `null`: not known, because its
             freshness could not be resolved (it reads an extract whose
-            table could not be read, say); do not record it as `false`. A refusal warning without the field comes from a server
+            table could not be read, say); do not record it as `false`.
+            `true` does not prove that queries on it are refused:
+            `RefusedSource.reason` lists which refusals answer live anyway. A refusal warning without the field comes from a server
             before 0.30.0, and says nothing either.
         sourceEntityId:
           type: string
@@ -16442,7 +16444,7 @@ components:
         One valid materialization declaration Publisher does not build here,
         and why: the one refusal record for every mechanism (`#@ persist`,
         `#(materialize)`, a persisted view or named query, and a rollup). It
-        is answered live, and the package carries one `*-not-built` warning
+        is answered live, except where `reason` says otherwise, and the package carries one `*-not-built` warning
         for it (`persist-not-built`, `materialize-not-built`,
         `persist-view-not-built`, `persist-query-not-built` or
         `rollup-not-built`) with this `message`. A `#@ persist`
@@ -16463,9 +16465,11 @@ components:
             True when the refused source's resolved `freshness.fallback`
             refuses a live answer, derived from that policy and never from
             its kind: a source declared `refuse`, and an extract (`#(extract) into=`), which resolves to `refuse`.
-            Its readers fail closed rather than answering live while it is
-            refused. Absent means false: the refused source answers live, as
-            every other refusal does.
+            It states the declared policy, and does not prove that queries
+            on the source are refused: `reason` decides that, and its
+            description lists what a query gets for each one. A rollup over
+            a stored base takes its base's. Absent means false, except where
+            the package's `*-not-built` warning says `null`: not known.
         extractFinding:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
@@ -16557,6 +16561,40 @@ components:
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
+
+
+            What a query on the refused source gets, by reason. The fallback
+            is this entry's `freshness.fallback`.
+
+
+            - Refused when the fallback is `refuse`, else live:
+            `address_unresolved`, `upstream_unread`. The refusal is 409
+            `SOURCE_REFUSED` (`load-table-unbuilt`). A source over an
+            extract's table that could not be read is answered from the
+            extract.
+
+            - Always refused: `extract_finding`. It is 409 `SOURCE_REFUSED`,
+            with the extract's own finding.
+
+            - Answered from the extract's copy: `extract_reader_stored`.
+
+            - Answered live, whatever the fallback: `free_parameter`,
+            `inherited_where_with_given`, `merge_key_scope_unresolved`,
+            `authorize`, `connection_cannot_hold_table`,
+            `managed_author_sql`, `env_reference`, `empty_storage`,
+            `table_name_collision`, `current_time`, `reads_given`,
+            `incremental_unsupported`, `materialization_off`,
+            `multi_line_annotation`, `build_name_collision`,
+            `run_target_unsupported`, `nested_result`, `inherited_persist`,
+            `inline_unsupported`, `no_stored_columns`,
+            `needs_qualified_name`, `generated_build_failed`,
+            `hidden_field`, `access_filter`, `time_zone`,
+            `unreadable_measure`, `join_not_in_grain`,
+            `partial_name_collision`, `given_where_over_unstored_field`,
+            `upstream_table_unusable`, `container_not_found`,
+            `cross_connection_location`, `stored_join_cycle`,
+            `bound_invocation_unkeyable`, `column_name_case_collision`,
+            `managed_build_destination_ambiguous`, `dot_directory`.
 
 
             `column_name_case_collision`: a `#(materialize)` source that

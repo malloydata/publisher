@@ -122,6 +122,7 @@ function rollupsOf(
       tables.set(key, [...(tables.get(key) ?? []), decl]);
    }
    const out = new Map<string, DeclaredFreshness | undefined>();
+   const disagree = new Set<string>();
    for (const table of tables.values()) {
       const merged = mergeRollupFreshness(table.map((d) => d.freshness));
       const freshness =
@@ -135,13 +136,14 @@ function rollupsOf(
             "hidden_field",
             table[0],
          );
-         const known = out.get(sourceID);
-         out.set(
-            sourceID,
-            out.has(sourceID) && known?.fallback !== freshness?.fallback
-               ? undefined
-               : freshness,
-         );
+         if (
+            !freshness ||
+            (out.has(sourceID) &&
+               out.get(sourceID)?.fallback !== freshness.fallback)
+         ) {
+            disagree.add(sourceID);
+         }
+         out.set(sourceID, disagree.has(sourceID) ? undefined : freshness);
       }
    }
    return out;

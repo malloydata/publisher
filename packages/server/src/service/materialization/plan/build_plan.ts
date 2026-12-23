@@ -1563,7 +1563,7 @@ export async function collectModelBuildPlan(
    await collectGeneratedTables(parts, args);
    collectPersistLines(parts, args);
    const authorDef = modelDefOfModel(args.malloyModel);
-   addRefusedDeclarations(parts, authorDef);
+   addRefusedDeclarations(parts, authorDef, args.modelPath);
    collectAddressReads(
       parts.addressReads,
       {
@@ -1578,6 +1578,7 @@ export async function collectModelBuildPlan(
 function addRefusedDeclarations(
    parts: BuildPlanParts,
    modelDef: unknown,
+   modelPath: string,
 ): void {
    const wanted = new Set(
       parts.annotationFindings.flatMap(({ refused }) =>
@@ -1593,8 +1594,15 @@ function addRefusedDeclarations(
          parts.refusedDeclarations,
          refusedDeclarationsOf(modelDef, wanted),
       );
-   } catch {
+   } catch (err) {
       // Left not known: what a warning says never costs the plan.
+      reportPlanDiagnostic(
+         "warn",
+         "refused_freshness_unread",
+         "Could not read the freshness of a model file's refused declarations; " +
+            "their warnings say neverLive is not known",
+         { modelPath, code: errorCodeOf(err) },
+      );
    }
 }
 
@@ -1999,11 +2007,7 @@ function followStoredBases(
    servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): void {
    for (const [id, entry] of Object.entries(wireSources)) {
-      const base = storedBaseOf(
-         tables[id]?.rollup?.baseSourceID,
-         wireSources,
-         servedThrough,
-      );
+      const base = storedBaseOf(tables[id], wireSources, servedThrough);
       if (!base) continue;
       const own = tables[id].rollup?.freshness ?? {};
       const window = own.window ?? base.freshness?.window ?? undefined;
@@ -2033,10 +2037,11 @@ function followStoredBases(
  * base's (an extension, `servedThrough`), that table's entry.
  */
 function storedBaseOf(
-   baseID: string | undefined,
+   table: TablePlan | undefined,
    wireSources: Readonly<Record<string, WirePersistSourcePlan>>,
    servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): WirePersistSourcePlan | undefined {
+   const baseID = table?.rollup?.baseSourceID;
    if (baseID === undefined) return undefined;
    const owner = wireSources[baseID] ? baseID : servedThrough[baseID]?.owner;
    return owner === undefined ? undefined : wireSources[owner];
@@ -2068,7 +2073,8 @@ function markNeverLive(
  * its finding, which carries neither. Read from the table as planned, so a
  * source declared `refuse` stays never live while it is refused. One refused
  * before its table was planned is judged by its declaration
- * ({@link CompiledBuildPlan.refusedDeclarations}). Returns the
+ * ({@link CompiledBuildPlan.refusedDeclarations}), and a rollup by its
+ * stored base too ({@link refusedRollupsFollowBases}). Returns the
  * sourceIDs whose freshness it could not resolve, so whether each is never
  * live is not known: the record's absent `neverLive` reads as false.
  */
@@ -2078,25 +2084,23 @@ function withRefusedFreshness(
    packageMaterialization: WirePackageMaterialization | null,
    readings: UpstreamSchemaReadings | undefined,
    declared: Readonly<Record<string, RefusedDeclaration>>,
-   /** The planned entry whose freshness a rollup over `baseID` follows. */
-   storedBase: (baseID?: string) => WirePersistSourcePlan | undefined,
-): string[] {
-   const unknown: string[] = [];
+): Set<string> {
+   const unknown = new Set<string>();
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
       const table = tables[id];
       if (refused.freshness !== undefined) continue;
       if (!table) {
          const own = declared[id];
          if (!own) {
-            unknown.push(id);
+            unknown.add(id);
             continue;
          }
-         const base = storedBase(own.baseSourceID);
-         const under = (base ?? packageMaterialization)?.freshness;
          refusedSources![id] = {
             ...refused,
             ...neverLiveOf({
-               fallback: own.freshness.fallback ?? under?.fallback,
+               fallback:
+                  own.freshness.fallback ??
+                  packageMaterialization?.freshness?.fallback,
             }),
          };
          continue;
@@ -2109,7 +2113,7 @@ function withRefusedFreshness(
          readings &&
          unreadOverExtract(unreadTablesOf(table.source, readings))
       ) {
-         unknown.push(id);
+         unknown.add(id);
          continue;
       }
       const freshness = resolveFreshness(
@@ -2125,7 +2129,53 @@ function withRefusedFreshness(
          ? { ...entry, message: heldMessage(entry.message) }
          : entry;
    }
-   return unknown.sort();
+   return unknown;
+}
+
+/**
+ * `neverLive` of each refused rollup that writes no fallback of its own: its
+ * stored base's, as a planned rollup's is ({@link followStoredBases}), whether
+ * that base is planned or itself refused, and not known (`unknown`) when the
+ * plan holds neither. Only `neverLive`: the record's `freshness` decides
+ * whether its queries are refused ({@link heldRefused}), so it is left as it
+ * was read, and one that is held is never live.
+ */
+function refusedRollupsFollowBases(
+   refusedSources: Record<string, WireRefusedSource>,
+   unknown: Set<string>,
+   ctx: {
+      sources: Readonly<Record<string, WirePersistSourcePlan>>;
+      tables: Readonly<Record<string, TablePlan>>;
+      declared: Readonly<Record<string, RefusedDeclaration>>;
+      servedThrough: Readonly<Record<string, ServedThroughFreshness>>;
+      omitted: (sourceID: string) => boolean;
+      packageFallback: string | null | undefined;
+   },
+): void {
+   /** The base's, or undefined when it is not known. */
+   const baseNeverLive = (baseID: string): boolean | undefined => {
+      const owner = ctx.servedThrough[baseID]?.owner ?? baseID;
+      const base = ctx.sources[owner] ?? refusedSources[owner];
+      if (base) {
+         return unknown.has(owner) ? undefined : base.neverLive === true;
+      }
+      // Stored, and left out of the plan without a refusal.
+      if (owner !== baseID || ctx.tables[owner] || ctx.omitted(owner)) {
+         return undefined;
+      }
+      return ctx.packageFallback === "refuse";
+   };
+   for (const [id, refused] of Object.entries(refusedSources)) {
+      if (unknown.has(id)) continue;
+      const rollup = ctx.tables[id] ? ctx.tables[id].rollup : ctx.declared[id];
+      if (rollup?.baseSourceID === undefined) continue;
+      if (rollup.freshness?.fallback !== undefined) continue;
+      const neverLive =
+         heldRefused(refused) || baseNeverLive(rollup.baseSourceID);
+      if (neverLive === undefined) unknown.add(id);
+      const { neverLive: _was, ...rest } = refused;
+      refusedSources[id] = { ...rest, ...(neverLive ? { neverLive } : {}) };
+   }
 }
 
 /**
@@ -3610,18 +3660,25 @@ export function derivePackagePlan(
       counts,
    );
    const { refusalNotices } = projected;
+   const plannedTables = { ...compiled.refusedTables, ...compiled.tables };
    const neverLiveUnknown = withRefusedFreshness(
       projected.plan?.refusedSources,
-      { ...compiled.refusedTables, ...compiled.tables },
+      plannedTables,
       materializationConfig,
       compiled.upstreamSchemas,
       compiled.refusedDeclarations ?? {},
-      (baseID) =>
-         storedBaseOf(
-            baseID,
-            derived?.sources ?? {},
-            compiled.servedThroughFreshness ?? {},
-         ),
+   );
+   refusedRollupsFollowBases(
+      projected.plan?.refusedSources ?? {},
+      neverLiveUnknown,
+      {
+         sources: projected.plan?.sources ?? {},
+         tables: plannedTables,
+         declared: compiled.refusedDeclarations ?? {},
+         servedThrough: compiled.servedThroughFreshness ?? {},
+         omitted: omittedIn(compiled.omittedSources),
+         packageFallback: materializationConfig?.freshness?.fallback,
+      },
    );
    const annotationFindings = projected.annotationFindings;
    const refusedPlan = withRefusalOrigins(
@@ -3654,7 +3711,7 @@ export function derivePackagePlan(
       persistedViews: compiled.persistedViews ?? {},
       persistedQueries: compiled.persistedQueries ?? {},
       refusalNotices,
-      neverLiveUnknown,
+      neverLiveUnknown: [...neverLiveUnknown].sort(),
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
          compiled,
