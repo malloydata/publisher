@@ -419,6 +419,17 @@ export class RunLifecycle {
    }
 
    /**
+    * Abort every run and create in this process: another process took the
+    * store, so their records are its to settle.
+    */
+   abortAll(): void {
+      for (const { controller } of this.creating) controller.abort();
+      for (const [id, controller] of this.runningAbortControllers) {
+         this.abortRunning(id, controller);
+      }
+   }
+
+   /**
     * Whether `id` was aborted because its package is being deleted or
     * unloaded ({@link abortPackageRuns}), rather than stopped.
     */

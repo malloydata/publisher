@@ -338,12 +338,13 @@ describe("with simulation on, the materialization service refuses", () => {
 });
 
 describe("the standalone scheduler at shutdown", () => {
-   it("registers its stop to run as any shutdown begins", () => {
+   it("registers its stop to run as any shutdown begins, and when another process takes the store", () => {
       const { restore } = installSettings({
          env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
       });
       try {
          const hooks: Array<() => void> = [];
+         const takenOver: Array<() => void> = [];
          let latestMoved:
             | ((environmentName: string, packageName: string) => void)
             | null = null;
@@ -352,6 +353,9 @@ describe("the standalone scheduler at shutdown", () => {
                addLatestMovedListener: (hook: typeof latestMoved) =>
                   (latestMoved = hook),
                attachMaterializationScheduler: () => {},
+               storageManager: {
+                  onStoreTakenOver: (hook: () => void) => takenOver.push(hook),
+               },
             } as never,
             {} as never,
             (hook) => hooks.push(hook),
@@ -365,6 +369,10 @@ describe("the standalone scheduler at shutdown", () => {
          expect(timer()).not.toBeNull();
          expect(hooks).toHaveLength(1);
          hooks[0]!();
+         expect(timer()).toBeNull();
+         scheduler!.start();
+         expect(timer()).not.toBeNull();
+         takenOver[0]!();
          expect(timer()).toBeNull();
       } finally {
          restore();

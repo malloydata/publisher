@@ -79,7 +79,8 @@ over it; 0.24.x planned a `#@ persist` one. Add the source to the list to store 
 **A stored source under a dot-directory is not planned.** A file under a dot-directory
 (`.shared/base.malloy`) is in no model list, so a stored source declared there, under either
 spelling, is not planned: a model that reaches it warns `materialize-not-built` ("its file is
-under a dot-directory"), and it is answered live. Nothing is built over it: an extension, persisted
+under a dot-directory"), the build plan lists it in `refusedSources` (reason `dot_directory`), and
+it is answered live. Nothing is built over it: an extension, persisted
 view, named query or rollup over it is refused (`upstream_table_unusable`) and answered live, however
 many files are between; a query-shaped source over it is built from the warehouse. 0.24.x
 planned a `#@ persist` one. Only the planning is dropped: its lines are validated as a model's own

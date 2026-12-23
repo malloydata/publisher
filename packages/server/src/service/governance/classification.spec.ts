@@ -379,7 +379,7 @@ source: totals is ${ROWS} extend {
       expect(found[1].message).toContain("total");
    });
 
-   it("reports a malformed note whether or not coverage is in force", async () => {
+   it("refuses a malformed note at load, whether or not coverage is in force (D1)", async () => {
       write(
          "orders.malloy",
          `source: orders is ${ROWS} extend {
@@ -389,38 +389,16 @@ source: totals is ${ROWS} extend {
 }
 `,
       );
-      const found = await warnings();
-      expect(found).toHaveLength(1);
-      expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_UNREAD,
-         model: "orders.malloy",
-         subject: "orders",
-         severity: "warn",
-      });
-      expect(found[0].message).toContain("Field social of source orders");
-      expect(found[0].message).toContain("names nothing");
-   });
-
-   it("reports a source's malformed notes as one warning, however many fields have one", async () => {
-      write(
-         "orders.malloy",
-         `source: orders is ${ROWS} extend {
-   #(classification)
-   dimension: social is ssn
-   #(classification)
-   dimension: area is region
-}
-`,
-      );
-      const found = await warnings();
-      expect(found).toHaveLength(1);
-      expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_UNREAD,
-         subject: "orders",
-      });
-      expect(found[0].message).toContain("2 malformed");
-      expect(found[0].message).toContain("Field social of source orders");
-      expect(found[0].message).toContain("Field area of source orders");
+      let message = "";
+      try {
+         await warnings();
+      } catch (error) {
+         expect(error).toBeInstanceOf(BadRequestError);
+         message = (error as Error).message;
+      }
+      expect(message).toContain("orders.malloy line 2:");
+      expect(message).toContain("names nothing");
+      expect(message).toContain("[classification-unparseable]");
    });
 
    it("reads only the surface: a hidden base is reported where a published source reaches it, and a locked source not at all", async () => {

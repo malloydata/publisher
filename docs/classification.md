@@ -45,7 +45,8 @@ source: research is core extend {
 A field's `#(classification)` is one quoted class, `"phi.financial"`, or a quoted list when the
 field sits under several regimes at once, `["phi.direct_identifier", "gdpr.personal"]`: an SSN is
 a HIPAA direct identifier, GDPR personal data and NIST PII in the same column. A field has one
-`#(classification)`; a second is malformed, because the list says it in one place. **Publisher
+`#(classification)`; a second fails the load (`classification-multi-declaration`), because the
+list says it in one place. **Publisher
 reads the shape and never the vocabulary.** `"phi.direct_identifier"`, `"confidential"`,
 `"pci.pan"` and `"none"` are all just text to it; which classes a package may use, and what each
 permits, is the policy's to say and a review's to check. A dotted path is the convention
@@ -53,8 +54,8 @@ permits, is the policy's to say and a review's to check. A dotted path is the co
 
 The content after the route is read by Malloy's own tag parser, so a malformed value is a parse
 error with its reason, never a silent split: an unquoted class (`#(classification) phi.clinical`),
-a space-delimited list, or a list missing a comma warns `classification-unread` and names the
-form to write. Write the value after the route, not inside it: Malloy ends an annotation's route at
+a space-delimited list, or a list missing a comma fails the load as `classification-unparseable`,
+naming its line and the exact line to write (`#(classification) "phi.clinical"`). Write the value after the route, not inside it: Malloy ends an annotation's route at
 the first whitespace, so `#(classification "phi.clinical")` declares nothing: the compile warns
 `malformed-route` and the package load warns `annotation-malformed-route`.
 
@@ -120,8 +121,9 @@ own declaration replaces it.
 **What refuses and what warns.** These two annotations add to a package and change nothing about
 the ones already there. Only `#(carries)` refuses, and only for what a query or a source can reach:
 a leak from a carried source, or a read of one that Publisher cannot complete. `#(classification)`
-labels and warns (`classification-unread`, `classification-downgrade`,
-`classification-coverage`). `#(authorize)`, `#(access_filter)` and givens load exactly as in 0.11.2,
+labels and warns (`classification-downgrade`, `classification-coverage`); a
+`#(classification)` note that cannot be read fails the load (since 0.29.0), as any note on a
+route Publisher reads does. `#(authorize)`, `#(access_filter)` and givens load exactly as in 0.11.2,
 with one added `join-bypass` warning when an author join reaches a stricter gate than the entry
 source's (see [Gates are edge controls](authorize.md#gates-are-edge-controls)). Publisher refuses
 a join bypass in no package, including one that declares `#(carries)`; the hard stop is a
@@ -129,7 +131,10 @@ a join bypass in no package, including one that declares `#(carries)`; the hard 
 
 | Code | Severity | Means |
 |---|---|---|
-| `classification-unread` | warn | A `#(classification)` line with no class, unquoted, or that does not parse; the field reads as declaring nothing, so it carries only what it infers from the fields it reads. |
+| `classification-unparseable` | fails the load | A `#(classification)` line with no class, unquoted, or that does not parse. The message names the line and the line to write. |
+| `classification-multi-declaration` | fails the load | A second `#(classification)` on one field: write one, listing every class. |
+| `classification-invalid` | fails the load | A `#(classification)` where nothing reads it: on a source, before a statement that declares two or more fields, in a view's stage or a `run:`. On the outputs of a query-shaped source or a named query it is read. |
+| `classification-unread` | warn | Before 0.29.0, the warning for a `#(classification)` note that could not be read; such a note in a package's files now fails the load as `classification-unparseable` instead. |
 | `classification-downgrade` | warn | A field declares a lower class than the fields it reads. |
 | `classification-coverage` | warn | A published source has a dimension or measure with no class while some field in the package has one. |
 
@@ -224,16 +229,13 @@ in the review's control register, where a check proves it.
   `classification-coverage` warning naming the fields (`model` is its file, `subject` the source),
   in `GET …/packages/{pkg}` `warnings` and so in `get_status`. The point is the one an access
   policy makes: anything unclassified is data the policy has nothing to say about.
-- **A malformed note warns.** A `#(classification)` line with no class, unquoted, or that does
-  not parse warns `classification-unread` with the fix, whether or not coverage is in force;
-  the usable lines beside it still count. A source gets one such warning however many of its
-  fields are malformed, naming up to twelve of them and counting the rest. It only warns, never
-  refuses: the field reads as declaring nothing, so it carries the classes it infers from the
-  fields it reads, as any field without a note does. With none to infer, it is unclassified:
-  coverage names it, and a source whose `#(carries)` reaches it has a leak, which refuses the load
-  as for any unclassified field. A
-  malformed `#(carries)` is stricter: it still counts as declared, so a query that reads past it
-  is refused.
+- **A malformed note fails the load** (since 0.29.0; it warned `classification-unread` before).
+  A `#(classification)` line with no class, unquoted, or that does not parse is
+  `classification-unparseable`, and a second note on one field `classification-multi-declaration`,
+  each naming its line and the line to write, whether or not coverage is in force. A field that
+  declares nothing is still only unclassified: coverage names it, and a source whose `#(carries)`
+  reaches it has a leak, which refuses the load as for any unclassified field. A malformed
+  `#(carries)` still counts as declared, so a query that reads past it is refused.
 
 ## The ceiling is checked per query
 

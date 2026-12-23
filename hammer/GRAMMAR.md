@@ -127,7 +127,8 @@ requires: dialect:snowflake    # capability tokens beyond the defaults;
 ```
 
 **Requires** lists capability tokens a scenario needs _beyond_ the always-present
-defaults (`connection:orders_pg`/`dialect:postgres`). A scenario that needs something else — a `dialect:snowflake`
+defaults (`connection:orders_pg`/`dialect:postgres`). `store:duckdb` marks one whose store SQL only
+`publisher.db` can run, so it is skipped under `--store postgres`. A scenario that needs something else — a `dialect:snowflake`
 scenario with no Snowflake connection wired — is reported **SKIPPED** rather than
 failed. A `## Connection <name> (type=…)` declaration adds its own
 `connection:<name>` token automatically, so a scenario that declares what it needs

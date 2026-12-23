@@ -15,6 +15,9 @@
  * production path end to end (conformance/warehouse/warehouse_runner.ts):
  * a real Environment and MaterializationService, no stand-ins.
  *
+ * Snowflake also runs one case outside the shapes: the status the SQL query
+ * route answers for each compilation error code Snowflake raises (#2663).
+ *
  * Gated on credentials (conformance/warehouse/targets.ts names them): a
  * warehouse with none is skipped, and says why in the skipped test's name.
  *
@@ -40,7 +43,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { ConnectionController } from "../../../src/controller/connection.controller";
+import { internalErrorToHttpError } from "../../../src/errors";
 import { Environment } from "../../../src/service/environment/environment";
+import type { ConnectionAdmin } from "../../../src/service/server_root/environment_ports";
+import { fakeOf } from "../../../src/test_helpers/store_fakes";
 import { judge, type Verdict } from "./conformance/warehouse/compare";
 import { createFixtureTables } from "./conformance/warehouse/fixture_data";
 import {
@@ -456,4 +463,99 @@ function writeReport(
       path.join(OUT, `${dialect}.md`),
       scrubSecrets(md.join("\n")),
    );
+}
+
+/**
+ * Snowflake's compilation errors on a connection route, by its own code
+ * (#2663): the statement each code answers for, the SQLSTATE and code the
+ * driver carries, and the status the SQL query route answers. Snowflake
+ * answers SQLSTATE 42000 for every compilation error, so only `001003` and
+ * `000904` are the caller's (400); `002003`, "does not exist or not
+ * authorized", is a missing object (404), never a 400. Its SQLSTATE is not
+ * asserted: the route reads only its code.
+ */
+const SNOWFLAKE_STATEMENT_ERRORS: {
+   code: string;
+   /** Undefined: not asserted. */
+   sqlState?: string;
+   sql: string;
+   status: number;
+}[] = [
+   { code: "001003", sqlState: "42000", sql: "SELEC 1", status: 400 },
+   {
+      code: "000904",
+      sqlState: "42000",
+      sql: "SELECT no_such_column_2663 FROM (SELECT 1 AS a)",
+      status: 400,
+   },
+   {
+      code: "002003",
+      sql: "SELECT * FROM no_such_table_2663",
+      status: 404,
+   },
+];
+
+for (const target of targets.filter((t) => t.dialect === "snowflake")) {
+   describe("warehouse conformance: snowflake statement errors (#2663)", () => {
+      let root: string | undefined;
+      let env: Environment | undefined;
+      let controller: ConnectionController | undefined;
+
+      beforeAll(async () => {
+         root = fs.mkdtempSync(path.join(os.tmpdir(), "whconf-sferr-"));
+         env = await Environment.create("whc_sferr", root, [
+            target.connection(),
+         ]);
+         const environment = env;
+         controller = new ConnectionController(
+            fakeOf<ConnectionAdmin>({
+               getEnvironment: async () => environment,
+            }),
+         );
+      }, SETUP_MS);
+
+      afterAll(async () => {
+         await env?.closeAllConnections().catch(() => undefined);
+         if (root) fs.rmSync(root, { recursive: true, force: true });
+      }, SETUP_MS);
+
+      for (const c of SNOWFLAKE_STATEMENT_ERRORS) {
+         it(
+            `${c.code}${c.sqlState ? ` (${c.sqlState})` : ""} answers ${c.status}`,
+            async () => {
+               const connection = (await env!.getMalloyConnection(
+                  WAREHOUSE_CONNECTION,
+               )) as Connection;
+               const raw = (await connection.runSQL(c.sql).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               )) as { code?: unknown; sqlState?: unknown } | undefined;
+               expect(raw?.code).toBe(c.code);
+               if (c.sqlState) expect(raw?.sqlState).toBe(c.sqlState);
+
+               const routed = await controller!
+                  .getConnectionQueryData(
+                     "whc_sferr",
+                     WAREHOUSE_CONNECTION,
+                     c.sql,
+                     "",
+                     undefined,
+                     undefined,
+                     undefined,
+                     {},
+                  )
+                  .then(
+                     () => undefined,
+                     (e: unknown) => e,
+                  );
+               expect(routed).toBeInstanceOf(Error);
+               expect(
+                  internalErrorToHttpError(routed as Error, { log: false })
+                     .status,
+               ).toBe(c.status);
+            },
+            CASE_MS,
+         );
+      }
+   });
 }

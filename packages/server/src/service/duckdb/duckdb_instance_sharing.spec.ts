@@ -16,6 +16,8 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import nodeFs from "fs";
+import nodeOs from "os";
 import {
    canonicalDuckDBFile,
    dbDuckDBInternalsMatch,
@@ -56,7 +58,10 @@ import {
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import { Environment } from "../environment/environment";
-import { availableCpus, cgroupCpuLimit } from "../../settings/registry/storage";
+import {
+   availableCpus,
+   cgroupQuotaCores,
+} from "../../settings/registry/storage";
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,
@@ -629,15 +634,38 @@ describe("the per-instance thread cap", () => {
       expect(withThreadCap({})).toEqual({ threads, async_threads: threads });
    });
 
-   it("reads a cgroup CPU quota as whole CPUs, and no quota as none", () => {
-      expect(cgroupCpuLimit("200000", "100000")).toBe(2);
-      expect(cgroupCpuLimit("50000", "100000")).toBe(1);
-      expect(cgroupCpuLimit("150000", "100000")).toBe(2);
-      // v2 and v1 spellings of "no quota", and a file that held nothing.
-      expect(cgroupCpuLimit("max", "100000")).toBeUndefined();
-      expect(cgroupCpuLimit("-1", "100000")).toBeUndefined();
-      expect(cgroupCpuLimit("", undefined)).toBeUndefined();
+   it("reads a cgroup CPU quota, and no quota as none", () => {
+      // The reader answers every path, so this is the v2 file's text.
+      const quota = (line: string) => cgroupQuotaCores(() => line);
+      expect(quota("200000 100000")).toBe(2);
+      expect(quota("50000 100000")).toBe(0.5);
+      expect(quota("150000 100000")).toBe(1.5);
+      // No quota, in either spelling, and a file that held nothing.
+      expect(quota("max 100000")).toBeUndefined();
+      expect(quota("-1 100000")).toBeUndefined();
+      expect(quota("")).toBeUndefined();
       expect(availableCpus()).toBeGreaterThanOrEqual(1);
+   });
+
+   it("rounds a fractional CPU quota up to whole CPUs", () => {
+      const read = nodeFs.readFileSync;
+      let line = "";
+      const file = spyOn(nodeFs, "readFileSync").mockImplementation(((
+         ...args: Parameters<typeof nodeFs.readFileSync>
+      ) =>
+         args[0] === "/sys/fs/cgroup/cpu.max"
+            ? line
+            : read(...args)) as typeof nodeFs.readFileSync);
+      const host = spyOn(nodeOs, "availableParallelism").mockReturnValue(8);
+      try {
+         line = "150000 100000";
+         expect(availableCpus()).toBe(2);
+         line = "50000 100000";
+         expect(availableCpus()).toBe(1);
+      } finally {
+         file.mockRestore();
+         host.mockRestore();
+      }
    });
 
    it("keeps a connection's own threads setting", () => {

@@ -51,6 +51,7 @@ export const SECURITY_PATHS = [
   "/packages/server/src/logger.ts", // maskedForLog and redactSensitive
   "/packages/server/src/telemetry.ts", // withSpan records exception messages
   "/packages/server/src/otel_url_redaction.ts", // URL redaction in span attributes
+  "/packages/server/src/otel_span_redaction.ts", // SQL text on database client spans
   "/packages/server/src/boot/instrumentation.ts", // sets up tracing
   "/packages/server/src/errors.ts", // whether internal error text leaks
   // Secrets
@@ -114,6 +115,8 @@ export const SECURITY_PATHS = [
   "/packages/server/src/boot/main_server.ts", // bind hosts for main, MCP, admin
   "/packages/server/src/boot/mcp_config.ts", // MCP host resolution
   "/packages/server/src/boot/admin_server.ts", // admin listener
+  "/packages/server/src/listener_auth.ts", // bearer tokens on every listener
+  "/packages/server/src/service/server_root/health.ts", // what the health routes answer
   // Factory gate: the scripts, rules and briefs that decide what merges.
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
   "/scripts/release/security-paths.mjs", // this list
