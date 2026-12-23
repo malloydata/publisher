@@ -546,19 +546,22 @@ no stored table satisfies. The freshness keys follow the annotation pass
 - **After each load** of a version already published (0.30.0): a restart, a load after an eviction,
   and a manifest bind that recompiles the version. The version serves first, from what its last
   check found, and the check runs in the background: no load and no query waits for it, and a slow
-  warehouse holds up neither. Until it ends, drift that began while the version was not loaded can
+  warehouse holds up neither. At most four run at once in an environment, and two of those that read
+  one connection, so a connection that does not answer does not hold up the versions on the others.
+  Until it ends, drift that began while the version was not loaded can
   answer. A version whose publish captured its contract is checked again after it too. A bind that
   names the same tables and moves only their freshness reuses the compiled models and starts no
   check.
 - **On a reload** (`GET …/packages/{pkg}?reload=true`) of a published version (0.30.0): the answer
-  comes after the check, with `reloadMode: unchanged`, since a reload never changes the version's
+  comes after a check that started after the request, with `reloadMode: unchanged`, since a reload never changes the version's
   contract. A new column needs a new version. A version with no contract, or one that leaves an input
   out, is loaded again first, since it compiles from the warehouse.
 - **After a connection edit** (0.30.0): each loaded version that reads the connection is checked in
   the background.
-- **Until it finishes** (0.30.0): a check that could not read everything (`load-check-incomplete`)
-  runs again on the timer below, with the same backoff, until one does.
-- **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
+- **Until it finishes** (0.30.0): a check that failed or could not read everything
+  (`load-check-incomplete`) runs again on the timer below, with the same backoff, until one does.
+- **On a re-check** (since 0.30.0 its answer, too, comes from a check that started after the request;
+  requests that arrive while one runs share the next): `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare.
 - **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
   (`load-table-missing`), or, since 0.27.0, a contract column dropped or retyped
@@ -613,8 +616,9 @@ no stored table satisfies. The freshness keys follow the annotation pass
 **Its last verdicts are kept** (0.30.0). What a check finds is stored in `publisher.db` per version,
 for the content it checked, and a load starts from it, so drift already found is refused from the
 first answer after a restart. An input a check could not read keeps the verdict it had. A host's
-refusal is not stored: the host sends it again. A store that cannot be read or written is logged, and
-that load starts from the verdicts this server holds in memory, if any. Going back to 0.29.x leaves the table unread, and each load
+refusal is not stored: the host sends it again. A store that cannot be read or written is logged. What it
+could not take is held in memory, and a load on this server starts from that; after a restart the load
+starts from the last check the store has. Going back to 0.29.x leaves the table unread, and each load
 checks before it answers, as before.
 
 **An extract's origin is described by the same job** (0.30.0), and an extract's target is checked
