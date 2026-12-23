@@ -70,6 +70,7 @@ import {
    assertBodyNamesPath,
    assertNoCaseVariantEnvironment,
    assertSafePackageName,
+   caseVariantOf,
    caseVariantPairOf,
    safeJoinUnderRoot,
 } from "../../path_safety";
@@ -142,13 +143,18 @@ import {
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
-import { syncDirectory, writeFileDurably } from "../core/durable_file";
+import {
+   makeDirectoryDurably,
+   syncDirectory,
+   writeFileDurably,
+} from "../core/durable_file";
 import {
    keptTablesResolverFor,
    runStoreBindingResolverFor,
 } from "../materialization";
 import { trackBackgroundWork } from "../core/background_work";
 import type { PackageMemoryGovernor } from "../package/package_memory_governor";
+import type { ResourceSampler } from "./resource_sampler";
 import { SERVER_VERSION } from "../../version";
 import { PROCESS_BOOT_ID } from "../../boot_id";
 import { destinationSessionsReady } from "../duckdb/destination_sessions";
@@ -981,6 +987,7 @@ export class EnvironmentStore
    /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
+   private resourceSampler: ResourceSampler | null = null;
    /** The standalone scheduler, once one runs. */
    private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
@@ -1069,6 +1076,11 @@ export class EnvironmentStore
          this.settleInitialization(this.initialize());
       }
       return this.initialization;
+   }
+
+   /** Attach (or detach with `null`) the sampler behind `/status` `resourceUsage`. */
+   public setResourceSampler(sampler: ResourceSampler | null): void {
+      this.resourceSampler = sampler;
    }
 
    /**
@@ -1885,11 +1897,13 @@ export class EnvironmentStore
       try {
          // A config declaring two packages whose names differ only in case
          // fails the boot before the store is opened or reset (SD-A6).
-         refuseCaseVariantConfigPackages(
-            await EnvironmentStore.reloadEnvironmentManifest(
-               this.serverRootPath,
-            ),
+         // So does one declaring two environments whose names differ only
+         // in case.
+         const configured = await EnvironmentStore.reloadEnvironmentManifest(
+            this.serverRootPath,
          );
+         refuseCaseVariantConfigEnvironments(configured);
+         refuseCaseVariantConfigPackages(configured);
          await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
@@ -1910,6 +1924,9 @@ export class EnvironmentStore
          // does; with --init its rows were reset, so there is none to check.
          if (!reInit) {
             await refuseCaseVariantStorePackages(
+               this.storageManager.getRepository(),
+            );
+            await warnOnCaseVariantStoreEnvironments(
                this.storageManager.getRepository(),
             );
          }
@@ -2870,7 +2887,9 @@ export class EnvironmentStore
             ...extractErrorDataFromError(listsFailed),
          },
       );
-      if (syncPath === "request") throw error;
+      if (syncPath === "request") {
+         throw listsFailed instanceof BadRequestError ? listsFailed : error;
+      }
    }
 
    /**
@@ -3069,7 +3088,18 @@ export class EnvironmentStore
       );
 
       if (!existingPackage) {
-         await purgeAlone();
+         // No row, but its first publish may have failed and be listed.
+         await this.deleteRowsWithPurge(
+            "package",
+            { environmentName, packageName },
+            purge,
+            (within) =>
+               repository.deleteFailedFirstPublish(
+                  dbEnvironment.id,
+                  packageName,
+                  within,
+               ),
+         );
          return [];
       }
       // The package's row and retrieval's rows for it go in one commit: a
@@ -3228,7 +3258,9 @@ export class EnvironmentStore
       }
 
       const uploadDocsPath = path.join(this.serverRootPath, PUBLISHER_DATA_DIR);
-      await fs.promises.mkdir(uploadDocsPath, { recursive: true });
+      // On disk in the server root: with a catalog on Postgres, a power loss
+      // would otherwise keep the rows and could lose the whole folder.
+      await makeDirectoryDurably(uploadDocsPath);
    }
 
    public async listEnvironments(
@@ -3358,17 +3390,25 @@ export class EnvironmentStore
       return status;
    }
 
-   /** The fields of a `/status` body that do not describe an environment. */
-   private statusHeader(): ServerStatusBody {
+   /**
+    * The `/status` body's `operationalState`, on its own: what the reduced
+    * body an unauthenticated caller gets carries (`auth.bearerTokens`).
+    */
+   public operationalState(): ServerStatusBody["operationalState"] {
       // Back-pressure reads as "throttled" so the control plane can stop
       // routing to this worker; "draining" takes precedence.
       const baseState = getOperationalState();
-      const operationalState = (
+      return (
          baseState !== "draining" &&
          (this.memoryGovernor?.isBackpressured() ?? false)
             ? "throttled"
             : baseState
       ) as ServerStatusBody["operationalState"];
+   }
+
+   /** The fields of a `/status` body that do not describe an environment. */
+   private statusHeader(): ServerStatusBody {
+      const operationalState = this.operationalState();
 
       const status: ServerStatusBody = {
          timestamp: Date.now(),
@@ -3392,6 +3432,10 @@ export class EnvironmentStore
          this.scheduleReader?.schedulerStatus() ?? {
             enabled: false,
          };
+      // The block the sampler stored on its last tick: no work on a poll.
+      // Absent before the first tick.
+      const resourceUsage = this.resourceSampler?.current();
+      if (resourceUsage) status.resourceUsage = resourceUsage;
       return status;
    }
 
@@ -3810,13 +3854,17 @@ export class EnvironmentStore
       const planned = await this.planSyncs(environmentName, environment);
       environment = planned.environment;
       const syncPlan = planned.plan;
-      if (!existingEnvironment && syncPath === "request") {
-         // Refused on a create only: a configured pair that loads today keeps
-         // loading, with a warning (getProcessedPublisherConfig).
+      if (!existingEnvironment && syncPath !== "boot") {
+         // A new environment whose name differs only in case from one the
+         // server holds: a create, or a configured one first loaded on a
+         // request. The boot refuses a configured pair before this
+         // (refuseCaseVariantConfigEnvironments).
          assertNoCaseVariantEnvironment(environmentName, [
             ...this.environments.keys(),
             ...this.failedEnvironments.keys(),
          ]);
+      }
+      if (!existingEnvironment && syncPath === "request") {
          // A `logs` created while the store is off would otherwise land in
          // the directory an earlier boot marked as the built-in's, and the
          // next boot would skip it as the server's own row.
@@ -4025,7 +4073,10 @@ export class EnvironmentStore
 
       environment?.packages?.forEach((_package) => {
          if (_package.name) {
-            newEnvironment.registerConfiguredPackage(_package.name);
+            newEnvironment.registerConfiguredPackage(
+               _package.name,
+               _package.location ?? undefined,
+            );
          }
       });
 
@@ -4223,7 +4274,8 @@ export class EnvironmentStore
     * One environment request's change, written in one transaction, with the
     * request's syncs when `syncs` is its plan. A failure changes nothing, in the
     * database or (the caller has not applied it yet) in memory, and answers a
-    * ConnectionSaveError the caller can retry.
+    * ConnectionSaveError the caller can retry, or the store's own 400 for a
+    * request it refuses.
     */
    private async persistEnvironmentUpdate(
       environmentName: string,
@@ -4251,6 +4303,9 @@ export class EnvironmentStore
                ...(syncs ? { syncs: syncs.decide } : {}),
             });
       } catch (error) {
+         // The store refused what the request sent (a secret no key opens): a
+         // retry sends the same again.
+         if (error instanceof BadRequestError) throw error;
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,
@@ -5264,7 +5319,9 @@ function versionContractStoreOf(
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
       repository.setVersionContractLocation &&
-      repository.deleteVersionContract
+      repository.deleteVersionContract &&
+      repository.getVersionInputChecks &&
+      repository.putVersionInputChecks
       ? (repository as VersionContractStore)
       : undefined;
 }
@@ -5295,6 +5352,25 @@ function refuseCaseVariantPair(
          `case-insensitive file system the two would share one folder. Remove or rename one ` +
          `of them, then start the server again.`,
    );
+}
+
+/**
+ * Refuse a boot whose config declares two environments whose names differ
+ * only in letter case: on a case-insensitive file system both resolve to one
+ * directory, and share its files. Run before the store opens; nothing is
+ * changed, and the operator renames or removes one and starts again.
+ */
+function refuseCaseVariantConfigEnvironments(
+   config: ProcessedPublisherConfig,
+): void {
+   const pair = caseVariantPairOf(config.environments.map((e) => e.name));
+   if (pair) {
+      throw new Error(
+         `publisher.config.json declares two environments whose names differ only in letter case, ` +
+            `${pair[0]} and ${pair[1]}. On a case-insensitive file system the two would share one ` +
+            `directory. Remove or rename one of them, then start the server again.`,
+      );
+   }
 }
 
 /** The config's half of {@link refuseCaseVariantPair}, run before the store opens. */
@@ -5330,6 +5406,31 @@ async function refuseCaseVariantStorePackages(
       const packages = await repository.listPackages(row.id);
       const pair = caseVariantPairOf(packages.map((p) => p.name));
       if (pair) refuseCaseVariantPair("in publisher.db holds", row.name, pair);
+   }
+}
+
+/**
+ * Warn, code `store_environment_name_case_variant`, for each pair of
+ * environments the store holds whose names differ only in letter case (rows
+ * an earlier release wrote from a config pair). Both still restore and serve
+ * until 0.31.0 refuses the boot. A remedy ships before that.
+ */
+async function warnOnCaseVariantStoreEnvironments(
+   repository: ResourceRepository,
+): Promise<void> {
+   const seen: string[] = [];
+   for (const row of await repository.listEnvironments()) {
+      const variant = caseVariantOf(row.name, seen);
+      if (variant !== undefined) {
+         logger.warn(
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.31.0 refuses to start with it.`,
+            {
+               code: "store_environment_name_case_variant",
+               environments: [variant, row.name],
+            },
+         );
+      }
+      seen.push(row.name);
    }
 }
 

@@ -106,7 +106,7 @@ import type {
 import { Model } from "../../../src/service/package/model";
 import type { HydrationRuntime } from "../../../src/service/model/model_runtime";
 import {
-   malloyGivenToApi,
+   malloyGivensToApi,
    type MalloyGiven,
 } from "../../../src/service/governance/given";
 import { ModelPolicy } from "../../../src/service/model/model_policy";
@@ -1022,9 +1022,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       modelInfo: modelDefToModelInfo(modelDef),
       // The model's given surface, as a package derives it, so a row-level
       // gate reading a given can be decided.
-      givens: (
-         Array.from(compiled.givens.values()) as unknown as MalloyGiven[]
-      ).map(malloyGivenToApi),
+      givens: malloyGivensToApi(
+         Array.from(compiled.givens.values()) as unknown as MalloyGiven[],
+      ),
       // A row-level gate grafts through the model's runtime, as a package's does.
       gateRuntime: runtime as unknown as HydrationRuntime,
       policy,

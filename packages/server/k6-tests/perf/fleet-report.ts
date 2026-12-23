@@ -12,7 +12,7 @@
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import type { FleetContext, FleetEntry } from "./fleet.ts";
-import { D2_BUDGETS, versionsWithin, type M0Result } from "./lib/m0.ts";
+import { BUDGETS, versionsWithin, type M0Result } from "./lib/m0.ts";
 import type { FingerprintResult } from "./lib/fingerprint.ts";
 import { ms, opRows, pct, table, type OpRow, type Summary } from "./report.ts";
 
@@ -299,8 +299,12 @@ function tenantsSection(run: LoadedRun, e: FleetEntry): string[] {
 
 function scaleSection(run: LoadedRun): string[] {
    const steps = run.entries.filter((e) => e.scenario === "scale");
-   if (steps.length === 0) return [];
    const out = ["## Scenario: scale", ""];
+   if (steps.length === 0) {
+      // --steps none: only the probes ran.
+      const probes = [...fingerprintSection(run), ...m0Section(run)];
+      return probes.length === 0 ? [] : [...out, ...probes];
+   }
    out.push(
       table(
          [
@@ -551,20 +555,20 @@ const mibOf = (b: number | undefined): string =>
    b === undefined || !Number.isFinite(b) ? "–" : (b / 2 ** 20).toFixed(2);
 
 /**
- * The 0.30.0 plan's M0: memory per loaded version, and the cap on loaded
- * versions (D2) each budget would allow at that cost.
+ * The 0.30.0 plan's M0: memory per loaded version, and the versions a byte
+ * budget (D27) of each size would hold at that cost.
  */
 function m0Section(run: LoadedRun): string[] {
    if (run.m0.length === 0) return [];
    const out = [
       "### M0: memory per loaded version",
       "",
-      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports: native allocations, and under Bun also Buffer and ArrayBuffer memory). The loaded count is what `/status` reports; a warm start may already hold the `latest` version. Under Bun the heap gauge does not count the load threads' heaps (#2454), so read RSS first.",
+      "One package published as many versions, the server restarted warm, then versions loaded one by one (a query names each). Memory is the median of three samples a second after each step. RSS is from ps; heap is `publisher_heap_used_bytes`; external is RSS less the heap (what `publisher_memory_native_bytes` reports). The retained columns are the main thread's after a full garbage collection: its heap, and the part of it that is memory outside the heap its objects own. The loaded count is what `/status` reports; a warm start may already hold the `latest` version. The last two rows are the same server once every loaded version has answered eight more queries, and once every version but one is deleted.",
       "",
    ];
    for (const m of run.m0) {
       out.push(
-         `**${m.preset}, ${m.shape}** (published ${m.points.at(-1)?.versions ?? 0} versions in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""})`,
+         `**${m.preset}, ${m.shape}** (up to ${m.points.at(-1)?.versions ?? 0} versions; published in ${m.publishMs} ms${m.failures.length ? `; ${m.failures.length} failures: ${m.failures.slice(0, 3).join("; ")}` : ""}${m.stopped ? `; stopped early: ${m.stopped}` : ""})`,
          "",
          table(
             [
@@ -572,33 +576,46 @@ function m0Section(run: LoadedRun): string[] {
                "loaded",
                "RSS MiB",
                "heap MiB",
+               "load workers' heap MiB",
                "external MiB",
+               "retained heap MiB",
+               "of it, external MiB",
                "load ms",
             ],
-            [
+            (
                [
-                  "0 (warm start)",
-                  String(m.idle.loaded),
-                  mibOf(m.idle.rssBytes),
-                  mibOf(m.idle.heapBytes),
-                  mibOf(m.idle.externalBytes),
-                  "–",
-               ],
-               ...m.points.map((p) => [
-                  String(p.versions),
-                  String(p.loaded),
-                  mibOf(p.rssBytes),
-                  mibOf(p.heapBytes),
-                  mibOf(p.externalBytes),
-                  String(p.loadMs),
-               ]),
-            ],
+                  ["0 (warm start)", m.idle, "–"],
+                  ...m.points.map((p) => [
+                     String(p.versions),
+                     p,
+                     String(p.loadMs),
+                  ]),
+                  ["then queried", m.queried, "–"],
+                  ["then all but one deleted", m.freed, "–"],
+               ] as Array<[string, M0Result["idle"] | undefined, string]>
+            ).flatMap(([label, p, loadMs]) =>
+               p
+                  ? [
+                       [
+                          label,
+                          String(p.loaded),
+                          mibOf(p.rssBytes),
+                          mibOf(p.heapBytes),
+                          mibOf(p.loadWorkerHeapBytes),
+                          mibOf(p.externalBytes),
+                          mibOf(p.retained?.heapBytes),
+                          mibOf(p.retained?.externalBytes),
+                          loadMs,
+                       ],
+                    ]
+                  : [],
+            ),
          ),
          "",
       );
    }
    out.push(
-      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.maxLoadedVersions` (0.30.0 plan, D2) is read from:",
+      "Per loaded version (least-squares slope of memory over versions loaded), and the loaded versions a memory budget holds at that cost, which is what a default for `packageLoad.loadedVersionsMaxBytes` (0.30.0 plan, D27) is read from:",
       "",
       table(
          [
@@ -606,20 +623,22 @@ function m0Section(run: LoadedRun): string[] {
             "RSS MiB/version",
             "heap MiB/version",
             "external MiB/version",
-            ...D2_BUDGETS.map((b) => `versions in ${b / 2 ** 20} MiB`),
+            "retained heap MiB/version",
+            ...BUDGETS.map((b) => `versions in ${b / 2 ** 20} MiB`),
          ],
          run.m0.map((m) => [
             `${m.preset}, ${m.shape}`,
             mibOf(m.perVersion.rss),
             mibOf(m.perVersion.heap),
             mibOf(m.perVersion.external),
-            ...D2_BUDGETS.map((b) =>
+            mibOf(m.perVersion.retainedHeap),
+            ...BUDGETS.map((b) =>
                String(versionsWithin(b, m.perVersion.rss) ?? "–"),
             ),
          ]),
       ),
       "",
-      "A slope at or below zero (–) means the steps were too small for the allocator to show growth: run at a larger `--version-steps`. Not measured: a version with a manifest bound (the generated packages declare no materialization), and the encoded size of a compiled-model entry (no such entry exists before the 0.30.0 cache).",
+      "A slope at or below zero (–) means the steps were too small for the allocator to show growth: run at a larger `--version-steps`. The encoded size of a saved compiled model is measured apart (tests/perf/compiled-model-size.ts).",
       "",
    );
    return out;

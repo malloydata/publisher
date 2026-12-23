@@ -89,6 +89,7 @@
 import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import os from "os";
 import path from "path";
+import { Client } from "pg";
 import { Rest } from "./rest";
 import { log, sleep } from "./util";
 
@@ -102,6 +103,7 @@ import {
    type Scenario,
    type ScenarioContext,
    type SourceTable,
+   type StoreLocation,
 } from "../scenarios/framework";
 
 interface Col {
@@ -1253,6 +1255,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                   `## ${sec.header}: the sql must be a read (SELECT or WITH); a write is ## Store`,
                );
             }
+            refuseUnknownTokens(sec.header, sql, "the sql");
             steps.push({
                kind: "rows",
                label: arg.trim(),
@@ -1889,16 +1892,7 @@ function validateSubstitutions(header: string, body: string[]): void {
       const m = raw.match(/^ {0,3}([a-z][a-z0-9_]*)\s*:\s*(.+)$/);
       if (!m) continue;
       const [, key, value] = m;
-      for (const token of value.match(/\$\{([^}]*)\}/g) ?? []) {
-         const name = token.slice(2, -1);
-         if (!(name in HARNESS_TOKENS)) {
-            throw new Error(
-               `## ${header}: unknown substitution "${token}" in "${key}:". Known: ` +
-                  `${Object.keys(HARNESS_TOKENS)
-                     .map((k) => `\${${k}}`)
-                     .join(", ")}`,
-            );
-         }
+      for (const token of refuseUnknownTokens(header, value, `"${key}:"`)) {
          if (!SUBSTITUTED_KEYS.includes(key)) {
             throw new Error(
                `## ${header}: "${key}:" is not substituted, so "${token}" would be ` +
@@ -1908,6 +1902,26 @@ function validateSubstitutions(header: string, body: string[]): void {
          }
       }
    }
+}
+
+/** The `${…}` tokens in `text`, each of which must be a harness token. */
+function refuseUnknownTokens(
+   header: string,
+   text: string,
+   where: string,
+): string[] {
+   const tokens = text.match(/\$\{([^}]*)\}/g) ?? [];
+   for (const token of tokens) {
+      if (!(token.slice(2, -1) in HARNESS_TOKENS)) {
+         throw new Error(
+            `## ${header}: unknown substitution "${token}" in ${where}. Known: ` +
+               `${Object.keys(HARNESS_TOKENS)
+                  .map((k) => `\${${k}}`)
+                  .join(", ")}`,
+         );
+      }
+   }
+   return tokens;
 }
 
 /**
@@ -3368,28 +3382,23 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             case "store": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
-                     `## Store ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                     `## Store ${step.label}: the publisher is running and holds its store; add ## Stop before it`,
                   );
                }
-               await withStore(ctx.storePathOf(activeName), (c) =>
-                  c.run(step.sql),
-               );
+               await onStore(ctx.storeOf(activeName), step.sql);
                break;
             }
             case "rows": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
-                     `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                     `## Rows ${step.label}: the publisher is running and holds its store; add ## Stop before it`,
                   );
                }
                // Read-only, so a statement that writes after its SELECT is
-               // refused by DuckDB rather than changing the fixture.
-               const rows = await withStore(
-                  ctx.storePathOf(activeName),
-                  async (c) =>
-                     (
-                        await c.runAndReadAll(step.sql)
-                     ).getRowObjectsJS() as Record<string, unknown>[],
+               // refused by the database rather than changing the fixture.
+               const rows = await onStore(
+                  ctx.storeOf(activeName),
+                  substituteHarnessTokens(step.sql, ctx),
                   { readOnly: true },
                );
                compareRows(assert, `rows ${step.label}`, step.expect, rows);
@@ -3398,23 +3407,19 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
             case "ledger": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
-                     "## Ledger: the publisher is running and holds publisher.db; add ## Stop before it",
+                     "## Ledger: the publisher is running and holds its store; add ## Stop before it",
                   );
                }
-               const rows = await withStore(
-                  ctx.storePathOf(activeName),
-                  async (c) =>
-                     (
-                        await c.runAndReadAll(
-                           "SELECT version, name, checksum, compatible_with_prior FROM schema_migrations ORDER BY version",
-                        )
-                     ).getRowObjectsJS() as Array<{
-                        version: number;
-                        name: string;
-                        checksum: string;
-                        compatible_with_prior: boolean;
-                     }>,
-               );
+               const rows = (await onStore(
+                  ctx.storeOf(activeName),
+                  "SELECT version, name, checksum, compatible_with_prior FROM schema_migrations ORDER BY version",
+                  { readOnly: true },
+               )) as Array<{
+                  version: number;
+                  name: string;
+                  checksum: string;
+                  compatible_with_prior: boolean;
+               }>;
                log.info(
                   `ledger:\n${rows
                      .map(
@@ -3659,20 +3664,33 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
    };
 }
 
-/** Open a stopped publisher's publisher.db, run `fn`, and close it. */
-async function withStore<T>(
-   dbPath: string,
-   fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+/** Run `sql` on a stopped publisher's store and return the rows it answers. */
+async function onStore(
+   store: StoreLocation,
+   sql: string,
    { readOnly = false }: { readOnly?: boolean } = {},
-): Promise<T> {
+): Promise<Record<string, unknown>[]> {
+   if ("url" in store) {
+      const client = new Client({
+         connectionString: store.url,
+         options: readOnly ? "-c default_transaction_read_only=on" : undefined,
+      });
+      await client.connect();
+      try {
+         return (await client.query(sql)).rows as Record<string, unknown>[];
+      } finally {
+         await client.end();
+      }
+   }
    const { DuckDBInstance } = await import("@duckdb/node-api");
    const instance = await DuckDBInstance.create(
-      dbPath,
+      store.path,
       readOnly ? { access_mode: "READ_ONLY" } : undefined,
    );
    const connection = await instance.connect();
    try {
-      return await fn(connection);
+      const read = await connection.runAndReadAll(sql);
+      return read.getRowObjectsJS() as Record<string, unknown>[];
    } finally {
       connection.closeSync();
       instance.closeSync();

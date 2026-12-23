@@ -72,7 +72,7 @@ describe("enforcement", () => {
    });
 });
 
-describe("#(agent-hidden), deprecated", () => {
+describe("#(agent-hidden), deprecated, warning until 0.31.0 (D1)", () => {
    it("warns on a source's mark, and fails nothing", async () => {
       const out = await findings(`#(agent-hidden)\n${RAW}\n`);
       expect(out).toEqual([
@@ -86,7 +86,8 @@ describe("#(agent-hidden), deprecated", () => {
 
    it("says it has no effect, and names curation, which also makes a source unqueryable by name", async () => {
       const [finding] = await findings(`#(agent-hidden)\n${RAW}\n`);
-      expect(finding?.message).toContain("has no effect");
+      expect(finding?.message).toContain("is deprecated and has no effect");
+      expect(finding?.message).toContain("0.31.0 fails the load on it");
       expect(finding?.message).toContain("is ignored");
       expect(finding?.rewrite).toContain("remove it");
       expect(finding?.rewrite).toContain("index.malloy");
@@ -168,7 +169,7 @@ describe("the `#` route's owned tags", () => {
 
    it("leaves a given's control keys alone", async () => {
       const out = await findings(
-         `${GIVEN}given:\n  # label="Region" description="Pick one" control="select" range_min=0 range_max=9 suggest { source="raw" dimension="a" }\n  REGION :: string is 'x'\n${RAW}\n`,
+         `${GIVEN}given:\n  #(doc) Pick one\n  # label="Region" control="select" range_min=0 range_max=9 suggest { source="raw" dimension="a" }\n  REGION :: string is 'x'\n${RAW}\n`,
       );
       expect(out).toEqual([]);
    });
@@ -269,26 +270,30 @@ describe("##(text), retired", () => {
          expect.objectContaining({
             code: "text-retired",
             severity: "error",
-            rewrite: "write `#(markdown) prose`",
+            // `#(markdown)` is read only on the model: on a source, prose is
+            // its description.
+            rewrite: "write `#(doc) prose`",
          }),
       ]);
    });
 });
 
 describe("#(text) on a field", () => {
-   it("is told to remove it, since #(markdown) is not read there either", async () => {
+   it("is told to write #(doc), since #(markdown) is not read there either", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(text) prose\n  dimension: c is a\n}\n`,
       );
       expect(out).toEqual([
-         expect.objectContaining({ code: "text-retired", severity: "error" }),
+         expect.objectContaining({
+            code: "text-retired",
+            severity: "error",
+            rewrite: "write `#(doc) prose`",
+         }),
       ]);
-      expect(out[0]?.rewrite).toStartWith("remove it (prose belongs on");
-      expect(out[0]?.rewrite).toContain("`#(markdown)`");
    });
 });
 
-describe("#(filter), on the registry, warning", () => {
+describe("#(filter), on the registry (D1: malformed fails the load)", () => {
    it("reads a valid note on a source with no finding", async () => {
       expect(
          await findings(`#(filter) dimension=a type=equal required\n${RAW}\n`),
@@ -308,26 +313,29 @@ describe("#(filter), on the registry, warning", () => {
          "#(filter) dimension=a type=equal required=true",
          "filter-unknown-key",
       ],
-      [
-         "a note read as written that is not tag properties",
-         "#(filter) dimension=a.b type=equal",
-         "filter-unparseable",
-      ],
-   ])("warns on %s, never failing the load", async (_what, note, code) => {
+   ])("fails the load on %s", async (_what, note, code) => {
       const out = await findings(`${note}\n${RAW}\n`);
       expect(out.map((f) => [f.code, f.severity])).toContainEqual([
          code,
-         "warn",
+         "error",
       ]);
-      expect(out.every((f) => f.severity === "warn")).toBe(true);
    });
 
-   it("warns filter-invalid on a note anywhere but a source", async () => {
+   it("warns on a note read as written that is not tag properties, which still applies", async () => {
+      const out = await findings(
+         `#(filter) dimension=a.b type=equal\n${RAW}\n`,
+      );
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["filter-unparseable", "warn"],
+      ]);
+   });
+
+   it("fails filter-invalid on a note anywhere but a source", async () => {
       const out = await findings(
          `${RAW} extend {\n  #(filter) dimension=a type=equal\n  measure: n is count()\n}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["filter-invalid", "warn"],
+         ["filter-invalid", "error"],
       ]);
    });
 });
@@ -374,12 +382,12 @@ describe("a legacy agent-hidden spelling on a field", () => {
 });
 
 describe("a #(filter) the query path does not read", () => {
-   it("warns filter-invalid on a block-form note, which never applied", async () => {
+   it("fails filter-invalid on a block-form note, which never applied", async () => {
       const out = await findings(
          `#|(filter) dimension=a type=equal required\n|#\n${RAW}\n`,
       );
       expect(out.map((f) => [f.code, f.severity])).toEqual([
-         ["filter-invalid", "warn"],
+         ["filter-invalid", "error"],
       ]);
       expect(out[0]?.rewrite).toContain("given:");
    });
@@ -519,13 +527,26 @@ describe("text that only looks like #(dbt) or #(ingest)", () => {
       ],
       ["a line comment", `// #(dbt) x\n-- #(ingest) y\n${RAW}\n`],
       ["a block comment", `/* #(dbt) x\n#(ingest) y */\n${RAW}\n`],
-      ["a #@ line opening with dbt", `#@ dbt foo\n${RAW}\n`],
       [
          "a bare tag whose word only starts with dbt",
          `# dbt_model\n# ingested\n${RAW}\n`,
       ],
    ])("has no finding in %s", async (_, text) => {
       expect(await findings(text)).toEqual([]);
+   });
+});
+
+describe("a #@ line opening with dbt", () => {
+   it("is no retired route, but #@ reads a closed key set (D1)", async () => {
+      expect(
+         (await findings(`#@ dbt foo\n${RAW}\n`)).map((f) => [
+            f.code,
+            f.severity,
+         ]),
+      ).toEqual([
+         ["persist-unknown-key", "error"],
+         ["persist-unknown-key", "error"],
+      ]);
    });
 });
 

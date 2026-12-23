@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // docs/design/server-domain.md §1.4 (SD-H2): `versions.owner`, written beside
-// `host_owned`, which the release before reads, for one minor.
+// `host_owned`, which the release before reads. From 0.29.0 the owner alone is
+// read (#2852; owner_and_run_columns.spec.ts).
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { CatalogDriver } from "../catalog_driver";
@@ -83,61 +84,6 @@ describe("a version's owner as a column", () => {
       );
       await repo.markVersionHostOwned(envId, "p", "1.0.0");
       expect((await stored("1.0.0"))?.owner).toBe("host:cp-1");
-   });
-
-   it("reads a row the release before wrote after a rollback (no owner) from host_owned, and fills it on the next manifest write", async () => {
-      await publish("1.0.0");
-      await publish("2.0.0");
-      await db.run(
-         "UPDATE versions SET owner = NULL, host_owned = TRUE WHERE version_id = '1.0.0'",
-      );
-      await db.run(
-         "UPDATE versions SET owner = NULL, host_owned = FALSE WHERE version_id = '2.0.0'",
-      );
-      const host = await repo.getVersion(envId, "p", "1.0.0");
-      expect(host?.owner).toBeNull();
-      expect(host?.hostOwned).toBe(true);
-      expect((await repo.getVersion(envId, "p", "2.0.0"))?.hostOwned).toBe(
-         false,
-      );
-      await repo.setVersionManifestPath(envId, "p", "1.0.0", null);
-      await repo.setVersionManifestPath(envId, "p", "2.0.0", null);
-      expect((await stored("1.0.0"))?.owner).toBe("host:legacy");
-      expect((await stored("2.0.0"))?.owner).toBe("standalone");
-   });
-
-   it("answers a host's when host_owned is set, whatever the owner says: v0 never clears the mark", async () => {
-      await publish("1.0.0", true);
-      await db.run(
-         "UPDATE versions SET owner = 'standalone' WHERE version_id = '1.0.0'",
-      );
-      expect((await repo.getVersion(envId, "p", "1.0.0"))?.hostOwned).toBe(
-         true,
-      );
-   });
-
-   it("keeps a host's adopt made by the release before after a rollback, once rolled forward again", async () => {
-      // Published standalone by this release.
-      await publish("1.0.0");
-      expect(await stored("1.0.0")).toEqual({
-         owner: "standalone",
-         host_owned: false,
-      });
-      // Rolled back: 0.26.x adopts it as it always did, setting host_owned
-      // alone and leaving the owner it cannot see.
-      await db.run(
-         "UPDATE versions SET host_owned = TRUE, manifest_path = '/m.json' WHERE version_id = '1.0.0'",
-      );
-      // Rolled forward: the ledger records 0029, so no backfill runs again.
-      await initializeSchema(db);
-      const read = await repo.getVersion(envId, "p", "1.0.0");
-      expect(read?.hostOwned).toBe(true);
-      // The next manifest write makes the owner say so too.
-      await repo.setVersionManifestPath(envId, "p", "1.0.0", null);
-      expect(await stored("1.0.0")).toEqual({
-         owner: "host:legacy",
-         host_owned: true,
-      });
    });
 
    it("backfills a store's existing versions from host_owned and their manifest", async () => {

@@ -41,6 +41,7 @@ import type {
 import type { TablePlan } from "../domain/table_plans";
 import { isFailedRead } from "../domain/types";
 import {
+   sqlOutputColumns,
    type UpstreamSchemaReadings,
    upstreamTableKey,
 } from "../domain/upstream_schemas";
@@ -54,8 +55,14 @@ export interface AddressReads {
     * by name: its text must be among the table's ancestors.
     */
    input?: string;
-   /** Each `.sql()` read's whole output, and the dialect it is spelled in, by its handle. */
-   sqlOutputs: Record<string, { columns: UpstreamColumns; dialect?: string }>;
+   /**
+    * Each `.sql()` read's whole output, the dialect it is spelled in and its
+    * SQL, by its handle.
+    */
+   sqlOutputs: Record<
+      string,
+      { columns: UpstreamColumns; dialect?: string; selectStr?: string }
+   >;
 }
 
 /** Which compiled source a table's build reads, and which definition its text is. */
@@ -148,24 +155,18 @@ function* objectsOf(
 function sqlOutputOf(
    source: unknown,
    handle: string,
-): { columns: UpstreamColumns; dialect?: string } | undefined {
+):
+   | { columns: UpstreamColumns; dialect?: string; selectStr?: string }
+   | undefined {
    const name = handle.slice("sql:".length);
    for (const obj of objectsOf(source)) {
       if (obj.type !== "sql_select" || obj.name !== name) continue;
-      const fields = Array.isArray(obj.fields) ? obj.fields : [];
-      const columns = fields.flatMap((f) => {
-         const field = f as Record<string, unknown>;
-         const column = field.as ?? field.name;
-         if (typeof column !== "string" || field.e !== undefined) return [];
-         const nativeType =
-            typeof field.rawType === "string"
-               ? field.rawType
-               : [field.type, field.numberType].filter(Boolean).join(":");
-         return [{ name: column, nativeType: String(nativeType) }];
-      });
-      return typeof obj.dialect === "string"
-         ? { columns, dialect: obj.dialect }
-         : { columns };
+      return {
+         ...sqlOutputColumns(obj),
+         ...(typeof obj.selectStr === "string"
+            ? { selectStr: obj.selectStr }
+            : {}),
+      };
    }
    return undefined;
 }

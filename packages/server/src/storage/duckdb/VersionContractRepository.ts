@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import type { CatalogDriver } from "../catalog_driver";
-import type { StoredVersionContract } from "../DatabaseInterface";
+import type {
+   StoredVersionContract,
+   StoredVersionInputChecks,
+} from "../DatabaseInterface";
 
 const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
 
@@ -21,14 +24,13 @@ const VERSION_EXISTS = `EXISTS (
 interface Row {
    content_hash: string | null;
    contract: string | null;
-   contracts_malloy: string | null;
-   captured_at: string | Date | null;
    contract_location: string | null;
 }
 
 /**
  * The `version_contracts` table (migration 0022): a published version's input
- * contract, or where its host keeps one (docs/inputs.md, section 2).
+ * contract, or where its host keeps one (docs/inputs.md, section 2); and
+ * `version_input_checks` (migration 0039), what its last binding check found.
  */
 export class VersionContractRepository {
    constructor(private readonly db: CatalogDriver) {}
@@ -39,18 +41,13 @@ export class VersionContractRepository {
       versionId: string,
    ): Promise<StoredVersionContract | null> {
       const row = await this.db.get<Row>(
-         `SELECT content_hash, contract, contracts_malloy, captured_at, contract_location FROM version_contracts WHERE ${KEY}`,
+         `SELECT content_hash, contract, contract_location FROM version_contracts WHERE ${KEY}`,
          [environmentId, packageName, versionId],
       );
       if (!row) return null;
       return {
          contentHash: row.content_hash,
          contract: row.contract,
-         contractsMalloy: row.contracts_malloy,
-         capturedAt:
-            row.captured_at === null
-               ? null
-               : new Date(row.captured_at).toISOString(),
          contractLocation: row.contract_location,
       };
    }
@@ -63,14 +60,12 @@ export class VersionContractRepository {
       captured: {
          contentHash: string | null;
          contract: string;
-         contractsMalloy: string;
-         capturedAt: string;
       },
    ): Promise<void> {
       const now = new Date().toISOString();
       await this.db.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
-          SELECT ?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
+         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
+          SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
           ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
              content_hash = excluded.content_hash,
              -- A location is tied to the content it was recorded for: a
@@ -80,8 +75,6 @@ export class VersionContractRepository {
                 THEN version_contracts.contract_location
              END,
              contract = excluded.contract,
-             contracts_malloy = excluded.contracts_malloy,
-             captured_at = excluded.captured_at,
              updated_at = excluded.updated_at`,
          [
             environmentId,
@@ -89,8 +82,6 @@ export class VersionContractRepository {
             versionId,
             captured.contentHash,
             captured.contract,
-            captured.contractsMalloy,
-            captured.capturedAt,
             now,
             environmentId,
             packageName,
@@ -122,16 +113,6 @@ export class VersionContractRepository {
                    OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
                 THEN version_contracts.contract
              END,
-             contracts_malloy = CASE
-                WHEN excluded.content_hash IS NULL
-                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
-                THEN version_contracts.contracts_malloy
-             END,
-             captured_at = CASE
-                WHEN excluded.content_hash IS NULL
-                   OR version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash
-                THEN version_contracts.captured_at
-             END,
              content_hash = coalesce(excluded.content_hash, version_contracts.content_hash),
              contract_location = excluded.contract_location,
              updated_at = excluded.updated_at`,
@@ -161,5 +142,51 @@ export class VersionContractRepository {
          packageName,
          versionId,
       ]);
+   }
+
+   async getChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionInputChecks | null> {
+      const row = await this.db.get<{
+         content_hash: string | null;
+         check_state: string;
+      }>(
+         `SELECT content_hash, check_state FROM version_input_checks WHERE ${KEY}`,
+         [environmentId, packageName, versionId],
+      );
+      return row
+         ? { contentHash: row.content_hash, checkState: row.check_state }
+         : null;
+   }
+
+   async putChecks(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      checks: StoredVersionInputChecks,
+   ): Promise<void> {
+      await this.db.run(
+         `INSERT INTO version_input_checks (environment_id, package_name, version_id, content_hash, check_state, updated_at)
+          SELECT ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP) WHERE ${VERSION_EXISTS}
+          ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+             content_hash = excluded.content_hash,
+             check_state = excluded.check_state,
+             updated_at = excluded.updated_at`,
+         [
+            environmentId,
+            packageName,
+            versionId,
+            checks.contentHash,
+            checks.checkState,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+            checks.contentHash,
+            checks.contentHash,
+         ],
+      );
    }
 }

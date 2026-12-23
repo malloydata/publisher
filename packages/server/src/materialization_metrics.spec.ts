@@ -102,6 +102,8 @@ import {
    parseCodes,
 } from "./service/core/annotations/annotation_placement";
 import { GIVEN_CONTROL_UNKNOWN_KEY_CODE } from "./service/core/annotations/annotation_reader";
+import { GIVEN_CONTROL_MISPLACED_CODE } from "./service/core/annotations/annotation_placement";
+import { oneRoutePerLineCodes } from "./service/core/annotations/note_shape_findings";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -278,9 +280,10 @@ describe("materialization_metrics", () => {
          "swept",
       ]);
       // 16 (table_rebuilt_since_ledger the newest), plus head_mismatch and
-      // base_snapshot_missing (an extract's), and address_scheme_changed (the
-      // flip's one reseed).
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
+      // base_snapshot_missing (an extract's), address_scheme_changed (the
+      // flip's one reseed), and upstream_types_changed and
+      // upstream_types_unrecorded (an upstream column retyped).
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(21);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -1034,9 +1037,9 @@ describe("one served-copy outcome per source per compile", () => {
 const CODE_FAMILY =
    "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column|incremental)";
 
-/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
+/** The producers of the findings the metric counts: the readers, the registry's placement checks, the D1 note-shape checks, the `#(column)` and index checks, the `query_metadata` reader and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:core\/annotations\/(?:annotation_reader|column_note|dbmeta_note|index_note)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:core\/annotations\/(?:annotation_reader|annotation_placement|column_note|dbmeta_note|description_note|index_note|note_shape_findings)|model\/annotation_near_miss|governance\/filter|materialization\/domain\/query_metadata_group)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1060,7 +1063,7 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.28.0, refusal planned for 0.29.0): logged
+   // A deprecated host input (0.28.0, refusal planned for 0.31.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total.
    "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
@@ -1104,7 +1107,10 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    "service/core/annotations/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`":
       ["persist-unknown-key", "column-unknown-key", "materialize-unknown-key"],
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
-      invalidCodes(),
+      invalidCodes().filter((c) => c.endsWith("-invalid")),
+   // A route that attached somewhere until a release: `#(markdown)`.
+   "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-misplaced`":
+      invalidCodes().filter((c) => c.endsWith("-misplaced")),
    "service/core/annotations/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
    // assertNoEmptyGates: a gate note with no condition, on either gate route.
@@ -1117,7 +1123,16 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    "service/core/annotations/annotation_reader.ts: `${word}-retired`":
       deprecatedRouteCodes().filter((c) => c.endsWith("-retired")),
    'service/core/annotations/annotation_reader.ts: `${tag.replaceAll("_", "-")}-unknown-key`':
-      ownedTagCodes().filter((c) => c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE),
+      ownedTagCodes().filter(
+         (c) =>
+            c.endsWith("-unknown-key") && c !== GIVEN_CONTROL_UNKNOWN_KEY_CODE,
+      ),
+   'service/core/annotations/annotation_placement.ts: `${tag.replaceAll("_", "-")}-misplaced`':
+      ownedTagCodes().filter(
+         (c) => c.endsWith("-misplaced") && c !== GIVEN_CONTROL_MISPLACED_CODE,
+      ),
+   "service/core/annotations/note_shape_findings.ts: `${routeCodeWord(route)}-bad-value`":
+      oneRoutePerLineCodes(),
 };
 
 /** The words after a listed code's family, for a template outside the producers. */

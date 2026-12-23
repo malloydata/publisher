@@ -47,7 +47,8 @@ import {
    type Placement,
    routeGroup,
 } from "./annotation_reader";
-import { hasEnvReference, parseBounded } from "./motly";
+import { RETIRED_GIVEN_TAG_KEY } from "./description_note";
+import { hasEnvReference, parseBounded, writesPath } from "./motly";
 
 /** A note and the place it was written. */
 export interface PlacedNote {
@@ -125,7 +126,7 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
          "join",
       ],
       reports:
-         "`filter-invalid`, naming the JSON form on a field as the notebook filter-bar setting it is",
+         "`filter-invalid`, which fails the load, except the JSON form on a field, the notebook filter-bar setting, which warns until `#(filter)` is removed",
    },
 };
 
@@ -149,13 +150,48 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    filter: {
       covers: true,
       reports:
-         "`filter-unparseable` for a note read as written that is not tag properties; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
+         "`filter-unparseable` for a note read as written that is not tag properties, which warns, since it still applies; a key it does not read is `filter-unknown-key`, and a missing or bad value `filter-invalid`",
    },
 };
 
 /** A misplaced note's code: `secure-invalid`. */
 export function invalidCode(route: string): string {
    return `${routeCodeWord(route)}-invalid`;
+}
+
+/**
+ * The code of a note at a placement its route does not attach to:
+ * `markdown-misplaced` where the route attached until 0.30.0
+ * (`detachedFrom`), else `<route>-invalid`.
+ */
+function misplacedCode(route: string, placement: Placement): string {
+   return isDetached(route, placement)
+      ? `${routeCodeWord(route)}-misplaced`
+      : invalidCode(route);
+}
+
+/** Whether `route` attached at `placement` until 0.30.0. */
+function isDetached(route: string, placement: Placement): boolean {
+   return !!PUBLISHER_ROUTES[route]?.detachedFrom?.includes(placement);
+}
+
+/**
+ * The route a note meant for `route` belongs on where it sits:
+ * `#(markdown)` on a source is `#(doc)` (`misplacedAs`), and any other is
+ * itself.
+ */
+export function routeAt(
+   route: string,
+   placement: Placement | undefined,
+): string {
+   const spec = PUBLISHER_ROUTES[route];
+   const as = spec?.misplacedAs;
+   return as !== undefined &&
+      placement !== undefined &&
+      !spec?.attachesTo.includes(placement) &&
+      PUBLISHER_ROUTES[as]?.attachesTo.includes(placement)
+      ? as
+      : route;
 }
 
 /** An unparseable note's code: `dbmeta-unparseable`. */
@@ -243,7 +279,7 @@ export function agentHiddenPlacementFinding(
  * the load unless the route's `deprecation` is `"warn"`.
  */
 export function deprecatedRouteFinding(
-   note: PlacedNote,
+   note: PlacedNote & { output?: true },
 ): AnnotationFinding | undefined {
    const route = deprecatedRouteOf(note.text);
    if (route === undefined) return undefined;
@@ -267,9 +303,11 @@ export function deprecatedRouteFinding(
       code: deprecatedRouteCode(route),
       message: !warns
          ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
-         : spec?.ignored
-           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and a later release fails the load on it`
-           : `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``,
+         : spec?.failsIn !== undefined
+           ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and ${spec.failsIn} fails the load on it`
+           : spec?.ignored
+             ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored, and a later release fails the load on it`
+             : `\`${shownLine}\` is deprecated: a later release fails the load on \`${spellingOf(note, route)}\``,
       rewrite: aliasRewrite(note, route) ?? spec?.replacedBy ?? "remove it",
       ...whereOf(note),
    };
@@ -281,11 +319,26 @@ export function deprecatedRouteFinding(
  * "…"` to `##(markdown) "…"`); anywhere else, where that route is not read
  * either, removing it.
  */
-function aliasRewrite(note: PlacedNote, route: string): string | undefined {
+function aliasRewrite(
+   note: PlacedNote & { output?: true },
+   route: string,
+): string | undefined {
    const target = PUBLISHER_ROUTES[route]?.aliasOf;
    if (target === undefined) return undefined;
    const attaches = PUBLISHER_ROUTES[target]?.attachesTo ?? [];
    if (note.placement !== undefined && !attaches.includes(note.placement)) {
+      // Where the aliased route is rewritten to another (`#(markdown)` on a
+      // source is `#(doc)`), that one.
+      const as = PUBLISHER_ROUTES[target]?.misplacedAs;
+      const respelled =
+         as !== undefined &&
+         !note.output &&
+         PUBLISHER_ROUTES[as]?.attachesTo.includes(note.placement)
+            ? respell(note, route, as)
+            : undefined;
+      if (respelled !== undefined) {
+         return `write \`${respelled}\`${beforeEach(note)}`;
+      }
       return `remove it (${target === "markdown" ? "prose" : "it"} belongs on ${listed(attaches)}, as \`${routeSpelling(target)}\`)`;
    }
    const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
@@ -326,6 +379,37 @@ function spellingOf(note: PlacedNote, route: string): string {
    return note.text.trimStart().startsWith("##") ? `#${spelled}` : spelled;
 }
 
+/**
+ * A note's first line with its route spelled as `to` (`#(markdown) Revenue`
+ * to `#(doc) Revenue`, `#|(markdown)` to `#|(doc)`), or undefined when the
+ * route is not found on it.
+ */
+function respell(
+   note: PlacedNote,
+   route: string,
+   to: string,
+): string | undefined {
+   const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+   const at = line.indexOf(`(${route})`);
+   if (at < 0) return undefined;
+   return `${line.slice(0, at)}(${to})${line.slice(at + route.length + 2)}`;
+}
+
+/**
+ * Where to write a route's note in place of `note`: before a statement that
+ * declares several fields it fails the load ({@link statementRouteFindings}),
+ * so it goes before each.
+ */
+export function beforeEach(note: PlacedNote): string {
+   return (note.statement?.fields.length ?? 0) > 1 ? " before each field" : "";
+}
+
+/** A block note's opener as written: `#|(markdown)`. */
+function spelledBlock(note: PlacedNote, route: string): string {
+   const line = note.text.trim().split(/\s/, 1)[0] ?? "";
+   return line.includes(`(${route})`) ? line : `#|(${route})`;
+}
+
 /** Where a finding points: the note's subject and position. */
 function whereOf(note: PlacedNote) {
    return {
@@ -363,18 +447,34 @@ export function misplacedRouteFindings(
       const attaches = attachesToOf(route, note.text);
       if (attaches.placements.includes(note.placement)) continue;
       if (ownCheckCovers(route, note)) continue;
+      const opener = note.text.trimStart().split(/\s/, 1)[0] ?? "";
+      const block = opener.includes("|(");
       const spelled = attaches.directive
          ? `#${route} ${attaches.directive}`
-         : spellingOf(note, route);
+         : block
+           ? spelledBlock(note, route)
+           : spellingOf(note, route);
+      const as = owned.spec.misplacedAs;
+      const respelled = as === undefined ? undefined : respell(note, route, as);
+      const warns =
+         isDetached(route, note.placement) &&
+         owned.spec.detachedEnforcement === "warn";
+      const each = beforeEach(note);
       findings.push({
          route,
-         outcome: "malformed",
-         code: invalidCode(route),
+         outcome: warns ? "deprecated" : "malformed",
+         code: misplacedCode(route, note.placement),
          message:
             `\`${spelled}\` is misplaced: it is on ` +
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
-            `it attaches to ${listed(attaches.placements)}`,
-         rewrite: `move it onto ${listed(attaches.placements)}, or remove it`,
+            `it attaches to ${listed(attaches.placements)}` +
+            (warns ? "; 0.31.0 fails the load on it" : ""),
+         rewrite:
+            respelled !== undefined
+               ? block
+                  ? `write \`${respelled.split(/\s/, 1)[0]}\`${each} in place of \`${spelledBlock(note, route)}\`, its body kept: \`${routeSpelling(as ?? route)}\` is the one description of what it sits on`
+                  : `write \`${respelled}\`${each}: \`${routeSpelling(as ?? route)}\` is the one description of what it sits on`
+               : `move it onto ${listed(attaches.placements)}, or remove it`,
          ...whereOf(note),
       });
    }
@@ -468,7 +568,7 @@ export function unparseableRouteFindings(
    return findings;
 }
 
-/** Every `<route>-invalid` code {@link misplacedRouteFindings} can write. */
+/** Every code {@link misplacedRouteFindings} can write. */
 export function placementCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) => {
       if (
@@ -483,7 +583,7 @@ export function placementCodes(): string[] {
       const reported = EVERY_PLACEMENT.filter(
          (p) => !spec.attachesTo.includes(p) && !ownCheck.includes(p),
       );
-      return reported.length > 0 ? [invalidCode(route)] : [];
+      return reported.map((p) => misplacedCode(route, p));
    });
    return [...new Set(codes)].sort();
 }
@@ -501,8 +601,8 @@ export function checksStatementNotes(route: string): boolean {
 }
 
 /**
- * Every `<route>-invalid` code: {@link placementCodes}, and those
- * {@link statementRouteFindings} can write.
+ * Every code of a note its route does not read where it is written:
+ * {@link placementCodes}, and those {@link statementRouteFindings} can write.
  */
 export function invalidCodes(): string[] {
    const statement = Object.keys(PUBLISHER_ROUTES)
@@ -565,10 +665,22 @@ export function ownedTagFindings(
          rewrite,
          ...whereOf(note),
       });
+      findings.push(
+         ...misplacedOwnedTagFindings(tag, placement, note.output === true).map(
+            (f) => ({ ...f, ...whereOf(note) }),
+         ),
+      );
       if (placement === "given") {
+         findings.push(
+            ...givenControlValueFindings(tag).map((f) => ({
+               ...f,
+               ...whereOf(note),
+            })),
+         );
          const controls = new Set(owned.map(([name]) => name));
          for (const [key] of tag.entries()) {
-            if (controls.has(key)) continue;
+            // Retired, with its own finding (description_note.ts).
+            if (controls.has(key) || key === RETIRED_GIVEN_TAG_KEY) continue;
             const near = nearestKey(key, controls);
             findings.push(
                finding(
@@ -619,12 +731,148 @@ export function ownedTagFindings(
    return findings;
 }
 
+/** A given's control value that no control reads (annotation decision D1). */
+export const GIVEN_CONTROL_BAD_VALUE_CODE = "given-control-bad-value";
+
+/** The controls a given's `control=` names (`GivenControlKind`). */
+const GIVEN_CONTROLS: readonly string[] = ["select", "multiselect"];
+
+/**
+ * A `given-control-bad-value` finding for each control value on a given's
+ * `#` tag that its reader drops: a `control=` that names no control, and a
+ * `range_min=` or `range_max=` that is not a number. The given still loads
+ * today with the control dropped, so what the author wrote is not what a
+ * reader sees.
+ */
+function givenControlValueFindings(
+   tag: NonNullable<ReturnType<typeof parseBounded>["tag"]>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   const bad = (message: string, rewrite: string): AnnotationFinding => ({
+      route: "",
+      outcome: "malformed",
+      code: GIVEN_CONTROL_BAD_VALUE_CODE,
+      message,
+      rewrite,
+   });
+   if (tag.has("control")) {
+      const control = tag.text("control");
+      if (
+         tag.scalarType("control") !== "string" ||
+         control === undefined ||
+         !GIVEN_CONTROLS.includes(control)
+      ) {
+         findings.push(
+            bad(
+               `\`control=${control ?? ""}\` names no control a given renders, so it is not read`,
+               'write `control="select"` or `control="multiselect"`, or leave `control=` out for the control the given\'s type implies',
+            ),
+         );
+      }
+   }
+   for (const key of ["range_min", "range_max"]) {
+      // A quoted number (`range_min="0"`) is an old key form, reported
+      // with its rewrite (old_key_forms.ts).
+      const quotedNumber =
+         tag.scalarType(key) === "string" &&
+         /^\s*-?\d+(\.\d+)?\s*$/.test(tag.text(key) ?? "");
+      if (tag.has(key) && tag.scalarType(key) !== "number" && !quotedNumber) {
+         findings.push(
+            bad(
+               `\`${key}=${tag.text(key) ?? "…"}\` is not a number, so the slider's bound is not read`,
+               `write \`${key}=\` with a number, as \`${key}=${key === "range_min" ? "0" : "100"}\``,
+            ),
+         );
+      }
+   }
+   return findings;
+}
+
+/**
+ * The owned `#` tags only Publisher reads, so one written where it does not
+ * attach is read by nothing (`# drill { … }` on a source). A tag Malloy's
+ * renderer also reads by that name (`label`, `description`, `dashboard`)
+ * is the renderer's there, and is never checked.
+ */
+const PUBLISHER_ONLY_TAGS: ReadonlySet<string> = new Set([
+   "drill",
+   "artifact",
+   "givens",
+   "control",
+   "range_min",
+   "range_max",
+   "suggest",
+]);
+
+/**
+ * The code of an owned `#` tag written where it does not attach:
+ * `given-control-misplaced` for a given's control tags, as their unknown
+ * keys are coded, and `<tag>-misplaced` elsewhere (`drill-misplaced`).
+ */
+function ownedTagMisplacedCode(tag: string): string {
+   return PUBLISHER_ROUTES[""]?.ownedTags?.[tag]?.attachesTo.every(
+      (p) => p === "given",
+   )
+      ? GIVEN_CONTROL_MISPLACED_CODE
+      : `${tag.replaceAll("_", "-")}-misplaced`;
+}
+
+/** A given's control tag written off a given. */
+export const GIVEN_CONTROL_MISPLACED_CODE = "given-control-misplaced";
+
+/**
+ * A `<tag>-misplaced` finding for each owned `#` tag only Publisher reads,
+ * written where it does not attach (annotation decision D1). An output
+ * field's tags are its renderer's, and are not checked.
+ */
+function misplacedOwnedTagFindings(
+   tag: NonNullable<ReturnType<typeof parseBounded>["tag"]>,
+   placement: Placement,
+   output: boolean,
+): AnnotationFinding[] {
+   if (output) return [];
+   const owned = PUBLISHER_ROUTES[""]?.ownedTags ?? {};
+   const findings: AnnotationFinding[] = [];
+   for (const [key] of tag.entries()) {
+      if (!PUBLISHER_ONLY_TAGS.has(key) || !writesPath(tag, key)) continue;
+      const spec = owned[key];
+      if (!spec || spec.attachesTo.includes(placement)) continue;
+      findings.push({
+         route: "",
+         outcome: "malformed",
+         code: ownedTagMisplacedCode(key),
+         message:
+            `\`# ${key}\` is misplaced: it is on ${PLACEMENT_WORDS[placement]}, ` +
+            `where nothing reads it, and it attaches to ${listed(spec.attachesTo)}`,
+         rewrite: `move it onto ${listed(spec.attachesTo)}, or remove it`,
+      });
+   }
+   return findings;
+}
+
 /** Every code {@link ownedTagFindings} can write. */
 export function ownedTagCodes(): string[] {
    const codes = Object.entries(PUBLISHER_ROUTES[""]?.ownedTags ?? {})
       .filter(([, tag]) => tag.keys !== undefined && !tag.ownKeyCheck)
       .map(([name]) => ownedTagUnknownKeyCode(name));
-   return [...new Set([...codes, GIVEN_CONTROL_UNKNOWN_KEY_CODE])].sort();
+   const misplaced = [...PUBLISHER_ONLY_TAGS]
+      .filter((name) =>
+         EVERY_PLACEMENT.some(
+            (p) =>
+               !(
+                  PUBLISHER_ROUTES[""]?.ownedTags?.[name]?.attachesTo ?? []
+               ).includes(p),
+         ),
+      )
+      .map(ownedTagMisplacedCode);
+   return [
+      ...new Set([
+         ...codes,
+         ...misplaced,
+         GIVEN_CONTROL_UNKNOWN_KEY_CODE,
+         GIVEN_CONTROL_BAD_VALUE_CODE,
+      ]),
+   ].sort();
 }
 
 export { deprecatedRouteCode };

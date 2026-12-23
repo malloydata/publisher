@@ -82,7 +82,7 @@ import {
    recordedTimezoneOf,
    timezoneOf,
 } from "../../model/ir/compiled_model";
-import type { ModelDef, SourceDef } from "@malloydata/malloy";
+import type { DocumentLocation, ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateKindName,
@@ -112,6 +112,7 @@ import {
 import { stripMalloyCommentsAndLiterals } from "../../core/malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
+   ROLLUP_MULTI_DECLARATION_CODE,
    ROLLUP_RETIRED_KEY_CODE,
    noteOnlyDeletes,
    routeDeclarations,
@@ -515,6 +516,15 @@ function readDeclaration(
          "has a grain=[…] that names nothing, or holds something other than quoted dimension names",
       );
    }
+   // A dimension listed twice stores nothing more.
+   const listed = (grain as string[]).map((g) => g.trim());
+   const twice = listed.find((g, i) => listed.indexOf(g) !== i);
+   if (twice !== undefined) {
+      return refuse(
+         ROLLUP_INVALID_CODE,
+         `lists "${twice}" twice in grain=[…]; list each dimension once`,
+      );
+   }
    if (emptyStorageOf(tag)) {
       return refuse(
          ROLLUP_INVALID_CODE,
@@ -723,7 +733,7 @@ export function planSourceRollups(
  * Every rollup declaration `def` writes, its `#(rollup)` notes, with a
  * refusal for a declaration on a field that is not a measure (malformed).
  */
-function rollupDeclarationsOf(
+export function rollupDeclarationsOf(
    map: SourceMap,
    def: SourceLike,
    sourceName: string,
@@ -748,10 +758,33 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
+      // Each grain once per measure: a second line at a grain already
+      // declared builds the same table again.
+      const grains = new Map<string, DocumentLocation | undefined>();
       for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
          const read = readDeclaration(declaration, name, sourceName);
-         if ("outcome" in read) refused.push(read);
-         else declarations.push(placed(read));
+         if ("outcome" in read) {
+            refused.push(read);
+            continue;
+         }
+         const at = (
+            declaration.find((note) => !noteOnlyDeletes(note.text)) ??
+            declaration[0]
+         )?.at;
+         // Two lines at one grain placed apart (`name=`) are two tables.
+         const grainKey = JSON.stringify([
+            read.grain,
+            read.namespace ?? "",
+            read.authorTableName ?? "",
+         ]);
+         if (grains.has(grainKey)) {
+            refused.push(
+               repeatedGrain(read, sourceName, at, grains.get(grainKey)),
+            );
+            continue;
+         }
+         grains.set(grainKey, at);
+         declarations.push(placed(read));
       }
    }
    // A source-level declaration names no measure.
@@ -761,6 +794,27 @@ function rollupDeclarationsOf(
       }
    }
    return { declarations, refused };
+}
+
+/** A second `#(rollup)` line on one measure at the grain of `first`. */
+function repeatedGrain(
+   repeated: Declaration,
+   sourceName: string,
+   at: DocumentLocation | undefined,
+   firstAt: DocumentLocation | undefined,
+): RollupRefusal {
+   const line = firstAt ? ` on line ${firstAt.range.start.line + 1}` : "";
+   return {
+      kind: "rollup",
+      outcome: { malformed: ROLLUP_MULTI_DECLARATION_CODE },
+      reason:
+         `#(rollup) on measure "${repeated.measure}" of source "${sourceName}" ` +
+         `repeats the grain [${repeated.grain.join(", ")}] declared${line}; ` +
+         `remove one of the two lines`,
+      sourceName,
+      measure: repeated.measure,
+      ...(at ? { at } : {}),
+   };
 }
 
 /**

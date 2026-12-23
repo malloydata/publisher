@@ -99,6 +99,23 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-retired-key",
    "preaggregate-retired",
    "materialization-near-miss",
+   // A note its reader cannot read as written (annotation decision D1).
+   "classification-unparseable",
+   "classification-multi-declaration",
+   "secure-bad-value",
+   "dbmeta-bad-value",
+   "materialize-multi-declaration",
+   "rollup-multi-declaration",
+   "column-bad-value",
+   "extract-bad-value",
+   "materialize-bad-value",
+   "persist-bad-value",
+   "rollup-bad-value",
+   "given-control-bad-value",
+   "given-control-misplaced",
+   "drill-misplaced",
+   "artifact-misplaced",
+   "givens-misplaced",
    // A note on an owned route where it does not attach, written before a
    // field statement, or that does not parse (annotation_placement.ts).
    "access-filter-invalid",
@@ -116,6 +133,7 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unknown-key",
    "index-retired-key",
    "markdown-invalid",
+   "markdown-misplaced",
    "secure-invalid",
    "annotation-walk-incomplete",
    "column-unparseable",
@@ -127,6 +145,8 @@ export const ANNOTATION_FINDING_CODES = [
    "filter-unparseable",
    "filter-unknown-key",
    "text-retired",
+   // A retired description spelling on a given: `#(doc)` is the one.
+   "description-deprecated",
    "dbt-retired",
    "ingest-retired",
    "given-control-unknown-key",
@@ -259,6 +279,11 @@ export const INCREMENTAL_STEP_REASONS = [
    // boundary describes: a reseed or a delta landed whose manifest the
    // ledger never received.
    "table_rebuilt_since_ledger",
+   // An upstream column's type is not the one the table's last full build
+   // read, or nothing records what that build read (a table built before
+   // 0.30.0 whose entry could not say).
+   "upstream_types_changed",
+   "upstream_types_unrecorded",
    // The delta could not be planned.
    "plan_error",
    // A merge's delta held one `merge_key=` value twice, so it was rolled back.
@@ -1275,6 +1300,7 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
+      "'model_refused'|" +
       "'address_shared_across_connections'|" +
       "'upstream_address_shared_across_connections', else 'other').",
 );

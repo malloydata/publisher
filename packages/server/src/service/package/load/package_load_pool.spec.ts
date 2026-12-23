@@ -31,6 +31,8 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
+import type { Worker } from "node:worker_threads";
 import {
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    PackageLoadPool,
@@ -143,6 +145,70 @@ describe("PackageLoadPool constructor", () => {
 
    it("throws when maxWorkers is negative", () => {
       expect(() => new PackageLoadPool(-1)).toThrow(/maxWorkers >= 1/);
+   });
+});
+
+describe("PackageLoadPool workerHeapUsedBytes", () => {
+   /** A worker that holds about 50 MB once given a job, and blocks its thread when told to. */
+   const HOLDING_WORKER = `
+      import { parentPort } from "node:worker_threads";
+      parentPort.on("message", (m) => {
+         if (m.type === "shutdown") process.exit(0);
+         if (m.type === "load-package") {
+            globalThis.held = Array.from({ length: 200000 }, (_, i) => ({ name: "f" + i, at: [i, i + 1], next: { i } }));
+            parentPort.postMessage({ type: "held" });
+         }
+         if (m.type === "block") {
+            const end = Date.now() + m.ms;
+            while (Date.now() < end);
+         }
+      });
+      parentPort.postMessage({ type: "ready" });
+   `;
+
+   it("sums what the live workers hold, and never waits for one that is compiling", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-heap-"));
+      const script = path.join(dir, "worker.mjs");
+      fs.writeFileSync(script, HOLDING_WORKER);
+      const pool = new PackageLoadPool(1, pathToFileURL(script));
+      try {
+         expect(await pool.workerHeapUsedBytes()).toBe(0);
+         const load = pool.loadPackage({
+            packagePath: dir,
+            packageName: "pkg",
+            environmentName: "env",
+            malloyConfig: memoryDuckdbConfig().malloyConfig,
+            defaultConnectionName: "duckdb",
+         });
+         load.catch(() => {});
+         const { workers } = pool as unknown as {
+            workers: { worker: Worker }[];
+         };
+         while (workers.length === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+         }
+         const { worker } = workers[0];
+         await new Promise<void>((resolve) =>
+            worker.on("message", (m: { type: string }) => {
+               if (m.type === "held") resolve();
+            }),
+         );
+         const held = await pool.workerHeapUsedBytes(5_000);
+         expect(held).toBeGreaterThan(5 * 1024 * 1024);
+         expect(pool.lastWorkerHeapUsedBytes).toBe(held);
+
+         worker.postMessage({ type: "block", ms: 3_000 });
+         await new Promise((resolve) => setTimeout(resolve, 100));
+         const start = performance.now();
+         expect(await pool.workerHeapUsedBytes(50)).toBe(held);
+         expect(performance.now() - start).toBeLessThan(2_000);
+      } finally {
+         await pool.shutdown();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+      // A worker that is gone holds nothing.
+      expect(await pool.workerHeapUsedBytes()).toBe(0);
+      expect(pool.lastWorkerHeapUsedBytes).toBe(0);
    });
 });
 

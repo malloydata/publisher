@@ -33,7 +33,7 @@ database is put back, those sources serve again, with no republish and no reload
 | A column a model reads is dropped | every file that reads it fails to compile, and the version stops serving or keeps an old model | only the sources on that table, and what depends on them, answer `409 SOURCE_REFUSED` |
 | A column changes type | adopted silently | detected by the next check and refused (`load-type-field-mismatch`); a query the warehouse rejects with a type error starts that check. A widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
-| A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
+| A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it |
 | The column comes back | a republish | the source serves again on the next passing check, which Publisher's own timer runs (§4, "When it runs") |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
@@ -157,6 +157,21 @@ stores the machine form, Malloy's serialized table schema with number kinds and 
 Publisher compiles and checks against. When #3216 and #3330 land, the Malloy file carries
 everything and the machine form goes. Authors' files are never edited. The publish and its dry run
 return the contracts as `inferredContracts` (handle, columns, types, kinds), never as findings.
+
+**It also holds the build plan's column types** (0.30.0). The machine form's optional
+`upstreamSchemas` is what the catalog said of each table the version's build plan reads: the native
+types the stored tables' addresses are made from. Every plan of the version takes them from there: a
+load's, one derived again after a connection edit or a bind, and a run's own. So a column widened
+after the publish moves no address, and a run builds the table the server reads. An incremental
+table over a retyped column is rebuilt in full ([materialization](materialization.md)). A read that
+failed is never stored, nor is an earlier reading of the table in its place: the publish succeeds with
+the package warning `upstream-types-unread`, which names each such table, and a stored table built
+from one may be rebuilt once when a later load reads its types. A contract with no `upstreamSchemas`, or with a column whose native type its
+capture could not read, is completed once: the next load on 0.30.0 reads what is missing, and
+standalone, Publisher stores it. What a contract holds is never changed, and a table the load found
+drifted lends its columns no type. A host's contract is completed only by its host: until it names one with
+`upstreamSchemas`, each load reads the build plan's types live. Releases before 0.30.0 ignore the
+field, and two contracts are compared on `inputs` alone.
 
 **Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
 `contracts.malloy` text and the machine form. Publisher never writes either into the package format.
@@ -382,8 +397,9 @@ or refused.
   never reverts a refusal or heal newer than the record. With I16, a new replica's first compile
   resolves its environment-bound handles through the targets its placement carries, so it never
   compiles one against the runtime default while it waits for the push.
-- **Standalone,** with no host, Publisher keeps the record itself, per version: it is recomputed
-  on each load, which checks anyway, and kept in no table ([§9](#9-decided-and-open), item 34).
+- **Standalone,** with no host, Publisher keeps the record itself, per version: each check
+  recomputes it, and [its last verdicts](#4-the-binding-check) are kept per version since 0.30.0, so a
+  restart starts from them ([§9](#9-decided-and-open), item 34).
 
 **The push, as built in 0.25.0** (I13): `PUT …/versions/{v}/inputs` with
 `{generation, handles: [{connectionName, handle, verdict, reason, target?, findings?}]}`.
@@ -481,15 +497,15 @@ typos.
 
 ## 4. The binding check
 
-**What it compares.** Publisher checks every handle's bound table against its contract after the
-file compiles, in the load worker, never on the main thread. It fetches each distinct bound path's
-live schema once, then:
+**What it compares.** Publisher checks every handle's bound table against its contract, in a job
+that compiles no model: a load compiles from the contract and says what each handle is bound to,
+and the job reads those paths. It fetches each distinct bound path's live schema once, then:
 
 - **for an inferred contract,** compares the fetched schema with the stored contract column by
   column: Malloy type, number kind and native type. This is Publisher's own comparison, since
   Malloy `type:` text cannot carry a number kind or a native type. So `DECIMAL(18,2)` becoming
   `DOUBLE` is seen, though both are Malloy `number`;
-- **for a declared contract,** writes one check file per load, one
+- **for a declared contract,** writes one check file per check, one
   `source: chk_<n> is <conn>.table('<bound path>')::<T_n>` per distinct bound path and `T`, and
   compiles it once against the fetched schemas. Each `T_n` is emitted as text by the served copy's
   type generator (`typeDeclaration` in `serve/served_copy.ts`), extended to emit `sql native`
@@ -505,11 +521,10 @@ had and the version never read is not one. A declared contract (`virtual('h')::T
 that reads a table through `::T` is not told, though another source reading the same table plainly
 is. A source that marks one of the table's own columns `internal:` (the experimental
 `access_modifiers` flag) reads as `::T` too, so it is not told either: the advisory errs toward
-saying less. In the observe-mode release a load still
-compiles live, so a source that exposes every column may already answer for an added one; publishing
-a new version is what takes it into the contract. The check reads the catalog, not the data. Its cost is one
-schema fetch per distinct bound path, batched per connection (what a `table()` compile costs today,
-and the compile itself now fetches nothing), plus one small compile per load with declared
+saying less. A version compiles from its contract, whether or not drift refuses, so publishing a new
+version is what serves an added column. The check reads the catalog, not the data. Its cost is one
+schema fetch per distinct bound path, batched per connection (what a `table()` compile costs,
+and the compile itself fetches nothing), plus one small compile per check with declared
 contracts. On Snowflake each check is a `DESCRIBE` of the bound path, plus a sampling query where
 the table has semi-structured columns (`VARIANT`), so a check is not free there: a re-check reads
 `INFORMATION_SCHEMA` or describes the table, which can resume a suspended warehouse, and on BigQuery
@@ -526,22 +541,39 @@ no stored table satisfies. The freshness keys follow the annotation pass
 
 **When it runs.**
 
-- **On every load:** publish, placement, reload, and a manifest bind that recompiles the version. A
-  bind that names the same tables and moves only their freshness reuses the compiled models and
-  reads no input; the next load or re-check checks them.
-- **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
+- **Before a publish or a placement answers.** Drift against a contract the request names is on its
+  answer.
+- **After each load** of a version already published (0.30.0): a restart, a load after an eviction,
+  and a manifest bind that recompiles the version. The version serves first, from what its last
+  check found, and the check runs in the background: no load and no query waits for it, and a slow
+  warehouse holds up neither. At most four run at once in an environment, and two of those that read
+  one connection (each package's own `duckdb` aside), so a connection that does not answer does not hold up the versions on the others.
+  Until it ends, drift that began while the version was not loaded can
+  answer. A version whose publish captured its contract is checked again after it too. A bind that
+  names the same tables and moves only their freshness reuses the compiled models and starts no
+  check.
+- **On a reload** (`GET …/packages/{pkg}?reload=true`) of a published version (0.30.0): the answer
+  comes after a check that started after the request, with `reloadMode: unchanged`, since a reload never changes the version's
+  contract. A new column needs a new version. A version with no contract, or one that leaves an input
+  out, is loaded again first, since it compiles from the warehouse.
+- **After a connection edit** (0.30.0): each loaded version that reads the connection is checked in
+  the background.
+- **Until it finishes** (0.30.0): a check that failed or could not read everything
+  (`load-check-incomplete`) runs again on the timer below, with the same backoff, until one does.
+- **On a re-check** (since 0.30.0 its answer, too, comes from a check that started after the request;
+  requests that arrive while one runs share the next, which a caller that goes away does not stop, and
+  are refused with 404 if the environment closes first): `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
   handles, or `mode: gates` to read the collations gates compare.
 - **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
   (`load-table-missing`), or, since 0.27.0, a contract column dropped or retyped
   (`load-type-field-missing`, `load-type-field-mismatch`), is re-checked by the same path as
   `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
   it is still refused, to every 30 minutes, each delay spread by a fifth either way; an environment
-  runs at most two at once. The intervals are fixed, not settings. Each re-check takes the
-  version's lock and is admitted by the memory governor like any load. When the table is back, the
+  runs at most two at once. The intervals are fixed, not settings. When the table is back, the
   version heals with no host action, and so does a column restored or typed back. The timer stops when the version heals or unloads; a version not loaded is re-checked
   by its next load. The timer follows only a refusal this server's own check found: a refusal a host's
-  binding record set (I13, I16) starts none, since the host owns it and a reload whose check does not
-  finish keeps it, so the timer would only reload the version until the host heals it. A handle refused
+  binding record set (I13, I16) starts none, since the host owns it and a check that does not finish
+  keeps it, so the timer would only check the version until the host heals it. A handle refused
   by both keeps its timer while the server's own finding stands, and a host's heal stops it. A check
   that finishes and passes heals a handle refused by both, clearing the host's refusal too, as any
   finished check does.
@@ -551,8 +583,7 @@ no stored table satisfies. The freshness keys follow the annotation pass
   drift no query hit (a column retyped or dropped under a version nobody queried) is found and
   refused, and heals on a later pass. Each delay is spread by a fifth either way; an environment runs
   at most two timed re-checks at once, the sweep's and the timer's above together, and the sweep
-  takes at most one of them, so it never holds a refused version's re-check back; each takes the
-  version's lock and is admitted by the memory governor like any load. A version holding a refusal
+  takes at most one of them, so it never holds a refused version's re-check back. A version holding a refusal
   the timer above follows keeps the timer's shorter backoff instead, and returns to the sweep once it
   heals. The sweep stops for a version when it unloads, and for every version when the server
   closes; a version not loaded is not swept. **It is off by default**, because each pass costs a
@@ -583,14 +614,26 @@ no stored table satisfies. The freshness keys follow the annotation pass
   computes the same instant from the same binding record, so expiry needs no report between
   replicas and no retry on another replica.
 
-**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0. In 0.25.0 a
-re-check loads the version again against its contract: held inputs compile from the contract, not
-the warehouse, and every input is read fresh for the check. Since 0.25.1 the new copy loads beside
-the one served, which serves on until the new copy takes its place; a re-check whose load fails or
-times out leaves the version served as it was. Under a memory governor that needs RSS below the
-low-water mark; above it, the re-check takes the copy out of service and reloads it in place, as in
-0.25.0, and a version whose reload fails loads on its next request. A check that reads without
-recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
+**Its last verdicts are kept** (0.30.0). What a check finds is stored in `publisher.db` per version,
+for the content it checked, and a load starts from it, so drift already found is refused from the
+first answer after a restart. An input a check could not read keeps the verdict it had. A host's
+refusal is not stored: the host sends it again. A store that cannot be read or written is logged. What it
+could not take is held in memory, and a load on this server starts from that; after a restart the load
+starts from the last check the store has. Going back to 0.29.x leaves the table unread, and each load
+checks before it answers, as before.
+
+**An extract's origin is described by the same job** (0.30.0), and an extract's target is checked
+against the contract by the generation bound to it ([extracts](extracts.md#findings)).
+
+**A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0. Since 0.30.0 a
+re-check reads every input fresh, compiles no model and installs what it found on the copy served, so
+it takes no lock and needs no memory for a second copy. It loads the version again only when the
+version compiles something live: it has no contract, its contract leaves an input out or could not be
+read, a model file was refused, or its build plan is missing an upstream's types. That copy loads
+beside the one served, which serves on until the new copy takes its place, and one whose load fails
+leaves the version served as it was. Under a memory governor that needs RSS below the low-water mark;
+above it, the re-check takes the copy out of service and loads it in place, and a version whose load
+fails loads on its next request. `mode: gates` is not supported yet: it answers 400 (decided
 2026-12-12). A crontab
 that re-checks refused handles every 15 minutes:
 
@@ -618,8 +661,11 @@ dropped or retyped there, or the table dropped, refuses the sources that read it
 with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. Under enforce, such a
 table compiles against the contract's schema, which answers only at the path the connection itself
 reads it at (derived from the connection, never from the contract). A table that is gone from the
-destination is refused as missing (`load-table-missing`), not left unchecked. Only an extract's target, which an extract-bound connection answers at one of its
-extract addresses, is left to the extract binder (`SOURCE_REFUSED`, with its own `extract-*`
+destination is refused as missing (`load-table-missing`), not left unchecked. An extract's target, which an extract-bound connection answers at one of its
+extract addresses, is checked by the generation bound to it: a column missing or retyped there is a
+`load-type-field-*` finding (0.30.0). A number's kind there is never drift: the contract
+predicted it before the first build. With no generation bound it awaits its build, which is no drift,
+and the extract binder answers for it (`SOURCE_REFUSED`, with its own `extract-*`
 finding or `load-table-unbuilt`); its readers' schema is kept in the contract for isolation (F-58).
 Before 0.26.1 every table answered at another path was taken for an extract's target and never
 checked, so a drop reached callers as the warehouse's raw 400.
@@ -629,12 +675,12 @@ drifted) backs the query trigger off, doubling its interval up to the timed re-c
 incomplete re-check does; one that refuses, or any other re-check that completes, resets it.
 
 **A missing table is confirmed before it is refused** (0.25.1). A table whose read says it is not
-there is read again a few seconds later, on every load and re-check alike, and refused
+there is read again a few seconds later, on every check alike, and refused
 (`load-table-missing`) only if that second read still finds it missing. A table a deploy drops and
 recreates (a dbt create-or-replace) is back by then and is checked as read the second time; any
-other answer, or a load with too little time left before its deadline for the wait, leaves the
+other answer, or a check with too little time left before its deadline for the wait, leaves the
 input `load-check-incomplete`, keeping its verdict. The wait is fixed, not a setting, and only a
-load that reads a missing table waits. The collation rule below takes no delay.
+check that reads a missing table waits. The collation rule below takes no delay.
 
 **The collation rule (not built yet: nothing reports `load-gate-collation-unsafe` today).** A
 column a gate compares must have a deterministic collation, or the gate could fail open. A column
@@ -759,7 +805,11 @@ stays loaded, serving nothing, as when every source is refused. A failed `index.
 version whole (422 `VERSION_LOAD_REFUSED`, `load-curation-refused`). Only Malloy's diagnostics of the package's text count: a failure to read
 what a file reads (a table's or a `.sql()` source's schema that could not be fetched, a connection
 that could not be found or answered, an error with no diagnostics) fails the load as before, so the
-next load tries again rather than serving a cached refusal. Built in 0.25.0. A
+next load tries again rather than serving a cached refusal. Built in 0.25.0. Since 0.30.0 a refused
+file stays refused until the version loads again: a manifest bind over the loaded copy keeps the
+refusal even once the file compiles, because it derives no build plan, and the one in force leaves the
+file out. Once its cause is gone, `POST …/versions/{v}/checks` with `mode: refused` loads the version
+again, as a restart does; Publisher's own timer does not follow a refused file. A
 strict publish still fails on any compile error. Drift never refuses a file: it refuses sources,
 as above.
 
@@ -1048,12 +1098,23 @@ answer decides which connection runs the query. A rebind to another connection i
 inside a join; a re-path on the same connection through a join works. Malloy does not validate the
 answered path, so Publisher validates it before answering ([§9](#9-decided-and-open), item 22).
 Authoring paths (`compile_model`, a
-newly written `table()`) keep fetching live. For a literal `conn.virtual()` handle, the output is
+newly written `table()`) keep fetching live.
+For a literal `conn.virtual()` handle, the output is
 still the `virtualMap` Malloy compiles with, built from the binding record for each compile. On a
 new replica's first compile, before any record has reached it, the map comes from steps 2 to 4 of
 the resolution order (a replica runs no fixtures): the package's own providers from its text, the
 environment targets its placement carries (I16; environment bindings on `virtual()` handles wait on
 [Malloy ask 5](#appendix-d-publisher-work-and-malloy-asks)), and the runtime default for the rest.
+
+**A version's load compiles without opening a connection** (0.30.0). Beside the schemas, a compile needs each
+connection's dialect, type and digest, which come from its settings, so a database that is down does
+not fail a load whose contract holds what it reads. That covers the served copy, and an extract's
+readers, which compile against the target's schema in the contract. Still opened: a `publisher`
+connection, whose dialect is its remote's; the package's own `duckdb` sandbox; a connection the
+package extracts into, which the extract binder reads; the binding check, which reads the live
+tables and reports what it finds ([§4](#4-the-binding-check)); a run, which builds; and a compile on
+the main thread, which looks its connections up though it reads no schema from them. The schema a
+stored table is written to is checked at publish, as a warning, and by the build, not at a load.
 
 **Column reads.** Malloy's `expandedFieldUsage` gives the columns a version reads. It is transitive,
 and covers views, named queries, builds and the `on` and `where` of joins, but it is internal: it
@@ -1083,9 +1144,10 @@ default:
   binding check fails on a later load refuses only the sources the failure breaks, with
   `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
   compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)). Off is
-  observe mode (decided item 36): the version compiles live, as before contracts, and the check
-  only reports its findings; nothing is refused. It is the switch that turns drift refusal off if
-  it misbehaves. It is independent of `strictPublish`: a strict publish refuses on an error finding
+  observe mode (decided item 36): the check only reports its findings, and nothing is refused. The
+  version still compiles from its contract, so until a new version is published or the setting is
+  turned on, a source over a column whose type changed answers with the old type, and a gate that
+  compares that column uses the old type. It is independent of `strictPublish`: a strict publish refuses on an error finding
   either way.
 
 **What #2372 brings, and what it drops.** #2372 is re-scoped by this design (I9). It closed unmerged
@@ -1174,7 +1236,7 @@ Decided:
     `runtime-default`, so no handle is ever unbound. Refused and back is a pin-time flag with no
     reload; a rebind to another target recompiles the version, coordinated by the host like a
     reload. Only the runtime (to refused and back) and environment admins rebind, never a request.
-12. **Drift is detected** by a catalog check at load, on a re-check, on a periodic sweep, when new
+12. **Drift is detected** by a catalog check after a load, on a re-check, on a periodic sweep, when new
     data arrives, and when the warehouse rejects a query. Between checks, a changed column type may
     serve wrong values and a dropped column fails at the warehouse rather than as a 409; the
     sweep's cadence bounds that.
@@ -1272,10 +1334,13 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     `cross_connection_cycle`: a cycle can be on one connection).
 33. **A stale push answers `409 INPUTS_GENERATION_STALE`** with the applied generation, and applies
     nothing.
-34. **Standalone, the binding record is recomputed on each load,** which checks anyway: no table.
+34. **Standalone, the binding record is recomputed by each check.** Since 0.30.0 the last check's
+    findings and verdicts are kept per version ([§4](#4-the-binding-check)), so a load starts from
+    them and answers before its own check ends.
 35. **A capture load is admitted as any load is:** memory admission, then a package-load worker.
 36. **`strictPublish` and `refuseOnDrift`** are registry settings, both on by default;
-    `refuseOnDrift=false` is observe mode (report only), the switch that turns refusal off.
+    `refuseOnDrift=false` is observe mode (report only), the switch that turns refusal off. From
+    0.30.0 a version compiles from its contract under either.
 37. **Past its bound, a warehouse-backed source over a broken upstream is refused,** never
     answered live.
 38. **DuckDB 2.0's `"NULL"` type reads as 1.x's `INTEGER`** in the native-type comparison, so a
@@ -1322,7 +1387,7 @@ code upper-cased.
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store), or some of its inputs, could not be read; cause `contract`. What could not be read compiles live, unchecked, every other input is checked, and it is never captured again on its own | nothing |
 | `load-virtual-type-conflict` | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
-| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
+| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an

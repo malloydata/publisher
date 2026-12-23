@@ -12,7 +12,9 @@ SPDX-License-Identifier: MIT
 
 Every connection write also writes its storage-owned `settings` without its
 secrets, and puts each secret in the `secrets` table, named by `secret_ref`
-(migration 0028). `config` is still written whole, for the release before.
+(migration 0028). The settings name the secret's fields and never a value, so
+the checks look for the password itself, not the word. `config` is still
+written whole, for the release before.
 
 ## Publisher
 
@@ -29,15 +31,17 @@ source: answer is orders_pg.sql("SELECT 1 as n")
 ```sql
 SELECT c.name,
        c.secret_ref IS NOT NULL AS has_secret,
-       contains(c.settings, 'password') AS password_in_settings,
-       contains(c.settings, 'host') AS host_in_settings,
-       (SELECT count(*) FROM secrets s WHERE s.ref = c.secret_ref) AS secrets,
-       contains(c.config, 'password') AS password_in_config
+       CAST(c.settings AS VARCHAR) LIKE '%${pg.password}%' AS password_in_settings,
+       CAST(c.settings AS VARCHAR) LIKE '%host%' AS host_in_settings,
+       (SELECT count(*) FROM secrets s
+        WHERE s.ref = c.secret_ref
+          AND s.ciphertext LIKE '%${pg.password}%') AS secrets_with_password,
+       CAST(c.config AS VARCHAR) LIKE '%${pg.password}%' AS password_in_config
 FROM connections c WHERE c.name = 'orders_pg'
 ```
 
 Expect:
 
-| name      | has_secret | password_in_settings | host_in_settings | secrets | password_in_config |
-| --------- | ---------- | -------------------- | ---------------- | ------- | ------------------ |
-| orders_pg | true       | false                | true             | 1       | true               |
+| name      | has_secret | password_in_settings | host_in_settings | secrets_with_password | password_in_config |
+| --------- | ---------- | -------------------- | ---------------- | --------------------- | ------------------ |
+| orders_pg | true       | false                | true             | 1                     | true               |

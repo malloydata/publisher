@@ -36,7 +36,6 @@ describe("revision (v1's ETag and If-Match)", () => {
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "p",
-         manifestPath: "/tmp/p",
       });
       expect(pkg.revision).toBe(1);
       expect(
@@ -138,7 +137,6 @@ describe("revision (v1's ETag and If-Match)", () => {
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "p",
-         manifestPath: "/tmp/p",
       });
       await expect(
          repo.updatePackage(
@@ -163,6 +161,9 @@ describe("revision (v1's ETag and If-Match)", () => {
          ),
       ).rejects.toBeInstanceOf(RevisionConflictError);
       const stored = await repo.getConnectionById(conn.id);
-      expect([stored?.config, stored?.revision]).toEqual([{ host: "a" }, 1]);
+      expect([stored?.config, stored?.revision]).toEqual([
+         { name: "c", type: "postgres", host: "a" },
+         1,
+      ]);
    });
 });

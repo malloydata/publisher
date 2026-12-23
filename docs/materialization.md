@@ -37,6 +37,8 @@ A misspelled route fails the publish and the load with code `materialization-nea
 
 A database table's container is checked when the package is planned, once per connection and container: a BigQuery dataset in the project the `name=` names (`name="proj.analytics.t"`), else the connection's billing project, where the build's unqualified `CREATE TABLE` lands (not its default project, when the two differ), and in the connection's location when it declares one; a Postgres, Snowflake or DuckDB schema. A table whose container does not exist, or whose BigQuery dataset is in another location than the connection's, is refused, with reason `container_not_found` in `refusedSources` and a `*-not-built` warning naming the container (and both locations, for a mismatch), and answers live: create the container, or change `name=`. It is planned once a reload, or a connection change's plan refresh, finds the container. A read that fails (a permission, the network, its 15-second timeout) refuses nothing; the build checks again before it writes anything, and stops there with a `container_not_found` error, not retryable, rather than failing on the warehouse's own "not found". Other dialects are not checked.
 
+A published version is checked when it is published, not when it loads. Its publish warns under the same `*-not-built` code, with the same `reason`, and refuses nothing: the source stays in the version's build plan, so the plan does not depend on what the database holds when the version loads. With no table built it follows its [fallback](#freshness-a-window-and-a-fallback): it answers live, or 409 `SOURCE_REFUSED` when `freshness.fallback` is `refuse`. The build checks the container before it writes anything and fails that source alone, and a run after the container exists builds it with no reload. The same holds for a BigQuery build that reads two locations, below: publish warns, and the build fails.
+
 On BigQuery the plan also reads the location of each dataset a build reads, once per connection and dataset, beside the `name=` containers. No one BigQuery query reads across locations, so a build whose reads span two locations (a table in a `US` dataset joined to one in `EU`) would fail at the warehouse. It is refused instead, with reason `cross_connection_location` in `refusedSources` and a `*-not-built` warning naming each location and its datasets, and answers live. Publisher never moves a source on its own: declare an `#(extract)` of each side into one database ([extracts](extracts.md)) and query the extracts, which read their copies there. No stored table is built over an extract (`extract_reader_stored`, [Stored tables over an extract](extracts.md#stored-tables-over-an-extract)), so the refused build itself stays answered live. A dataset whose location cannot be read, or that its read does not find, refuses nothing, and a build whose reads are not known (an `.sql()` source) is not checked. Other dialects are not checked.
 
 The name is a plain identifier path: dot-separated segments of letters, digits, `_` and `-`. Publisher quotes each segment for the target warehouse itself, so case is preserved (`name="OrdersDaily"` creates `OrdersDaily`) and a reserved word works (`name="order"`). Don't quote inside the value: a name holding quotes, spaces, backticks or semicolons, such as `name="\"Orders Daily\""`, fails the publish and the load (`materialize-invalid`), because the name is written into the build's DDL.
@@ -279,7 +281,12 @@ carrying its message, under its mechanism's not-built code: `materialize-not-bui
 `persist-view-not-built` for a persisted view and `persist-query-not-built` for a persisted query
 (`subject` the view or query), `rollup-not-built` for a rollup (`subject` its base, or
 `<base>.<measure>` for one measure). Each warning carries the record's bounded `reason` as a field, so a client never reads
-it from the message.
+it from the message, and `neverLive`: `true` when the declaration's `freshness.fallback` is `refuse`,
+`false` when it may be answered live, and `null` when that is not known, because its freshness could
+not be resolved (it reads an extract whose table could not be read, say). It states the declared
+policy: `true` does not prove that queries are refused. That depends on whether the plan still holds the
+table, and otherwise on the reason and on what the source reads without it (`RefusedSource.reason` in the API reference). The warning for a table a published
+version's plan keeps although no run can build it (its target schema is missing, say) carries it too.
 
 #### A gate reached through a join is never frozen
 
@@ -768,7 +775,10 @@ or dropped upstream moves the address even though the build's SQL is unchanged (
 dropped or retyped beside it does not): the table built from the old column is no longer the
 source's, the source answers live, and the next run builds a new table rather than carrying or
 reusing the old one. The types are read when a package is first loaded in a process and again on
-every explicit reload or publish, as Malloy's own schemas are. A read whose catalog query or
+every explicit reload or publish, as Malloy's own schemas are. **A published version is the
+exception, from 0.30.0:** its types come from its [input contract](inputs.md#2-contracts), so
+its addresses never move while it is served, and each incremental refresh looks for a retyped column
+itself ([below](#a-retyped-column-under-an-incremental-table)). A read whose catalog query or
 connection fails is retried with backoff within the read's 15-second timeout; a read that still
 fails keeps the table's last reading, so a passing failure never moves an address. A table this
 process has never read is not addressed by an unknown schema: each source whose build reads it is
@@ -781,10 +791,31 @@ unqualified name the catalog holds in more than one schema `ambiguous`: each a s
 the address, so such a source is planned and built. A manifest entry's `upstreamSchemas` records each
 table's reading, `unread` one of the `UnreadReason` values (the same set a
 `database-table-unreadable` warning's `reason` takes): `not_found`, `ambiguous`, `unparseable`, or
-the failed read, `connection_failed`, `timed_out`, `catalog_query_failed` or `not_read`. A source whose tables cannot be known (an
-`.sql()` source or a raw SQL expression in its lineage, so no `reads`) folds nothing: a column
-retyped under it is not seen, and is handled at the bind as below. Each build records what it
-read on its manifest entry (`upstreamSchemas`).
+the failed read, `connection_failed`, `timed_out`, `catalog_query_failed` or `not_read`. An `.sql()`
+source folds the name and type of every column of its output, as its compile read them, and a raw SQL
+expression folds every column of each table it is written over; neither has `reads` or
+`upstreamSchemas` on its plan entry, since the tables its SQL names are not known. Each build
+records the tables it read on its manifest entry (`upstreamSchemas`).
+
+<a id="a-retyped-column-under-an-incremental-table"></a>**A retyped column under an incremental
+table.** From 0.30.0 a full build of a `refresh="incremental"` table records, on its ledger entry
+(`LedgerEntry.upstreamTypes`), the types of the upstream columns it read, taken from the database just
+before its SQL ran. Each type is the database's own, precision included (`DECIMAL(10,2)`), but for the
+output of an `.sql()` source outside DuckDB and MotherDuck. Postgres names its type without the
+precision (`numeric`). On BigQuery and Snowflake it is Malloy's type, which tells a whole number from
+any other number (`INT64` to `NUMERIC` is seen). It does not tell BigQuery's `NUMERIC`, `BIGNUMERIC`
+and `FLOAT64` apart, one scale from another, Snowflake's `FLOAT` from a `NUMBER` with a scale or its
+`TIMESTAMP_NTZ` from its `TIMESTAMP_LTZ`, or what an array, a struct, or a Snowflake object or map
+holds. A change those types do not show does not rebuild the table, which can then hold rows from
+before and after it: rebuild it with `--reseed`.
+Before each later refresh the run reads those types again, one catalog read per
+upstream table and one describe per `.sql()` read, and compares. When they differ, that refresh is one
+full rebuild, which records the new types, and the next is incremental again; a column the source does
+not read changes nothing. When the types cannot be read, the refresh fails and the table keeps its rows
+and its record. A query never reads them. A table built before 0.30.0 is compared with its bound
+manifest entry's `upstreamSchemas` when that entry is the build its boundary names; one that reads
+through `.sql()` or uses a raw SQL expression has none, and is rebuilt in full once. This holds with
+`refuseOnDrift` on or off.
 
 A reload or a save that fails to compile keeps the previous model serving, reported `stale`, with
 every table it reads: what Publisher compiles over that model to answer a query (a rollup's query,
@@ -985,6 +1016,7 @@ words and, where a client may branch on it, a `code`:
 | `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
 | `incremental_merge_key_null` | A stored incremental build's delta held a NULL merge key; nothing was written. | no |
 | `cut_swap_unsettled` | A re-sent instruction found a swap another runner cut short at its table, and could neither put the previous table back nor prove the table at the name is a committed build; no build started, though the settle may have moved tables at that name, and its target reports what it `owes` ([local-state.md](local-state.md#what-a-run-records-as-it-builds)). | yes |
+| `fence_stale` | Only on a run that sent `buildInstructions.fence` (from 0.29.0): a newer epoch wrote the table or the extract's address, or, under the fence, the instruction's generation is older than its table's build; nothing was written ([the fence](host-integration.md#the-fence-an-epoch-per-placement)). | no |
 | `extract_finding` | An extract's build failed; `extractFinding` carries the finding, its `code` saying which ([extracts.md](extracts.md)). | only `extract-build-conflict` |
 | `connection_pool_exhausted` | The session broker had no database session for one of the build's statements; that statement wrote nothing. An earlier step of the build may have written its staging table: if its drop could not get a session either, the table is left and the next build of that source drops it first. `pool` says why (its `cause`: `queue_full`, `cap`, `breaker`, `login_rate` or `total`; see [connections.md](connections.md#sizing-database-sessions)), and `retryAfterSeconds` when to build again, the 503's `Retry-After`. Also on an extract's failure. | yes |
 
@@ -1055,7 +1087,9 @@ alone (`extract_reader_stored`) and answers from the extract's bound generation
 
 **Refused when the package is planned.** What the plan can see, it refuses before any run, as
 `upstream_table_unusable` in `refusedSources`, with a `*-not-built` warning and a `message` naming
-the upstream and why. Each answers live until the model changes:
+the upstream and why. Until the model changes, each is answered as if it were not declared: live, or by
+the stored source it reads, which may itself refuse (`freshness.fallback="refuse"`, 409
+`SOURCE_REFUSED`):
 
 - a downstream over an upstream that is itself refused, or not planned;
 - a persisted view, named query or rollup whose stored upstream (`#(materialize)`)
@@ -1594,6 +1628,24 @@ malloy-pub materialize --environment <env> --package <pkg> --wait
 
 `--source <name>` (repeatable) builds only the sources it names. With `--wait` the CLI waits up to 900 seconds (`--timeout <seconds>`) for the run to settle, then prints the package's materialization summary, read from `GET …/packages/{pkg}/status` (`materializationSummary`): one line per item with its state, whether queries are answered from it, and the reason and fix when not. It exits 0 when built and served, 2 when built but not served (the manifest did not load, or an item the run's manifest names, narrowed to `--source` when given, is answered live for a reason other than `unreachable` or `row_level_gate`, which are by design), and 1 when the build failed, any source in the run failed to build, or the wait timed out.
 
+### Telling a slow build from a stuck one
+
+A single build statement (one large extract, say) can run for a long time with nothing in the run's own record changing. Each table a run builds carries two timestamps that let a caller tell a build that is still running from a server that stopped:
+
+- **`startedAt`**: when the table's build first entered `building`. It is written once and never changes.
+- **`updatedAt`**: when the table's row last changed. Besides each phase change, it moves on every renewal of the run's lease, every 30 seconds, while the table is `building`, `built` or `swapping`. A table that has settled (`swapped`, `failed`) or not begun (`planned`) is left alone.
+
+The renewal is the heartbeat and nothing more. It says the server running the build is alive and still holds the run. It does not say the warehouse statement is advancing: a statement that is slow, queued in the warehouse, or blocked on a lock keeps its table's `updatedAt` fresh for as long as the server keeps renewing.
+
+So, for a table in `building`, `built` or `swapping`:
+
+- **`updatedAt` within about the last 90 seconds:** the server is alive and holds the run. The build may be slow, but it has not been abandoned. A run with no end in sight is ended by `materialization.runTimeoutSeconds` when that is set (it is off by default), or by a cancel.
+- **`updatedAt` older than about 90 seconds (three missed renewals):** the server stopped renewing. Either it is gone (crashed or killed), or it is alive but cannot reach its store, or is stalled; in the last two cases the build may still be running, and a renewal that gets through again brings `updatedAt` back. A server that is gone never renews: its lease lapses two minutes after the last renewal, and the run is failed as interrupted by the lease sweep of another process that opens the store, or by the next boot ([local-state.md](local-state.md#run-leases-and-stops)), which frees its slot: `LEASE_EXPIRED` on the planned `/api/v1` run, `metadata.errorCode: RUN_INTERRUPTED` on the legacy route. A process never fails its own runs by the sweep, so a live server that cannot renew keeps the run until it ends, is cancelled, or `materialization.runTimeoutSeconds` ends it.
+
+`now − startedAt` is how long the build has run. `startedAt` is absent on a table that has not entered `building` (one an earlier run already built goes straight to its later phases), and a table that returns to `building` keeps its first start.
+
+The legacy run route, `GET …/materializations/{id}`, answers both on each entry of `targets`. The planned `/api/v1` run answers the tables in flight as `Run.targets`, each with `sourceEntityId`, `tableName`, `phase`, `startedAt` and `updatedAt`.
+
 ## Incremental refresh
 
 By default a refresh rebuilds a materialized source's whole table. A source that only ever gains rows at one end can instead declare that a refresh applies a **bounded delta**:
@@ -1687,7 +1739,7 @@ An orchestrated build works the same way, but the host, not the publisher, decid
 - **Do not expect `forceRefresh` to do anything.** On an orchestrated build it means nothing at all: it exists to defeat skip-if-unchanged, which never runs when the host supplies the instructions. It does not re-seed — nothing does, in any mode.
 - **Ask for a rebuild with `reseed`.** Per source on the instruction, or run-wide in the request body; the two are OR-ed. That is the escape hatch for a boundary or a table you no longer trust, and the per-source form means one source can rebuild while the rest advance by delta in the same run.
 
-Every stored table's instruction, incremental or not, names its build's `generation` from 0.28.0: an integer of 1 or more, monotonic per the address the table is built at. An instruction without one is refused (400 `BUILD_INSTRUCTIONS_INVALID`). The entry the build writes carries the generation of the build that last wrote the table, which a refresh that applied nothing keeps, and the wire names a build by it (`builtFrom[]`, an extract's stored upstream, the ledger's `parent`); `builtAt` is provenance. A bound stored entry written before 0.28.0 has none: it is read as a build of its own and counted (`stored_entry_without_generation`), and refused from 0.29.0.
+Every stored table's instruction, incremental or not, names its build's `generation` from 0.28.0: an integer of 1 or more, monotonic per the address the table is built at. An instruction without one is refused (400 `BUILD_INSTRUCTIONS_INVALID`). The entry the build writes carries the generation of the build that last wrote the table, which a refresh that applied nothing keeps, and the wire names a build by it (`builtFrom[]`, an extract's stored upstream, the ledger's `parent`); `builtAt` is provenance. A bound stored entry written before 0.28.0 has none: it is read as a build of its own and counted (`stored_entry_without_generation`), and refused from 0.31.0.
 
 Each manifest entry reports the coverage its source reached on a `ledger` object, whose `coveredThrough` (with its `coveredThroughType`) makes progress something you read rather than infer: a value that advanced between runs is a delta that applied. A skipped source reports the boundary that stays in force, and a seeded one reports the boundary probed from the table it just wrote, so it means the same thing whatever the step did. The boundary is reported only there, alongside the watermark and source address it was measured under, because the value alone is not comparable across runs — see [Supplying the ledger yourself](#supplying-the-ledger-yourself), which is the same object you send back if you hold the ledger. Alongside it, `refresh` says what the run actually DID to the table — `delta` (advanced in place), `full` (rebuilt), or `none` (nothing to apply, the boundary stands) — because nothing else on the entry distinguishes them: every fallback above answers success and rebuilds, so a source quietly rebuilding on every run looks exactly like one advancing. It is present exactly when a source is refreshed incrementally, so its absence means only that this one is not.
 
@@ -1710,10 +1762,13 @@ In both lists `reason` is a code, never the failure's message (which could quote
 | `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                  |
 | `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                               |
 | `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                           |
+| `model_refused`                    | A published version refused the model file: it did not compile (`omittedFiles` only).                                           |
 
 Two more codes say why a source has no content address, and tell a host to stop serving and binding whatever it holds at that address. `address_shared_across_connections`: a source on another connection compiles to the same address (or the same compiler key), which happens when connections share a digest, such as one `fingerprint`; no table at it is told apart by connection, so neither source is built or served. `upstream_address_shared_across_connections`: the source reads such a source, or shares a table with one, so it is neither built nor served either. Give each connection a fingerprint of its own and both are planned again. `upstream_check_incomplete`: this server had no free database session to read the catalog of a table the source reads (or that a source it reads reads), it waited and retried within the load's deadline, and it holds no earlier reading of that table. The check did not finish, which says nothing of the table, so the source is not refused (no `upstream_unread`); a host should keep what it holds. Publisher reads it again on its own timer (it re-checks a published version, and re-derives an unversioned package's plan) until a read plans it, and a run that plans the source re-derives the plan at once.
 
-So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
+So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a file that cannot be planned, or does not compile when a connection edit derives the plan again, or a failure that is no one file's) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan, and the package's `warnings` carry `build-plan-unavailable`. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
+
+A failure outside those legs, in a file that compiles, fails the whole plan: the file is still served, and other files' tables may depend on what was not read from it. Since 0.30.0 the `build-plan-unavailable` entry is an error that names the file. A published version that refused a model file (`MODEL_REFUSED`) keeps the rest of its plan since 0.30.0. The file and its two generated files are listed in `omittedFiles` as `model_refused`, and the package's `warnings` carry a `build-plan-incomplete` warning, because `inputFindings` already reports the file. Neither the file nor any file that imports it is served until the version loads again and its plan is derived with them ([docs/inputs.md, §5](inputs.md#5-serving-and-refusal)). A run plans the package the same way.
 
 **A mixed fleet mid-rollout** (some workers on a release where the v1 cutover is the only path, some on a release before 0.13.0, which shipped it) is safe to bind one manifest to: each worker matches a manifest entry only against its own plan, by `sourceEntityId`. An entry built on the other side matches nothing and is ignored, so its source answers live until this side builds its own table: it costs a rebuild, never an answer from the other side's table.
 

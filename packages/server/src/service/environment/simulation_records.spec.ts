@@ -201,13 +201,9 @@ describe("deleting an unversioned package", () => {
    // release with versioning off left one; a publish today makes a version.
    async function installUnversioned(): Promise<void> {
       const location = source("unv");
+      // Its load writes the package's row.
       await env.installPackage("unv", copyFrom(location), {
          update: { location },
-      });
-      await repo.createPackage({
-         environmentId: ENV_ID,
-         name: "unv",
-         manifestPath: "",
       });
    }
 

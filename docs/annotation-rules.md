@@ -30,10 +30,23 @@ for an alias (`markdown` for `#(text)`, `rollup` for the retired `#(preaggregate
 
 Each route's findings fail the load unless the route's `enforcement` is `warn` (`PUBLISHER_ROUTES`
 in `annotation_reader.ts`), which reports the same codes as warnings while deployed packages still
-write the route: `#(filter)`, `#(agent-hidden)` and `##(filters)` today. A route deprecated as a
+write the route: `#(agent-hidden)` and `##(filters)` today. A route deprecated as a
 whole (`replacedBy`) has its own switch, `deprecation`: `warn` reports `deprecated-<route>`, still
-read; `fail` fails the load as `<route>-retired`, with the rewrite. Moving a route to failing is
-one line in its registry entry.
+read; `fail` fails the load as `<route>-retired`, with the rewrite. A deprecated route that has
+a release set to fail it (`failsIn`, `#(agent-hidden)`) keeps its deprecated code as a warning
+until that release fails the load on it. Moving a route to failing is one line in its registry entry.
+
+**Annotation decision D1 (0.29.0): a malformed or misdirected note on any route fails the load.**
+A note Publisher reads that is written so its reader cannot read it, or reads it as something other
+than what was written, fails the load with its line and the line to write, governance routes
+included. Two shapes were still in use when the decision was taken, so they warn through 0.30.x and
+fail the load in 0.31.0: `#(agent-hidden)` in any use (`agent-hidden-deprecated`; through 0.30.x a
+finding's `code` and `codes[0]` stay the 0.28 code `deprecated-agent-hidden`, with
+`agent-hidden-deprecated` after it in `codes`), and a near miss of any
+route (`annotation-near-miss`; a near miss of a gate or a materialization route already failed).
+The older spellings of a given's helper text are annotation decision D2's: they warn in 0.30.0 and
+fail the load in 0.31.0 (`description-deprecated`). A field or source with no
+annotation is never an error: coverage (`classification-coverage`) still only warns.
 
 | Rule | Code | Outcome |
 |---|---|---|
@@ -42,7 +55,22 @@ one line in its registry entry.
 | A key a closed route does not take | `<route>-unknown-key` | fails the load |
 | A deletion (`-key`) of a key the route neither takes nor has retired (`#(index) -bogus`, `# drill { -bogus }`); deleting a key it takes or has retired (`#(materialize) -storage`, `-sharing`) declares nothing | as that key: `<route>-unknown-key` | as that key: fails the load, or warns on a route or owned tag that warns |
 | A plain `key=` (or a bare `key`) written after a `-key` deleted it on the same route of the same object, on a route Publisher reads (on the `#` route, a tag it owns; never a render tag). Malloy keeps the deletion, so the key stays deleted; only `key:=` sets it again, and a key written into a deleted group (`-freshness`, then `freshness.window=`) is set | `annotation-deleted-key-reset`, naming both lines | warns |
-| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-agent-hidden`, `deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`) | warns, or fails the load |
+| A note on a route deprecated as a whole, where it attaches | `deprecated-<route>` while its `deprecation` is `warn` (`deprecated-filter`, `deprecated-filters`); `<route>-retired` once it is `fail` (`text-retired`, `preaggregate-retired`, `dbt-retired`, `ingest-retired`). `#(agent-hidden)` warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`, after it in `codes`) until 0.31.0 fails the load on it | warns, or fails the load |
+| A `#(classification)` that is not a quoted class or a quoted list (`#(classification) phi.clinical`, a list missing a comma, no class at all) | `classification-unparseable`, with the quoted line to write | fails the load |
+| A second `#(classification)` on one field | `classification-multi-declaration` | fails the load |
+| `#(secure)` with a payload (`#(secure) false`, `#(secure) enabled=false`): the route takes none, and the given is secure whatever follows it | `secure-bad-value` | fails the load |
+| `#(dbmeta)` with no `description=`, a description that is not quoted text (`description=123`, `["a"]`), or one that reads the environment | `dbmeta-bad-value` | fails the load |
+| `#(column) compare=@env.X`, which the reader would drop, turning the exact comparison off | `column-invalid` | fails the load |
+| A second `#(materialize)` note on one source, view or named query, or a key written twice in one note. That includes a second note that only deletes a key (`#(materialize) -freshness`) or sets one again: one note is the whole declaration, so write one note with each key once | `materialize-multi-declaration` | fails the load |
+| A `#(materialize) name=` that is not quoted text, is empty or blank, or has more than three dot-separated segments | `materialize-invalid` (a view's or query's code on a view or query) | fails the load |
+| A second `#(rollup)` line on one measure at a grain (and `name=`) it already declares; a dimension listed twice in one `grain=` | `rollup-multi-declaration`; `rollup-invalid` | fails the load |
+| `#(materialize)`, `#(rollup)`, `#(classification)` or `#(index)` on a view's output (in its stage, before `group_by:`, `aggregate:`, `nest:` …) or in a `run:` query, and those and `#(doc)` before `run:`. `#(index)` and `#(classification)` on the outputs of a query-shaped source or a named query are read, and load | `<route>-invalid` | fails the load |
+| A second route after a tag route's payload on one line (`#(materialize) name="t" #(doc) "x"`), which MOTLY reads as a comment. A plain `# comment` stays a comment | `<route>-bad-value` (`#(index)`: `index-invalid`) | fails the load |
+| Any key on a `#@` note the route does not read, persisting or not (`#@ -persist bogus=1`, `#@ whatever`); a materialization route word after `#@` (`#@ materialize`, `#@ rollup`, `#@ extract`) | `persist-unknown-key`; `materialization-near-miss` | fails the load |
+| On a given, a `control=` other than `"select"` or `"multiselect"`, or a `range_min=` or `range_max=` that is not a number | `given-control-bad-value` | fails the load |
+| An owned `#` tag only Publisher reads (`drill`, `artifact`, `givens`, a given's control tags) where it does not attach (`# drill { to="r" }` on a source). A tag Malloy's renderer reads by the same name (`label`, `description`, `dashboard`) is never checked | `drill-misplaced`, `artifact-misplaced`, `givens-misplaced`, `given-control-misplaced` | fails the load |
+| A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | warns; fails the load in 0.31.0 (D2) |
+| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | warns; fails the load from 0.31.0 |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
@@ -52,7 +80,7 @@ one line in its registry entry.
 | A route note before a statement (`dimension:`, `measure:`, `join_one:`, `view:`, `rename:`, `select:`, `group_by:`, `aggregate:`, `calculate:`, `nest:`, …) or an include list (`public:`, `private:`, `internal:`) that covers two or more fields | `<route>-invalid` | fails the load |
 | The same note before a statement or list that covers one field (`#(column) compare="exact"` before a one-field `select:` included) | none: it is that field's note | read |
 | A near miss of a materialization route or directive (`#(materialise)`, `#(extrct)`, `#@persist`, `#@ persits`) | `materialization-near-miss` | fails the load |
-| A near miss of another owned route (`#(clasification)`, `# (doc)`) | `annotation-near-miss` | warns |
+| A near miss of another owned route, in any case, spacing or inflection (`#(clasification)`, `# (doc)`, `#(Secure)`, `#(carry)`) | `annotation-near-miss` | warns through 0.30.x; fails the load in 0.31.0 (D1) |
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `query-metadata-invalid`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |
@@ -111,12 +139,17 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
   `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
   another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
-**Given helper text is a description.** A given is described the way every other object is, with
-`#(doc)`, the one author-written description; its control tags (`label`, `control`, `range_min`,
-`range_max`, `suggest`) stay bare `#` tags. The older bare tag `# description="…"`, which the server
-returns as `Given.description`, is still read when there is no `#(doc)`. `#(description="…")` is an
-app route that does not exist: for a value of more than one word Malloy reports `malformed-route`,
-and it is listed as deprecated in [publisher-v1.md](publisher-v1.md#model-annotations). See
+**`#(doc)` is the one description.** Every object Publisher reads, a given included, is described by
+its `#(doc)` note: retrieval, the Console and a report's controls read it, and the server returns a
+given's as `Given.description`. A given's control tags (`label`, `control`, `range_min`, `range_max`,
+`suggest`) stay bare `#` tags. `#"` stays Malloy's fallback, and `#(dbmeta) description=` is the
+connection's, never written by hand. Since 0.30.0 every other spelling names the exact `#(doc)` line
+to write. On a given, `#(description="…")`, `#(description) …` and the control tag key
+`# description="…"` warn as `description-deprecated` and are still read when there is no `#(doc)`,
+until 0.31.0 fails the load on them. `#(markdown)`, which is report prose read only on the model file
+(a `##|(markdown) name` block), warns as `markdown-misplaced` on a source, a query or a given, until
+0.31.0 fails the load on it. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
+`annotation-near-miss`, with the whole line to write, `#(doc) Revenue`. See
 [givens](givens.md#annotations).
 
 **Not yet.**
@@ -126,10 +159,11 @@ and it is listed as deprecated in [publisher-v1.md](publisher-v1.md#model-annota
   file's `## freshness.*` (and `## materialization.freshness.*`) is no longer read since 0.26.0,
   and warns `freshness-key-unknown` ([freshness.md](freshness.md#22-where-a-window-comes-from)).
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
-- `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
-  appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
-  The way to keep a source from agents is `index.malloy` curation, which also makes it unqueryable
-  by name.
+- `#(agent-hidden)` is deprecated and has no effect: nothing reads it, so a marked source appears
+  in agent retrieval and the agent catalog like any other (`ignored` in its registry entry). It
+  warns `agent-hidden-deprecated` through 0.30.x (its `code` and `codes[0]` still the 0.28
+  `deprecated-agent-hidden`) and fails the load in 0.31.0. The way to keep a source from
+  agents is `index.malloy` curation, which also makes it unqueryable by name.
 - The unknown-key findings on the `#` route's owned tags warn: failing the load on them is a later
   decision, after a scan of deployed packages. The artifact tag's keys are the report lint's
   (`does nothing in Publisher`), read from the registry, with no code yet.
@@ -243,10 +277,13 @@ column compares is `#(column)`'s, with its own codes.
 
 **Not yet.**
 
-- `filter-unparseable`, `filter-unknown-key` and `filter-invalid`, on the deprecated `#(filter)`
-  route, warn while the route's enforcement is `warn`. A malformed `required` or `implicit` note
-  also makes its source refuse queries, and a second `filter-invalid`, an `error` that does not fail
-  the load, says so (`filter_note_warnings.ts`).
+- On the deprecated `#(filter)` route, `filter-unknown-key` and `filter-invalid` fail the load
+  (since 0.29.0), but two warn: `filter-unparseable`, a note read and applied as written that the
+  tag parser cannot read, and `filter-invalid` on the JSON `#(filter) {…}` form on a field, the
+  notebook filter-bar setting, until `#(filter)` is removed at 1.0. A `#(filter)` written on a
+  source's name (`source:` on its own line, then `#(filter) …` above `orders is …`) also still warns
+  `filter-invalid`, from the package's warnings rather than the load, until the route is removed at
+  1.0. Write it above the `source:` statement, or move to `given:`.
 - "Retired" has two outcomes in this release. `partition=`, `sharing=`, `schedule=`,
   `realization=`, and `storage=` on a `#(materialize)` view or named query, are retired keys and fail
   the load, and `storage=` everywhere else fails it as `storage-retired`

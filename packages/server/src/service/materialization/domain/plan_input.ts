@@ -124,8 +124,20 @@ export interface BuildPlanPackage {
    /** The stored sources over extract readers its scan found; none when absent. */
    extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
+   /**
+    * The model files a published version refused because they did not
+    * compile: each answers 409, so the plan leaves its sources out
+    * (`model_refused`) and never compiles it. Absent: none.
+    */
+   refusedModelPaths?(): ReadonlySet<string>;
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
+   /**
+    * The connections its plan compiles against: {@link getMalloyConfig}'s,
+    * with each schema a published version's input contract holds answered
+    * from it. For compiles only. Absent (a spec's package): the package's.
+    */
+   getCompileConfig?(): MalloyConfig;
    getMalloyConnection(name: string): Promise<MalloyConnection>;
    /**
     * The package-level `materialization` config (publisher.json), the
@@ -167,7 +179,8 @@ export interface BuildPlanPackage {
    /**
     * Whether each of `containers` (the datasets and schemas its database
     * tables' `name=` place them in) exists, each read once, so the plan
-    * refuses a table whose container does not (`container_not_found`).
+    * refuses a table whose container does not (`container_not_found`). A
+    * published version's plan only warns of it, when it is published.
     * Absent (a spec's package), none is read and none is refused for it.
     */
    readTargetContainers?(

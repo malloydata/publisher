@@ -13,6 +13,7 @@ import { EnvironmentRepository } from "../../storage/duckdb/EnvironmentRepositor
 import { PackageRepository } from "../../storage/duckdb/PackageRepository";
 import { StorageManager } from "../../storage/StorageManager";
 import { VersionRepository } from "../../storage/duckdb/VersionRepository";
+import { failFlushOf, recordFlushes } from "../../test_helpers/flushes";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
 import { writePackageFiles } from "../../test_helpers/temp_package";
@@ -807,13 +808,32 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          expect(folder).toBeGreaterThan(record);
          expect(folder).toBeLessThan(events.indexOf(transaction));
       };
-      // The committing marker: its file, then its folder.
+      // The placing marker, then the committing one: each its file, then its
+      // folder.
       const placing = path.join(data, ENV, ".staging", ".placing", "sales");
-      before(
-         synced((t) => path.dirname(t) === placing && t.endsWith(".tmp")),
-         synced((t) => t === placing),
-         "publish transaction",
+      const markers = events
+         .slice(0, events.indexOf("publish transaction"))
+         .filter((e) => e.startsWith(`sync ${placing}`))
+         .map((e) => (e.endsWith(".tmp") ? "file" : "folder"));
+      expect(markers).toEqual(
+         process.platform === "win32"
+            ? ["file", "file"]
+            : ["file", "folder", "file", "folder"],
       );
+      // The version's files, flushed where they were staged, then the
+      // folders that name it.
+      for (const file of ["publisher.json", "model.malloy"]) {
+         before(
+            synced(
+               (t) =>
+                  path.basename(t) === file &&
+                  path.dirname(path.dirname(t)) ===
+                     path.join(data, ENV, ".staging"),
+            ),
+            synced((t) => t === path.join(data, ENV, "sales")),
+            "publish transaction",
+         );
+      }
       // The create's record, then its stage.
       const creating = path.join(data, ".creating");
       before(
@@ -832,6 +852,66 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          synced((t) => t === deleting),
          "delete transaction",
       );
+   }, 60_000);
+
+   it.skipIf(process.platform === "win32")(
+      "a first boot puts publisher_data on disk in the server root",
+      async () => {
+         const flushed: string[] = [];
+         spy(recordFlushes((p) => flushed.push(p)));
+         await emptyBoot();
+         const data = path.join(serverRoot, "publisher_data");
+         expect(flushed.slice(0, 2)).toEqual([data, serverRoot]);
+      },
+      60_000,
+   );
+
+   it.skipIf(process.platform === "win32")(
+      "a first boot that cannot flush publisher_data fails naming it, and the next one flushes it",
+      async () => {
+         spy(failFlushOf((p) => path.basename(p) === "publisher_data", "EIO"));
+         const s = await emptyBoot();
+         const data = path.join(serverRoot, "publisher_data");
+         expect((await s.getStatus()).initError).toContain(data);
+         expect(fs.existsSync(data)).toBe(false);
+
+         restoreSpies();
+         await closeStore();
+         const flushed: string[] = [];
+         spy(recordFlushes((p) => flushed.push(p)));
+         const again = await boot();
+         expect((await again.getStatus()).initError).toBeUndefined();
+         expect(flushed.slice(0, 2)).toEqual([data, serverRoot]);
+      },
+      60_000,
+   );
+
+   it("a publish whose files cannot be flushed commits nothing, and the next one succeeds", async () => {
+      const { environment } = await firstBoot();
+      const service = environment.getVersionService()!;
+      // At each point a flush can fail: a staged file, then the folder the
+      // placed version is in (Windows flushes no folder).
+      const points = [
+         (p: string) => path.basename(p) === "model.malloy",
+         ...(process.platform === "win32"
+            ? []
+            : [(p: string) => p === path.join(environmentDir(), "sales")]),
+      ];
+      for (const fails of points) {
+         spy(failFlushOf(fails, "EIO"));
+         await expect(
+            publish(environment, "sales", "1.0.0"),
+         ).rejects.toMatchObject({ code: "EIO" });
+         restoreSpies();
+         expect((await service.listVersions("sales")).versions).toEqual([]);
+         expect(
+            fs.existsSync(path.join(environmentDir(), "sales", "1.0.0")),
+         ).toBe(false);
+      }
+
+      await publish(environment, "sales", "1.0.0");
+      expect((await service.listVersions("sales")).versions).toHaveLength(1);
+      await expectNextBootServes();
    }, 60_000);
 
    it("a finished create's stage left behind, its environment deleted since, does not refuse a clean boot", async () => {

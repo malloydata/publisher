@@ -43,6 +43,7 @@ import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MalloySQLStatementType } from "@malloydata/malloy-sql";
+import type { components } from "../../api";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
 import { storedTextKey } from "../address/stored_address";
 import {
@@ -242,7 +243,7 @@ interface OriginFinding {
    message: string;
    why?: string;
    detail?: string;
-   fix?: unknown[];
+   fix?: components["schemas"]["ExtractFix"][];
 }
 
 /** Why a declaration cannot be bound: each one fails the package's load. */

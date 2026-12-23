@@ -14,6 +14,7 @@
  * store's unique index; every table write goes through its collaborators.
  */
 
+import { FENCE_KEY, runFence, withRunFence } from "../domain/fence";
 import {
    extractTargetOf,
    RunTargets,
@@ -45,6 +46,7 @@ import {
    MaterializationNotFoundError,
    PackageVersionError,
    UnconfiguredConnectionError,
+   FenceStaleError,
 } from "../../../errors";
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
 import { isUsableTableName } from "./manifest_loader";
@@ -125,6 +127,7 @@ import {
    type IncrementalRunContext,
 } from "./incremental_build";
 import { boundParentReads, incrementalEntriesOf } from "./incremental_upstream";
+import { typesOfEntry } from "./live_upstream_types";
 import {
    INLINE_UNIQUENESS_KEY,
    uncontestedAutoRun,
@@ -133,6 +136,8 @@ import {
    withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
+import { mintPastStamps } from "./stamped_generations";
+import { statementRunOptions } from "./build_query_tag";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -293,6 +298,12 @@ interface CreateMaterializationOptions {
     * run, and its swapped tables are kept rather than built.
     */
    resumeOf?: string;
+   /**
+    * The host's epoch (`buildInstructions.fence`): checked at each
+    * in-place write and extract claim, and echoed in `metadata.fence`.
+    * Absent, the run is not fenced.
+    */
+   fence?: number;
 }
 
 /** One run's arguments, as each stage of the build reads them. */
@@ -395,7 +406,7 @@ async function storedReadFor(
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
-         // generations (read through 0.28.x) is named by its builtAt.
+         // generations (read through 0.30.x) is named by its builtAt.
          // deprecation:stored-entry-without-generation
          const generation = isGeneration(entry?.generation)
             ? entry.generation
@@ -753,6 +764,8 @@ export class MaterializationService {
       // A run a store sweep settled ends here, as a run that settles itself
       // does in its own telemetry.
       host.storageManager.onRunsSwept?.(recordSweptRuns);
+      // The process that took the store fails and may resume this one's runs.
+      host.storageManager.onStoreTakenOver?.(() => this.lifecycle.abortAll());
       this.claims = new TableClaims(repository);
       this.committer = new ManifestCommitter({
          repository,
@@ -1192,6 +1205,11 @@ export class MaterializationService {
          mode: orchestrated ? "orchestrated" : "auto",
          trigger,
          ...(options.resumeOf ? { [RESUME_OF_KEY]: options.resumeOf } : {}),
+         // The host's epoch, echoed so the host can refuse a stale run's
+         // commit; only on a run that sent one.
+         ...(orchestrated && options.fence !== undefined
+            ? { [FENCE_KEY]: options.fence }
+            : {}),
          // The wire Materialization has no version field, so the version a
          // run built rides its metadata, beside the scope that decided whose
          // tables it builds.
@@ -1209,6 +1227,13 @@ export class MaterializationService {
               }
             : {}),
       };
+
+      // A fence older than one this server already recorded for the package:
+      // a newer owner exists, so refused before anything is recorded. The
+      // write-time checks are the guard; this answers early.
+      if (orchestrated && options.fence !== undefined) {
+         await this.refuseStaleFence(environmentId, packageName, options.fence);
+      }
 
       const start = (): Promise<Materialization> =>
          this.startRun({
@@ -1616,36 +1641,62 @@ export class MaterializationService {
                      : "auto",
                },
                () =>
-                  this.collaborators.runBuild(
-                     created.id,
-                     environmentName,
-                     packageName,
-                     {
-                        sourceNames: options.sourceNames,
-                        forceRefresh,
-                        reseed,
-                        buildInstructions,
-                        // Orchestrated-only: an auto-run reads its
-                        // boundaries off its own committed manifests.
-                        ledger: orchestrated ? options.ledger : undefined,
-                        ...(orchestrated && options.malformedLedger?.length
-                           ? { malformedLedger: options.malformedLedger }
-                           : {}),
-                        referenceManifest: options.referenceManifest,
-                        trigger,
-                        runContext: options.runContext ?? undefined,
-                        version,
-                        ...(options.resumeOf
-                           ? { resumeOf: options.resumeOf }
-                           : {}),
-                     },
-                     signal,
+                  // The run's epoch reaches each write it fences.
+                  withRunFence(orchestrated ? options.fence : undefined, () =>
+                     this.collaborators.runBuild(
+                        created.id,
+                        environmentName,
+                        packageName,
+                        {
+                           sourceNames: options.sourceNames,
+                           forceRefresh,
+                           reseed,
+                           buildInstructions,
+                           // Orchestrated-only: an auto-run reads its
+                           // boundaries off its own committed manifests.
+                           ledger: orchestrated ? options.ledger : undefined,
+                           ...(orchestrated && options.malformedLedger?.length
+                              ? { malformedLedger: options.malformedLedger }
+                              : {}),
+                           referenceManifest: options.referenceManifest,
+                           trigger,
+                           runContext: options.runContext ?? undefined,
+                           version,
+                           ...(options.resumeOf
+                              ? { resumeOf: options.resumeOf }
+                              : {}),
+                        },
+                        signal,
+                     ),
                   ),
             ),
          release,
          { environmentName, packageName },
       );
       return created;
+   }
+
+   /**
+    * Refuse a run whose host fence is older than the newest this server has
+    * recorded on a run of the package (FENCE_STALE, 422): a newer owner
+    * exists. Per worker; the write-time checks hold across workers.
+    */
+   private async refuseStaleFence(
+      environmentId: string,
+      packageName: string,
+      fence: number,
+   ): Promise<void> {
+      const newest = await this.repository.newestMaterializationHostFence(
+         environmentId,
+         packageName,
+      );
+      if (newest !== undefined && newest > fence) {
+         throw new FenceStaleError(
+            `This run's fence ${fence} is older than fence ${newest}, which a run of package ${packageName} on this server already carried: a newer owner of the package exists. Send the current epoch.`,
+            fence,
+            newest,
+         );
+      }
    }
 
    /**
@@ -1734,6 +1785,7 @@ export class MaterializationService {
             },
          );
          if (incremental) {
+            incremental.upstreamTypes = upstreamTypesOf(compiled, pkg);
             withBoundTables(incremental, pkg, {
                echoed: opts.ledger !== undefined,
                orchestrated,
@@ -2267,6 +2319,13 @@ export class MaterializationService {
                   },
                }),
          });
+         // Last, so a table moved back to the build has its stamp read too.
+         await mintPastStamps(
+            instructions,
+            compiled,
+            resumedGenerations,
+            (at) => statementRunOptions(environment, at, runQueryContext(run)),
+         );
       }
       const stood = skipsThatStood(skipped, carried, run);
       return {
@@ -2921,6 +2980,8 @@ export class MaterializationService {
             ...(uniquenessChecks
                ? { [INLINE_UNIQUENESS_KEY]: uniquenessChecks }
                : {}),
+            // The host's epoch, echoed again for the same reason.
+            ...(runFence() !== undefined ? { [FENCE_KEY]: runFence() } : {}),
             // commitManifest replaces the metadata, so the version is set again.
             ...(versionId !== undefined
                ? {
@@ -3242,7 +3303,7 @@ export class MaterializationService {
          for (const m of runs) {
             if (
                !isActiveRun(m.status) ||
-               m.metadata?.mode !== "auto" ||
+               m.mode !== "auto" ||
                m.version === null ||
                m.version === latest ||
                isVersionOwnedRun(m)
@@ -3747,6 +3808,33 @@ function withBoundTables(
          incremental.boundEntries.values(),
       );
    }
+}
+
+/**
+ * The upstream types the run's incremental refreshes compare and record
+ * ({@link IncrementalRunContext.upstreamTypes}); undefined for a package
+ * that reads none.
+ */
+function upstreamTypesOf(
+   compiled: Pick<RunPlan, "addressReads">,
+   pkg: Pick<MaterializationPackage, "readLiveUpstreamTypes">,
+): IncrementalRunContext["upstreamTypes"] {
+   if (!pkg.readLiveUpstreamTypes) return undefined;
+   const plannedOf = (sourceID: string) => {
+      const planned = compiled.addressReads?.[sourceID];
+      // A planned table with an address has them: the address folds them.
+      if (!planned) {
+         throw new Error(
+            `What the build of ${sourceID} reads was not recorded`,
+         );
+      }
+      return planned;
+   };
+   return {
+      live: async (sourceID) => pkg.readLiveUpstreamTypes!(plannedOf(sourceID)),
+      ofEntry: (sourceID, schemas) =>
+         typesOfEntry(plannedOf(sourceID), schemas),
+   };
 }
 
 /**

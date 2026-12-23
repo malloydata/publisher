@@ -268,28 +268,33 @@ class StringType extends SettingType<string> {
     * @param pattern what the whole value must match, after any trim.
     * @param expected what a message says the value must be, where a
     *    pattern makes "a string" too loose.
+    * @param accepts what a value that matches `pattern` must also pass, for
+    *    what a pattern cannot say.
     */
    constructor(
       readonly trim = true,
       readonly pattern?: RegExp,
       expected?: string,
+      readonly accepts?: (value: string) => boolean,
    ) {
       super();
       this.expected = expected ?? "a string";
    }
 
+   private matches(value: string): boolean {
+      return (
+         (this.pattern?.test(value) ?? true) && (this.accepts?.(value) ?? true)
+      );
+   }
+
    fromString(raw: string): string {
       const value = this.trim ? raw.trim() : raw;
-      if (this.pattern && !this.pattern.test(value)) throw new Mismatch();
+      if (!this.matches(value)) throw new Mismatch();
       return value;
    }
 
    allows(value: unknown): boolean {
-      return (
-         typeof value !== "string" ||
-         this.pattern === undefined ||
-         this.pattern.test(value)
-      );
+      return typeof value !== "string" || this.matches(value);
    }
 }
 
@@ -323,6 +328,12 @@ export const string = (options?: {
    trim?: boolean;
    pattern?: RegExp;
    expected?: string;
+   accepts?: (value: string) => boolean;
 }) =>
-   new StringType(options?.trim ?? true, options?.pattern, options?.expected);
+   new StringType(
+      options?.trim ?? true,
+      options?.pattern,
+      options?.expected,
+      options?.accepts,
+   );
 export const structured = () => new StructuredType();

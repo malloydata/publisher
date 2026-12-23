@@ -103,6 +103,14 @@ export interface Setting<K extends string = string, T = unknown> {
     * to depend on it.
     */
    readonly temporary?: true;
+   /**
+    * Said at startup when a variable or a file key for the setting is present
+    * but blank (a `null` in the file is not), which reads as unset, and
+    * nothing else gives a value: what being unset turns off. For a setting whose
+    * absence turns a check off, where `NAME=${UNSET}` would otherwise turn it
+    * off with no word.
+    */
+   readonly blankWarning?: string;
    readonly aliases: Aliases;
    /** Carries the value type for `settings.get`; never set. */
    readonly valueType?: { value: T };
@@ -121,6 +129,7 @@ interface Entry<K extends string, T> {
    fileForbidden?: true;
    masked?: true;
    temporary?: true;
+   blankWarning?: string;
    aliases?: Aliases;
 }
 
@@ -152,6 +161,9 @@ export function setting<K extends string, T>(
       ...(entry.fileForbidden ? { fileForbidden: true as const } : {}),
       ...(entry.masked ? { masked: true as const } : {}),
       ...(entry.temporary ? { temporary: true as const } : {}),
+      ...(entry.blankWarning !== undefined
+         ? { blankWarning: entry.blankWarning }
+         : {}),
       aliases: entry.aliases ?? {},
    };
 }

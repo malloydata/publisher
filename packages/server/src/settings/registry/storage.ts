@@ -3,59 +3,98 @@
 
 import fs from "fs";
 import os from "os";
+import { STORE_SECRETS_KEY_PATTERN } from "../../constants";
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
 /**
- * The whole CPUs a cgroup CPU quota allows, from a quota and period in
- * microseconds; undefined for no quota (v2 `max`, v1 `-1`) or text that is not
- * one. A fractional quota rounds up: half a CPU still runs one thread.
+ * How many of a store secrets key's 32 bytes must differ. Random bytes have
+ * about 30 distinct values, and fewer than 16 less than once in 10^15 keys, so
+ * this refuses a repeated byte or short pattern and never a generated key. It
+ * cannot tell a passphrase from a key.
  */
-export function cgroupCpuLimit(
+const MIN_DISTINCT_KEY_BYTES = 16;
+
+/** The type of `store.secretsKey` and `store.secretsKeyPrevious`. */
+const storeSecretsKey = string({
+   pattern: STORE_SECRETS_KEY_PATTERN,
+   expected:
+      "32 random bytes, as 64 hex digits or base64, not a repeated byte or pattern (make one with: openssl rand -base64 32)",
+   accepts: (raw) =>
+      new Set(Buffer.from(raw, raw.length === 64 ? "hex" : "base64")).size >=
+      MIN_DISTINCT_KEY_BYTES,
+});
+
+/**
+ * The CPUs a cgroup CPU quota allows, unrounded (`250000 100000` is 2.5), from
+ * a quota and period in microseconds; undefined for no quota (v2 `max`, v1
+ * `-1`) or text that is not one.
+ */
+function cgroupCpuCores(
    quota: string | undefined,
    period: string | undefined,
 ): number | undefined {
-   const limit = Math.ceil(Number(quota) / Number(period));
-   return Number.isFinite(limit) && limit >= 1 ? limit : undefined;
+   const cores = Number(quota) / Number(period);
+   return Number.isFinite(cores) && cores > 0 ? cores : undefined;
 }
 
-/** The CPUs the cgroup CPU quota allows (v2, else v1); undefined for none. */
-function cgroupQuota(): number | undefined {
-   const reads: (() => [string | undefined, string | undefined])[] = [
-      // cgroup v2: "<quota> <period>", or "max <period>" for none.
-      () => {
-         const [quota, period] = fs
-            .readFileSync("/sys/fs/cgroup/cpu.max", "utf8")
-            .trim()
-            .split(/\s+/);
-         return [quota, period];
-      },
-      // cgroup v1: the quota is -1 for none.
-      () => [
-         fs.readFileSync("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "utf8").trim(),
-         fs.readFileSync("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "utf8").trim(),
-      ],
-   ];
-   for (const read of reads) {
-      try {
-         return cgroupCpuLimit(...read());
-      } catch {
-         // Not this cgroup version, or not Linux.
-      }
+/** Reads a file's text; undefined when it cannot be read. */
+type CgroupFileReader = (file: string) => string | undefined;
+
+const readCgroupFile: CgroupFileReader = (file) => {
+   try {
+      return fs.readFileSync(file, "utf8");
+   } catch {
+      // Not this cgroup version, or not Linux.
+      return undefined;
    }
-   return undefined;
+};
+
+/**
+ * The unrounded CPUs the cgroup CPU quota allows (v2, else v1), read at the
+ * namespace root; undefined for none.
+ */
+export function cgroupQuotaCores(
+   read: CgroupFileReader = readCgroupFile,
+): number | undefined {
+   // cgroup v2: "<quota> <period>", or "max <period>" for none.
+   const v2 = read("/sys/fs/cgroup/cpu.max");
+   if (v2 !== undefined) {
+      const [quota, period] = v2.trim().split(/\s+/);
+      return cgroupCpuCores(quota, period);
+   }
+   // cgroup v1: the quota is -1 for none.
+   const quota = read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us");
+   const period = read("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
+   if (quota === undefined || period === undefined) return undefined;
+   return cgroupCpuCores(quota.trim(), period.trim());
 }
 
 /**
  * The CPUs this process may run on: the host's (its CPU affinity), bounded by
  * a cgroup CPU quota when the container sets one, as DuckDB bounds its own
  * default. `os.availableParallelism()` reports the node's cores inside a
- * CPU-limited container.
+ * CPU-limited container. A fractional quota rounds up: half a CPU still runs
+ * one thread.
  */
 export function availableCpus(): number {
    const cpus = os.availableParallelism();
-   const quota = cgroupQuota();
-   return quota === undefined ? cpus : Math.min(cpus, quota);
+   const quota = cgroupQuotaCores();
+   return quota === undefined ? cpus : Math.min(cpus, Math.ceil(quota));
+}
+
+/**
+ * The CPU this process may use, in cores, unrounded: the cgroup CPU quota when
+ * it binds below the host's CPUs, else the host's (`os.availableParallelism()`).
+ */
+export function cpuLimit(
+   read: CgroupFileReader = readCgroupFile,
+   hostCpus: number = os.availableParallelism(),
+): { cores: number; source: "cgroup" | "host" } {
+   const quota = cgroupQuotaCores(read);
+   return quota !== undefined && quota < hostCpus
+      ? { cores: quota, source: "cgroup" }
+      : { cores: hostCpus, source: "host" };
 }
 
 /** The configuration design's `duckdb`, `ducklake`, `persist`, `materialization` table. */
@@ -202,6 +241,22 @@ export const storage = [
       description:
          "Where the store's records live: duckdb (publisher.db under the server root) or postgres (the database at store.postgresUrl).",
       notes: "`duckdb` (the default) or `postgres`: where the store's records (environments, connections, packages, versions, runs, the theme) live. `duckdb` keeps them in `publisher.db` under the server root, as before, and ignores `store.postgresUrl` if it is set, with a `store_postgres_url_ignored` warning at boot. `postgres` keeps them in the database `store.postgresUrl` names, and startup fails if that is not set. The switch is explicit so that setting a URL alone never moves where the records live. It moves no records: each backend keeps its own, and a server root is meant for one backend for its life (see [local-state.md](local-state.md)). Any other value fails startup.",
+   }),
+   setting({
+      key: "store.secretsKey",
+      type: storeSecretsKey,
+      secret: true,
+      description:
+         "Key that reads connection and destination secrets a later release encrypts in the store (AES-256-GCM); this release stores them as plaintext.",
+      notes: "Reads the secrets a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name) where 0.32.0 encrypts them at rest in the store. This release writes every secret as plaintext, and a boot with a key set writes any encrypted value it finds back as plaintext, so its store opens on the release before it too. Setting the key before upgrading to the release that encrypts lets a rollback from that release read what it encrypted. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+   }),
+   setting({
+      key: "store.secretsKeyPrevious",
+      type: storeSecretsKey,
+      secret: true,
+      description:
+         "A previous store secrets key, also read: secrets encrypted under it are read while store.secretsKey rotates.",
+      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release writes secrets as plaintext, so a boot with either key set writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.postgresUrl",

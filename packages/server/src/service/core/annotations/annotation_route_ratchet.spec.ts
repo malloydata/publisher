@@ -110,7 +110,11 @@ const KEPT: Record<string, number> = {
    "retrieval/shared.ts": 1,
    // Near-miss and typo scans: they match what the registry does not read.
    "service/core/annotations/annotation_placement.ts": 1,
-   "service/model/annotation_near_miss.ts": 5,
+   "service/model/annotation_near_miss.ts": 6,
+   // The one-route-per-line check (annotation decision D1): a second
+   // route's opener after a tag payload, which MOTLY reads as a comment,
+   // and a block note, which that check leaves alone.
+   "service/core/annotations/note_shape_findings.ts": 2,
    // The caller-text refusal: a case-insensitive superset of every spelling
    // of a gate, `#(classification)` and `#(carries)`, so a caller's query
    // that declares one is refused (fail closed); it is wider than the
@@ -120,6 +124,10 @@ const KEPT: Record<string, number> = {
    // The retired-preaggregate scan: a glued, spaced or cased spelling
    // fails the load, so it reads wider than the registry.
    "service/core/annotations/retired_preaggregate.ts": 2,
+   // The retired description spellings on a given: `#(description="a b")`,
+   // which Malloy routes nowhere, fails the load, so it reads wider than the
+   // registry.
+   "service/core/annotations/description_note.ts": 3,
    // The registry itself.
    "service/core/annotations/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
@@ -252,6 +260,10 @@ const KEPT_PARSES: Record<string, number> = {
    // decided by the registry first.
    "service/core/annotations/annotation_placement.ts": 2,
    "service/core/annotations/dbmeta_note.ts": 1,
+   // The `#@` key check and the repeated-key check (annotation decision
+   // D1), each on one note whose route the registry decided.
+   "service/core/annotations/note_shape_findings.ts": 2,
+   "service/core/annotations/description_note.ts": 1,
    "service/core/annotations/index_note.ts": 1,
    "service/core/annotations/rollup_note.ts": 1,
    "retrieval/model/package_entities.ts": 1,
@@ -267,6 +279,10 @@ const KEPT_PARSES: Record<string, number> = {
    "service/reports/notebook_lint.ts": 3,
    "service/reports/report.ts": 1,
    "service/reports/report_manifest.ts": 9,
+   // A query result field's own notes, as the renderer reads them: the `#`
+   // route (`motlyTag`) for label and format, and `#(malloy)`, the route
+   // decided by the registry, for `calculation` and `query_timezone`.
+   "mcp/result_columns.ts": 2,
    // The frozen `#(filter)` reader, byte-identical by decision.
    "service/governance/filter.ts": 1,
    "service/governance/filter_binding_guard.ts": 1,

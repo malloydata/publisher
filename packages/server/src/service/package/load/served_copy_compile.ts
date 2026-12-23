@@ -24,6 +24,7 @@ import {
 import { logger } from "../../../logger";
 import { extractRerooterOf } from "../../extracts/extract_rerooter";
 import { makeHydrationRuntime } from "../../model/model_runtime";
+import type { VersionContract } from "../../inputs/contract";
 import type { GraftRuntime } from "../../governance/gate_classification";
 import type { PackageLoadPool } from "./package_load_pool";
 import type { SerializedError } from "./protocol";
@@ -65,6 +66,8 @@ export async function compileServedCopyOnWorker(
       files: ReadonlyMap<string, string>;
       /** The copy's `virtualMap`, which a `.sql()` source's `%{}` reads. */
       virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+      /** The version's input contract, which answers the reads it holds. */
+      contract?: VersionContract;
    },
 ): Promise<
    | { materializer: ModelMaterializer; def: unknown; runtime: GraftRuntime }
@@ -82,6 +85,7 @@ export async function compileServedCopyOnWorker(
       defaultConnectionName: DEFAULT_CONNECTION,
       files: args.files,
       ...(args.virtualMap ? { virtualMap: args.virtualMap } : {}),
+      ...(args.contract ? { contract: args.contract } : {}),
       ...(extractBound ? { extractBound } : {}),
    });
    if (!pending) return undefined;

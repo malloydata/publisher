@@ -507,7 +507,7 @@ const SWEPT_RECLAIMED_KEY = "sweptReclaimed";
 function sweptTablesOwed(m: Materialization): WriteTarget[] {
    if (
       !isSweptRun(m) ||
-      m.metadata?.mode !== "auto" ||
+      m.mode !== "auto" ||
       m.metadata?.[SWEPT_RECLAIMED_KEY] === true
    ) {
       return [];
@@ -695,7 +695,7 @@ type CommittedBuild = {
  * record under another key only names what to drop. A table another run is
  * writing now is left alone, since its copies may be that run's.
  *
- * For one release: removed in 0.29.0, with the old addresses it reads
+ * Transitional: removed in 0.31.0, with the old addresses it reads
  * (deprecation:address-leftover-sweep).
  */
 export function addressLeftovers(
@@ -3439,7 +3439,7 @@ export class Reclaimer {
     * Publisher, which reuses its names. A host that reuses physical names
     * across addresses and rolls replicas drains 0.27 builds before any 0.28
     * build runs, or this may drop an in-flight 0.27 build's backup, then its
-    * only served copy. For one release: removed in 0.29.0
+    * only served copy. Transitional: removed in 0.31.0
     * (deprecation:address-leftover-sweep). Best-effort: never throws.
     * Answers the names dropped.
     */
@@ -3740,7 +3740,7 @@ export class Reclaimer {
       const line = runs.filter(
          (m) =>
             m.status === "MANIFEST_FILE_READY" &&
-            m.metadata?.mode === "auto" &&
+            m.mode === "auto" &&
             readsRun(m, reader),
       );
       if (!line.some((m) => m.id === runId)) return undefined;
@@ -4246,7 +4246,7 @@ export class Reclaimer {
             (m) =>
                m.id !== run.id &&
                m.status === "MANIFEST_FILE_READY" &&
-               m.metadata?.mode !== "orchestrated" &&
+               m.mode !== "orchestrated" &&
                readsRun(m, reader) &&
                builtIt(m),
          ),
@@ -4705,7 +4705,7 @@ export class Reclaimer {
                      `Nothing of it was removed; delete it again to finish.`,
                );
             const owned = (listed: Materialization[]) =>
-               listed.filter((m) => m.metadata?.mode === "auto");
+               listed.filter((m) => m.mode === "auto");
             const firstRead =
                (await readRunHistory(
                   this.repository,
@@ -4932,7 +4932,7 @@ export class Reclaimer {
          { version: versionId },
       );
       for (const m of runs) {
-         if (m.metadata?.mode !== "auto" || !isActiveRun(m.status)) {
+         if (m.mode !== "auto" || !isActiveRun(m.status)) {
             continue;
          }
          await this.deps.lifecycle.cancel(m.id);
@@ -4976,7 +4976,7 @@ export class Reclaimer {
             (m) =>
                m.version === versionId &&
                isVersionOwnedRun(m) &&
-               m.metadata?.mode === "auto" &&
+               m.mode === "auto" &&
                !isActiveRun(m.status),
          );
       if (ownedRuns(firstRead).length === 0) return;
@@ -5272,11 +5272,7 @@ export class Reclaimer {
          { packageName: string; versionId: string }
       >();
       for (const m of runs) {
-         if (
-            !isVersionOwnedRun(m) ||
-            m.version === null ||
-            m.metadata?.mode !== "auto"
-         ) {
+         if (!isVersionOwnedRun(m) || m.version === null || m.mode !== "auto") {
             continue;
          }
          const key = `${m.packageName}@${m.version}`;

@@ -35,7 +35,11 @@ export const MODULE_PUBLIC = {
    mcp: ["server"],
    usecases: ["query", "connections"],
    retrieval: ["service", "registry"],
-   "service/server_root": ["environment_store", "environment_ports"],
+   "service/server_root": [
+      "environment_store",
+      "environment_ports",
+      "resource_sampler",
+   ],
    "service/admin": ["catalog_admin"],
    "service/package": ["package", "model", "load/package_load_pool"],
    "service/compile": ["compile_source"],
@@ -45,7 +49,14 @@ export const MODULE_PUBLIC = {
       "query_request_timeout",
    ],
    "service/extracts": ["extract_types", "extract_binding", "extract_scan"],
-   "service/inputs": ["contract", "binding_check"],
+   "service/inputs": [
+      "contract",
+      "contract_config",
+      "binding_check",
+      "check_file",
+      "check_state",
+      "uncached_schema_read",
+   ],
    "service/entities": ["plan", "extract", "to_api"],
    "service/versions": ["version_service"],
    // skill_sets joins when skills/package_workflows.ts is split (plan §4.2).
@@ -78,6 +89,8 @@ export const MODULE_PUBLIC = {
       "DatabaseInterface",
       "StorageManager",
       "catalog_driver",
+      "root_disk_metrics",
+      "sealed_values",
       "mappers/",
    ],
    settings: [
@@ -327,8 +340,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/inputs/contract_location":
       "reorg",
-   "service/environment/environment.ts -> service/inputs/inputs_metrics":
-      "reorg",
    "service/environment/environment.ts -> service/inputs/refusal": "reorg",
    "service/environment/environment.ts -> service/inputs/verdict": "reorg",
    "service/environment/environment.ts -> service/package/configured_publish_retry":
@@ -369,8 +380,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/extracts/extract_binding.ts -> service/connections/managed_catalog_scope":
       "reorg",
    "service/extracts/extract_binding.ts -> service/connections/same_catalog_tables":
-      "reorg",
-   "service/extracts/extract_binding.ts -> service/inputs/uncached_schema_read":
       "reorg",
    "service/extracts/extract_connection_identity.ts -> service/connections/connection_public_view":
       "reorg",
@@ -520,8 +529,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/load/package_load_pool.ts -> service/duckdb/package_sandbox_use":
       "reorg",
-   "service/package/load/package_load_pool.ts -> service/inputs/uncached_schema_read":
-      "reorg",
    "service/package/load/package_load_pool.ts -> service/package_sources/types":
       "reorg",
    "service/package/load/package_load_worker.ts -> service/inputs/contract_schemas":
@@ -563,7 +570,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/package.ts -> service/extracts/extract_stored_upstreams":
       "reorg",
-   "service/package/package.ts -> service/inputs/check_file": "reorg",
    "service/package/package.ts -> service/inputs/inputs_metrics": "reorg",
    "service/package/package.ts -> service/inputs/refusal": "reorg",
    "service/package/package.ts -> service/inputs/verdict": "reorg",

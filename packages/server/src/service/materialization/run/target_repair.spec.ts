@@ -114,6 +114,7 @@ function target(
       deltaRange: null,
       owes: null,
       updatedAt: new Date(0),
+      startedAt: null,
    };
 }
 
@@ -132,6 +133,7 @@ async function repair(
       run: {
          id: "run-1",
          metadata: options.hostInstructed ? { mode: "orchestrated" } : {},
+         mode: options.hostInstructed ? "orchestrated" : null,
       } as unknown as Materialization,
       store: {
          listMaterializationTargets: async () => [t],

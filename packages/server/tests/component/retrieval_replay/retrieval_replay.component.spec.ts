@@ -269,10 +269,13 @@ beforeAll(async () => {
             `retrieval replay: ${name}/${pkgName} is listed, not loaded`,
          );
       },
-      listPackages: async () =>
+      packageRecords: async () =>
          Object.entries(environments[name] ?? {})
             .sort(([a], [b]) => (a < b ? -1 : 1))
-            .map(([p, description]) => ({ name: p, description })),
+            .map(([p, description]) => ({
+               entry: { name: p, description },
+               neverPublished: false,
+            })),
       getStaleCompileErrors: () => new Map(),
       getFailedPackages: () => new Map(),
       // No memory governor: every value read is admitted.

@@ -322,7 +322,10 @@ export class RunLifecycle {
    }
 
    /**
-    * Keep `id`'s lease alive while it runs here. A renewal that finds the run
+    * Keep `id`'s lease alive while it runs here. Each renewal also moves the
+    * `updatedAt` of the run's targets in flight, the heartbeat a reader of
+    * the run tells a live build from a stopped process by
+    * (MaterializationRepository.renewLease). A renewal that finds the run
     * no longer active (stopped, or failed by a sweep after its lease lapsed)
     * aborts the run: it no longer owns its slot. A renewal that fails (the
     * store unreachable) is logged and retried at the next tick, and the run
@@ -416,6 +419,17 @@ export class RunLifecycle {
          Promise.all(settles).then(() => undefined),
          bound,
       ]).finally(() => clearTimeout(timer));
+   }
+
+   /**
+    * Abort every run and create in this process: another process took the
+    * store, so their records are its to settle.
+    */
+   abortAll(): void {
+      for (const { controller } of this.creating) controller.abort();
+      for (const [id, controller] of this.runningAbortControllers) {
+         this.abortRunning(id, controller);
+      }
    }
 
    /**

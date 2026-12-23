@@ -103,6 +103,8 @@ export interface StartOptions {
    /** Pass `--init` (a fresh server root publishes the config's packages). */
    init: boolean;
    env: Record<string, string>;
+   /** What runs the local build's server.mjs (default `bun run`). */
+   runtime?: string[];
    /** Give up on PUBLISHER_READY after this long. */
    readyTimeoutMs?: number;
 }
@@ -156,11 +158,15 @@ function command(o: StartOptions): string[] {
       String(o.mcpPort),
       "--host",
       "127.0.0.1",
+      // Its own flag: a PUBLISHER_MCP_HOST in the caller's environment would
+      // otherwise open MCP to the network.
+      "--mcp-host",
+      "127.0.0.1",
       "--no-mcp-config-file-enabled",
       ...(o.init ? ["--init"] : []),
    ];
    if (o.server.kind === "local") {
-      return ["bun", "run", SERVER_ENTRY, ...args];
+      return [...(o.runtime ?? ["bun", "run"]), SERVER_ENTRY, ...args];
    }
    if (o.server.runtime === "bun") {
       return ["bun", "run", releaseEntry(o.server.version), ...args];
@@ -178,7 +184,8 @@ function command(o: StartOptions): string[] {
 }
 
 export async function startServer(o: StartOptions): Promise<Server> {
-   for (const p of [o.port, o.mcpPort]) {
+   const probePort = Number(o.env.M0_PROBE_PORT ?? 0);
+   for (const p of [o.port, o.mcpPort, ...(probePort ? [probePort] : [])]) {
       if (await portInUse(p)) {
          throw new Error(
             `port ${p} is already in use — is a previous perf server still running?`,
@@ -278,6 +285,8 @@ function alive(pid: number): boolean {
 
 /** Every descendant pid of `pid` (npx → sh → node), deepest last. */
 export function descendants(pid: number): number[] {
+   // The Docker image has no ps; there the server is the spawned process itself.
+   if (!Bun.which("ps")) return [];
    const r = spawnSync(["ps", "-A", "-o", "pid=,ppid="], { stdout: "pipe" });
    const children = new Map<number, number[]>();
    for (const line of r.stdout.toString().split("\n")) {

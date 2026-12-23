@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 import { gitHubTreeRef } from "../package_sources/github_url";
+import type { LastCompile, ReadOutcome } from "../../storage/DatabaseInterface";
 import type { FetchedManifest } from "../materialization";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
-import { recordInputCheckIncomplete } from "../inputs/inputs_metrics";
+import {
+   recordInputCheckDuration,
+   recordInputCheckIncomplete,
+} from "../inputs/inputs_metrics";
 import { inputKey } from "../model/ir/column_reads";
-import { coverVerdict } from "../inputs/verdict";
+import { coverVerdict, type InputCheckState } from "../inputs/verdict";
 import { settings } from "../../settings";
 import {
    bindingRecordPassedOver,
@@ -21,10 +25,21 @@ import {
    inputTypeUnchecked,
    nothingServable,
    inputCheckMode,
+   type CheckRead,
+   type FindingDraft,
    type LoadFinding,
 } from "../inputs/binding_check";
+import { contractAnswers, contractConfig } from "../inputs/contract_config";
+import {
+   contractIdentity,
+   ownVerdictOf,
+   verdictMap,
+} from "../inputs/check_state";
 import type { LoadInputsResult } from "./load/protocol";
-import { checkFileOf } from "../inputs/check_file";
+import {
+   runBindingCheck,
+   type BindingCheckResult,
+} from "./load/run_binding_check";
 import {
    refusedSourcesOf,
    verdictsOf,
@@ -34,7 +49,15 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   readingsThroughContract,
    skippedInputsText,
+   tablesLackingNativeTypes,
+   unreadOnly,
+   UPSTREAM_TYPES_UNREAD,
+   upstreamTypesUnreadMessage,
+   withNativeTypes,
+   withReadingsNow,
+   withUpstreamReadings,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -53,6 +76,7 @@ import {
    withPackageLoadDeadline,
 } from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
+import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import {
    ALL_PEERS,
    type DigestPeers,
@@ -69,6 +93,7 @@ import {
    ExtractBinder,
    extractBinderOf,
    type ExtractEnvironment,
+   type OriginCheck,
 } from "../extracts/extract_binding";
 import {
    plannedExtractGenerationBound,
@@ -89,12 +114,14 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "../materialization/plan/increment
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
    catalogConnection,
+   connectionAsConfigured,
    inheritConnectionConfigs,
    isExtractBound,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
    extractScopeOf,
+   recordConnectionsAsConfigured,
    recordConnectionType,
 } from "../connections/connection_type";
 import { UnknownConnectionKeys } from "../address/stored_identity";
@@ -102,6 +129,7 @@ import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
 import { droppedEntryWarnings } from "../versions/version_file_hashes";
 import {
+   readLiveUpstreamTypes,
    readTargetContainers,
    readUpstreamSchemas,
    reportRefusedLoadPlan,
@@ -113,10 +141,12 @@ import {
    withoutWithheldKeys,
    unfinalizedPostgresSQL,
 } from "../materialization";
+import type { PlannedReads } from "../materialization/domain/compiled_build_plan";
 import {
    type UpstreamSchemaReadings,
    type UpstreamTable,
    upstreamTableKey,
+   type UpstreamTypes,
 } from "../materialization/domain/upstream_schemas";
 import {
    type TargetContainer,
@@ -415,6 +445,12 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import {
+   compileFailureOf,
+   failedCompile,
+   findingLines,
+   holdsFailedRead,
+} from "../core/last_compile";
 import { plansProxiesAsHost } from "../core/simulation";
 import {
    inheritSessionCapConnections,
@@ -506,6 +542,12 @@ export const MODEL_RECOMPILE_FAILED = "model-recompile-failed";
  * not be derived again ({@link Package.replanWhereDefinitionChanged}).
  */
 export const PLAN_REDERIVE_FAILED = "materialization-plan-rederive-failed";
+
+/** The code of the finding for a build plan that could not be derived. */
+const BUILD_PLAN_UNAVAILABLE_CODE = "build-plan-unavailable";
+
+/** The code of the finding for a build plan that left out refused model files. */
+const BUILD_PLAN_INCOMPLETE_CODE = "build-plan-incomplete";
 
 /**
  * How long after a failed {@link Package.replanWhereDefinitionChanged} the
@@ -686,6 +728,31 @@ function compileOfText(error: { malloyProblems?: unknown[] }): boolean {
    );
 }
 
+/** A recompile in place that failed, of a package with a published surface: it names and quotes no file. */
+const RECOMPILE_FAILED =
+   "A model file no longer compiles against the tables it reads now, so its sources are served from the model it last compiled. loadErrors in the server's status has the error.";
+
+/**
+ * How a recompile in place ended: a file that failed keeps its last good
+ * model. Undefined when a file failed with an error that says nothing of the
+ * package, as a load records nothing of one.
+ */
+function recompileResult(outcome: LoadPackageOutcome, hasSurface: boolean) {
+   const errors = outcome.models.flatMap((m) => m.compilationError ?? []);
+   if (errors.length === 0) {
+      return { result: "succeeded" as const, finishedAt: new Date() };
+   }
+   const failures = errors.map((error) =>
+      compileFailureOf(Model.deserializeCompilationError(error)),
+   );
+   const failure =
+      failures.find((f) => f?.result === "unread") ??
+      failures.find((f) => f !== undefined);
+   return failure?.result === "failed" && hasSurface
+      ? failedCompile(RECOMPILE_FAILED)
+      : failure;
+}
+
 /** `file` with every symlink on its path resolved, as far as it exists. */
 function canonicalPath(file: string): string {
    const resolved = path.resolve(file);
@@ -729,11 +796,6 @@ export function importedFileOf(
    return undefined;
 }
 
-/**
- * What a load of a published version is told to compile against its stored
- * contract (docs/inputs.md, §8): the contract, the check's mode, and the
- * declared check file.
- */
 /** The handle keys of the inputs a check read, as {@link verdictsOf} takes them. */
 function checkedInputsOf(
    checked: readonly { connectionName: string; handle: string }[] | undefined,
@@ -743,19 +805,35 @@ function checkedInputsOf(
       : undefined;
 }
 
-function contractLoadRequest(
-   contract: VersionContract,
-): NonNullable<LoadPackageRequest["inputs"]> {
-   const checkFile = checkFileOf(contract);
-   return {
-      contract,
-      mode: inputCheckMode(),
-      contractLargeColumns: settings.get("contractLargeColumns"),
-      ...(checkFile ? { checkFile } : {}),
-   };
+/**
+ * Whether a load checks its version's inputs before it answers: one held to a
+ * contract, unless the version was accepted before (`check: later`). Such a
+ * load still does when it adds the native types its contract lacks, since a
+ * table that changed adds none.
+ */
+function checksOnLoad(inputs: PackageLoadInputs | undefined): boolean {
+   if (!inputs?.contract) return false;
+   return (
+      inputs.check !== "later" ||
+      (inputs.completes === true &&
+         tablesLackingNativeTypes(inputs.contract).some(
+            (t) => !namesExtractAddress(t.table),
+         ))
+   );
 }
 
-/** See {@link Package.reloadAllModels}. */
+/** What {@link Package.readInputCheck} read. */
+export interface InputCheck {
+   /** The reads it was made for, by identity. */
+   reads: readonly CheckRead[];
+   /** Absent for a version with no contract. */
+   inputs?: BindingCheckResult;
+   /** Absent when no extract was described; `unread` when describing them failed. */
+   extracts?: OriginCheck | "unread";
+   /** When it started, a `performance.now()` instant. */
+   started: number;
+}
+
 /** A reload's extract tier, as {@link BindingLifecycle.bindCompiled} takes it. */
 function extractsOf(options: ReloadAllModelsOptions): {
    extracts?: Record<string, ManifestEntry>;
@@ -872,15 +950,30 @@ export class Package implements LoadGatedPackage {
    private inputs: LoadInputsResult | undefined;
    /** Whether this load captured {@link inputs}' contract, rather than being handed it. */
    private capturedContract = false;
-   /**
-    * Whether a binding check has run on this copy: on its load when it was
-    * handed its contract, or on a later manifest bind when it captured it.
-    */
+   /** Whether this load read readings the contract it was handed lacked ({@link completeInputContract}). */
+   private completedContract = false;
+   /** Whether a check's findings hold here: this copy's own, or the last one's it started from. */
    private inputsChecked = false;
    /** The inputs this copy's last check read, by handle key; undefined when it did not say. */
    private checkedInputs: ReadonlySet<string> | undefined;
-   /** The binding check's findings at this load. */
+   /**
+    * What the serving models read of each input: what a check reads. A new
+    * array each time the models are replaced, so a check started before is
+    * told from one of the models served now.
+    */
+   private inputReads: readonly CheckRead[] = [];
+   /** What is reported of the version's inputs: {@link standingFindings}, then {@link checkFindings}. */
    private inputFindings: LoadFinding[] = [];
+   /** What the load itself found (a refused model file, a contract it could not read), which no check re-reads. */
+   private standingFindings: LoadFinding[] = [];
+   /** What the last check found. */
+   private checkFindings: LoadFinding[] = [];
+   /** When the last check ended; undefined before the first. */
+   private inputsCheckedAt: string | undefined;
+   /** Whether a check has read what the models installed now are bound to. */
+   private inputsCheckedNow = false;
+   /** The last check failed, or could not describe the extracts. */
+   private inputCheckFailed = false;
    /**
     * The `load-contract-unreadable` finding for the inputs of a handed
     * contract this release could not decode, which compile live: kept
@@ -888,14 +981,14 @@ export class Package implements LoadGatedPackage {
     * (docs/inputs.md, §2).
     */
    private skippedInputsFinding: LoadFinding | undefined;
+   /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
+   private upstreamTypesUnread: readonly UpstreamTable[] = [];
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
    private inputRecheck: (() => void) | undefined;
-   /** What a manifest bind's check tells of the verdicts it reached. */
-   private inputVerdictsChanged:
-      | ((verdicts: ReadonlyMap<string, InputVerdict> | undefined) => void)
-      | undefined;
+   /** Told when a bind installed new models, whose inputs are then checked. */
+   private inputReadsReplaced: (() => void) | undefined;
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -912,6 +1005,7 @@ export class Package implements LoadGatedPackage {
       packageName: () => this.packageName,
       environmentName: () => this.environmentName,
       versionId: () => this.getVersionId(),
+      inputContract: () => this.getInputContract(),
       metadata: () => this.packageMetadata,
       models: () => this.models,
       modelPolicy: () => this.modelPolicy,
@@ -1705,10 +1799,7 @@ export class Package implements LoadGatedPackage {
             extracts
                ? {
                     packageName,
-                    environment: withContractExtractSchemas(
-                       extracts,
-                       inputs?.contract,
-                    ),
+                    environment: withVersionExtracts(extracts, inputs),
                  }
                : undefined,
          );
@@ -2347,7 +2438,7 @@ export class Package implements LoadGatedPackage {
                  }
                : inputs?.contract
                  ? // Compiled against its stored contract (docs/inputs.md, §8).
-                   { inputs: contractLoadRequest(inputs.contract) }
+                   { inputs: { contract: inputs.contract } }
                  : {}),
             adoptExtracts: true,
          }),
@@ -2377,6 +2468,12 @@ export class Package implements LoadGatedPackage {
       adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
+      const failedRead = outcome.models.some((m) =>
+         holdsFailedRead(m.compilationError?.malloyProblems),
+      );
+      if (!failedRead) {
+         inputs?.onCompiled?.(outcome.compiledFromContract === true);
+      }
       if (outcome.refused) {
          await Package.refuseLoad(
             packageName,
@@ -2557,34 +2654,28 @@ export class Package implements LoadGatedPackage {
       pkg.inputs = inputs?.contract
          ? { contract: inputs.contract }
          : outcome.inputs;
+      pkg.inputReads = outcome.inputs?.reads ?? [];
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
-      pkg.inputsChecked = !pkg.capturedContract;
-      pkg.checkedInputs = checkedInputsOf(outcome.inputs?.checked);
+      pkg.compile = failedRead
+         ? { result: "unread", finishedAt: detectedAt }
+         : modelRefusals.length > 0
+           ? failedCompile(findingLines(modelRefusals))
+           : { result: "succeeded", finishedAt: detectedAt };
+      pkg.compiledFromContract = outcome.compiledFromContract === true;
       // The binding check's findings (docs/inputs.md, §4), and each model
       // file the load refused: reported on the load's answer and /status.
       pkg.findingPhase = inputs?.phase ?? "load";
-      pkg.inputFindings = [
-         ...modelRefusals,
-         ...(outcome.inputs?.findings ?? []).map((draft) =>
-            finishFinding(
-               draft,
-               {
-                  environment: environmentName,
-                  package: packageName,
-                  versionId,
-               },
-               detectedAt,
-               pkg.findingPhase,
-            ),
-         ),
-      ];
+      pkg.standingFindings = [...modelRefusals];
+      pkg.checkFindings = (outcome.inputs?.findings ?? []).map((draft) =>
+         pkg.finished(draft, detectedAt),
+      );
       // A contract that could not be read (docs/inputs.md, decided
       // 2026-12-12): the version compiles live and nothing is checked.
       if (inputs?.uncheckedTypes?.length) {
          // The contract was refused for a declared type the check cannot
          // declare: say which, not only that it is unreadable.
          for (const unchecked of inputs.uncheckedTypes) {
-            pkg.inputFindings.push(
+            pkg.standingFindings.push(
                finishFinding(
                   inputTypeUnchecked(unchecked),
                   {
@@ -2598,7 +2689,7 @@ export class Package implements LoadGatedPackage {
             );
          }
       } else if (inputs?.contractAbsent !== undefined) {
-         pkg.inputFindings.push(
+         pkg.standingFindings.push(
             finishFinding(
                contractAbsent(inputs.contractAbsent),
                {
@@ -2626,9 +2717,9 @@ export class Package implements LoadGatedPackage {
             detectedAt,
             pkg.findingPhase,
          );
-         pkg.inputFindings.push(pkg.skippedInputsFinding);
+         pkg.standingFindings.push(pkg.skippedInputsFinding);
       } else if (inputs?.unreadable !== undefined) {
-         pkg.inputFindings.push(
+         pkg.standingFindings.push(
             finishFinding(
                contractUnreadable(inputs.unreadable),
                {
@@ -2641,17 +2732,13 @@ export class Package implements LoadGatedPackage {
             ),
          );
       }
-      recordInputCheckIncomplete(incompleteInputCount(pkg.inputFindings));
-      pkg.applyInputVerdicts(inputs?.previousVerdicts, detectedAt);
-      // An `info` finding (a column the table gained) is no mismatch.
-      const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
-      if (mismatches.length > 0) {
-         logger.warn("A published version's inputs do not match its contract", {
-            packageName,
-            versionId,
-            mode: inputCheckMode(),
-            codes: [...new Set(mismatches.map((f) => f.code))],
-         });
+      if (checksOnLoad(inputs)) {
+         enterLoadPhase("checking the version's inputs");
+         const check = await pkg.readInputCheck({ extracts: false });
+         pkg.installCheckState(inputs?.lastCheck, inputs?.previousVerdicts);
+         pkg.applyInputCheck(check, new Date(), pkg.findingPhase, "load");
+      } else {
+         pkg.installCheckState(inputs?.lastCheck, inputs?.previousVerdicts);
       }
       if (outcome.inputs?.captureError !== undefined) {
          logger.warn("A published version's input contract was not captured", {
@@ -2685,6 +2772,7 @@ export class Package implements LoadGatedPackage {
 
          enterLoadPhase("applying the build plan");
          buildPlanMs = await pkg.mz.plan.load(outcome.buildPlan);
+         await pkg.completeInputContract(inputs?.completes === true);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.binding.pushServedCopyContextToModels();
          // The generation each extract's readers read, and its dataAsOf,
@@ -2968,30 +3056,265 @@ export class Package implements LoadGatedPackage {
       );
    }
 
+   /** `draft` as this copy reports it. */
+   private finished(draft: FindingDraft, at: Date): LoadFinding {
+      return finishFinding(
+         draft,
+         {
+            environment: this.environmentName,
+            package: this.packageName,
+            versionId: this.getVersionId(),
+         },
+         at,
+         this.findingPhase,
+      );
+   }
+
    /**
-    * Set each input's verdict from this copy's findings (docs/inputs.md, §3):
-    * under enforce, an input whose check fails is refused, and its sources
-    * with it. Under observe nothing is refused. `previous` is the verdicts
-    * the copy this one replaces held, which a check that did not finish
-    * keeps.
+    * Start from what the version's last check found (docs/inputs.md, §4), so
+    * drift it found is refused from the first answer. With none, from
+    * `previous`, the verdicts an earlier copy held.
     */
-   private applyInputVerdicts(
+   private installCheckState(
+      last: InputCheckState | undefined,
+      previous: ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      const contract = this.inputs?.contract;
+      const at = new Date(last?.checkedAt ?? Date.now());
+      if (contract && last && last.contract === contractIdentity(contract)) {
+         this.checkFindings = last.findings;
+         this.checkedInputs = last.checked && new Set(last.checked);
+         this.inputsChecked = last.checked !== undefined;
+         this.inputsCheckedAt = last.checkedAt;
+         this.installInputFindings(
+            previous,
+            at,
+            last.verdicts && verdictMap(last.verdicts),
+         );
+         return;
+      }
+      // Nothing checked against this contract: each input keeps the verdict
+      // it had, when it had one.
+      if (contract && previous) {
+         this.inputsChecked = true;
+         this.checkedInputs = new Set();
+      }
+      this.installInputFindings(previous, at);
+   }
+
+   /**
+    * What the version's inputs, and its extracts' origins unless
+    * `extracts` is false, hold now (docs/inputs.md, §4). Compiles no model
+    * and changes nothing: {@link applyInputCheck} installs it. Never throws
+    * for what it could not read.
+    */
+   public async readInputCheck(
+      options: { extracts?: boolean } = {},
+   ): Promise<InputCheck> {
+      const reads = this.inputReads;
+      const contract = this.inputs?.contract;
+      const binder = extractBinderOf(this.malloyConfig);
+      const started = performance.now();
+      const [inputs, extracts] = await withPackageSandboxUse(
+         { upkeep: true },
+         () =>
+            Promise.all([
+               contract
+                  ? runBindingCheck({
+                       packageName: this.packageName,
+                       contract,
+                       reads,
+                       connections: this.malloyConfig.connections,
+                       nativeTypes: (tables) =>
+                          this.readUpstreamSchemasNow(tables),
+                       ...(binder
+                          ? {
+                               extractTarget: async (name, path) => {
+                                  const schema =
+                                     await binder.boundGenerationSchema(
+                                        name,
+                                        path,
+                                     );
+                                  return schema && { schema };
+                               },
+                            }
+                          : {}),
+                       contractLargeColumns: settings.get(
+                          "contractLargeColumns",
+                       ),
+                       deadline:
+                          started + settings.get("packageLoad.jobTimeoutMs"),
+                    })
+                  : undefined,
+               options.extracts === false
+                  ? undefined
+                  : // Apart from the tables, whose results stand without it.
+                    binder?.describeOrigins().catch((error: unknown) => {
+                       logger.warn("A version's extracts were not described", {
+                          packageName: this.packageName,
+                          versionId: this.getVersionId(),
+                          code: errorCodeOf(error),
+                       });
+                       return "unread" as const;
+                    }),
+            ]),
+      );
+      return { reads, inputs, extracts, started };
+   }
+
+   /**
+    * Install what `check` found, in one step: its findings replace the last
+    * check's and its verdicts follow them, and an input it did not finish
+    * keeps the verdict it had. False, and nothing is installed, when the
+    * models it read for are no longer the ones served.
+    */
+   public applyInputCheck(
+      check: InputCheck,
+      at: Date,
+      phase: "load" | "query",
+      trigger: "load" | "recheck",
+   ): boolean {
+      if (check.reads !== this.inputReads) return false;
+      this.findingPhase = phase;
+      this.inputsCheckedNow = true;
+      // Each extract keeps what an earlier check found of it.
+      this.inputCheckFailed = check.extracts === "unread";
+      if (check.extracts && check.extracts !== "unread") {
+         extractBinderOf(this.malloyConfig)?.holdOriginFindings(check.extracts);
+      }
+      this.inputsCheckedAt = at.toISOString();
+      if (check.inputs) {
+         this.checkFindings = check.inputs.findings.map((draft) =>
+            this.finished(draft, at),
+         );
+         this.checkedInputs = checkedInputsOf(check.inputs.checked);
+         this.inputsChecked = true;
+         this.installInputFindings(undefined, at);
+         recordInputCheckDuration(
+            trigger,
+            (performance.now() - check.started) / 1000,
+         );
+         recordInputCheckIncomplete(incompleteInputCount(this.checkFindings));
+      }
+      // An `info` finding (a column the table gained) is no mismatch.
+      const mismatches = this.checkFindings.filter(
+         (f) => f.severity !== "info",
+      );
+      if (mismatches.length > 0) {
+         logger.warn("A published version's inputs do not match its contract", {
+            packageName: this.packageName,
+            versionId: this.getVersionId(),
+            mode: inputCheckMode(),
+            codes: [...new Set(mismatches.map((f) => f.code))],
+         });
+      }
+      return true;
+   }
+
+   /**
+    * What this copy's last check found, for the store to keep and the next
+    * load to start from; undefined before the first check. Never a refusal
+    * only a host's binding record set.
+    */
+   public inputCheckState(): InputCheckState | undefined {
+      if (this.inputsCheckedAt === undefined) return undefined;
+      const contract = this.inputs?.contract;
+      return {
+         checkedAt: this.inputsCheckedAt,
+         findings: this.checkFindings,
+         extracts:
+            extractBinderOf(this.malloyConfig)?.originFindingsByAddress() ?? {},
+         ...(contract && this.inputsChecked
+            ? {
+                 contract: contractIdentity(contract),
+                 checked: [
+                    ...(this.checkedInputs ??
+                       contract.inputs.map((i) =>
+                          inputKey(i.connectionName, i.handle),
+                       )),
+                 ],
+              }
+            : {}),
+         ...(this.inputVerdicts
+            ? { verdicts: [...this.inputVerdicts.values()].map(ownVerdictOf) }
+            : {}),
+      };
+   }
+
+   /** Whether a check has read what this copy's models, and its extracts, are bound to, so none need start. */
+   public inputsAreChecked(): boolean {
+      return (
+         this.inputsCheckedNow &&
+         extractBinderOf(this.malloyConfig)?.originsUnchecked() !== true
+      );
+   }
+
+   /** The connections a check of this copy reads. */
+   public checkedConnections(): ReadonlySet<string> {
+      return new Set([
+         ...this.inputReads.map((r) => r.connectionName),
+         ...(extractBinderOf(this.malloyConfig)?.originConnections() ?? []),
+      ]);
+   }
+
+   /**
+    * Whether checking this copy again needs it loaded again first: it
+    * compiled some of its inputs live, or with a model file refused or an
+    * extract's origin unread, which no check of its inputs settles.
+    */
+   public checkNeedsLoad(): boolean {
+      return (
+         !this.inputs?.contract ||
+         this.leftContractInputsOut() ||
+         this.upstreamTypesUnread.length > 0 ||
+         this.refusedModelPaths().size > 0 ||
+         extractBinderOf(this.malloyConfig)?.shapesUndecided() === true
+      );
+   }
+
+   /** A check of this copy failed: it is unfinished until one installs. */
+   public noteInputCheckFailed(): void {
+      this.inputCheckFailed = true;
+   }
+
+   /** Whether the last check could not read all it checks: it is run again until it does. */
+   public inputCheckUnfinished(): boolean {
+      return (
+         this.inputCheckFailed ||
+         this.checkFindings.some((f) => f.code === "load-check-incomplete") ||
+         extractBinderOf(this.malloyConfig)?.originsUnread() === true
+      );
+   }
+
+   /**
+    * Report the load's findings and the last check's, and set each input's
+    * verdict from them (docs/inputs.md, §3): under enforce, an input whose
+    * check fails is refused, and its sources with it. Under observe nothing
+    * is refused. `previous` is the verdicts an earlier copy held, which an
+    * input not finished keeps; `held`, verdicts already reached, taken as
+    * they are.
+    */
+   private installInputFindings(
       previous: ReadonlyMap<string, InputVerdict> | undefined,
       at: Date,
+      held?: ReadonlyMap<string, InputVerdict>,
    ): void {
+      this.inputFindings = [...this.standingFindings, ...this.checkFindings];
       const contract = this.inputs?.contract;
       if (!contract || !this.inputsChecked || inputCheckMode() !== "enforce") {
          this.inputVerdicts = undefined;
          this.noteNothingServable(at);
          return;
       }
-      this.inputVerdicts = verdictsOf(
-         contract,
-         this.inputFindings,
-         previous ?? this.inputVerdicts,
-         at,
-         this.checkedInputs,
-      );
+      this.inputVerdicts = held
+         ? new Map(held)
+         : verdictsOf(
+              contract,
+              this.checkFindings,
+              previous ?? this.inputVerdicts,
+              at,
+              this.checkedInputs,
+           );
       // A refusal a check that did not finish carried over keeps the
       // finding that explains it, which `degraded` names by id.
       const reported = new Set(this.inputFindings.map((f) => f.id));
@@ -3087,7 +3410,7 @@ export class Package implements LoadGatedPackage {
          (f) => f.code !== "load-nothing-servable",
       );
       if (
-         (this.refusedInputCount() > 0 || this.refusedModelCount() > 0) &&
+         (this.refusedInputCount() > 0 || this.refusedModelPaths().size > 0) &&
          this.servesNothing()
       ) {
          this.inputFindings.push(
@@ -3106,12 +3429,14 @@ export class Package implements LoadGatedPackage {
    }
 
    /** The model files an accepted version's load refused (`MODEL_REFUSED`). */
-   private refusedModelCount(): number {
-      let n = 0;
-      for (const model of this.models.values()) {
-         if (model.getCompilationError() instanceof ModelRefusedError) n++;
+   public refusedModelPaths(): ReadonlySet<string> {
+      const refused = new Set<string>();
+      for (const [modelPath, model] of this.models) {
+         if (model.getCompilationError() instanceof ModelRefusedError) {
+            refused.add(modelPath);
+         }
       }
-      return n;
+      return refused;
    }
 
    /**
@@ -3137,7 +3462,7 @@ export class Package implements LoadGatedPackage {
             }
          }
       }
-      if (total === 0) return this.refusedModelCount() > 0;
+      if (total === 0) return this.refusedModelPaths().size > 0;
       return this.refusedSources().length >= total;
    }
 
@@ -3258,13 +3583,9 @@ export class Package implements LoadGatedPackage {
       );
    }
 
-   /** What a manifest bind's check calls with the verdicts it reached. */
-   public setInputVerdictsListener(
-      listener: (
-         verdicts: ReadonlyMap<string, InputVerdict> | undefined,
-      ) => void,
-   ): void {
-      this.inputVerdictsChanged = listener;
+   /** What a manifest bind that installed new models calls, to have their inputs checked. */
+   public setInputReadsListener(listener: () => void): void {
+      this.inputReadsReplaced = listener;
    }
 
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -3311,9 +3632,89 @@ export class Package implements LoadGatedPackage {
       return this.skippedInputsFinding !== undefined;
    }
 
+   private compile:
+      | LastCompile
+      | (ReadOutcome & { result: "unread" })
+      | undefined;
+   private compiledFromContract = false;
+
+   /**
+    * How the last compile of this copy ended: `failed` when it refused a
+    * model file that does not compile, though the rest serves, and `unread`
+    * when one could not read its database.
+    */
+   public getLastCompile() {
+      return this.compile;
+   }
+
+   /**
+    * Whether this copy's compile says something of its version: every schema
+    * it read came from the version's contract, or became it.
+    */
+   public compiledAgainstContract(): boolean {
+      return this.compiledFromContract || this.capturedContract;
+   }
+
    /** Whether this load captured its contract (a strict load), rather than being handed one. */
    public capturedInputContract(): boolean {
       return this.capturedContract;
+   }
+
+   /**
+    * Whether this load read what the whole contract it was handed lacked (one
+    * captured before 0.30.0), which its store then keeps. Never one this
+    * release left inputs out of: writing it back would lose them.
+    */
+   public completedInputContract(): boolean {
+      return this.completedContract && !this.leftContractInputsOut();
+   }
+
+   /**
+    * Add the upstream types the plan in force read to a contract this load
+    * captured, or that this server keeps (`completes`), so every later plan of
+    * it, a run's included, names the same addresses: never to a host's. What
+    * the contract holds already is never changed. A table with native types
+    * the capture's catalog read did not get is read again, past any earlier
+    * reading of it, unless this load found it changed. Its types are added
+    * when that read succeeds and the plan in force read the same; otherwise
+    * the contract goes without them, for a later load to add, and the package
+    * warns `upstream-types-unread`.
+    */
+   private async completeInputContract(completes: boolean): Promise<void> {
+      const contract = this.inputs?.contract;
+      if (!contract || !(completes || this.capturedContract)) return;
+      const planned = this.mz.plan.upstreamSchemas;
+      const changed = (t: UpstreamTable) =>
+         this.inputFindings.some(
+            (f) =>
+               f.severity !== "info" &&
+               f.detail?.virtualName === t.table &&
+               f.detail?.connection === t.connectionName,
+         );
+      // An extract's target has none to read: its binder answers it.
+      const readable = (t: UpstreamTable) =>
+         !namesExtractAddress(t.table) && !changed(t);
+      const lacking = tablesLackingNativeTypes(
+         withUpstreamReadings(contract, unreadOnly(planned)),
+      ).filter(readable);
+      const completed = withNativeTypes(
+         withUpstreamReadings(
+            contract,
+            lacking.length === 0
+               ? planned
+               : withReadingsNow(
+                    planned,
+                    lacking,
+                    await this.readUpstreamSchemasNow(lacking),
+                 ),
+         ),
+         changed,
+      );
+      this.upstreamTypesUnread =
+         tablesLackingNativeTypes(completed).filter(readable);
+      if (completed === contract) return;
+      this.inputs = { ...this.inputs, contract: completed };
+      this.completedContract = !this.capturedContract;
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -4097,7 +4498,7 @@ export class Package implements LoadGatedPackage {
             }),
          ),
          ...this.mz.warnings(this.annotationNearMissWarnings()),
-         ...this.planUnavailableWarnings(),
+         ...this.planFailureWarnings(),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
@@ -4169,7 +4570,7 @@ export class Package implements LoadGatedPackage {
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
     * `refreshSchemas` refetches every schema the load reads, as a reload
-    * does. `install` installs the plan derived, under the caller's lock and
+    * does, but for those a published version's contract holds. `install` installs the plan derived, under the caller's lock and
     * only if it is still current (see {@link PlanLifecycle.refresh}).
     * Resolves true when it was derived and installed.
     */
@@ -4184,6 +4585,7 @@ export class Package implements LoadGatedPackage {
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
       return this.mz.plan.refresh(async () => {
+         const contract = this.getInputContract();
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
                upstreamSchemas: readUpstreamSchemas,
@@ -4203,6 +4605,9 @@ export class Package implements LoadGatedPackage {
                // the one already running.
                background: true,
                ...(refreshSchemas ? { refreshSchemas: true } : {}),
+               // A published version plans what its contract holds, whatever
+               // its connections hold by now.
+               ...(contract ? { inputs: { contract } } : {}),
             }),
          );
          return outcome.buildPlan;
@@ -4378,52 +4783,89 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * The warning of a package whose build plan could not be derived, at load
-    * or after a connection edit, so it never reads as one with nothing to
-    * build. `model` is the file it failed on, when the failure names one. A
-    * version holding a refused file (`refuseFailedModels`) fails on that
-    * file's compile error, which quotes its source: fixed words then, as its
-    * `inputFindings` are.
+    * The findings of a build plan that could not be derived, or that left
+    * model files out, at load or after a connection edit, so neither reads
+    * as a package with nothing to build:
+    *
+    *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
+    *    the file it failed on, when the failure names one.
+    *  - `build-plan-incomplete` (`warn`): the plan leaves out the files a
+    *    version refused, in fixed words, since `inputFindings` reports each.
+    *
+    * None names or quotes what the package does not publish
+    * ({@link visiblePlanFailure}).
     */
-   private planUnavailableWarnings(): ApiPackageWarning[] {
-      if (!this.mz.plan.failed) return [];
-      const unknown =
-         "The package's build plan could not be derived, so what it stores " +
-         "is unknown, not empty: ";
-      if (this.refusedModelCount() > 0) {
+   private planFailureWarnings(): ApiPackageWarning[] {
+      const version = this.getVersionId() !== undefined;
+      const again = version
+         ? "A connection edit that fixes the cause derives it again; " +
+           "for any other cause, publish a new version."
+         : "It is derived again when a connection edit fixes the " +
+           "cause, or when you reload the package.";
+      if (this.mz.plan.failed) {
+         const { model, text } = this.visiblePlanFailure(
+            this.mz.plan.lastDerivationError() ?? "its cause is unknown",
+         );
          return [
             {
+               ...(model !== undefined ? { model } : {}),
+               code: BUILD_PLAN_UNAVAILABLE_CODE,
                message:
-                  `${unknown}a model file did not compile and was refused, as ` +
-                  `inputFindings reports on the publish answer and on ` +
-                  `GET /status. A published version never changes: publish a ` +
-                  `new version in which every file compiles.`,
-               severity: "warn",
+                  "The package's build plan could not be derived, so what it " +
+                  `stores is unknown, not empty: ${text}. ${again}`,
+               severity: "error",
             },
          ];
       }
-      const error = callerVisibleText(
-         redactSecrets(
-            this.mz.plan.lastDerivationError() ?? "its cause is unknown",
-         ),
-         this.packagePath,
-      );
-      const model = [...this.models.keys()].find((modelPath) =>
-         error.startsWith(`${modelPath}: `),
-      );
+      if (this.refusedModelPaths().size === 0) return [];
       return [
          {
-            ...(model !== undefined ? { model } : {}),
+            code: BUILD_PLAN_INCOMPLETE_CODE,
             message:
-               `${unknown}${error.replace(/\.$/, "")}. ` +
-               (this.getVersionId() !== undefined
-                  ? "A connection edit that fixes the cause derives it again; " +
-                    "for any other cause, publish a new version."
-                  : "It is derived again when a connection edit fixes the " +
-                    "cause, or when you reload the package."),
+               "The package's build plan leaves out every model file that did " +
+               "not compile and was refused, as inputFindings reports on the " +
+               "publish answer and on GET /status. The rest of the plan is " +
+               "kept. A published version never changes: publish a new " +
+               "version in which every file compiles.",
             severity: "warn",
          },
       ];
+   }
+
+   /**
+    * What a caller may read of `error`, a plan derivation's failure, which
+    * starts with `<model path>: ` when it is one file's. Any error text can
+    * name or quote any file of the package, so it is shown only when the
+    * package publishes every file; with a surface (`index.malloy`, or the
+    * deprecated `explores`), only a published file is named. The rest is in
+    * the server log.
+    */
+   private visiblePlanFailure(error: string): { model?: string; text: string } {
+      const failed = [...this.models.keys()].find((modelPath) =>
+         error.startsWith(`${modelPath}: `),
+      );
+      if (!this.exploreSet()) {
+         return {
+            ...(failed !== undefined ? { model: failed } : {}),
+            text: callerVisibleText(
+               redactSecrets(error),
+               this.packagePath,
+            ).replace(/\.$/, ""),
+         };
+      }
+      if (failed === undefined) {
+         return { text: "the server log has the error's code" };
+      }
+      return this.isListedModelPath(failed) || this.isServedReport(failed)
+         ? {
+              model: failed,
+              text: `${failed} failed; the server log has the error's code`,
+           }
+         : {
+              text:
+                 "a model file the package does not publish failed; the " +
+                 "server log names it",
+           };
    }
 
    /**
@@ -4443,7 +4885,7 @@ export class Package implements LoadGatedPackage {
                `A run found ${failure.sources.join(", ")} compiling to another ` +
                `address than the build plan names (what it reads changed at ` +
                `its origin), and the plan could not be derived again: ` +
-               `${failure.error.replace(/\.$/, "")}. The plan in force ` +
+               `${this.visiblePlanFailure(failure.error).text}. The plan in force ` +
                `keeps serving, so runs ` +
                `dispatched from it fail definition_changed until a reload, or ` +
                `a later such run, derives it.`,
@@ -4895,12 +5337,28 @@ export class Package implements LoadGatedPackage {
    /**
     * The input contract's package-level warnings (`load-contract-large`,
     * docs/inputs.md Appendix A): on the publish and dry-run answers, which
-    * capture the contract, and on every load that checks it.
+    * capture the contract, and on every load that checks it; and the tables
+    * whose types it does not hold, on the publish that could not read them
+    * and on each later load that tries again and cannot.
     */
    private inputContractWarnings(): ApiPackageWarning[] {
-      return this.inputFindings
+      const warnings = this.inputFindings
          .filter((f) => f.scope === "package")
-         .map((f) => ({ code: f.code, severity: "warn", message: f.message }));
+         .map(
+            (f): ApiPackageWarning => ({
+               code: f.code,
+               severity: "warn",
+               message: f.message,
+            }),
+         );
+      if (this.upstreamTypesUnread.length > 0) {
+         warnings.push({
+            code: UPSTREAM_TYPES_UNREAD,
+            severity: "warn",
+            message: upstreamTypesUnreadMessage(this.upstreamTypesUnread),
+         });
+      }
+      return warnings;
    }
 
    private gateLoadWarnings(): ApiPackageWarning[] {
@@ -5160,10 +5618,14 @@ export class Package implements LoadGatedPackage {
       return this.mz.binding.manifestRebindUnchanged(key);
    }
 
-   /** See {@link BuildPlanPackage.readTargetContainers}. */
-   public readTargetContainers(
+   /**
+    * See {@link BuildPlanPackage.readTargetContainers}. None is read for a
+    * version loaded with its contract: they were read when it was published.
+    */
+   public async readTargetContainers(
       containers: TargetContainer[],
    ): Promise<TargetContainerReadings> {
+      if (this.getInputContract() && !this.capturedContract) return {};
       return readTargetContainers({
          containers,
          connection: (name) =>
@@ -5183,17 +5645,26 @@ export class Package implements LoadGatedPackage {
       const extractBound = async (name: string) =>
          isExtractBound(await this.getMalloyConnection(name));
       if (use === "load") {
-         return readUpstreamSchemas({
+         // What the version's contract holds is never read again.
+         return readingsThroughContract(
+            this.inputs?.contract,
             tables,
-            connection,
-            refresh: this.refreshesUpstreamSchemas,
-            extractBound,
-            packageName: this.packageName,
-         });
+            (missing) =>
+               readUpstreamSchemas({
+                  tables: missing,
+                  connection,
+                  refresh: this.refreshesUpstreamSchemas,
+                  extractBound,
+                  packageName: this.packageName,
+               }),
+         );
       }
       // A run addresses each source as the plan in force does: its load's
       // readings, and a reading only of a table that plan did not read.
-      const known = this.mz.plan.upstreamSchemas;
+      const known = {
+         ...this.mz.plan.upstreamSchemas,
+         ...this.inputs?.contract?.upstreamSchemas,
+      };
       const unknown = tables.filter((t) => !(upstreamTableKey(t) in known));
       const read = unknown.length
          ? await readUpstreamSchemas({
@@ -5210,6 +5681,35 @@ export class Package implements LoadGatedPackage {
             return [key, known[key] ?? read[key]];
          }),
       );
+   }
+
+   /** What `tables` hold now: no earlier reading answers, and none is replaced. */
+   private readUpstreamSchemasNow(
+      tables: UpstreamTable[],
+   ): Promise<UpstreamSchemaReadings> {
+      return readUpstreamSchemas({
+         tables,
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
+         refresh: true,
+         keepLastOnFailure: false,
+         recordReading: false,
+         extractBound: async (name) =>
+            isExtractBound(await this.getMalloyConnection(name)),
+         packageName: this.packageName,
+      });
+   }
+
+   /** See {@link MaterializationPackage.readLiveUpstreamTypes}. */
+   public readLiveUpstreamTypes(planned: PlannedReads): Promise<UpstreamTypes> {
+      return readLiveUpstreamTypes({
+         planned,
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
+         extractBound: async (name) =>
+            isExtractBound(await this.getMalloyConnection(name)),
+         packageName: this.packageName,
+      });
    }
 
    /**
@@ -5401,6 +5901,14 @@ export class Package implements LoadGatedPackage {
       return this.malloyConfig;
    }
 
+   /** See {@link BuildPlanPackage.getCompileConfig}. */
+   public getCompileConfig(): MalloyConfig {
+      const contract = this.getInputContract();
+      return contract
+         ? contractConfig(this.malloyConfig, contract)
+         : this.malloyConfig;
+   }
+
    /** See {@link BuildPlanPackage.boundTableContract}. */
    public readonly boundTableContract: BoundTableContract = (sourceID) =>
       this.mz.boundTables().boundTableContract(sourceID);
@@ -5554,10 +6062,10 @@ export class Package implements LoadGatedPackage {
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
                adoptExtracts: true,
                // A published version compiles against its contract on a
-               // bind as on a load, and its inputs are checked again
-               // (docs/inputs.md, §4, "On every load").
+               // bind as on a load; its inputs are checked once the
+               // new models serve (docs/inputs.md, §4, "After each load").
                ...(this.getVersionId() !== undefined && this.inputs?.contract
-                  ? { inputs: contractLoadRequest(this.inputs.contract) }
+                  ? { inputs: { contract: this.inputs.contract } }
                   : {}),
             }),
          );
@@ -5656,46 +6164,30 @@ export class Package implements LoadGatedPackage {
                : undefined;
          // Moves the identity as soon as the new models are installed.
          this.adoptOutcomeMetadata(outcome);
-         // The bind's check of the version's inputs: its findings replace the
-         // last check's, and its verdicts follow them; a check that did not
-         // finish keeps each verdict it had.
-         if (outcome.inputs?.findings !== undefined) {
-            const at = new Date();
-            // A bind's check is a load's, whatever check made this copy.
-            this.findingPhase = "load";
-            // A model file still refused (kept by keepLastGoodModels) keeps
-            // its finding; the worker's check reports none for it.
-            const stillRefused = [...this.models.values()].flatMap((m) => {
-               const error = m.getCompilationError();
-               return error instanceof ModelRefusedError ? [error.finding] : [];
-            });
-            this.inputFindings = [
-               ...stillRefused,
-               // The inputs the contract left out still compile live: the
-               // bind's check never covered them either.
+         // The new models start from what the last check found; their own
+         // starts once they serve.
+         this.inputsCheckedNow = false;
+         if (this.inputs?.contract) {
+            this.inputReads = outcome.inputs?.reads ?? [];
+            this.standingFindings = [
+               // A model file still refused (kept by keepLastGoodModels)
+               // keeps its finding.
+               ...[...this.models.values()].flatMap((m) => {
+                  const error = m.getCompilationError();
+                  return error instanceof ModelRefusedError
+                     ? [error.finding]
+                     : [];
+               }),
+               // The inputs the contract left out still compile live.
                ...(this.skippedInputsFinding
                   ? [this.skippedInputsFinding]
                   : []),
-               ...outcome.inputs.findings.map((draft) =>
-                  finishFinding(
-                     draft,
-                     {
-                        environment: this.environmentName,
-                        package: this.packageName,
-                        versionId: this.getVersionId(),
-                     },
-                     at,
-                     this.findingPhase,
-                  ),
-               ),
             ];
-            recordInputCheckIncomplete(
-               incompleteInputCount(this.inputFindings),
+            this.installInputFindings(
+               undefined,
+               new Date(),
+               this.inputVerdicts,
             );
-            this.inputsChecked = true;
-            this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
-            this.applyInputVerdicts(undefined, at);
-            this.inputVerdictsChanged?.(this.inputVerdicts);
          }
          // A version's binding is serving state on its registry row, which a
          // reload keeps; its publisher.json is immutable content. Only a package
@@ -5703,6 +6195,10 @@ export class Package implements LoadGatedPackage {
          if (this.getVersionId() === undefined) {
             this.packageMetadata.manifestLocation =
                outcome.packageMetadata.manifestLocation ?? null;
+            // One that says nothing leaves the last one's, already recorded.
+            this.compile =
+               recompileResult(outcome, this.exploresDeclared()) ??
+               this.compile;
          }
          this.applyDiscoveryPolicyToModels();
          this.applySiblingModelResolverToModels();
@@ -5722,6 +6218,7 @@ export class Package implements LoadGatedPackage {
          models: "installed",
          staged: { models: nextModels, install },
       });
+      this.inputReadsReplaced?.();
       this.reloadedFor = this.reloadKey(compiledFor, requested, {
          from: requested,
          quoted: entries,
@@ -5861,6 +6358,9 @@ export class Package implements LoadGatedPackage {
       );
       // A reload cancelled by now keeps nothing and binds nothing.
       commit();
+      if (this.getVersionId() === undefined) {
+         this.compile = { result: "unread", finishedAt: new Date() };
+      }
       this.recompileFailedWarnings = kept.map(recompileFailedWarning);
       this.keptModelStaleness = {
          message: this.recompileFailedWarnings.map((w) => w.message).join(" "),
@@ -6074,15 +6574,11 @@ export class Package implements LoadGatedPackage {
       for (const [modelPath, next] of nextModels) {
          const error = next.getCompilationError();
          const prior = this.models.get(modelPath);
-         // A file an accepted version's load refused (MODEL_REFUSED) that
-         // still does not compile stays refused, with its finding: a
-         // manifest bind never turns it into a plain compile error. One
-         // that compiles now replaces it.
-         if (
-            error &&
-            prior &&
-            prior.getCompilationError() instanceof ModelRefusedError
-         ) {
+         // A file an accepted version's load refused (MODEL_REFUSED) stays
+         // refused on this copy, with its finding, whether or not it compiles
+         // now: a bind derives no plan, and the one in force was derived
+         // without the file. The version's next load derives one with it.
+         if (prior?.getCompilationError() instanceof ModelRefusedError) {
             nextModels.set(modelPath, prior);
             continue;
          }
@@ -6206,9 +6702,11 @@ export class Package implements LoadGatedPackage {
       // A plan a connection edit made stale may not hold the tables its
       // re-derivation will; recompile, as before, rather than keep them.
       if (this.mz.plan.isStale()) return false;
-      // A model a reload left as a placeholder may compile now.
+      // A model a reload left as a placeholder may compile now. A refused one
+      // stays refused on this copy (keepLastGoodModels), so it asks for none.
       for (const model of this.models.values()) {
-         if (model.getCompilationError()) return false;
+         const error = model.getCompilationError();
+         if (error && !(error instanceof ModelRefusedError)) return false;
       }
       return (
          last.compiledFor === compiledFor &&
@@ -7299,6 +7797,12 @@ export class Package implements LoadGatedPackage {
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
       inheritConnectionConfigs(malloyConfig, getEnvironmentMalloyConfig);
+      // Its own sandbox is looked up.
+      recordConnectionsAsConfigured(malloyConfig, async (name) =>
+         name === PACKAGE_SANDBOX_CONNECTION
+            ? undefined
+            : connectionAsConfigured(getEnvironmentMalloyConfig(), name),
+      );
       // And the environment's session-cap findings (sessions-cap-too-small).
       inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {
@@ -7660,16 +8164,26 @@ export class Package implements LoadGatedPackage {
 }
 
 /**
- * `extracts` answering an undescribable target's readers from `contract`
- * (docs/inputs.md, §5, F-58): under enforce, a published version's readers
- * of an extract whose origin cannot be described compile against the schema
- * its contract captured, so only they are refused.
+ * `extracts` as a load of a published version reads them. Its extracts'
+ * queries compile against its contract, and, under enforce, so do the readers
+ * of one whose origin cannot be described (docs/inputs.md, §5, F-58), so only
+ * they are refused. A version accepted before describes nothing as it loads:
+ * it starts from what its last check found.
  */
-function withContractExtractSchemas(
+function withVersionExtracts(
    extracts: ExtractEnvironment,
-   contract: VersionContract | undefined,
+   inputs: PackageLoadInputs | undefined,
 ): ExtractEnvironment {
-   if (!contract || inputCheckMode() !== "enforce") return extracts;
+   if (!inputs) return extracts;
+   const { contract } = inputs;
+   const version: ExtractEnvironment = {
+      ...extracts,
+      ...(contract ? { answered: contractAnswers(contract) } : {}),
+      ...(inputs.check === "later"
+         ? { lastOriginFindings: inputs.lastCheck?.extracts ?? {} }
+         : {}),
+   };
+   if (!contract || inputCheckMode() !== "enforce") return version;
    const byPath = new Map<string, TableSourceDef>();
    for (const input of contract.inputs) {
       if (input.kind !== "table" || input.schema === undefined) continue;
@@ -7678,9 +8192,9 @@ function withContractExtractSchemas(
          input.schema as TableSourceDef,
       );
    }
-   if (byPath.size === 0) return extracts;
+   if (byPath.size === 0) return version;
    return {
-      ...extracts,
+      ...version,
       contractSchemaOf: (connectionName, qualified) =>
          byPath.get(JSON.stringify([connectionName, qualified.toLowerCase()])),
    };

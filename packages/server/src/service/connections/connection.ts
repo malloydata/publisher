@@ -70,6 +70,7 @@ import {
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../../errors";
+import { unreadableSecretField } from "../../storage/sealed_values";
 import { logAxiosError, logger } from "../../logger";
 import {
    namesSecretConfigValue,
@@ -148,10 +149,12 @@ import {
    type HeldConnection,
    proxyRemoteTypeOf,
    recordConnectionConfigs,
+   recordConnectionsAsConfigured,
    recordConnectionType,
 } from "./connection_type";
 import { POSTGRES } from "./types/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./types/publisher";
+import { refuseUnreadableSecret } from "./unreadable_secret";
 import { SQLSERVER } from "./types/sqlserver";
 import {
    managedCatalogMessage,
@@ -1828,6 +1831,15 @@ export function duckDBDigestUnopened(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
 ): string {
+   const connection = duckDBUnopened(metadata, entry);
+   return secretFreeDigest(connection) ?? connection.getDigest();
+}
+
+/** The connection {@link duckDBDigestUnopened} reads. It runs no statement. */
+function duckDBUnopened(
+   metadata: EnvironmentConnectionMetadata,
+   entry: CoreConnectionEntry,
+): DuckDBConnection {
    const [Class, args] = duckDBServedClass(metadata, entry);
    // The served class with `init()` (the open its constructor starts)
    // replaced by a no-op; every other member is the class's own. Guarded by
@@ -1838,12 +1850,7 @@ export function duckDBDigestUnopened(
    Unopened.prototype = Object.create(Class.prototype, {
       init: { value: () => Promise.resolve() },
    });
-   const connection = Reflect.construct(
-      Class,
-      args,
-      Unopened,
-   ) as DuckDBConnection;
-   return secretFreeDigest(connection) ?? connection.getDigest();
+   return Reflect.construct(Class, args, Unopened) as DuckDBConnection;
 }
 
 /**
@@ -1890,6 +1897,23 @@ export function applyConnectionFingerprint(
       connection.getDigest = () => digest;
    }
    return connection;
+}
+
+/**
+ * `connection` with what its settings say of it recorded: its configured
+ * type, whether it is managed, and its digest.
+ */
+function withConfiguredIdentity(
+   connection: Connection,
+   metadata: EnvironmentConnectionMetadata | undefined,
+): Connection {
+   recordConnectionType(connection, metadata?.apiConnection.type, {
+      managed: metadata?.apiConnection.managed === true,
+      schemas: managedReadSchemas(metadata?.apiConnection ?? {}),
+      config: metadata?.apiConnection,
+      ...proxyRemoteType(connection, metadata?.apiConnection.type),
+   });
+   return applyConnectionFingerprint(connection, metadata);
 }
 
 function isDuckDBConnection(
@@ -2175,6 +2199,12 @@ export function buildEnvironmentMalloyConfig(
    recordConnectionConfigs(
       malloyConfig,
       (name) => assembled.metadata.get(name)?.apiConnection,
+   );
+   // Each connection's facts with nothing opened: what a compile from a
+   // version's input contract needs of it.
+   recordConnectionsAsConfigured(
+      malloyConfig,
+      connectionsAsConfigured(assembled, environmentPath),
    );
    // The attaches the broker refuses (sessions-cap-too-small), for its
    // packages' warnings.
@@ -3122,6 +3152,14 @@ export function buildEnvironmentMalloyConfig(
                   defaultPostgresName ??
                   defaultSqlServerName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
+               // A lookup naming none is the first configured connection's,
+               // so it is refused as that one's is.
+               const opened = name ?? defaultConnectionName;
+               refuseUnreadableSecret(
+                  opened,
+                  getMetadataForLookup(assembled.metadata, opened)
+                     ?.apiConnection,
+               );
                let connection: Connection;
                try {
                   connection = await resolveConnection(name, metadata);
@@ -3152,13 +3190,7 @@ export function buildEnvironmentMalloyConfig(
                // Its configured type, and whether it is `managed`, which a
                // build's eligibility reads (a dialect does not tell DuckDB
                // from DuckLake, nor a managed catalog from another).
-               recordConnectionType(connection, metadata?.apiConnection.type, {
-                  managed: metadata?.apiConnection.managed === true,
-                  schemas: managedReadSchemas(metadata?.apiConnection ?? {}),
-                  config: metadata?.apiConnection,
-                  ...proxyRemoteType(connection, metadata?.apiConnection.type),
-               });
-               return applyConnectionFingerprint(connection, metadata);
+               return withConfiguredIdentity(connection, metadata);
             },
          };
       },
@@ -3170,6 +3202,10 @@ export function buildEnvironmentMalloyConfig(
    const declarations: (() => Promise<void>)[] = [];
    if (origin === "connection" && !probe) {
       for (const [name, metadata] of assembled.metadata) {
+         // Its lookup refuses it (ConnectionSecretUnreadableError).
+         if (unreadableSecretField(metadata.apiConnection) !== undefined) {
+            continue;
+         }
          if (metadata.apiConnection.type === SQLSERVER.type) {
             // The connection a lookup will use, built now and joined.
             try {
@@ -3409,16 +3445,78 @@ async function testDuckDBConnection(
  * `error` with its message redacted as a connection-test failure is
  * (`redactTestFailure`): the credential values `config` carries, then secret
  * shapes. Opening a connection fails with the driver's text, which an author
- * now reads at the model line, so it gets the test path's treatment. The
- * error object is kept, so its type and cause still classify it; hosts and
- * ports stay readable, as in the test path, since they tell a wrong host from
- * a wrong password.
+ * now reads at the model line, so it gets the test path's treatment. So do its
+ * stack and each cause, which a log prints with it. The error objects are
+ * kept, so their types and causes still classify the failure; one that cannot
+ * be changed (a frozen error) is answered as a masked copy of its type, with
+ * its code. Hosts and ports stay readable, as in the test path, since they
+ * tell a wrong host from a wrong password.
  */
 export function redactLookupFailure(error: unknown, config: unknown): unknown {
    if (!(error instanceof Error) || config === undefined) return error;
-   const redacted = redactTestFailure(error.message, config);
-   if (redacted !== error.message) error.message = redacted;
-   return error;
+   return maskedFailure(error, config, new Map());
+}
+
+/** The parts of an error {@link redactLookupFailure} masks. */
+const MASKED_PARTS = ["message", "stack", "cause"] as const;
+
+/**
+ * `value`, an error or a cause, masked in place; or its masked copy when it
+ * cannot be. `seen` maps each object met to what stands for it, so a cause
+ * that leads back to its own error ends the walk.
+ */
+function maskedFailure(
+   value: unknown,
+   config: unknown,
+   seen: Map<object, object>,
+): unknown {
+   if (typeof value === "string") return redactTestFailure(value, config);
+   if (!value || typeof value !== "object") return value;
+   const known = seen.get(value);
+   if (known) return known;
+   const target = canMask(value) ? value : unfrozenCopy(value);
+   seen.set(value, target);
+   for (const key of MASKED_PARTS) {
+      const part = (value as Record<string, unknown>)[key];
+      const masked = maskedFailure(part, config, seen);
+      if (masked === (target as Record<string, unknown>)[key]) continue;
+      // Defined, not assigned: some errors' message is only a getter.
+      Object.defineProperty(target, key, {
+         value: masked,
+         configurable: true,
+         writable: true,
+         enumerable: false,
+      });
+   }
+   return target;
+}
+
+/** Whether each of {@link MASKED_PARTS} of `value` can be redefined. */
+function canMask(value: object): boolean {
+   return (
+      Object.isExtensible(value) &&
+      MASKED_PARTS.every(
+         (key) =>
+            Object.getOwnPropertyDescriptor(value, key)?.configurable !== false,
+      )
+   );
+}
+
+/** A copy of `value`, of its type and with its other own properties. */
+function unfrozenCopy(value: object): object {
+   const copy: object = value instanceof Error ? new Error() : {};
+   Object.setPrototypeOf(copy, Object.getPrototypeOf(value));
+   const own = Object.getOwnPropertyDescriptors(value);
+   for (const key of Reflect.ownKeys(own)) {
+      if ((MASKED_PARTS as readonly PropertyKey[]).includes(key)) continue;
+      Object.defineProperty(copy, key, {
+         value: (value as Record<PropertyKey, unknown>)[key],
+         configurable: true,
+         writable: true,
+         enumerable: own[key as string].enumerable ?? false,
+      });
+   }
+   return copy;
 }
 
 /**
@@ -3648,6 +3746,81 @@ function withoutStandingSessions(
 }
 
 /**
+ * Each of an environment's connections as configured
+ * ({@link connectionAsConfigured}), built as its digest is read
+ * ({@link connectionDigestReaders}): never opened, attached or tunneled, and
+ * closed at once where its driver made a pool. Built once per name, so what
+ * is cached against one stays valid while the configuration does. A failure
+ * is redacted as a lookup's is ({@link redactLookupFailure}).
+ */
+export function connectionsAsConfigured(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   environmentPath: string,
+): (name: string) => Promise<Connection | undefined> {
+   const built = new Map<string, Promise<Connection>>();
+   const build = async (
+      name: string,
+      metadata: EnvironmentConnectionMetadata,
+   ): Promise<Connection> => {
+      const entry = assembled.pojo.connections[name];
+      if (buildsWithMalloyDuckDB(entry)) {
+         return withConfiguredIdentity(
+            duckDBUnopened(metadata, entry as CoreConnectionEntry),
+            metadata,
+         );
+      }
+      const connection = metadata.proxy
+         ? buildProxiedPostgresConnection(metadata, {
+              host: "localhost",
+              port: 0,
+              close: async () => undefined,
+              onClose: () => undefined,
+           })
+         : await unopenedConfig(
+              assembled,
+              environmentPath,
+           ).connections.lookupConnection(name);
+      withConfiguredIdentity(connection, metadata);
+      const digest = await connection.getDigest();
+      connection.getDigest = () => digest;
+      await connection.close().catch(() => undefined);
+      return connection;
+   };
+   return async (name) => {
+      const metadata = assembled.metadata.get(name);
+      // A proxy's dialect and digest are its remote's to give.
+      if (!metadata) return undefined;
+      // As its lookup does: a version's compile from its input contract opens
+      // no connection, and its digest without the secret may not be its own.
+      refuseUnreadableSecret(name, metadata.apiConnection);
+      if (metadata.apiConnection.type === PUBLISHER.type) return undefined;
+      let connection = built.get(name);
+      if (!connection) {
+         connection = build(name, metadata).catch((error: unknown) => {
+            throw redactLookupFailure(error, metadata.apiConnection);
+         });
+         built.set(name, connection);
+         connection.catch(() => built.delete(name));
+      }
+      return connection;
+   };
+}
+
+/** A config whose lookups construct each connection and open none. */
+function unopenedConfig(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   environmentPath: string,
+): MalloyConfig {
+   return new MalloyConfig(
+      { connections: withoutStandingSessions(assembled.pojo.connections) },
+      {
+         config: contextOverlay({ rootDirectory: environmentPath }),
+         gcpImpersonation: gcpImpersonationOverlay(),
+      },
+   );
+}
+
+/**
  * How each of an environment's connections' digests is read for
  * connection_digest_peers.ts, without opening it: its `fingerprint` from
  * config; a DuckDB-backed one's (plain, MotherDuck, Azure-attached, DuckLake)
@@ -3665,13 +3838,7 @@ export function connectionDigestReaders(
 ): DigestConnection[] {
    let unwrapped: MalloyConfig | undefined;
    const constructed = () =>
-      (unwrapped ??= new MalloyConfig(
-         { connections: withoutStandingSessions(assembled.pojo.connections) },
-         {
-            config: contextOverlay({ rootDirectory: environmentPath }),
-            gcpImpersonation: gcpImpersonationOverlay(),
-         },
-      ));
+      (unwrapped ??= unopenedConfig(assembled, environmentPath));
    return [...assembled.metadata.values()].flatMap((m) => {
       const name = m.apiConnection.name;
       if (!name) return [];
@@ -3691,6 +3858,18 @@ export function connectionDigestReaders(
          (assembled.pojo.connections[name] as { is?: unknown } | undefined)
             ?.is ?? "unknown",
       );
+      if (unreadableSecretField(m.apiConnection) !== undefined) {
+         // A BigQuery key can name the project its digest hashes: without
+         // it the digest is not known, so it counts as unread.
+         return [
+            {
+               name,
+               family,
+               digest: async () =>
+                  refuseUnreadableSecret(name, m.apiConnection) as never,
+            },
+         ];
+      }
       if (buildsWithMalloyDuckDB(assembled.pojo.connections[name])) {
          // DuckLake, Azure-attached, plain and MotherDuck: the class it is
          // served through, constructed with its open skipped, so no file is

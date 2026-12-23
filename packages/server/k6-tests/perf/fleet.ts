@@ -14,7 +14,15 @@
 // docs/load-test.md for what each scenario is meant to falsify.
 
 import { spawn, spawnSync } from "bun";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import {
+   cpSync,
+   existsSync,
+   mkdirSync,
+   mkdtempSync,
+   readFileSync,
+   rmSync,
+   writeFileSync,
+} from "fs";
 import os from "os";
 import path from "path";
 import {
@@ -59,6 +67,7 @@ import {
 } from "./lib/catalog.ts";
 import {
    loadedVersions,
+   m0Manifest,
    M0_ROWS,
    M0_SHAPES,
    m0Versions,
@@ -67,6 +76,7 @@ import {
    type M0Result,
    type M0Shape,
 } from "./lib/m0.ts";
+import type { HeapProbe } from "./lib/heap-probe.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(K6_DIR, "..", "..", "..");
@@ -172,6 +182,10 @@ export interface FleetOptions {
    /** Admin URL of a Postgres to put the catalog on and count its statements. */
    storePostgres?: string;
    m0Shapes: M0Shape[];
+   m0Load: "query" | "read";
+   m0Roots?: string;
+   /** Bytes; Infinity when no limit was given. */
+   m0MaxRssBytes: number;
 }
 
 const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
@@ -186,11 +200,15 @@ const USAGE = `usage: bun perf/fleet.ts <tenants|scale|churn|all> [options]
   --skew S                      Zipf exponent of tenant traffic (default 1.1)
   --hot-share F                 share of traffic the hot set carries (default 0.8)
   --tenant-mix a,b,…            tenants request mix, 10 weights (see tenants.ts)
-  --steps 10,100,1000           scale: packages per step
+  --steps 10,100,1000|none      scale: packages per step; none runs M0 and the fingerprint probe alone
   --versions V                  versions per package (scale) and template versions (churn)
   --version-steps 1,10,50,100   scale, M0: loaded versions of one package at each step
   --m0-preset small|medium|large   scale, M0: the package the versions are of (size's default)
-  --m0-shapes identical,changed|none   scale, M0: which version shapes (default both)
+  --m0-shapes identical,changed,unbound,bound|none   scale, M0: which version shapes (default all; lib/m0.ts)
+  --m0-load query|read          scale, M0: load a version with a query, or with a package read that queries nothing (default query)
+  --m0-roots DIR                scale, M0: keep each shape's published server root there, so an interrupted
+                                publish resumes and a repeat skips it (default: publish afresh)
+  --m0-max-rss-mib N            scale, M0: load no further version once the server's RSS passes N, and say so (default no limit)
   --fingerprint-loads N         scale, #1727: loads per variant in the entity fingerprint probe (0 skips)
   --store-postgres URL          put the catalog on Postgres (a fresh database per server root)
                                 and count catalog statements per request (docs/load-test.md)
@@ -234,7 +252,7 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
    const num = (k: string, fallback: number, min: number): number => {
       const raw = one(k);
       const n = raw === undefined ? fallback : Number(raw);
-      if (!Number.isFinite(n) || n < min) {
+      if ((raw !== undefined && !Number.isFinite(n)) || n < min) {
          throw new Error(`--${k} must be a number >= ${min}, got ${raw}`);
       }
       return n;
@@ -272,7 +290,10 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       durationS: num("duration", base.durationS, 1),
       rate: num("rate", base.rate, 1),
       vus: num("vus", base.vus, 1),
-      steps: ints("steps", base.steps).sort((a, b) => a - b),
+      steps:
+         one("steps") === "none"
+            ? []
+            : ints("steps", base.steps).sort((a, b) => a - b),
       versions: num("versions", base.versions, 1),
       churnVus: num("churn-vus", base.churnVus, 1),
       versionSteps: ints("version-steps", base.versionSteps).sort(
@@ -291,6 +312,10 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
               }
               return s as M0Shape;
            });
+   const m0Load = one("m0-load") ?? "query";
+   if (m0Load !== "query" && m0Load !== "read") {
+      throw new Error(`--m0-load must be query or read, got ${m0Load}`);
+   }
    const mix = (one("size-mix") ?? "70,25,5").split(",").map(Number);
    if (mix.length !== 3 || mix.some((w) => !(w >= 0))) {
       throw new Error("--size-mix needs three non-negative weights");
@@ -338,6 +363,9 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       maxErrorRate: one("max-error-rate") ?? "0.05",
       storePostgres: one("store-postgres"),
       m0Shapes,
+      m0Load,
+      m0Roots: one("m0-roots") && path.resolve(one("m0-roots")!),
+      m0MaxRssBytes: num("m0-max-rss-mib", Infinity, 1) * 2 ** 20,
    };
 }
 
@@ -1198,8 +1226,8 @@ class Runner {
          this.m0.push(
             await m0Probe(
                {
-                  start: (root, config, init, log) =>
-                     this.start("scale", root, config, init, log),
+                  start: (root, config, init, log, env) =>
+                     this.start("scale", root, config, init, log, env),
                   stop: () => this.stop(),
                   tmp: this.tmp,
                },
@@ -1219,10 +1247,13 @@ function median(xs: Array<number | undefined>): number | undefined {
    return v.length === 0 ? undefined : v[Math.floor((v.length - 1) / 2)];
 }
 
+/** Where the heap probe answers: beside the server's own ports. */
+const HEAP_PROBE = path.join(import.meta.dir, "lib", "heap-probe.ts");
+
 /**
  * scale, M0: publish one package as max(versionSteps) versions, restart warm,
- * then load versions one by one (a query names each, which is what loads a
- * version), recording memory at each step. Exported for Runner only.
+ * then load versions one by one, recording memory at each step; then query
+ * every loaded version, then delete all but the last. Exported for Runner only.
  */
 async function m0Probe(
    r: {
@@ -1231,6 +1262,7 @@ async function m0Probe(
          config: string,
          init: boolean,
          log: string,
+         env: Record<string, string>,
       ) => Promise<Server>;
       stop: () => Promise<void>;
       tmp: string;
@@ -1243,7 +1275,18 @@ async function m0Probe(
    const v = await m0Versions(o.dataDir, o.preset.m0Preset, shape, max, o.seed);
    const env = "m0";
    const pkg = "pkg";
-   const configPath = path.join(r.tmp, `m0-${shape}.config.json`);
+   // The server records its root's path, so a kept root is always run in one
+   // place: published there once, copied aside, and put back for each repeat.
+   const home = o.m0Roots ?? r.tmp;
+   const root = path.join(home, `m0-${o.preset.m0Preset}-${shape}-${max}`);
+   const kept = `${root}.published`;
+   const progress = `${root}.progress`;
+   mkdirSync(home, { recursive: true });
+   const published = existsSync(progress)
+      ? Number(readFileSync(progress, "utf8"))
+      : 0;
+   if (published === 0) rmSync(root, { recursive: true, force: true });
+   const configPath = `${root}.config.json`;
    writeFileSync(
       configPath,
       JSON.stringify({
@@ -1252,53 +1295,131 @@ async function m0Probe(
             {
                name: env,
                packages: [{ name: pkg, location: v.dirs[0] }],
-               connections: [],
+               connections: v.connections,
             },
          ],
       }),
    );
-   const root = path.join(r.tmp, `m0-${shape}-root`);
    const failures: string[] = [];
    console.log(
       `[fleet] scale M0: ${o.preset.m0Preset} package, ${shape} versions, steps ${steps.join(",")}`,
    );
-   let server = await r.start(root, configPath, true, `m0-${shape}.server.log`);
-   const t0 = Date.now();
-   for (const dir of v.dirs.slice(1)) {
-      const res = await fetch(
-         `${server.baseUrl}/api/v0/environments/${env}/packages`,
-         {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name: pkg, location: dir }),
-         },
+   // The probe reads the engine Bun runs on, so only the local build under it
+   // is probed; a release answers with its own gauges.
+   const probePort = Math.max(o.port, o.mcpPort) + 1;
+   const probed = o.server.kind === "local";
+   const start = (init: boolean, log: string): Promise<Server> =>
+      r.start(root, configPath, init, log, {
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         ...(probed
+            ? {
+                 // `bun run` reads a preload given as a separate word as its script.
+                 BUN_OPTIONS: `--preload=${HEAP_PROBE}`,
+                 M0_PROBE_PORT: String(probePort),
+              }
+            : {}),
+      });
+   let server!: Server;
+   const pkgUrl = () =>
+      `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}`;
+   const send = async (
+      what: string,
+      url: string,
+      method = "GET",
+      body?: unknown,
+   ): Promise<string | undefined> => {
+      const res = await fetch(url, {
+         method,
+         ...(body
+            ? {
+                 headers: { "content-type": "application/json" },
+                 body: JSON.stringify(body),
+              }
+            : {}),
+      });
+      const text = await res.text();
+      if (res.ok) return text;
+      failures.push(`${what}: ${res.status} ${text.slice(0, 200)}`);
+      return undefined;
+   };
+   const query = (versionId: string, malloy: string) =>
+      send(
+         `query ${versionId}`,
+         `${pkgUrl()}/models/index.malloy/query`,
+         "POST",
+         { query: malloy, versionId, compactJson: true },
       );
-      if (!res.ok)
-         failures.push(
-            `publish ${path.basename(dir)}: ${res.status} ${(await res.text()).slice(0, 200)}`,
+
+   const t0 = Date.now();
+   if (published < max) {
+      server = await start(published === 0, `m0-${shape}.server.log`);
+   }
+   for (let k = published + 1; k <= max; k++) {
+      const versionId = `1.0.${k}`;
+      if (k > 1) {
+         await send(
+            `publish ${versionId}`,
+            `${pkgUrl()}`.replace(/\/[^/]+$/, ""),
+            "POST",
+            {
+               name: pkg,
+               location: v.dirs[k - 1],
+            },
          );
-      else await res.arrayBuffer();
+      }
+      if (shape === "bound") {
+         const plan = await send(
+            `plan ${versionId}`,
+            `${pkgUrl()}/build-plan?versionId=${versionId}`,
+         );
+         const manifest = path.join(
+            home,
+            `m0-${o.preset.m0Preset}-manifest-${k}.json`,
+         );
+         writeFileSync(
+            manifest,
+            JSON.stringify(m0Manifest(JSON.parse(plan ?? "{}"), v.tables)),
+         );
+         await send(
+            `bind ${versionId}`,
+            `${pkgUrl()}/versions/${versionId}/manifest`,
+            "PUT",
+            { manifestLocation: manifest },
+         );
+      }
+      if (failures.length === 0) writeFileSync(progress, String(k));
+      // A publish leaves its version loaded, so publishing many would pass
+      // the limit before the measurement starts: drop them with a restart.
+      if (serverRssBytes(server.proc.pid) > o.m0MaxRssBytes / 2) {
+         await r.stop();
+         server = await start(false, `m0-${shape}.publish-${k}.server.log`);
+      }
    }
    const publishMs = Date.now() - t0;
    await r.stop();
+   if (o.m0Roots) {
+      if (!existsSync(kept)) {
+         cpSync(root, kept, { recursive: true, verbatimSymlinks: true });
+      } else {
+         rmSync(root, { recursive: true, force: true });
+         cpSync(kept, root, { recursive: true, verbatimSymlinks: true });
+      }
+   }
 
    // Warm start: nothing is loaded until a request names it.
-   server = await r.start(
-      root,
-      configPath,
-      false,
-      `m0-${shape}.warm.server.log`,
-   );
+   server = await start(false, `m0-${shape}.warm.server.log`);
    const sample = async (): Promise<Omit<M0Point, "versions" | "loadMs">> => {
       await sleep(1000);
       const rss: number[] = [];
       const heap: Array<number | undefined> = [];
+      const inWorkers: Array<number | undefined> = [];
       const ext: Array<number | undefined> = [];
       for (let i = 0; i < 3; i++) {
          if (i) await sleep(300);
          rss.push(serverRssBytes(server.proc.pid));
          const text = await metricsText(server);
          heap.push(promSum(text, "publisher_heap_used_bytes"));
+         inWorkers.push(promSum(text, "publisher_load_worker_heap_used_bytes"));
          // RSS less the JS heap. The governor exports it as
          // publisher_memory_native_bytes only while it runs, so the harness
          // computes the same thing from the two it always has.
@@ -1313,67 +1434,112 @@ async function m0Probe(
          loaded: loadedVersions(status, env, pkg),
          rssBytes: median(rss)!,
          heapBytes: median(heap),
+         loadWorkerHeapBytes: median(inWorkers),
          externalBytes: median(ext),
+         ...(probed
+            ? {
+                 retained: await getJson<HeapProbe>(
+                    `http://127.0.0.1:${probePort}/`,
+                 ),
+              }
+            : {}),
       };
    };
    const idle = await sample();
    const points: M0Point[] = [];
+   const loadedIds: string[] = [];
+   let stopped: string | undefined;
    let next = 1;
    for (const step of steps) {
       const t1 = Date.now();
-      for (; next <= step; next++) {
-         const res = await fetch(
-            `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}/models/index.malloy/query`,
-            {
-               method: "POST",
-               headers: { "content-type": "application/json" },
-               body: JSON.stringify({
-                  query: `run: ${v.source} -> kpis`,
-                  versionId: `1.0.${next}`,
-                  compactJson: true,
-               }),
-            },
-         );
-         if (!res.ok)
-            failures.push(
-               `load 1.0.${next}: ${res.status} ${(await res.text()).slice(0, 200)}`,
-            );
-         else await res.arrayBuffer();
+      for (; next <= step && !stopped; next++) {
+         const rss = serverRssBytes(server.proc.pid);
+         if (rss > o.m0MaxRssBytes) {
+            stopped = `${next - 1} versions loaded, RSS ${(rss / 2 ** 20).toFixed(0)} MiB over --m0-max-rss-mib`;
+            break;
+         }
+         const id = `1.0.${next}`;
+         const ok =
+            o.m0Load === "read"
+               ? await send(`load ${id}`, `${pkgUrl()}?versionId=${id}`)
+               : await query(id, `run: ${v.source} -> kpis`);
+         if (ok !== undefined) loadedIds.push(id);
       }
       const loadMs = Date.now() - t1;
-      const point = { versions: step, loadMs, ...(await sample()) };
+      const point = { versions: next - 1, loadMs, ...(await sample()) };
       points.push(point);
       console.log(
-         `[fleet]   ${step} version(s) asked, ${point.loaded} loaded: RSS ${(point.rssBytes / 2 ** 20).toFixed(0)} MiB, heap ${point.heapBytes === undefined ? "–" : (point.heapBytes / 2 ** 20).toFixed(0)} MiB`,
+         `[fleet]   ${point.versions} version(s) asked, ${point.loaded} loaded: RSS ${mib(point.rssBytes)} MiB, heap ${mib(point.heapBytes)} MiB (load workers ${mib(point.loadWorkerHeapBytes)}), retained heap ${mib(point.retained?.heapBytes)} MiB, ${point.loadMs} ms`,
       );
+      if (stopped) {
+         console.log(`[fleet]   stopped: ${stopped}`);
+         break;
+      }
    }
+   // What use adds: the serving models a version builds as it is queried.
+   const spread = v.sources.filter(
+      (_, i) => i % Math.max(1, Math.floor(v.sources.length / 8)) === 0,
+   );
+   for (const id of loadedIds) {
+      if (serverRssBytes(server.proc.pid) > o.m0MaxRssBytes) {
+         stopped ??= `querying, at ${id}`;
+         break;
+      }
+      for (const s of spread.slice(0, 8)) {
+         await query(id, `run: ${s} -> by_category_region`);
+      }
+      if (shape === "bound") {
+         const text = await query(
+            id,
+            `run: ${v.tables[0]!.source} -> { select: * }`,
+         );
+         const from = (JSON.parse(text ?? "{}") as { servedFrom?: unknown })
+            .servedFrom;
+         if (from !== "database") {
+            failures.push(`${id} is not bound: servedFrom ${String(from)}`);
+         }
+      }
+   }
+   const queried = await sample();
+   // What unloading gives back. A DELETE unloads the version first, and v0
+   // has no route that unloads one alone.
+   for (const id of loadedIds.slice(0, -1)) {
+      await send(`delete ${id}`, `${pkgUrl()}/versions/${id}`, "DELETE");
+   }
+   // An unloaded version's connections drain for 30 s before they close
+   // (RETIRED_CONNECTION_DRAIN_MS), and what holds them holds the version.
+   await sleep(40_000);
+   const freed = await sample();
    await r.stop();
    // The warm start is a point too: it holds what it loaded at boot.
    const all = [idle, ...points];
-   const xs = all.map((p) => p.loaded);
+   const per = (read: (p: (typeof all)[number]) => number | undefined) =>
+      slope(
+         all.map((p) => p.loaded),
+         all.map(read),
+      );
    return {
       preset: o.preset.m0Preset,
       shape,
       points,
       idle,
       perVersion: {
-         rss: slope(
-            xs,
-            all.map((p) => p.rssBytes),
-         ),
-         heap: slope(
-            xs,
-            all.map((p) => p.heapBytes),
-         ),
-         external: slope(
-            xs,
-            all.map((p) => p.externalBytes),
-         ),
+         rss: per((p) => p.rssBytes),
+         heap: per((p) => p.heapBytes),
+         external: per((p) => p.externalBytes),
+         retainedHeap: per((p) => p.retained?.heapBytes),
+         retainedExternal: per((p) => p.retained?.externalBytes),
       },
+      queried,
+      freed,
+      ...(stopped ? { stopped } : {}),
       publishMs,
       failures,
    };
 }
+
+const mib = (b: number | undefined): string =>
+   b === undefined ? "–" : (b / 2 ** 20).toFixed(0);
 
 export async function runFleet(o: FleetOptions): Promise<string> {
    if (o.server.kind === "local" && !Bun.file(SERVER_ENTRY).size) {

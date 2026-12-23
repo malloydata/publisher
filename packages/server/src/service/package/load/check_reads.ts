@@ -8,7 +8,9 @@
  * (decided 2026-12-12).
  */
 
+import type { FetchSchemaOptions, InfoConnection } from "@malloydata/malloy";
 import { databaseBusyMarker } from "../../../errors";
+import { logger } from "../../../logger";
 import { within } from "../../core/deadline";
 import {
    affirmativeUnreadCode,
@@ -18,6 +20,10 @@ import {
    type LiveRelation,
 } from "../../inputs/binding_check";
 import type { InputContract } from "../../inputs/contract";
+import {
+   hasUncachedSchemaRead,
+   uncachedReader,
+} from "../../inputs/uncached_schema_read";
 import { isFailedRead } from "../../materialization/domain/types";
 import type { UpstreamSchemaReading } from "../../materialization/domain/upstream_schemas";
 import { isTransientDatabaseMessage } from "../../../transient_database_errors";
@@ -232,4 +238,64 @@ export function thrownCheckProblems(
          line: p.at?.range.start.line,
       }));
    return errors.length > 0 ? errors : undefined;
+}
+
+/**
+ * The binding check's read of `tables`, which never changes what a later
+ * compile on the connection reads: past and without writing its schema cache
+ * where the connection allows ({@link uncachedReader}); on one that overrides
+ * Malloy's fetch, from its cache with no refresh.
+ */
+export async function diagnosticTableRead(
+   conn: unknown,
+   tables: Record<string, string>,
+   options: FetchSchemaOptions = {},
+): Promise<{
+   schemas: Record<string, unknown>;
+   errors: Record<string, string>;
+}> {
+   const uncached = uncachedReader(conn);
+   if (uncached) return uncached.tables(tables);
+   // A connection that overrides the cached fetch (an extract binding's)
+   // reads fresh through its own resolution (docs/inputs.md).
+   if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
+   notCheckedFresh(conn);
+   return (conn as InfoConnection).fetchSchemaForTables(
+      tables,
+      withoutRefresh(options),
+   );
+}
+
+/** {@link diagnosticTableRead} for an `.sql()` source's output. */
+export async function diagnosticSqlRead(
+   conn: unknown,
+   sentence: Parameters<InfoConnection["fetchSchemaForSQLStruct"]>[0],
+   options: FetchSchemaOptions = {},
+): Promise<{ structDef?: unknown; error?: string }> {
+   const uncached = uncachedReader(conn);
+   if (uncached) return uncached.sql(sentence);
+   if (hasUncachedSchemaRead(conn)) return conn.uncachedSqlRead(sentence);
+   notCheckedFresh(conn);
+   return (conn as InfoConnection).fetchSchemaForSQLStruct(
+      sentence,
+      withoutRefresh(options),
+   );
+}
+
+function withoutRefresh(options: FetchSchemaOptions): FetchSchemaOptions {
+   const rest = { ...options };
+   delete rest.refreshTimestamp;
+   return rest;
+}
+
+/** Logged once per connection: its binding check reads its cached schemas. */
+const cachedCheckLogged = new WeakSet<object>();
+function notCheckedFresh(conn: unknown): void {
+   if (typeof conn !== "object" || conn === null) return;
+   if (cachedCheckLogged.has(conn)) return;
+   cachedCheckLogged.add(conn);
+   logger.info(
+      "The binding check reads this connection's cached schemas, not fresh ones: its fetch is its own, and a fresh read would refresh the schemas its compiles read",
+      { connectionName: (conn as { name?: unknown }).name },
+   );
 }

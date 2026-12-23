@@ -1,19 +1,22 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { FENCE_KEY, isFence } from "../../service/materialization/domain/fence";
 import {
    BuildManifestResult,
    INTERRUPTED_RUN_METADATA,
    Materialization,
    MaterializationListOptions,
    MaterializationStatus,
+   MaterializationTargetPhase,
    MaterializationUpdate,
 } from "../DatabaseInterface";
 import {
    ACTIVE_RUN_STATUSES,
    isActiveRun,
 } from "../../service/materialization/domain/types";
-import type { CatalogDriver } from "../catalog_driver";
+import { generationsRecordedBy } from "../../service/materialization/domain/serving_line";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { logger } from "../../logger";
 import { newId, Row, rowRevision, rowTimestamps, updateRowSql } from "./rows";
 import {
@@ -61,6 +64,24 @@ function controlField(
    const value = metadata?.[key];
    return typeof value === "string" ? value : null;
 }
+
+/** A fenced run's epoch from its metadata (`metadata.fence`), as its column holds it. */
+function hostFence(metadata: Record<string, unknown> | null): number | null {
+   const value = metadata?.[FENCE_KEY];
+   return isFence(value) ? value : null;
+}
+
+/**
+ * The target phases a lease renewal advances `updated_at` on: a build that
+ * has begun and not settled. `parked` is a swap's settle, `swapping` on the
+ * wire.
+ */
+const IN_FLIGHT_TARGET_PHASES: readonly MaterializationTargetPhase[] = [
+   "building",
+   "built",
+   "swapping",
+   "parked",
+];
 
 /**
  * DuckDB-backed repository for package materializations.
@@ -118,7 +139,7 @@ export class MaterializationRepository {
    }
 
    /**
-    * `created_at` of the newest scheduler-fired (metadata.trigger `scheduler`)
+    * `created_at` of the newest scheduler-fired (trigger `scheduler`)
     * materialization for (env, package), or null if none. The standalone
     * scheduler re-anchors `nextFireAt` to `nextAfter(lastScheduledFire)` so a
     * restart fires exactly one catch-up instead of skipping the occurrence.
@@ -132,7 +153,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND coalesce(trigger, metadata->>'trigger') = 'scheduler'
+             AND trigger = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -141,6 +162,23 @@ export class MaterializationRepository {
             : [environmentId, packageName],
       );
       return row?.created_at ? new Date(row.created_at as string) : null;
+   }
+
+   /**
+    * The newest host fence a run of (env, package) carried, or
+    * undefined when no run of it was fenced.
+    */
+   async newestHostFence(
+      environmentId: string,
+      packageName: string,
+   ): Promise<number | undefined> {
+      const row = await this.db.get<{ fence: unknown }>(
+         `SELECT max(host_fence) AS fence FROM materializations
+           WHERE environment_id = ? AND package_name = ?`,
+         [environmentId, packageName],
+      );
+      const fence = row?.fence == null ? undefined : Number(row.fence);
+      return fence !== undefined && isFence(fence) ? fence : undefined;
    }
 
    async getById(id: string): Promise<Materialization | null> {
@@ -196,28 +234,31 @@ export class MaterializationRepository {
       const metadataJson = metadata ? JSON.stringify(metadata) : null;
 
       try {
-         const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+         const rows = await this.writeRaisingMarks({ metadata }, (db) =>
+            db.all<Row>(
+               `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at, trigger, mode, scope, host_fence)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *`,
-            [
-               id,
-               environmentId,
-               packageName,
-               status,
-               activeKey,
-               metadataJson,
-               iso,
-               iso,
-               options.version ?? null,
-               holdsLease ? ownerOf(this.lease) : null,
-               holdsLease ? this.leaseExpiry() : null,
-               // The run's control fields as columns; the metadata keeps them
-               // for the release before.
-               controlField(metadata, "trigger"),
-               controlField(metadata, "mode"),
-               controlField(metadata, "scope"),
-            ],
+               [
+                  id,
+                  environmentId,
+                  packageName,
+                  status,
+                  activeKey,
+                  metadataJson,
+                  iso,
+                  iso,
+                  options.version ?? null,
+                  holdsLease ? ownerOf(this.lease) : null,
+                  holdsLease ? this.leaseExpiry() : null,
+                  // The run's control fields as columns, which are what is read;
+                  // the metadata keeps them for the release before.
+                  controlField(metadata, "trigger"),
+                  controlField(metadata, "mode"),
+                  controlField(metadata, "scope"),
+                  hostFence(metadata),
+               ],
+            ),
          );
          return mapRow(rows[0]);
       } catch (err) {
@@ -242,11 +283,63 @@ export class MaterializationRepository {
          id,
          ...updateColumns(updates),
       );
-      const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
+      const rows = await this.writeRaisingMarks(updates, (db) =>
+         db.all<Row>(`${sql} RETURNING *`, params),
+      );
       if (rows.length === 0) {
          throw new Error(`Materialization ${id} not found after update`);
       }
       return mapRow(rows[0]);
+   }
+
+   /**
+    * Run `write`, a statement returning the run's row, and, when `updates`
+    * writes metadata or a manifest that records a generation (its write
+    * records, its entries), raise the package's generation marks to each,
+    * in the same transaction ({@link raiseGenerationMarks}).
+    */
+   private async writeRaisingMarks(
+      updates: MaterializationUpdate,
+      write: (db: CatalogQueries) => Promise<Row[]>,
+   ): Promise<Row[]> {
+      const recorded = generationsRecordedBy({
+         metadata: updates.metadata ?? null,
+         manifest: updates.manifest ?? null,
+      });
+      if (recorded.length === 0) return write(this.db);
+      return this.db.transaction(async (tx) => {
+         const rows = await write(tx);
+         if (rows.length > 0) {
+            await raiseGenerationMarks(
+               tx,
+               rows[0].environment_id as string,
+               rows[0].package_name as string,
+               recorded,
+            );
+         }
+         return rows;
+      });
+   }
+
+   /**
+    * The highest generation any run of `packageName` in `environmentId`
+    * recorded writing at each address, kept past every run delete
+    * ({@link raiseGenerationMarks}): what a standalone run mints past beside
+    * its run history.
+    */
+   async generationMarks(
+      environmentId: string,
+      packageName: string,
+   ): Promise<{ address: string; generation: number }[]> {
+      const rows = await this.db.all<Row>(
+         `SELECT address, generation FROM stored_generation_marks
+           WHERE environment_id = ? AND package_name = ?`,
+         [environmentId, packageName],
+      );
+      return rows.map((row) => ({
+         address: row.address as string,
+         generation: Number(row.generation),
+      }));
    }
 
    /**
@@ -287,7 +380,9 @@ export class MaterializationRepository {
                  params: [...fromStatuses, whileLatest],
               },
       );
-      const rows = await this.db.all<Row>(`${sql} RETURNING *`, params);
+      const rows = await this.writeRaisingMarks(updates, (db) =>
+         db.all<Row>(`${sql} RETURNING *`, params),
+      );
       return rows.length > 0 ? mapRow(rows[0]) : null;
    }
 
@@ -346,17 +441,36 @@ export class MaterializationRepository {
 
    /**
     * Extend the lease of run `id` while it is active and this process holds
-    * it. False when the run is no longer active or another owner holds it.
+    * it, and in the same transaction move `updated_at` of each of its targets
+    * in flight (`building`, `built`, `swapping`, `parked`) to now: the
+    * heartbeat a reader tells a live build from a stopped process by. It
+    * proves only that this process renewed the lease, not that a statement
+    * advanced. False when the run is no longer active or another owner holds
+    * it, and then no target is touched.
     */
    async renewLease(id: string): Promise<boolean> {
       const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
-      const rows = await this.db.all<Row>(
-         `UPDATE materializations SET lease_expires_at = ?
-           WHERE id = ? AND lease_owner = ? AND status IN (${placeholders})
-           RETURNING id`,
-         [this.leaseExpiry(), id, ownerOf(this.lease), ...ACTIVE_RUN_STATUSES],
-      );
-      return rows.length > 0;
+      const now = this.lease.now();
+      return this.db.transaction(async (tx) => {
+         const rows = await tx.all<Row>(
+            `UPDATE materializations SET lease_expires_at = ?
+              WHERE id = ? AND lease_owner = ? AND status IN (${placeholders})
+              RETURNING id`,
+            [
+               new Date(now + this.lease.validityMs).toISOString(),
+               id,
+               ownerOf(this.lease),
+               ...ACTIVE_RUN_STATUSES,
+            ],
+         );
+         if (rows.length === 0) return false;
+         await tx.run(
+            `UPDATE materialization_targets SET updated_at = ?
+              WHERE materialization_id = ? AND phase IN (${IN_FLIGHT_TARGET_PHASES.map(() => "?").join(", ")})`,
+            [new Date(now).toISOString(), id, ...IN_FLIGHT_TARGET_PHASES],
+         );
+         return true;
+      });
    }
 
    /** FAILED, in one statement and only while still active, for each of `ids`. */
@@ -416,6 +530,10 @@ export class MaterializationRepository {
             "DELETE FROM materialization_targets WHERE environment_id = ?",
             [environmentId],
          );
+         await tx.run(
+            "DELETE FROM stored_generation_marks WHERE environment_id = ?",
+            [environmentId],
+         );
          await tx.run("DELETE FROM materializations WHERE environment_id = ?", [
             environmentId,
          ]);
@@ -433,6 +551,47 @@ export class MaterializationRepository {
       );
       return row !== null;
    }
+}
+
+/**
+ * Raise the generation marks of a package (`stored_generation_marks`) to each
+ * of `recorded`, the generations a run record of it names
+ * (domain/serving_line.ts, generationsRecordedBy), on `tx`: a mark only ever
+ * rises. Called in the
+ * transaction that writes the record, so no record names a generation above
+ * its address's mark, and the mark outlives the record: no run delete
+ * touches it (docs/design/stored-generations.md, W5).
+ */
+async function raiseGenerationMarks(
+   tx: CatalogQueries,
+   environmentId: string,
+   packageName: string,
+   recorded: readonly { address: string; generation: number }[],
+): Promise<void> {
+   const highest = new Map<string, number>();
+   for (const { address, generation } of recorded) {
+      if (generation > (highest.get(address) ?? 0)) {
+         highest.set(address, generation);
+      }
+   }
+   const now = new Date().toISOString();
+   if (highest.size === 0) return;
+   // One statement for them all: it runs with the store's queue held.
+   await tx.run(
+      `INSERT INTO stored_generation_marks (environment_id, package_name, address, generation, updated_at)
+       VALUES ${[...highest].map(() => "(?, ?, ?, ?, ?)").join(", ")}
+       ON CONFLICT (environment_id, package_name, address) DO UPDATE SET
+          generation = excluded.generation,
+          updated_at = excluded.updated_at
+        WHERE stored_generation_marks.generation < excluded.generation`,
+      [...highest].flatMap(([address, generation]) => [
+         environmentId,
+         packageName,
+         address,
+         generation,
+         now,
+      ]),
+   );
 }
 
 /**
@@ -481,6 +640,10 @@ function mapRow(row: Row): Materialization {
          : null,
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
+      // The columns, not the metadata's copies (#2852).
+      trigger: row.trigger != null ? (row.trigger as string) : null,
+      mode: row.mode != null ? (row.mode as string) : null,
+      scope: row.scope != null ? (row.scope as string) : null,
       ...rowTimestamps(row),
       ...rowRevision(row),
       ...leaseOf(row),

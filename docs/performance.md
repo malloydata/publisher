@@ -505,7 +505,9 @@ Fewer, larger row groups cut the request count itself; this run does not vary th
 bundled jemalloc, and memory DuckDB frees goes back to jemalloc, not to the operating system. DuckDB
 returns it in three ways:
 
-- each of its own worker threads flushes its allocator after it has been idle for half a second;
+- each of its own worker threads flushes its allocator after it has been idle for half a second. In
+  DuckDB 1.5 every idle worker did; from 2.0 only one that ran a task since its last flush does, which
+  leaves much of what others freed (see "While queries run" below);
 - a single release larger than `allocator_bulk_deallocation_flush_threshold` flushes every allocator
   arena in the process and trims the system heap;
 - jemalloc's background threads, which DuckDB leaves off by default, and turns off for the whole
@@ -531,6 +533,26 @@ with an 18 MB JavaScript heap, since no instance frees its caches while idle. On
 done, the server sums the caps of the instances it holds (open, still opening, held outside the
 cache, or dead and not yet closed), and warns, and `/status` reports `duckdbMemoryOvercommit`, when the sum exceeds the ceiling,
 whether the limit was set by the operator or derived.
+
+**While queries run.** On Linux the server flushes the allocator itself: every 5 seconds while DuckDB
+queries run (builds and drift checks included), and once more 5 to 10 seconds after they stop. An idle
+server runs no flush. It is the governor's flush, below, on the same private instance, and one runs at a
+time; `publisher_memory_releases_total{action="periodic_flush"}` counts it. Measured with DuckDB alone
+on a 4-CPU Linux runner, 31 instances, 16 clients for 30 s, the median of three runs, private memory:
+
+|                          | under load | idle 15 s after | queries a second | p95     |
+| ------------------------ | ---------- | --------------- | ---------------- | ------- |
+| 1.5.5                    | 602 MiB    | 220 MiB         | 21.5             | 1448 ms |
+| 2.0.1                    | 686 MiB    | 529 MiB         | 23.4             | 1229 ms |
+| 2.0.1, flushed every 5 s | 294 MiB    | 192 MiB         | 23.4             | 1239 ms |
+
+On the whole server the gain is at idle: in the load test's D6 (docs/load-test.md), idle private memory was
+732 to 739 MiB with the flush in three runs, 864 to 1166 MiB without it in five, and 682 to 797 MiB on
+0.29.1 (DuckDB 1.5.5) in eight. Memory under load did not clearly change there.
+
+A flush took 20 to 242 ms, on one of the [native workers](deployment.md#the-native-worker-pool) every
+DuckDB call shares. DuckDB's `allocator_background_threads` did as well until any instance closed, which
+turns it off for the whole process (433 MiB idle), and a package version replaced closes one.
 
 **Under pressure.** The memory governor (`memory.maxBytes`) gives memory back while it refuses loads.
 Measured with the 0.23.0 image on Linux, six in-memory instances idle after their work held 1570 MiB of

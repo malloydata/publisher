@@ -58,6 +58,7 @@ import {
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
+import { refuseUnreadableSecret } from "../unreadable_secret";
 
 /**
  * The sessions DuckDB may open to a DuckLake catalog kept in Postgres
@@ -591,6 +592,9 @@ async function attachDuckLakeWithMode(
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
    options: DestinationAttachMode,
 ): Promise<boolean> {
+   // Here and not only in the lookup: a build, a drop, a listing or a load
+   // attaches a destination's config itself.
+   refuseUnreadableSecret(dbName, { ducklakeConnection: ducklakeConfig });
    // An attach under a DuckDB-reserved catalog name can damage a shared
    // instance, so one is refused before anything runs.
    assertAttachableCatalogName(dbName);

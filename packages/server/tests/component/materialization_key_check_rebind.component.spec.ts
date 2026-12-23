@@ -168,7 +168,6 @@ async function fixture(
          environmentId: ENV_ID,
          name: PKG,
          description: "fixture",
-         manifestPath: "",
       });
    }
    env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));

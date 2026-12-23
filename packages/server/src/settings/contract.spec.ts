@@ -12,6 +12,7 @@ import { assertServerApis } from "../boot/server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
 import { PROBES } from "../test_helpers/settings_probes";
+import { keyId } from "../storage/secret_cipher";
 
 /**
  * What each setting gives for each way an operator can set it, today. One
@@ -53,6 +54,12 @@ const fails = (name: string): Expected => ({ fails: name });
 
 /** Embedding settings are off without a key, so their rows set one. */
 const KEY = { EMBEDDING_API_KEY: "sk-test" };
+
+/** Two made-up store secrets keys: 32 bytes counting up from 0, and from 32. */
+const [STORE_KEY, STORE_KEY_PREVIOUS] = [0, 32].map((from) =>
+   Buffer.from(Array.from({ length: 32 }, (_, i) => from + i)).toString("hex"),
+) as [string, string];
+
 /**
  * A `retrieval` block settings/retrieval_config.ts rejects (an unknown LLM provider),
  * holding these embedding keys. The server runs retrieval on its defaults.
@@ -2411,6 +2418,89 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
       },
    ],
+   "store.secretsKey": [
+      { name: "unset stores secrets as plaintext", expect: value(undefined) },
+      {
+         name: "PUBLISHER_STORE_SECRETS_KEY, 64 hex digits",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: STORE_KEY,
+         },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
+      },
+      {
+         name: "the same key as base64",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: Buffer.from(STORE_KEY, "hex").toString(
+               "base64",
+            ),
+         },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
+      },
+      {
+         name: "16 bytes is too short",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: "11111111111111111111111111111111",
+         },
+         expect: fails("PUBLISHER_STORE_SECRETS_KEY"),
+      },
+      {
+         name: "one repeated byte is refused, saying how to make a key",
+         env: { PUBLISHER_STORE_SECRETS_KEY: "0".repeat(64) },
+         expect: fails(
+            "not a repeated byte or pattern (make one with: openssl rand -base64 32), got (set)",
+         ),
+      },
+      {
+         name: "a repeated character as base64 is refused",
+         env: { PUBLISHER_STORE_SECRETS_KEY: "a".repeat(43) },
+         expect: fails("openssl rand -base64 32"),
+      },
+      {
+         name: "the file refuses the key itself: a secret there is a ${VAR} reference",
+         file: {
+            store: {
+               secretsKey: STORE_KEY,
+            },
+         },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: {
+            MY_KEY: STORE_KEY,
+         },
+         file: { store: { secretsKey: "${MY_KEY}" } },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
+      },
+   ],
+   "store.secretsKeyPrevious": [
+      { name: "unset reads with the current key alone", expect: value([]) },
+      {
+         name: "both keys read",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY: STORE_KEY,
+            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: STORE_KEY_PREVIOUS,
+         },
+         expect: value(
+            [
+               keyId(Buffer.from(STORE_KEY, "hex")),
+               keyId(Buffer.from(STORE_KEY_PREVIOUS, "hex")),
+            ].sort(),
+         ),
+      },
+      {
+         name: "one repeated byte is refused",
+         env: { PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: "0".repeat(64) },
+         expect: fails("PUBLISHER_STORE_SECRETS_KEY_PREVIOUS"),
+      },
+      {
+         name: "read alone, for decrypting back to plaintext",
+         env: {
+            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: STORE_KEY_PREVIOUS,
+         },
+         expect: value([keyId(Buffer.from(STORE_KEY_PREVIOUS, "hex"))]),
+      },
+   ],
    "store.postgresUrl": [
       {
          name: "unset keeps the catalog in publisher.db",
@@ -2824,6 +2914,66 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN"),
       },
    ],
+   "auth.bearerTokens": [
+      { name: "unset asks for no token", expect: value([]) },
+      {
+         name: "PUBLISHER_AUTH_BEARER_TOKENS, one token",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: "tok_0123456789abcdef" },
+         expect: value(["tok_0123456789abcdef"]),
+      },
+      {
+         name: "several, separated by commas",
+         env: {
+            PUBLISHER_AUTH_BEARER_TOKENS:
+               "tok_0123456789abcdef , other-0123456789abcd==",
+         },
+         expect: value(["tok_0123456789abcdef", "other-0123456789abcd=="]),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: " " },
+         expect: value([]),
+      },
+      {
+         name: "a token under 16 characters",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: "short" },
+         expect: fails("PUBLISHER_AUTH_BEARER_TOKENS"),
+      },
+      {
+         name: "a character outside the token alphabet",
+         env: { PUBLISHER_AUTH_BEARER_TOKENS: "tok_0123456789abcdef!" },
+         expect: fails("PUBLISHER_AUTH_BEARER_TOKENS"),
+      },
+      {
+         name: "the file refuses the token itself: a secret there is a ${VAR} reference",
+         file: { auth: { bearerTokens: "tok_0123456789abcdef" } },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: { MY_TOKENS: "tok_0123456789abcdef" },
+         file: { auth: { bearerTokens: "${MY_TOKENS}" } },
+         expect: value(["tok_0123456789abcdef"]),
+      },
+   ],
+   "auth.metricsOpen": [
+      { name: "unset: /metrics needs the token", expect: value(false) },
+      {
+         name: "PUBLISHER_AUTH_METRICS_OPEN",
+         env: { PUBLISHER_AUTH_METRICS_OPEN: "true" },
+         expect: value(true),
+      },
+      {
+         name: "the file",
+         file: { auth: { metricsOpen: true } },
+         expect: value(true),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_AUTH_METRICS_OPEN: "sometimes" },
+         expect: fails("PUBLISHER_AUTH_METRICS_OPEN"),
+      },
+   ],
    "authorize.bypassSecret": [
       { name: "unset turns the bypass off", expect: value(false) },
       {
@@ -2909,6 +3059,24 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "blank",
          env: { DISABLE_RESPONSE_LOGGING: "" },
          expect: value(true),
+      },
+   ],
+   "tracing.sqlStatementsEnabled": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "true",
+         env: { PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED: "true" },
+         expect: value(true),
+      },
+      {
+         name: "the flag",
+         argv: ["--tracing-sql-statements-enabled"],
+         expect: value(true),
+      },
+      {
+         name: "a misspelling fails",
+         env: { PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED: "flase" },
+         expect: fails("PUBLISHER_TRACING_SQL_STATEMENTS_ENABLED"),
       },
    ],
    "shutdown.drainDurationSeconds": [

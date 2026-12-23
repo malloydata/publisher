@@ -4,6 +4,7 @@
 import type { PackageFetched } from "../package_sources";
 import {
    commitLoad,
+   loadCancelledByClient,
    outsideLoadSignal,
    runExclusiveUnlessAborted,
    withPackageLoadDeadline,
@@ -29,6 +30,7 @@ import type { ManifestPreread } from "../materialization/domain/types";
 import { isHttpsArchiveURL } from "../package_sources/https_archive_source";
 import {
    CapturedVersionContract,
+   LastCompile,
    PromoteRule,
    ResourceRepository,
    Version,
@@ -53,6 +55,12 @@ import {
    resolvePackageScope,
    type PackageScope,
 } from "../core/package_manifest";
+import {
+   compileFailureOf,
+   failedCompile,
+   type FailedCompile,
+   type UnreadCompile,
+} from "../core/last_compile";
 import { refuseUnderSimulation, simulationActive } from "../core/simulation";
 import { requestedVersionId } from "../core/version_id";
 import type { BindingRecord } from "../inputs/binding_record";
@@ -74,6 +82,10 @@ export type VersionRegistry = Pick<
    | "markVersionHostOwned"
    | "setVersionRestoreStatus"
    | "setVersionFiles"
+   | "listPackageEntries"
+   | "recordPackageCompile"
+   | "recordVersionCompile"
+   | "recordFailedFirstPublish"
    | "deleteVersion"
    | "deletePackageIfNoVersions"
 >;
@@ -97,6 +109,8 @@ export interface VersionHost<P> {
     * `aheadOfBind`: a copy a bind loads before its lock, under the manifest
     * it names; binding that manifest as it loads adopts nothing, since the
     * bind may yet be refused. The bind adopts it under the lock.
+    * `registered`: loaded from its row, so its last check is stored and its
+    * inputs are checked once it serves (docs/inputs.md, §4).
     */
    loadVersion(
       packageName: string,
@@ -111,6 +125,7 @@ export interface VersionHost<P> {
          contractLocation?: string;
          accepted?: boolean;
          aheadOfBind?: boolean;
+         registered?: boolean;
       },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
@@ -309,6 +324,11 @@ export interface VersionHost<P> {
     */
    onVersionCached?(packageName: string, versionId: string, loaded: P): void;
    /**
+    * `loaded` serves the version, and no bind that could still be refused is
+    * running: it was cached outside one, or serves now that one ended.
+    */
+   onVersionSettled?(packageName: string, versionId: string, loaded: P): void;
+   /**
     * A write to the package's version rows or its `latest` settled (or
     * failed). Awaited before the write returns, so what the host reads then
     * is what the write left. Must not throw.
@@ -341,6 +361,17 @@ export interface VersionHost<P> {
     * keeps no contracts.
     */
    capturedContractOf?(loaded: P): CapturedVersionContract | undefined;
+   /**
+    * How `loaded`'s compile ended, for a publish's commit to write with the
+    * version's row; undefined when it says nothing of the version (it was not
+    * compiled against the version's contract).
+    */
+   lastCompileOf?(loaded: P): LastCompile | undefined;
+   /**
+    * How the compile `error` failed, when it was thrown by `loadVersion`'s
+    * compile: by the package's own fault, or by a read of its database.
+    */
+   compileFailureOf?(error: unknown): FailedCompile | UnreadCompile | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
    /**
@@ -706,7 +737,7 @@ export class VersionService<P = unknown> {
       versionId: string,
       loaded: P,
    ): void {
-      this.host?.onVersionCached?.(packageName, versionId, loaded);
+      this.noteCached(packageName, versionId, loaded);
       void this.latestOf(packageName).then(
          (latest) => {
             // Still the one served: an archive or a delete may have
@@ -725,6 +756,13 @@ export class VersionService<P = unknown> {
                error,
             }),
       );
+   }
+
+   private noteCached(packageName: string, versionId: string, loaded: P): void {
+      this.host?.onVersionCached?.(packageName, versionId, loaded);
+      if (!this.pendingRebinds.has(versionKeyOf(packageName, versionId))) {
+         this.host?.onVersionSettled?.(packageName, versionId, loaded);
+      }
    }
 
    /** The loaded `latest` of a package, without loading or reading anything. */
@@ -949,10 +987,46 @@ export class VersionService<P = unknown> {
    }
 
    /**
+    * Whether `versionId` was deleted or archived while a load of it ran, so
+    * the load's failure (its files went as it read them) is not the answer.
+    * Read from the registry: a delete forgets the records requests share only
+    * once the folder is gone. `createdAt` tells it from another published
+    * under its id since. False when the registry cannot say, so the load's own
+    * error stands.
+    */
+   private async removedDuringLoad(
+      packageName: string,
+      versionId: string,
+      createdAt?: Date,
+   ): Promise<boolean> {
+      try {
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         return (
+            !row ||
+            row.archived ||
+            (createdAt !== undefined &&
+               row.createdAt.getTime() !== createdAt.getTime())
+         );
+      } catch (error) {
+         logger.warn("Could not read a version whose load failed", {
+            packageName,
+            versionId,
+            error,
+         });
+         return false;
+      }
+   }
+
+   /**
     * The version a request names (or `latest`) as a loaded package, or null
     * for a package with no versions. Loads it on first use. A load overtaken
-    * by an archive or a delete resolves again, so the caller gets what that
-    * change means (410, 404) rather than a version no longer served.
+    * by an archive or a delete, whether it finished or failed, resolves
+    * again, so the caller gets what that change means (410, 404) rather than
+    * a version no longer served or the error its missing files caused.
     */
    async getLoaded(
       packageName: string,
@@ -967,10 +1041,18 @@ export class VersionService<P = unknown> {
                version,
             };
          } catch (err) {
-            if (err instanceof VersionEvictedDuringLoadError && attempt < 2) {
-               continue;
+            if (attempt >= 2) throw err;
+            if (err instanceof VersionEvictedDuringLoadError) continue;
+            if (
+               !(await this.removedDuringLoad(
+                  packageName,
+                  version.versionId,
+                  version.createdAt,
+               ))
+            ) {
+               throw err;
             }
-            throw err;
+            this.forgetRecords(packageName);
          }
       }
    }
@@ -1236,6 +1318,10 @@ export class VersionService<P = unknown> {
          let committed: { version: Version; promoted: boolean };
          // Set when the commit itself lost its connection, and only then.
          let commitOutcomeUnknown = false;
+         // Why a package's first publish is refused, when the package is at
+         // fault or its database could not be read: listed, though it has no
+         // version.
+         let failed: FailedCompile | UnreadCompile | undefined;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
             const placing = async (): Promise<void> => {
@@ -1298,8 +1384,17 @@ export class VersionService<P = unknown> {
                   options.bindingRecord,
                );
             }
-            const refusal = options.validate?.(loaded);
-            if (refusal) throw new BadRequestError(refusal);
+            let refusal: string | undefined;
+            try {
+               refusal = options.validate?.(loaded);
+            } catch (error) {
+               failed = compileFailureOf(error);
+               throw error;
+            }
+            if (refusal) {
+               failed = failedCompile(refusal);
+               throw new BadRequestError(refusal);
+            }
             // Inside the rollback below: a load cancelled by now removes its
             // placement, and one that passes commits.
             commitLoad();
@@ -1339,6 +1434,9 @@ export class VersionService<P = unknown> {
                      // Its load bound the host manifest it names (not one whose
                      // fetch failed): the row is marked in the same insert.
                      hostOwned: host.hostMarked?.(loaded) ?? false,
+                     ...((lastCompile) => (lastCompile ? { lastCompile } : {}))(
+                        host.lastCompileOf?.(loaded),
+                     ),
                      ...(gitRef !== undefined ? { gitRef } : {}),
                   },
                   promoteOnPublish(versionId, options.promotion),
@@ -1405,6 +1503,23 @@ export class VersionService<P = unknown> {
                         { packageName, error: restoreErr },
                      ),
                   );
+            }
+            failed ??= host.compileFailureOf?.(err);
+            // An unversioned copy put back still serves: its own result stands.
+            if (first && failed && !held) {
+               try {
+                  await this.registry.recordFailedFirstPublish(
+                     this.environmentId,
+                     packageName,
+                     failed,
+                     options.sourceLocation,
+                  );
+               } catch (error) {
+                  logger.warn(
+                     "Could not record a package's failed first publish; it is not listed",
+                     { packageName, code: errorCodeOf(error) },
+                  );
+               }
             }
             throw err;
          }
@@ -2638,6 +2753,14 @@ export class VersionService<P = unknown> {
                      );
                   } finally {
                      this.pendingRebinds.delete(key);
+                     const served = this.cache.peek(packageName, versionId);
+                     if (served) {
+                        this.host?.onVersionSettled?.(
+                           packageName,
+                           versionId,
+                           served,
+                        );
+                     }
                   }
                },
             );
@@ -3227,7 +3350,8 @@ export class VersionService<P = unknown> {
 
    /**
     * Load a version for a lifecycle change. A load an archive or a delete
-    * overtook answers what that change means (410, 404) rather than a 500.
+    * overtook, whether it finished or failed, answers what that change means
+    * (410, 404) rather than a 500.
     */
    private async loadOrRefuse(
       packageName: string,
@@ -3237,7 +3361,12 @@ export class VersionService<P = unknown> {
          try {
             return await this.cache.get(packageName, versionId);
          } catch (error) {
-            if (!(error instanceof VersionEvictedDuringLoadError)) throw error;
+            if (
+               !(error instanceof VersionEvictedDuringLoadError) &&
+               !(await this.removedDuringLoad(packageName, versionId))
+            ) {
+               throw error;
+            }
             const row = await this.getVersion(packageName, versionId);
             if (row.archived) {
                throw versionArchived(packageName, versionId);
@@ -3538,15 +3667,15 @@ export class VersionService<P = unknown> {
          store.versionPath(packageName, placed.dirName),
          manifestPath === undefined ? placed : { ...placed, manifestPath },
          manifestPath === undefined
-            ? { accepted: true }
-            : { accepted: true, aheadOfBind: true },
+            ? { accepted: true, registered: true }
+            : { accepted: true, registered: true, aheadOfBind: true },
       );
    }
 
    /**
     * Put a registered version's missing folder back from where it was
-    * published, kept only when it hashes to the published hash. A fetch that
-    * failed is remembered for a while, so reads that keep touching the version
+    * published, kept only when it hashes to the published hash. A fetch or a
+    * placement that failed is remembered for a while, so reads that keep touching the version
     * do not fetch the location again each time. A location that answered with
     * other content is recorded on the version (`restore_status`), and never
     * fetched again until the version is placed again: fetching it would only
@@ -3661,7 +3790,17 @@ export class VersionService<P = unknown> {
                   await store.discard(fetched);
                   return { changed: now };
                }
-               await store.place(fetched);
+               try {
+                  await store.place(fetched);
+               } catch (error) {
+                  // As a fetch that failed: a disk that cannot take the
+                  // files must not make every read download them again. A
+                  // client that left says nothing of the disk.
+                  if (!loadCancelledByClient()) {
+                     this.restoreFailedAt.set(failureKey, Date.now());
+                  }
+                  throw error;
+               }
                if (fetched.files) await this.backfillFiles(now, fetched.files);
                return now;
             },
@@ -3727,7 +3866,7 @@ export class VersionService<P = unknown> {
       this.cache.put(packageName, versionId, loaded);
       // Cached, unless a copy already was (put released this one).
       if (this.cache.peek(packageName, versionId) === loaded) {
-         this.host?.onVersionCached?.(packageName, versionId, loaded);
+         this.noteCached(packageName, versionId, loaded);
       }
    }
 

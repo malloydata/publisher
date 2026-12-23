@@ -122,6 +122,7 @@ const INVENTORY: Record<string, string> = {
    "service/materialization/run/column_contract_capture.ts": `${ROUTE} (a built table's columns and collations, through readOneTable)`,
    "service/materialization/run/database_build_strategy.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
    "service/materialization/run/incremental_build.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
+   "service/materialization/run/live_upstream_types.ts": `${ROUTE} (the types a refresh compares, through readUpstreamSchemas)`,
    "service/materialization/run/inline_uniqueness.ts": `${ROUTE} (collation reads, through readTableCollations)`,
    "service/materialization/run/upstream_schema_read.ts": `${ROUTE} (upstream table schema reads and describes, under inMetadataLane, and readTableColumns)`,
    "service/materialization/simulated_build.ts": `${ROUTE} (the target-container read, through readTargetContainer)`,
@@ -149,6 +150,8 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: an extract destination's DuckLake catalog, on its DuckDB session",
    "storage/duckdb/schema.ts":
       "unbrokered: Publisher's own store, on its DuckDB client",
+   "storage/duckdb/PackageRepository.ts":
+      "unbrokered: Publisher's own store, on its catalog driver's client (the retired manifest_path column probe)",
    "storage/migrations/introspect.ts":
       "unbrokered: Publisher's own store, on its catalog driver's client",
    "storage/migrations/runner.ts":
@@ -186,6 +189,8 @@ const INVENTORY: Record<string, string> = {
       "stay: a list of reserved catalog names; runs no SQL",
    "retrieval/index/row_diff.ts":
       "unbrokered: the retrieval index's own DuckDB store",
+   "retrieval/index/catalog_store.ts":
+      "unbrokered: Publisher's own store, on its DuckDB client (a delete's check for the retired tables in publisher.db)",
 };
 
 /** The source with its comments removed, so a word in a comment is not SQL. */

@@ -754,6 +754,24 @@ export interface RouteSpec {
     * a key written under one (`refresh.extra=`) is not read.
     */
    valueKeys?: ReadonlySet<string>;
+   /**
+    * The route a misplaced note on this one is rewritten to, when the fix is
+    * not moving it: `#(markdown)` on a source is a description, `#(doc)`. The
+    * finding spells the note's own line with the route replaced
+    * (`misplacedRouteFindings`).
+    */
+   misplacedAs?: string;
+   /**
+    * Where the route attached until 0.30.0. A note there is
+    * `<route>-misplaced`; one anywhere else it does not attach keeps the
+    * `<route>-invalid` it already had (`misplacedCode`).
+    */
+   detachedFrom?: readonly Placement[];
+   /**
+    * Whether a `<route>-misplaced` note fails the load (the default) or
+    * warns, for a placement the docs of an earlier release listed.
+    */
+   detachedEnforcement?: "warn" | "fail";
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
    /**
@@ -802,6 +820,13 @@ export interface RouteSpec {
     * the note has no effect and is ignored.
     */
    ignored?: true;
+   /**
+    * With `deprecation: "warn"`: the release that fails the load on a note
+    * on the route (annotation decision D1: a deprecated route still in use
+    * warns for one minor first). Its code stays the deprecated one until
+    * then. deprecation:agent-hidden-annotation
+    */
+   failsIn?: string;
    /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
@@ -959,11 +984,6 @@ const OWNED_TAGS: Readonly<Record<string, OwnedTag>> = {
    label: {
       attachesTo: ["given"],
       grammar: "A given's control label.",
-      enforcement: "warn",
-   },
-   description: {
-      attachesTo: ["given"],
-      grammar: "A given's help text.",
       enforcement: "warn",
    },
    control: {
@@ -1355,8 +1375,8 @@ const PERSIST_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
 const DBMETA_KEY_TYPES: Readonly<Record<string, KeySpec>> = {
    description: {
       value: "string",
-      unchecked: true,
-      note: "the database's description of the table or column; a key under it is `dbmeta-unknown-key`",
+      required: true,
+      note: "the database's description of the table or column, quoted text that does not read the environment; anything else is `dbmeta-bad-value`; a key under it is `dbmeta-unknown-key`",
    },
 };
 
@@ -1462,12 +1482,18 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    doc: {
       payload: "prose",
       attachesTo: EVERY_PLACEMENT,
-      grammar: PROSE_GRAMMAR,
+      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.31.0 fails the load on them. A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
    },
+   // Report prose only, at the model level (a `##|(markdown) name` block).
+   // On a source, a query or a given it is no description: `#(doc)` is.
    markdown: {
       payload: "prose",
-      attachesTo: ["model", "source", "query", "given"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
+      attachesTo: ["model"],
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.31.0 fails the load on it.`,
+      misplacedAs: "doc",
+      detachedFrom: ["source", "query", "given"],
+      // 0.31.0 refuses it: remove this line.
+      detachedEnforcement: "warn",
    },
    // The report prose spelling `(markdown)` replaced, read only as a
    // floating `##(text)` note. Retired: a note on it fails the load.
@@ -1477,7 +1503,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
       aliasOf: "markdown",
       replacedBy:
-         "write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else",
+         "write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; on a source, a field, a query or a given, write `(doc)`, the one description; remove the note on a query's output field",
       deprecation: "fail",
    },
    "@": {
@@ -1587,21 +1613,26 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    // Deprecated, and read by nothing: a marked source is served to agents
    // and retrieval like any other. Every spelling `marksAgentHidden` lists
-   // warns.
+   // warns `deprecated-agent-hidden` (D3's `agent-hidden-deprecated`) in
+   // 0.30.x, and fails the load from 0.31.0 (annotation decision D1).
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.",
+         "Deprecated: has no effect and is ignored, so the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other. Warns until 0.31.0 fails the load on it, with `agent-hidden-deprecated` (its 0.29.0 code) after `deprecated-agent-hidden` in `codes`.",
       replacedBy:
          "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
       ignored: true,
+      failsIn: "0.31.0",
       enforcement: "warn",
    },
    // Deprecated, still read (service/governance/filter.ts): every source declaring one
    // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
-   // `given:`.
+   // `given:`. A malformed or misplaced note fails the load (annotation
+   // decision D1), except the JSON notebook filter-bar setting on a field
+   // and a note read as written that the tag parser cannot read, which warn
+   // (filterNoteFindings).
    filter: {
       payload: "tag",
       attachesTo: ["source"],
@@ -1614,7 +1645,6 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       replacedBy:
          "declare a `given:` for each filter and read it in the source (docs/givens.md)",
       deprecation: "warn",
-      enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.
    // Publisher reads nothing on it.
@@ -1714,6 +1744,11 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
 export const PERSIST_INVALID_CODE = "persist-invalid";
 export const ROLLUP_INVALID_CODE = "rollup-invalid";
+/**
+ * A second `#(rollup)` line on one measure at a grain (and `name=`) it
+ * already declares (annotation decision D1).
+ */
+export const ROLLUP_MULTI_DECLARATION_CODE = "rollup-multi-declaration";
 /** The retired `namespace=` on `#(rollup)`, in any case. */
 export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
 export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
@@ -2318,6 +2353,8 @@ export function editDistance(a: string, b: string): number {
 export type PackageAnnotationFinding = AnnotationFinding & {
    model?: string;
    refused?: RefusalKey;
+   /** The source it is about, when the plan keeps it: a published version's target warning. */
+   plannedSourceID?: string;
 };
 
 /** Where a refused declaration sits in the build plan's `refusedSources`. */

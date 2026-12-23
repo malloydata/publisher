@@ -65,7 +65,7 @@ Every route that reaches into a package takes `versionId`: the package itself, m
 
 A query takes `versionId` in its body; one in the URL's query string is read too, and when both name a version they must agree (400 `VERSION_ID_INVALID` otherwise). Build metadata must be percent-encoded in a URL: `1.2.0+build.5` is sent as `1.2.0%2Bbuild.5`, since a bare `+` decodes to a space. The SDK does this for you.
 
-The package resource says which version answered: `versionId` is the version described, and `latestVersion` is the package's `latest`. A package listing names every package once, as its `latest`, and refuses a `versionId` other than empty or `latest` with 400.
+The package resource says which version answered: `versionId` is the version described, and `latestVersion` is the package's `latest`. A package listing names every package once, as its `latest` ([what an entry holds](api-overview.md#package-lists)), and refuses a `versionId` other than empty or `latest` with 400.
 
 `GET /api/v0/status` lists every version each package holds, loaded or not, each with its `versionId`, `archived` and whether it is loaded, so a reconcile never mistakes a version that is not in memory for one that is missing. A version that is not loaded also says why, in `notLoadedReason` (with `notLoadedMessage`):
 
