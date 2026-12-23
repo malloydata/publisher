@@ -2067,6 +2067,12 @@ given: CATEGORY :: filter<string> is f''`);
          `# bogus { description="its own" }`,
          "A b",
       ],
+      ['# `bo\'gus`=1 description="A b"', "# `bo'gus`=1", "A b"],
+      [
+         '# `bo description=x`=1 description="A b"',
+         "# `bo description=x`=1",
+         "A b",
+      ],
    ])(
       "takes description= off a line it keeps for a key it does not know: %s",
       async (line, kept, text) => {
@@ -2080,6 +2086,41 @@ given: CATEGORY :: filter<string> is f''`);
          );
       },
    );
+
+   it.each([
+      [`# bogus="open description=Ab`, "", ""],
+      [`# bogus=1 description="A b" z=it's`, "", ""],
+      // The line above gives the text, so this one is read for its key.
+      [`# bogus="open description=Ab`, `# description="A b"\n`, "#(doc) A b\n"],
+   ])(
+      "keeps a line whose quote never closes as written: %s",
+      async (line, above, doc) => {
+         const source = FILE(`${above}${line}
+given: CATEGORY :: filter<string> is f''`);
+         const result = await spliced(source, (d) => {
+            d.localGivens![0].label = "Product category";
+         });
+         expect(result).toContain(
+            `${line}\n${doc}# label="Product category"\ngiven: CATEGORY`,
+         );
+      },
+   );
+
+   // Linear in the line: at the square of its length this took 18 s, past the
+   // test's timeout.
+   it("reads a long line of quotes that never close at once", async () => {
+      const quotes = 'description=\\" '.repeat(20_000).trimEnd();
+      const source = FILE(`# description="A b"
+# bogus=1 ${quotes}
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].label = "Product category";
+      });
+      expect(result.includes(quotes.slice(quotes.indexOf('"')))).toBe(true);
+      expect(result).toContain(
+         `#(doc) A b\n# label="Product category"\ngiven: CATEGORY`,
+      );
+   }, 5_000);
 
    it("replaces the #(doc) when the description is set", async () => {
       const source = FILE(`#(secure)
