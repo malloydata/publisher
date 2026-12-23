@@ -15,6 +15,7 @@ Reading back returns a value equal to the one written (the tests check it).
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import pathlib
@@ -823,6 +824,19 @@ class Store:
             candidate_id=r.get("candidate_id") or "",
             **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
                if r.get(f + "_json")}), cid)
+
+    def comparison_to_decide(self, cid: str) -> values.Comparison:
+        """The Comparison a Decision is made from again. Its id is the hash of what it holds, so one that no
+        longer gives its id is not the Comparison that was made, and is refused. The Candidate a workflow stored
+        beside it (write_comparison's `bookkeeping`) is not in the hash, so it is also tried without."""
+        c = self.comparison(cid)
+        if cid not in (dataclasses.replace(c).id, dataclasses.replace(c, candidate_id="").id):
+            raise SystemExit(f"Refused: comparison {cid} in {self.out} does not hold what it held when it was made "
+                             f"(its contents give another id), so nothing is decided from it.\n"
+                             f"Fix: compare its scorecards again (box.py compare --base "
+                             f"{' '.join(c.base_scorecard_ids or [c.base_scorecard_id])} --candidate "
+                             f"{' '.join(c.candidate_scorecard_ids or [c.candidate_scorecard_id])}), then decide that comparison.")
+        return c
 
     def decision(self, did: str) -> values.Decision:
         r = self.one("decision", "decision", decision_id=did)
