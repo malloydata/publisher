@@ -2258,8 +2258,12 @@ paths:
             which would answer 200 without recompiling.
 
             A published version is immutable, so it has nothing to reload: on a
-            versioned package `reload=true` returns the version as it is,
-            neither recompiling nor re-fetching it.
+            versioned package `reload=true` checks the version's inputs for
+            drift (docs/inputs.md, §4) and then returns the version as it is,
+            neither recompiling nor re-fetching it: drift the check found is
+            refused, and what passes again is healed. Its input contract never
+            changes, so a new column needs a new version. A version with no
+            contract, or one that leaves an input out, is loaded again first.
             The response's `reloadMode` says which path the reload took.
           required: false
           schema:
@@ -3022,8 +3026,11 @@ paths:
         Runs the binding check (docs/inputs.md, §4) on every input the version reads, reading
         each fresh: a refused input whose check passes is bound again (`healed`) and its sources
         answer with no reload; an input whose check now fails is refused. An input the check
-        cannot fully read by its deadline keeps its verdict. Publisher's own timer re-checks
-        only a missing table its own check refused, never a refusal a host's binding record
+        cannot fully read by its deadline keeps its verdict. The check also describes the
+        version's extracts at their origins again. Publisher itself checks a version after
+        each load, on a reload and after a connection edit, and again on its own timer
+        while a check has not finished or a missing table or a dropped or retyped column
+        its own check found stands, never for a refusal a host's binding record
         set; a host's sweep, or a cron job standalone, calls this for the rest. Answers the version's inputs as
         they now stand. `mode: gates` (read the collations gates compare) is refused with 400 in
         this release. Unauthenticated like every route: keep it behind the gateway.
@@ -7873,7 +7880,7 @@ components:
             (`PersistSourcePlan.authorTableName`), when it writes one. On
             `load-table-entry-declined`, `declineReason` says why the entry
             was declined. On `/status`, `detectedAt` is the first read that
-            found it, held across the copies a re-check loads, while every
+            found it, held across re-checks and the copies they load, while every
             read finds it. Unlike `detail`, kept on `/status` and a publish answer,
             since a host acts on it; a gateway strips it from its callers.
           required: [sourceName, sourceEntityId]
@@ -9532,8 +9539,9 @@ components:
             `recompiled`: the package's files on disk were compiled again.
             `reinstalled`: the package was fetched again from its install
             location, which overwrites on-disk edits. `unchanged`: the package
-            is a published version, which is immutable, so nothing was
-            recompiled or fetched and an edit on disk was not applied.
+            is a published version, which is immutable, so its inputs were
+            checked for drift and nothing was fetched and an edit on disk was
+            not applied.
         servedRevision:
           x-audience: host
           type: string
