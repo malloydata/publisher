@@ -350,6 +350,33 @@ class PullTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "rows file of t-scalar differs"):
             pull_set.carry_rows_files(base, out)
 
+    def test_a_working_question_s_rows_are_never_taken_from_the_sealed_folder(self):
+        base, out = self.tmp / "src", self.tmp / "out"
+        (base / "held-out" / "rows").mkdir(parents=True, exist_ok=True)
+        (base / "held-out" / "rows" / "k.csv").write_text("n\n99\n")
+        out.mkdir()
+        (out / "cases.jsonl").write_text(json.dumps({"qid": "t-scalar", "question": "How many?", "split": "dev",
+                                                     "golden": {"kind": "rows", "path": "rows/k.csv"}}) + "\n")
+        with self.assertRaisesRegex(SystemExit, "rows file of t-scalar is only in .*held-out.*Fix: "):
+            pull_set.carry_rows_files(base, out)
+        self.assertEqual(list(out.rglob("*.csv")), [])
+
+    def test_a_folder_s_newer_route_line_takes_no_note_from_an_older_one(self):
+        """`derivation` and `dataHolds` say how that line's own routes were made. Only a stored line, which has no
+        column for them, keeps a folder's."""
+        import golden_routes
+        base, out, case = self.tmp / "src", self.tmp / "out", self.cases("src")["t-scalar"]
+        self.pull_on(self.stored, base)
+        for d, at, more in ((out, "2026-12-09T00:00:00Z", {}),
+                            (base, "2026-12-02T00:00:00Z", {"derivation": [{"query": "old"}], "dataHolds": "only 2020"})):
+            golden_routes.write_line(d, case, {
+                "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
+                "state": "reproduces", "missing": [], "routes": [{"query": "run: s -> a", "state": "reproduces"}], **more})
+        pull_set.write_routes("t", {}, out, base)
+        got = golden_routes.routes_for(out, "m1")["t-scalar"]
+        self.assertEqual((got["checkedAt"], got.get("derivation"), got.get("dataHolds")),
+                         ("2026-12-09T00:00:00Z", None, None))
+
     def test_what_the_folder_changed_and_the_pull_does_not_apply_is_named(self):
         base = self.tmp / "src"
         cs = [c for c in set_store.read_jsonl(base / "cases.jsonl") if c["qid"] != "t-bare"]   # a question deleted

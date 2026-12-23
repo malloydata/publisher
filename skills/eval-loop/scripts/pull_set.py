@@ -220,8 +220,9 @@ def moment(text: Any) -> str:
 
 def carry_rows_files(base: pathlib.Path | None, set_dir: pathlib.Path) -> dict[str, Any]:
     """Bring the rows file each golden names by `path` (golden_rows.py) from the `base` folder: a held-out
-    question's into the sealed folder, never the working one. Storage holds the path and not the file, so a golden
-    whose file is in neither folder is counted: nothing can score its question until the file is put there.
+    question's into the sealed folder, never the working one, and a working question's never from the sealed
+    one. Storage holds the path and not the file, so a golden whose file is in neither folder is counted: nothing
+    can score its question until the file is put there.
     Refuses when the two folders hold different rows for one golden: nothing says which is right."""
     copied, missing = 0, []
     for c in set_store.read_cases(set_dir):
@@ -236,8 +237,13 @@ def carry_rows_files(base: pathlib.Path | None, set_dir: pathlib.Path) -> dict[s
         if not dst.resolve().is_relative_to(root.resolve()):
             raise SystemExit(f"The rows file of {name} is outside the set folder. Fix: keep it under the set and give "
                              f"its path relative to it.")
-        src = next((f for f in (base / rel, base / ledger.SEALED / rel)
-                    if f.is_file() and f.resolve().is_relative_to(base.resolve())), None) if base else None
+        inside = lambda f: f.is_file() and f.resolve().is_relative_to(base.resolve())  # noqa: E731
+        src = next((f for f in (base / rel, *([base / ledger.SEALED / rel] if held else [])) if inside(f)),
+                   None) if base else None
+        if base and not src and not held and not dst.is_file() and inside(base / ledger.SEALED / rel):
+            raise SystemExit(f"The rows file of {name} is only in {base / ledger.SEALED}, which holds the held-out "
+                             f"questions' goldens, and {name} is a working question. Fix: if these rows are its own, "
+                             f"copy the file to {base / rel}; else write its rows there. Then pull again.")
         if src and dst.is_file() and src.read_bytes() != dst.read_bytes():
             raise SystemExit(f"The rows file of {name} differs between {base} and {set_dir}, and nothing says which "
                              f"is right. Fix: delete the wrong one, then pull again.")
@@ -305,8 +311,10 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
         tied += sorted((x for x in lines if x[0] == last and x[2] == "storage"), key=lambda x: x[1])[-1:]
         if len({said(x[3]) for x in tied}) > 1:
             unsettled.append((q, " and ".join(x[2] for x in tied)))
-        # What a line says beside its routes has no stored column, so a stored one keeps what a folder's says.
-        beside = {k: x[3][k] for x in lines for k in (golden_rules.DATA_HOLDS, golden_rules.DERIVATION) if k in x[3]}
+        # What a line says beside its routes has no stored column, so a stored one keeps what a folder's says. A
+        # folder's own line has its own, or none: an older line's are of other routes.
+        beside = {k: x[3][k] for x in sorted(lines, key=lambda x: x[0]) for k in (
+            golden_rules.DATA_HOLDS, golden_rules.DERIVATION) if k in x[3]} if tied[0][2] == "storage" else {}
         newest.append((last, q, {**beside, **tied[0][3]}))
     if unsettled:
         held = [w for q, w in unsettled if ledger.is_held_out(cases[q])]
