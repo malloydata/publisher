@@ -763,6 +763,33 @@ class ImproveQualityTest(Base):
         (row,) = self.rows("opt_candidate__")
         return row, self.err
 
+    def test_the_set_audit_reads_the_baseline_of_this_set_s_questions_and_goldens(self):
+        """It read the newest baseline of the package. Another set's, with the same question ids, said whether
+        this set's held-out questions were harder; so did answers scored before a golden was repaired."""
+        golden = {"kind": "rubric", "rubric": "anything", "status": "verified"}
+
+        def asks(words, repaired=()):
+            (self.set / "cases.jsonl").write_text("".join(json.dumps(
+                {"qid": q, "split": "dev", "question": f"{words} {q}?",
+                 "golden": {**golden, "rubric": "another"} if q in repaired else golden}) + "\n" for q in QIDS))
+        read = lambda: record.stored_baseline(self.out, TARGET, self.set)  # noqa: E731
+        asks("How many in")
+        self.assertIsNone(read())
+        self.baseline()
+        self.R("end")
+        mine = read()
+        self.assertEqual([set(run) for run in mine], [set(QIDS)] * 2)
+        asks("What share of")
+        self.assertIsNone(read())
+        self.fake.default = {q: "no_match" for q in QIDS}
+        self.baseline()
+        self.R("end")
+        self.assertEqual({x["passed"] for run in read() for x in run.values()}, {False})
+        asks("How many in")
+        self.assertEqual(read(), mine)
+        asks("How many in", repaired=("q1", "q2"))
+        self.assertEqual([set(run) for run in read()], [set(QIDS) - {"q1", "q2"}] * 2)
+
     def test_r_end_stores_and_says_the_overfit_note_of_each_kept_edit(self):
         """CO3, paid run 6 item 7: a sibling counts only when it rests on what the edit changed."""
         row, said = self.overfit_run("define")

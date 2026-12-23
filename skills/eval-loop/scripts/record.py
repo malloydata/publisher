@@ -3564,7 +3564,7 @@ def run_set_audit(a) -> dict | None:
     target = a.target or set_target(a.set_dir)
     try:
         # Pin says whether this set may be measured.
-        r, stop = pin_rules.set_audit(a.set_dir, baseline=stored_baseline(rows_dir, target) if rows_dir else None,
+        r, stop = pin_rules.set_audit(a.set_dir, baseline=stored_baseline(rows_dir, target, a.set_dir) if rows_dir else None,
                                       declared=model_entities(a), growing=growing)
     except (OSError, ValueError) as e:
         # Never skipped: a run on a set the audit cannot read is a run nobody checked.
@@ -3644,20 +3644,38 @@ def local_rows_dir(a) -> pathlib.Path | None:
     return pathlib.Path(d) if d and pathlib.Path(d).is_dir() else None
 
 
-def stored_baseline(rows_dir: pathlib.Path, target: str) -> list[dict[str, dict]] | None:
-    """The newest VALID baseline check's runs, as verdict maps (run a, then
-    run b), from stored rows: what the audit's parity check compares."""
+def stored_baseline(rows_dir: pathlib.Path, target: str, set_dir: pathlib.Path) -> list[dict[str, dict]] | None:
+    """The VALID baseline check of this set, as its runs' verdict maps (run a, then run b), from stored rows:
+    what the audit's parity check compares. A package may have several sets, and a golden may be repaired
+    after it was scored, so an answer counts only when this set asks the same question and holds the same
+    golden now (pin.shared_questions, `golden_sha`). The check with the most such answers is this set's, the
+    newest of two with as many; with none there is no baseline. It may be of an earlier model version: parity
+    compares the set's groups with each other within one check, never with the model as it is."""
+    from boxes import pin, store as box_store
     checks = [c for c in read_rows(rows_dir, "check", target=target)
               if c.get("role") == "baseline" and c.get("result") == "valid"]
     if not checks:
         return None
-    c = max(checks, key=lambda r: r.get("at") or "")
-    runs = json.loads(c.get("runs_json") or "{}")
-    out = []
-    for run_id in [*runs.get("a", []), *runs.get("b", [])]:
-        out.append({x["qid"]: {"verdict": x["verdict"], "passed": x["passed"]}
-                    for x in stored_answers(rows_dir, run_id)})
-    return out or None
+    try:
+        w = pin.workload(set_dir)
+    except pin.PinRefused as exc:
+        print(f"# set audit: no stored baseline was read: {str(exc).splitlines()[0]}", file=sys.stderr)
+        return None
+    goldens = {x["qid"]: x.get("golden_sha") for x in w.shas}
+    st = box_store.Store(rows_dir, "")
+    best: list[dict[str, dict]] = []
+    for c in sorted(checks, key=lambda r: r.get("at") or "", reverse=True):
+        runs = json.loads(c.get("runs_json") or "{}")
+        out = []
+        for run_id in [*runs.get("a", []), *runs.get("b", [])]:
+            sc = st.run_scorecard(run_id)
+            mine = {v["qid"] for v in sc.items if v.get("golden_sha") and v["golden_sha"] == goldens.get(v["qid"])} \
+                & pin.shared_questions(st, sc.workload_id, w) if sc else set()
+            out.append({x["qid"]: {"verdict": x["verdict"], "passed": x["passed"]}
+                        for x in stored_answers(rows_dir, run_id) if x["qid"] in mine})
+        if len({q for run in out for q in run}) > len({q for run in best for q in run}):
+            best = out
+    return best or None
 
 
 def answer_search_lines(a, st: State, labels: list[str], detail: bool = True) -> list[str]:
