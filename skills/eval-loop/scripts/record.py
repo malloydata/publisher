@@ -10477,13 +10477,12 @@ def check_scorecards(a, st: State, p: dict) -> dict:
 
 
 def check_questions(a, p: dict, rows_dir: str | None) -> tuple[list[str], set[str]]:
-    """The one set of questions a check counts: those whose golden can be scored now. Returns the questions of
-    it that are left out, and those of them its runs had scored (the golden went to review since), which are
+    """The one set of questions a check counts: those whose golden can be scored now, and could in every
+    run. Returns the questions left out, and those of them a run had scored (the golden went to review since), which are
     taken out of each run's numbers here, so the right answers and the total are of the same questions."""
-    now_ = set(unscorable_in_set(a.set_dir, p.get("members")))
     runs = p["a"] + p["b"]
-    left = now_ | {q for r in runs for q in r.get("no_golden") or []}
-    gone = {q for r in runs for q, v in (r.get("verdicts") or {}).items() if v is not None and q in now_}
+    left = set(unscorable_in_set(a.set_dir, p.get("members"))) | {q for r in runs for q in r.get("no_golden") or []}
+    gone = {q for r in runs for q, v in (r.get("verdicts") or {}).items() if v is not None and q in left}
     for r in runs:
         if gone & set(r.get("verdicts") or {}):
             r.update(with_summary(a, {"label": r["label"]}, rows_dir, gone))

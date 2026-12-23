@@ -6654,6 +6654,22 @@ class StepsTest(Base):
         self.assertEqual(said, ["9 and 9 of 9 right, 1 question left out"])
         self.assertEqual(splits, {("a", "9", "9"), ("b", "9", "9")})
 
+    def test_a_golden_in_review_while_one_try_was_scored_leaves_both_tries(self):
+        # Verified again before the check, it was still in the first try's right answers: "10 and 9 of 9".
+        for sent, total in ((["q1"], "9"), (QIDS, "0")):
+            with self.subTest(sent=len(sent)):
+                self.goldens()
+                self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+                self.R("measure")
+                self.fake.after_run = lambda: self.goldens(**{q: "needs_review" for q in sent})
+                self.R("measure")
+                self.fake.after_run = None
+                self.goldens()
+                self.R("check")
+                ck = self.rows("opt_check__")[-1]
+                self.assertEqual((ck["no_golden"], ck["passed_a"], ck["passed_b"]), (str(len(sent)), total, total))
+                self.R("end")
+
     def test_a_question_out_of_the_total_hides_no_other_that_nothing_scored(self):
         self.goldens()
         self.fake.default = {**self.fake.default, "q2": None}
