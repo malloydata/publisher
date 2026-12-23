@@ -678,7 +678,7 @@ def secret_fields(spec: Any) -> set[str]:
     return {name for name, hint in spec.get_resolvable_fields().items() if is_secret_hint(hint)}
 
 
-def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any]) -> dict[str, Any]:
+def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], secrets: Mapping[str, Any], explain: Callable[[str, Any], None] | None = None) -> dict[str, Any]:
     """The settings the run gives, a null or blank one unset, once they and the secrets fit the source's manifest.
 
     The server checks the settings against the manifest first; this is the second check. A message names the side and key, never a value."""
@@ -699,6 +699,8 @@ def check_manifest(manifest: Mapping[str, Any], settings: Mapping[str, Any], sec
         else:
             fault = f"settings.{key} is missing" if rule.get("required") else None
         if fault:
+            if explain and key in sent["settings"]:
+                explain(key, sent["settings"][key])  # the source's own refusal, where it has one
             raise Refusal(fault, "fix the sync's settings")
     for group in manifest.get("atLeastOne", ()):
         if not any(key in sent[side] for side, _, key in (name.partition(".") for name in group)):
@@ -1878,7 +1880,7 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
         if kind not in module.MANIFEST.get("auth", ()):
             raise Refusal(f"{run.source} takes no {kind} credential", "name a credential whose auth.type the source takes")
     session = load_credentials().CredentialSession(run.credential, run.secrets, run.forms)
-    settings = check_manifest(module.MANIFEST, run.settings, run.secrets)
+    settings = check_manifest(module.MANIFEST, run.settings, run.secrets, getattr(module, "explain", None))
     plan = module.plan(settings)
     (declared,) = module.MANIFEST["streams"]
     opened: dict[str, Pullable | BaseException] = {}

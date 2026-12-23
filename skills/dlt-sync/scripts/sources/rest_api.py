@@ -5,16 +5,17 @@
               method            optional: GET or POST
               params, headers   optional: names to strings; no two settings send one query parameter
               json              optional, with POST: the body
-              data_selector     the JSONPath to a page's rows: `$`, keys and single indexes, with at most one `[*]`. A page fails where it
-                                finds nothing, not even an empty list, or not one row in each element of the `[*]` list; an index
-                                reads that one element and no other
+              data_selector     the path to a page's rows: `$`, keys and single indexes, a key with other characters written `['a b']`,
+                                with at most one `[*]`. A page fails where it finds nothing, not even an empty list, or not one row in
+                                each element of the `[*]` list; an index reads that one element and no other
               missing_is_empty  optional: a page that holds the selector's parent but not its last key is empty
-              columns           optional: column to the JSONPath of its field in a row; else the field whose snake_case name matches
+              columns           optional: column to the path of its field in a row, with no `[*]`; else the field whose snake_case name matches
               primary_key       optional: the merge key with a cursor, else the key of the replace
               cursor            optional: the column the request is bounded by; the stream is then merged
               cursor_param, cursor_end_param, cursor_format
                                 optional: the parameters the bounds go in, and how one is written; the start goes in cursor_param or a placeholder
-              paginator         `type` and that paginator's options, as dlt names them
+              paginator         `type` and that paginator's options, as dlt names them; a `*_path` is a path as a column's is,
+                                and a `*_body_path` is keys joined by dots
     secrets:  the fields of a bearer, api_key, http_basic or oauth2_client_credentials credential; only the session reads them
 
 The bounds may also stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and
@@ -58,7 +59,7 @@ from dlt.sources.helpers.rest_client.paginators import (
     SinglePagePaginator,
 )
 from dlt.sources.rest_api import rest_api_resources
-from jsonpath_ng.jsonpath import Child, Fields, Index, Root, Wildcard
+from jsonpath_ng.jsonpath import Child, Fields, Root, Wildcard
 
 Refusal = dlt_sync_support.Refusal
 
@@ -96,6 +97,15 @@ BASE_URL = r"^https://[^\s\x00-\x1f\x7f/?#@\\{}]+(/[^\s\x00-\x1f\x7f?#{}]*)?$"
 # No scheme, `//`, `?`, `#`, brace or `..` segment, written plainly or percent-encoded.
 PATH = r"^(?![A-Za-z][A-Za-z0-9+.\-]*:)(?![\s\S]*//)(?!(?:[\s\S]*/)?(?:\.|%2[Ee]){2}(?:/|$))[^\s\x00-\x1f\x7f?#{}]+$"
 
+# One key: a bare name, or a quoted one in brackets. `where` and `wherenot` are the parser's own words.
+_NAME = r"(?!(?:where|wherenot)(?![A-Za-z0-9_@-]))@?[A-Za-z_][A-Za-z0-9_@-]*"
+_BRACKET = r"""\[(?:-?[0-9]+|'(?!\*')[^'"`\\\x00-\x1f\x7f]+'|"(?!\*")[^'"`\\\x00-\x1f\x7f]+")\]"""
+_STEP = rf"(?:\.{_NAME}|{_BRACKET})"
+FIELD_PATH = rf"^(?:\$|{_NAME}|{_BRACKET}){_STEP}*$"
+ROWS_PATH = rf"^(?:(?:\$|{_NAME}|{_BRACKET}){_STEP}*(?:\[\*\]{_STEP}*)?|\[\*\]{_STEP}*)$"
+# dlt writes these by splitting on dots, so a bracket or `$` would be sent as part of a key.
+BODY_PATH = r"^[A-Za-z_@][A-Za-z0-9_@-]*(?:\.[A-Za-z_@][A-Za-z0-9_@-]*)*$"
+
 
 def _default(value: Any, *paginators: str, unless: str | None = None) -> dict[str, Any]:
     return {"value": value, "when": {"type": list(paginators), **({unless: None} if unless else {})}}
@@ -117,6 +127,8 @@ PAGINATORS: dict[str, type[BasePaginator]] = {
 }
 _PARAM_OPTION = {"pattern": PARAM_NAME, "role": "param_name"}
 _TEXT_OPTION = {"pattern": TEXT}
+_FIELD_OPTION = {"pattern": FIELD_PATH}
+_BODY_OPTION = {"pattern": BODY_PATH}
 
 # A `defaults` case applies where every entry of its `when` holds: `type` or `$cursorType` (the cursor column's declared type)
 # is one listed, or the named sibling is unset (None). It gives a `value`, the sibling it is taken `from`, or says the option is `required`.
@@ -129,9 +141,9 @@ MANIFEST: dict[str, Any] = {
         "params": {"type": "object", "required": False, "role": "params", "propertyNames": {"pattern": PARAM_NAME}, "additionalProperties": {"type": "string", "pattern": VALUE}},
         "headers": {"type": "object", "required": False, "role": "headers", "propertyNames": {"pattern": HEADER_NAME}, "additionalProperties": {"type": "string", "pattern": HEADER_VALUE}},
         "json": {"type": "object", "required": False},
-        "data_selector": {"type": "string", "required": True, "pattern": TEXT},
+        "data_selector": {"type": "string", "required": True, "pattern": ROWS_PATH},
         "missing_is_empty": {"type": "boolean", "required": False, "default": False},
-        "columns": {"type": "object", "required": False, "additionalProperties": {"type": "string", "pattern": TEXT}},
+        "columns": {"type": "object", "required": False, "additionalProperties": {"type": "string", "pattern": FIELD_PATH}},
         "primary_key": {"type": "array", "required": False, "role": "key"},
         "cursor": {"type": "string", "required": False, "role": "cursor", "pattern": TEXT},
         "cursor_param": {"type": "string", "required": False, **_PARAM_OPTION},
@@ -156,24 +168,24 @@ MANIFEST: dict[str, Any] = {
                 "base_page": _option("integer", _default(0, "page_number"), minimum=0),
                 "page": _option("integer", {"from": "base_page", "when": {"type": ["page_number"]}}, minimum=0),
                 "page_param": _option("string", _default("page", "page_number", unless="page_body_path"), **_PARAM_OPTION),
-                "page_body_path": _option("string", _default(None, "page_number"), **_TEXT_OPTION),
+                "page_body_path": _option("string", _default(None, "page_number"), **_BODY_OPTION),
                 "limit": _option("integer", {"required": True, "when": {"type": ["offset"]}}, minimum=1),
                 "offset": _option("integer", _default(0, "offset"), minimum=0),
                 "offset_param": _option("string", _default("offset", "offset", unless="offset_body_path"), **_PARAM_OPTION),
-                "offset_body_path": _option("string", _default(None, "offset"), **_TEXT_OPTION),
+                "offset_body_path": _option("string", _default(None, "offset"), **_BODY_OPTION),
                 "limit_param": _option("string", _default("limit", "offset", unless="limit_body_path"), **_PARAM_OPTION),
-                "limit_body_path": _option("string", _default(None, "offset"), **_TEXT_OPTION),
-                "total_path": _option("string", _default(None, "page_number", "offset"), **_TEXT_OPTION),
+                "limit_body_path": _option("string", _default(None, "offset"), **_BODY_OPTION),
+                "total_path": _option("string", _default(None, "page_number", "offset"), **_FIELD_OPTION),
                 "maximum_page": _option("integer", _default(None, "page_number"), minimum=1),
                 "maximum_offset": _option("integer", _default(None, "offset"), minimum=1),
                 "stop_after_empty_page": _option("boolean", _default(True, "page_number", "offset"), _default(False, "cursor")),
-                "has_more_path": _option("string", _default(None, "page_number", "offset", "cursor"), **_TEXT_OPTION),
-                "cursor_path": _option("string", _default("cursors.next", "cursor"), **_TEXT_OPTION),
+                "has_more_path": _option("string", _default(None, "page_number", "offset", "cursor"), **_FIELD_OPTION),
+                "cursor_path": _option("string", _default("cursors.next", "cursor"), **_FIELD_OPTION),
                 "cursor_param": _option("string", _default("cursor", "cursor", "header_cursor", unless="cursor_body_path"), **_PARAM_OPTION),
-                "cursor_body_path": _option("string", _default(None, "cursor"), **_TEXT_OPTION),
+                "cursor_body_path": _option("string", _default(None, "cursor"), **_BODY_OPTION),
                 "cursor_key": _option("string", _default("next", "header_cursor"), **_TEXT_OPTION),
                 "links_next_key": _option("string", _default("next", "header_link"), **_TEXT_OPTION),
-                "next_url_path": _option("string", _default("next", "json_link"), **_TEXT_OPTION),
+                "next_url_path": _option("string", _default("next", "json_link"), **_FIELD_OPTION),
             },
         },
     },
@@ -184,6 +196,25 @@ MANIFEST: dict[str, Any] = {
 _SETTINGS = MANIFEST["settings"]
 # dlt's default naming, which the child matches a declared column with too.
 _NAMING = NamingConvention()
+# What each path pattern takes, and how to write what it refuses.
+_PATHS = {
+    ROWS_PATH: ("takes `$`, keys and single indexes, with at most one [*]", "write a key with other characters as ['a b'], name a one-element wrapper by its index (results[0].hits[*]), or select the outer list and land the inner one as a column"),
+    FIELD_PATH: ("takes `$`, keys and single indexes", "write a key with other characters as ['a b']; to pick from a list, land the list as a column and pick the value in the model"),
+    BODY_PATH: ("takes keys of letters, digits, `_`, `@` and `-`, joined by dots", "name a nested key as page.after, with no index, bracket or `$`"),
+}
+
+
+def explain(setting: str, value: Any) -> None:
+    """Refuses a path its pattern does not take, naming the column or option at fault, which the manifest check's own message does not."""
+    rule = _SETTINGS[setting]
+    if isinstance(value, Mapping):
+        named = [(f"{setting}.{name}", item, rule.get("properties", {}).get(name) or rule.get("additionalProperties")) for name, item in value.items()]
+    else:
+        named = [(setting, value, rule)]
+    for name, item, inner in named:
+        said = _PATHS.get(inner.get("pattern")) if inner else None
+        if said and isinstance(item, str) and not re.fullmatch(inner["pattern"], item):
+            raise Refusal(f"{name} {said[0]}", said[1])
 
 
 def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
@@ -192,9 +223,6 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
     options: dict[str, Any] = {}
     if "paginator" in settings:
         options = _paginator_options(settings["paginator"])
-        for name in ("total_path", "has_more_path", "cursor_path", "next_url_path"):
-            if options.get(name):
-                _jsonpath(options[name], f"paginator.{name}")
         _paginator(settings["paginator"])
         body = next((name for name, value in options.items() if name.endswith("_body_path") and value), None)
         if method != "POST" and body:
@@ -221,10 +249,6 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
         if name in sent:
             raise Refusal(f"{setting} and {sent[name]} send the same query parameter {name}", "rename one")
         sent[name] = setting
-    if not _takes(_jsonpath(settings.get("data_selector", "$"), "data_selector")):
-        raise Refusal("data_selector takes keys, single indexes and at most one [*]", "name a one-element wrapper by its index (results[0].hits[*]), or select the outer list and land the inner one as a column")
-    for column, path in settings.get("columns", {}).items():
-        _jsonpath(path, f"columns.{column}")
     ends = cursor is None or "cursor_end_param" in settings or END in used
     return dlt_sync_support.StreamPlan("replace" if cursor is None else "merge", tuple(settings.get("primary_key", ())), cursor, ends)
 
@@ -382,7 +406,7 @@ def _paginator(paginator: Mapping[str, Any]) -> BasePaginator:
     options = _paginator_options(paginator)
     try:
         return PAGINATORS[paginator["type"]](**options)
-    except Exception as error:  # noqa: BLE001 - dlt's own refusal of options that do not go together, or of a JSONPath
+    except Exception as error:  # noqa: BLE001 - dlt's own refusal of options that do not go together
         raise Refusal(f"paginator options that dlt does not take: {error}", "fix the sync's settings") from None
 
 
@@ -500,23 +524,6 @@ def _jsonpath(text: str, name: str) -> Any:
         return jsonpath.compile_path(text)
     except Exception:  # noqa: BLE001 - the parser raises plain Exception subclasses
         raise Refusal(f"{name} is not a JSONPath", "fix the sync's settings") from None
-
-
-def _steps(path: Any) -> list[Any]:
-    """A path chained left to right, step by step; a parenthesized group on the right stays one step."""
-    return [*_steps(path.left), path.right] if isinstance(path, Child) else [path]
-
-
-def _takes(path: Any) -> bool:
-    """Whether a data_selector is `$`, keys and single indexes, with at most one `[*]`."""
-    steps = _steps(path)
-    return sum(isinstance(step, Wildcard) for step in steps) <= 1 and all(
-        isinstance(step, Wildcard)
-        or (isinstance(step, Root) and at == 0)
-        or (isinstance(step, Index) and len(step.indices) == 1)
-        or (isinstance(step, Fields) and len(step.fields) == 1 and step.fields[0] != "*")
-        for at, step in enumerate(steps)
-    )
 
 
 def _list_walked(path: Any) -> Any:

@@ -297,13 +297,22 @@ class RestApiTests(Support):
 
     # --- a data_selector walks one list, one row per element
 
-    def test_a_selector_that_walks_a_second_list_is_refused_and_says_what_to_write(self):
-        for selector in ("results[*].hits[*]", "orders[*]..lines[*]", "orders[0,1].lines"):
-            with self.subTest(selector):
-                with self.assertRaises(dlt_sync.Refusal) as refused:
-                    rest_api.plan({"base_url": "https://api.example.com", "path": "x", "data_selector": selector, "paginator": {"type": "page_number"}})
-                self.assertIn("results[0].hits[*]", refused.exception.fix)
-                self.assertIn("column", refused.exception.fix)
+    @parametrize(
+        "over, said, fix",
+        [
+            ({"data_selector": "results[*].hits[*]"}, "data_selector takes `$`, keys and single indexes, with at most one [*]", "(results[0].hits[*]), or select the outer list and land the inner one as a column"),
+            ({"columns": {"id": "a.id", "at": "tags[*]"}}, "columns.at takes `$`, keys and single indexes", "['a b']"),
+            ({"paginator": {"type": "page_number", "total_path": "a b"}}, "paginator.total_path takes `$`, keys and single indexes", "['a b']"),
+            ({"method": "POST", "paginator": {"type": "cursor", "cursor_body_path": "$.after"}}, "paginator.cursor_body_path takes keys of letters, digits, `_`, `@` and `-`, joined by dots", "page.after"),
+        ],
+    )
+    def test_a_path_the_manifest_does_not_take_is_named_with_what_a_path_takes(self, over, said, fix):
+        self.monkeypatch().setattr(dlt_sync, "load_builtin", lambda path: rest_api)
+        settings = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}, **over}
+        with self.assertRaises(dlt_sync.Refusal) as refused:
+            self.open_case({"settings": settings, "columns": {"id": "number", "at": "string"}})
+        self.assertEqual(str(refused.exception), said)
+        self.assertIn(fix, refused.exception.fix)
 
     @parametrize("paginator", ["page_number", {"type": "offset", "limit": 2}])
     def test_a_key_after_the_list_pages_to_the_end(self, paginator):
@@ -323,7 +332,6 @@ class RestApiTests(Support):
             ("data.edges[*].node", {"data": {"edges": [{}]}}),
             ("orders[*].lines", {"orders": [{"lines": [{"id": 1}, {"id": 2}]}]}),  # dlt would take the lone list for the page
             ("orders[*].lines", {"orders": [{"lines": [{"id": 1}]}, {"lines": [{"id": 2}]}]}),
-            ("data.*", {"data": {"a": {"id": 1}, "b": {"id": 2}}}),  # `.*` reads as `[*]`, and a map is no list
             ("items[*]", {"items": {"id": {"id": 1}}}),
         ],
     )
@@ -898,11 +906,9 @@ class RestApiTests(Support):
                 self.assertIn(use, str(cause))
 
     def test_two_fields_for_one_column_are_a_type_mismatch(self):
-        for row, mapping in (({"updatedAt": 1, "updated_at": 2}, {}), ({"a": [{"v": 1}, {"v": 2}]}, {"updated_at": "a[*].v"})):
-            with self.subTest(row=row):
-                mock = self.pages(page([row]))
-                code, message = self.code_of(self.settings(mock, **({"columns": mapping} if mapping else {})), columns={"updated_at": "number"})
-                self.assertEqual(code, "type-mismatch", message)
+        mock = self.pages(page([{"updatedAt": 1, "updated_at": 2}]))
+        code, message = self.code_of(self.settings(mock), columns={"updated_at": "number"})
+        self.assertEqual(code, "type-mismatch", message)
 
     def test_a_number_a_double_would_round_keeps_its_digits_as_text(self):
         """As `url` reads JSON: the child then refuses it under `number` and stages the digits under `string`."""
