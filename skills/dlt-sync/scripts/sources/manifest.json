@@ -47,11 +47,13 @@
         "cursor": {
           "pattern": "^[\\s\\S]+$",
           "required": false,
+          "role": "cursor",
           "type": "string"
         },
         "cursor_end_param": {
           "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
           "required": false,
+          "role": "param_name",
           "type": "string"
         },
         "cursor_format": {
@@ -94,6 +96,7 @@
         "cursor_param": {
           "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
           "required": false,
+          "role": "param_name",
           "type": "string"
         },
         "data_selector": {
@@ -103,7 +106,7 @@
         },
         "headers": {
           "additionalProperties": {
-            "pattern": "^(?:(?!\\{incremental\\.(?!(?:start|end)_value\\})|\\{resources\\.)[\\s\\S])*$",
+            "pattern": "^(?! )(?![\\s\\S]* $)(?:(?!\\{incremental\\.(?!(?:start|end)_value\\})|\\{resources\\.)[\\x20-\\x7e\\xa0-\\xff])*$",
             "type": "string"
           },
           "propertyNames": {
@@ -146,6 +149,7 @@
                   }
                 }
               ],
+              "minimum": 0,
               "type": "integer"
             },
             "cursor_body_path": {
@@ -190,6 +194,7 @@
                 }
               ],
               "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
               "type": "string"
             },
             "cursor_path": {
@@ -233,6 +238,7 @@
                   }
                 }
               ],
+              "minimum": 1,
               "type": "integer"
             },
             "limit_body_path": {
@@ -262,6 +268,7 @@
                 }
               ],
               "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
               "type": "string"
             },
             "links_next_key": {
@@ -289,6 +296,7 @@
                   }
                 }
               ],
+              "minimum": 1,
               "type": "integer"
             },
             "maximum_page": {
@@ -302,6 +310,7 @@
                   }
                 }
               ],
+              "minimum": 1,
               "type": "integer"
             },
             "next_url_path": {
@@ -329,6 +338,7 @@
                   }
                 }
               ],
+              "minimum": 0,
               "type": "integer"
             },
             "offset_body_path": {
@@ -358,6 +368,7 @@
                 }
               ],
               "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
               "type": "string"
             },
             "page": {
@@ -371,6 +382,7 @@
                   }
                 }
               ],
+              "minimum": 0,
               "type": "integer"
             },
             "page_body_path": {
@@ -400,6 +412,7 @@
                 }
               ],
               "pattern": "^(?!_[Mm][Ee][Tt][Hh][Oo][Dd]$)(?![\\s\\S]*\\{(?:incremental|resources)\\.)[\\s\\S]+$",
+              "role": "param_name",
               "type": "string"
             },
             "stop_after_empty_page": {
@@ -475,6 +488,7 @@
         },
         "primary_key": {
           "required": false,
+          "role": "key",
           "type": "array"
         }
       },

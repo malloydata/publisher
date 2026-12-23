@@ -1,13 +1,15 @@
 """The rest_api source: what it sends, what it reads from a page, and what it refuses."""
 from __future__ import annotations
 
+import gzip
 import inspect
 import json
 import shutil
 import subprocess
 import tempfile
+import tracemalloc
 import unittest
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,6 +24,8 @@ COLUMNS = {"id": "number", "note": "string", "updated_at": "timestamptz"}
 LOW, HIGH = datetime(2000, 1, 1, 12, 30, tzinfo=UTC), datetime(2000, 2, 1, 6, 0, tzinfo=UTC)
 START, END = "{incremental.start_value}", "{incremental.end_value}"
 TOKEN = "sekret-0123456789"
+# The rules a manifest pattern cannot say, as a case file a server in another language runs too.
+RULES = json.loads((Path(__file__).parent / "rest_api_rules.json").read_text())
 
 
 def page(items, **extra):
@@ -109,7 +113,7 @@ class RestApiTests(Support):
     def test_page_number_takes_each_of_dlts_options(self):
         for options, lines in (
             ({"base_page": 1}, ["?page=1", "?page=2", "?page=3"]),
-            ({"page": 5, "page_param": "p"}, ["?p=5", "?p=6", "?p=7"]),
+            ({"base_page": 0, "page": 5, "page_param": "p"}, ["?p=5", "?p=6", "?p=7"]),
             ({"maximum_page": 2}, ["?page=0", "?page=1"]),
             ({"total_path": "pages"}, ["?page=0", "?page=1"]),
             ({"has_more_path": "more"}, ["?page=0", "?page=1"]),
@@ -137,9 +141,92 @@ class RestApiTests(Support):
             ({"has_more_path": "more"}, [{"offset": "0", "limit": "2"}, {"offset": "2", "limit": "2"}]),
         ):
             with self.subTest(options):
-                mock = self.pages(page(rows(1), total=4, more=True), page(rows(2), total=4, more=False))
-                self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": 2, **options})), rows(1, 2))
+                mock = self.pages(page(rows(1, 2), total=4, more=True), page(rows(3, 4), total=4, more=False))
+                self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": 2, **options})), rows(1, 2, 3, 4))
                 self.assertEqual([query_of(line) for line in mock.lines], queries)
+
+    def test_body_paging_goes_past_two_pages(self):
+        for paginator, key in (({"type": "page_number", "page_body_path": "page"}, "page"), ({"type": "offset", "limit": 1, "offset_body_path": "offset"}, "offset")):
+            with self.subTest(paginator["type"]):
+                mock = self.pages(page(rows(1)), page(rows(2)), page(rows(3)))
+                self.assertEqual(self.pull(self.settings(mock, paginator, method="POST", json={"q": 1})), rows(1, 2, 3))
+                self.assertEqual([json.loads(body)[key] for body in mock.bodies], [0, 1, 2, 3])
+
+    def test_two_empty_pages_in_a_row_are_read_past_with_the_stop_off(self):
+        mock = self.pages(page([], pages=3), page([], pages=3), page(rows(3), pages=3))
+        self.assertEqual(self.pull(self.settings(mock, {"type": "page_number", "total_path": "pages", "stop_after_empty_page": False})), rows(3))
+
+    def test_an_offset_page_short_of_limit_and_then_a_fuller_one_fails_naming_the_limit_to_set(self):
+        for between in ((), (page([], total=9),)):
+            with self.subTest(between=len(between)):
+                mock = self.pages(page(rows(1), total=9), *between, page(rows(2), total=9))
+                stop = {"total_path": "total", "stop_after_empty_page": False}
+                code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 2, **stop}))
+                self.assertEqual(code, "source-error", message)
+                self.assertIn("the API returned 1 rows for limit=2; set paginator.limit to 1", message)
+
+    @parametrize(
+        "paginator, answers",
+        [
+            ({"type": "page_number", "total_path": "total"}, [page(rows(1), total=1, more=True)]),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)]),
+            ({"type": "page_number", "maximum_page": 9, "total_path": "total"}, [page(rows(1), total=1, more=True)]),
+            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")]),
+            ({"type": "cursor"}, [page(rows(1), more=True)]),
+            ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})]),
+            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})]),
+        ],
+    )
+    def test_a_stop_while_has_more_path_reads_true_fails(self, paginator, answers):
+        mock = self.pages(*answers)
+        code, message = self.code_of(self.settings(mock, {**paginator, "has_more_path": "more"}))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("more rows", message)
+
+    def test_the_authors_maximum_may_stop_a_pull_the_source_has_more_of(self):
+        for paginator in ({"type": "page_number", "maximum_page": 2}, {"type": "offset", "limit": 1, "maximum_offset": 2}):
+            with self.subTest(paginator["type"]):
+                mock = self.pages(page(rows(1), more=True), page(rows(2), more=True), page(rows(3), more=False))
+                self.assertEqual(self.pull(self.settings(mock, {**paginator, "has_more_path": "more"})), rows(1, 2))
+
+    @parametrize(
+        "paginator, answers",
+        [
+            ("cursor", [page(rows(1), cursors={"next": "b"}), page([], cursors={"next": "b"})]),
+            ("header_cursor", [(200, {"next": "b"}, b'{"items": [{"id": 1}]}'), (200, {"next": "b"}, b'{"items": []}')]),
+            ("json_link", [page(rows(1), next="/data?at=1"), page([], next="/data?at=1")]),
+            ("json_link", [page(rows(1), next="/data?at=1"), page([], next="/data")]),
+        ],
+    )
+    def test_an_empty_page_that_asks_for_a_request_already_sent_ends_the_pull(self, paginator, answers):
+        mock = self.pages(*answers)
+        self.assertEqual(self.pull(self.settings(mock, paginator)), rows(1))
+        self.assertEqual(len(mock.lines), 2)
+
+    def test_a_loop_back_to_the_first_request_fails(self):
+        mock = self.pages(page(rows(1), next="/data?at=1"), page(rows(2), next="/data"))
+        code, message = self.code_of(self.settings(mock, "json_link"))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("repeats", message)
+        self.assertEqual(len(mock.lines), 2)
+
+    @parametrize(
+        "paginator",
+        [
+            {"type": "offset", "limit": 0},
+            {"type": "offset", "limit": 1, "offset": -1},
+            {"type": "offset", "limit": 1, "maximum_offset": 0},
+            {"type": "page_number", "base_page": -1},
+            {"type": "page_number", "base_page": 0, "page": -1},
+            {"type": "page_number", "maximum_page": 0},
+        ],
+    )
+    def test_a_count_below_its_minimum_is_refused_by_the_manifest_alone(self, paginator):
+        settings = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": paginator}
+        with self.assertRaises(dlt_sync.Refusal):
+            dlt_sync.check_manifest(rest_api.MANIFEST, settings, {})
+        self.accepted({**settings, "paginator": {"type": "offset", "limit": 1, "offset": 0, "maximum_offset": 1}})
+        self.accepted({**settings, "paginator": {"type": "page_number", "base_page": 0, "page": 0, "maximum_page": 1}})
 
     def test_page_and_offset_go_in_the_body_of_a_post(self):
         for paginator, bodies in (
@@ -235,41 +322,9 @@ class RestApiTests(Support):
                 stated = {name for name, rule in options.items() if any(kind in case["when"]["type"] for case in rule.get("defaults", ()))}
                 self.assertEqual(stated, taken)
 
-    @parametrize(
-        "paginator",
-        [
-            {"type": "single_page", "page_param": "p"},
-            {"type": "cursor", "limit": 1},
-            {"type": "offset"},
-            {"type": "page_number", "page_param": "p", "page_body_path": "p"},
-            {"type": "offset", "limit": 1, "offset_param": "o", "offset_body_path": "o"},
-            {"type": "offset", "limit": 1, "limit_param": "l", "limit_body_path": "l"},
-            {"type": "cursor", "cursor_param": "c", "cursor_body_path": "c"},
-            {"type": "page_number", "stop_after_empty_page": False},
-            {"type": "cursor", "cursor_path": "a["},
-            {"type": "json_link", "next_url_path": "a["},
-            {"type": "page_number", "page_param": "_Method"},
-            {"type": "auto"},
-            {},
-        ],
-    )
-    def test_a_paginator_that_is_not_one_of_the_seven_with_its_own_options_is_refused(self, paginator):
+    @parametrize("paginator", [{"type": "page_number", "page_param": "_Method"}, {"type": "auto"}, {}])
+    def test_a_paginator_the_manifest_does_not_list_is_refused(self, paginator):
         self.refused({"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": paginator, "method": "POST"})
-
-    def test_an_offset_paginator_with_no_limit_is_told_so_by_its_name(self):
-        self.assertIn("paginator.limit", self.refused({"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "offset"}}))
-
-    def test_a_body_path_needs_a_post(self):
-        for paginator in (
-            {"type": "cursor", "cursor_body_path": "after"},
-            {"type": "page_number", "page_body_path": "page"},
-            {"type": "offset", "limit": 1, "offset_body_path": "o"},
-            {"type": "offset", "limit": 1, "limit_body_path": "l"},
-        ):
-            with self.subTest(paginator):
-                settings = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": paginator}
-                self.assertIn("POST", self.refused(settings))
-                self.accepted({**settings, "method": "POST"})
 
     # --- the page
 
@@ -304,7 +359,7 @@ class RestApiTests(Support):
             ("data.items[*]", {"data": {"items": []}}, []),
             ("data.edges[*].node", {"data": {"edges": []}}, []),
             ("data.edges[*].node", {"data": {"edges": [{"node": {"id": 1}}]}}, rows(1)),
-            ("items[?(@.id > 5)]", {"items": rows(1)}, []),
+            ("items[0:2]", {"items": []}, []),
             ("groups[*].items[*]", {"groups": [{"items": []}, {"items": []}]}, []),
         ],
     )
@@ -314,7 +369,7 @@ class RestApiTests(Support):
 
     @parametrize(
         "selector, body",
-        [("items", {}), ("data.items", {"data": {}}), ("data.items[*]", {"data": {"other": 1}}), ("$.items", {"total": 0})],
+        [("items", {}), ("data.items", {"data": {}}), ("data.items[*]", {"data": {"other": 1}}), ("$.items", {"total": 0}), ("data[*].items", {"data": [{}, {}]})],
     )
     def test_missing_is_empty_passes_a_page_that_leaves_out_the_list_and_holds_its_parent(self, selector, body):
         mock = self.pages((200, {}, json.dumps(body).encode()))
@@ -330,6 +385,8 @@ class RestApiTests(Support):
             ("data.edges[*].node", {"data": {}}),
             ("data", {"data": None}),
             ("$", None),
+            ("data[*].items", {"data": [{}, 5]}),
+            ("data.items,other", {"data": {}}),
         ],
     )
     def test_missing_is_empty_still_fails_a_null_or_a_page_without_the_parent(self, selector, body):
@@ -344,6 +401,50 @@ class RestApiTests(Support):
                 self.assertEqual(code, "source-error")
                 self.assertIn(said, message)
                 self.assertEqual(len(mock.lines), 1)
+
+    def test_a_body_is_read_as_utf_8_json_whatever_its_content_type_says(self):
+        said = {"Content-Type": "application/json; charset=latin-1"}
+        for body in ('{"items": [{"note": "caf\u00e9"}]}'.encode(), b"\xef\xbb\xbf" + '{"items": [{"note": "caf\u00e9"}]}'.encode()):
+            mock = self.pages((200, said, body))
+            self.assertEqual(self.pull(self.settings(mock), columns={"note": "string"}), [{"note": "caf\u00e9"}])
+
+    @parametrize("body", ['{"items": [{"id": 1, "note": "caf\u00e9"}]}'.encode("latin-1"), b'{"items": [{"id": NaN}]}', b'{"items": [{"id": Infinity}]}', b'{"items": [], "total": -Infinity}', '{"items": []}'.encode("utf-16")])
+    def test_a_bad_byte_or_a_number_json_does_not_have_fails(self, body):
+        mock = self.pages((200, {"Content-Type": "application/json; charset=latin-1"}, body))
+        code, message = self.code_of(self.settings(mock))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("not JSON", message)
+
+    @parametrize("encoding", [None, "gzip"])
+    def test_a_page_over_the_cap_once_decoded_fails_without_being_inflated_whole(self, encoding):
+        self.monkeypatch().setattr(rest_api, "PAGE_MAX_BYTES", 1 << 20, raising=False)
+        body = b'{"items": [], "pad": "' + b"0" * (64 << 20) + b'"}'
+        headers, sent = ({}, body) if encoding is None else ({"Content-Encoding": "gzip"}, gzip.compress(body, 1))
+        del body
+        mock = self.pages((200, headers, sent))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        code, message = self.code_of(self.settings(mock))
+        self.assertEqual(code, "stream-too-large", message)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 24 << 20)
+
+    def test_a_gzip_page_under_the_cap_is_read(self):
+        mock = self.pages((200, {"Content-Encoding": "gzip"}, gzip.compress(b'{"items": [{"id": 1}]}')))
+        self.assertEqual(self.pull(self.settings(mock)), rows(1))
+
+    @parametrize("status", [301, 302, 303])
+    def test_a_post_redirected_so_that_its_body_is_dropped_fails(self, status):
+        mock = self.pages((status, {"Location": "/there"}, b""), page(rows(1)))
+        code, message = self.code_of(self.settings(mock, method="POST", json={"q": 1}))
+        self.assertEqual(code, "source-inaccessible", message)
+        self.assertEqual(len(mock.lines), 1)
+
+    @parametrize("status", [307, 308])
+    def test_a_post_redirected_with_its_body_is_followed(self, status):
+        mock = self.pages((status, {"Location": "/there"}, b""), page(rows(1)))
+        self.assertEqual(self.pull(self.settings(mock, method="POST", json={"q": 1})), rows(1))
+        self.assertEqual(mock.lines, ["POST /data", "POST /there"])
+        self.assertEqual(mock.bodies[0], mock.bodies[1])
 
     def test_a_redirect_on_base_urls_own_host_is_followed_and_one_off_it_is_refused(self):
         mock = self.pages((302, {"Location": "/there"}, b"no"), page(rows(1)))
@@ -404,12 +505,14 @@ class RestApiTests(Support):
         "cursor_format, column, window, start, end",
         [
             (None, "timestamptz", (LOW, HIGH), "2000-01-01T12:30:00Z", "2000-02-01T06:00:00Z"),
-            (None, "timestamp", (LOW, HIGH), "2000-01-01T12:30:00Z", "2000-02-01T06:00:00Z"),
+            (None, "timestamp", (LOW, HIGH), "2000-01-01T12:30:00", "2000-02-01T06:00:00"),
             (None, "date", (date(2000, 1, 1), date(2000, 2, 2)), "2000-01-01", "2000-02-02"),
             (None, "number", (946729800, 949384800), 946729800, 949384800),
-            ("date", "timestamptz", (LOW, HIGH), "2000-01-01", "2000-02-02"),
-            ("date", "timestamptz", (LOW, datetime(2000, 2, 1, tzinfo=UTC)), "2000-01-01", "2000-02-01"),
-            ("date", "number", (946729800, 949384800), "2000-01-01", "2000-02-02"),
+            ("date", "timestamptz", (LOW, HIGH), "1999-12-31", "2000-02-03"),
+            ("date", "timestamptz", (LOW, datetime(2000, 2, 1, tzinfo=UTC)), "1999-12-31", "2000-02-02"),
+            ("date", "timestamp", (LOW, HIGH), "1999-12-31", "2000-02-03"),
+            ("date", "date", (date(2000, 1, 1), date(2000, 2, 2)), "2000-01-01", "2000-02-02"),
+            ("date", "number", (946729800, 949384800), "1999-12-31", "2000-02-03"),
             ("rfc3339", "date", (date(2000, 1, 1), date(2000, 2, 2)), "2000-01-01T00:00:00Z", "2000-02-02T00:00:00Z"),
             ("rfc3339", "number", (946729800, 949384800), "2000-01-01T12:30:00Z", "2000-02-01T06:00:00Z"),
             ("unix", "timestamptz", (LOW, HIGH), 946729800, 949384800),
@@ -445,7 +548,38 @@ class RestApiTests(Support):
                 self.assertEqual(json.loads(mock.bodies[0])["since"], start)
                 self.assertIn("until", json.loads(mock.bodies[0]), "a bound written inside a request is filled in")
 
+    def test_a_z_written_after_a_placeholder_is_sent(self):
+        mock = self.pages(page([]))
+        settings = self.settings(mock, cursor="at", params={"filter": f"{START}Z..{END}Z"})
+        self.pull(settings, columns={"at": "timestamp"}, window=(LOW, HIGH))
+        self.assertEqual(query_of(mock.lines[0]), {"filter": "2000-01-01T12:30:00Z..2000-02-01T06:00:00Z"})
+
     # --- the plan
+
+    def test_the_shared_cases_are_accepted_or_refused_by_the_setting_at_fault(self):
+        self.monkeypatch().setattr(dlt_sync, "load_builtin", lambda path: rest_api)
+        self.monkeypatch().setattr(rest_api, "rest_api_resources", lambda config: ([],))  # so a case that is valid asks no server
+        for case in RULES:
+            with self.subTest(case["name"]):
+                if case.get("valid"):
+                    self.open_case(case)
+                    continue
+                with self.assertRaises(dlt_sync.Refusal) as refused:
+                    self.open_case(case)
+                self.assertIn(case["refused"], str(refused.exception))
+
+    def open_case(self, case) -> None:
+        """A case as the child runs it: the run's input, the source's plan, and the pull up to its first request."""
+        auth, credential, secrets = case.get("auth"), {}, {}
+        if auth:
+            secrets = {name: "DLT_SECRET_0" for name in dlt_sync.AUTH_SECRETS[auth["type"]]}
+            credential = {"credential": {"hosts": ["api.example.com"], "auth": auth}}
+        stream = {"name": "rows", "type": [{"name": n, "type": t} for n, t in case["columns"].items()], "cursorType": None, "boundary": None}
+        raw = {"protocol": dlt_sync.CHILD_PROTOCOL, "runId": "r", "asOf": "2000-03-01T00:00:00Z", "network": "any", "source": "builtin:rest_api", "settings": case["settings"], "secrets": secrets, "staging": {"dir": "/unused", "maxBytes": 1}, "streams": [stream], **credential}
+        found = dlt_sync.open_source(dlt_sync.parse_run_input(raw, {"DLT_SECRET_0": TOKEN}), dlt_sync.snake_case())["rows"]
+        if isinstance(found, BaseException):
+            raise found
+        list(found.resource(None))
 
     def test_a_cursor_means_merge_and_a_primary_key_alone_keys_the_replace(self):
         base = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}}
@@ -457,37 +591,10 @@ class RestApiTests(Support):
             ({"cursor": "at", "params": {"f": START}}, ("merge", (), "at", False)),
             ({"cursor": "at", "params": {"f": f"{START} {END}"}}, ("merge", (), "at", True)),
             ({"cursor": "at", "cursor_param": "since", "headers": {"X-U": END}}, ("merge", (), "at", True)),
-            ({"cursor": "at", "method": "POST", "json": {"a": [{"b": END}]}}, ("merge", (), "at", True)),
         ):
             with self.subTest(over):
                 found = self.accepted({**base, **over})
                 self.assertEqual((found.mode, found.key, found.cursor, found.ends), plan)
-
-    @parametrize(
-        "over",
-        [
-            {"cursor": "at"},
-            {"cursor": "at", "cursor_end_param": "until"},
-            {"cursor": "at", "params": {"q": "{incremental}"}},
-            {"cursor_param": "since"},
-            {"cursor_end_param": "until"},
-            {"cursor_format": "date"},
-            {"params": {"q": START}},
-            {"cursor": "at", "params": {"q": "{incremental.last_value}"}},
-            {"cursor": "at", "params": {"q": "{incremental.start_value:%Y}"}},
-            {"cursor": "at", "params": {"q": START}, "headers": {"X-A": "{resources.a.id}"}},
-            {"cursor": "at", "params": {START: "x"}},
-            {"method": "POST", "json": {"a": [{"b": "{resources.x}"}]}},
-            {"cursor": "at", "method": "POST", "json": {"{incremental.start_value}": 1}},
-            {"json": {"a": 1}},
-            {"data_selector": "a["},
-            {"columns": {"id": "a["}},
-            {"cursor": "at", "cursor_param": "_method"},
-            {"cursor": "at", "cursor_param": "s", "cursor_end_param": "_METHOD"},
-        ],
-    )
-    def test_settings_that_dlt_could_not_send_as_written_are_refused(self, over):
-        self.refused({"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}, **over})
 
     @parametrize(
         "name",
@@ -523,23 +630,6 @@ class RestApiTests(Support):
         self.assertEqual(query_of(mock.lines[0]), params)
         self.refused(self.settings(mock, params={"_method": "DELETE"}))
         self.refused(self.settings(mock, params={"_MeThOd": "DELETE"}))
-
-    @parametrize(
-        "auth, secrets, over",
-        [
-            ({"type": "api_key", "name": "X-Api-Key", "location": "header"}, {"apiKey": TOKEN}, {"headers": {"x-api-key": "mine"}}),
-            ({"type": "api_key", "name": "key", "location": "query"}, {"apiKey": TOKEN}, {"params": {"key": "mine"}}),
-            ({"type": "api_key", "name": "key", "location": "query"}, {"apiKey": TOKEN}, {"cursor": "updated_at", "cursor_param": "key"}),
-            ({"type": "api_key", "name": "key", "location": "query"}, {"apiKey": TOKEN}, {"cursor": "updated_at", "cursor_param": "s", "cursor_end_param": "key"}),
-            ({"type": "api_key", "name": "page", "location": "query"}, {"apiKey": TOKEN}, {"paginator": {"type": "page_number"}}),
-        ],
-    )
-    def test_a_header_or_parameter_the_credential_sends_is_refused(self, auth, secrets, over):
-        mock = self.pages(page([]))
-        code, message = self.code_of(self.settings(mock, **over), auth=auth, secrets=secrets)
-        self.assertEqual(code, "source-error")
-        self.assertIn("the credential", message)
-        self.assertEqual(mock.lines, [])
 
     @parametrize(
         "auth, secrets, sent",
@@ -589,35 +679,40 @@ class RestApiTests(Support):
         settings = self.settings(mock, columns={"author": "user.login", "tags": "user", "other": "user.name"})
         self.assertEqual(self.pull(settings, columns=columns), [{"id": 1, "updated_at": "x", "author": "a", "tags": {"login": "a"}}, {"id": None}])
 
+    def test_a_columns_path_wins_over_the_field_of_the_columns_name(self):
+        mock = self.pages(page([{"at": "field", "nested": {"at": "path"}}]))
+        self.assertEqual(self.pull(self.settings(mock, columns={"at": "nested.at"}), columns={"at": "string"}), [{"at": "path"}])
+
+    @parametrize(
+        "selector, body, advice",
+        [
+            ("items", {"items": [None]}, "data_selector"),
+            ("items", {"items": [None, {"id": 1}]}, "data_selector"),
+            ("items", {"items": [1, 2]}, "data_selector"),
+            ("items", {"items": "none"}, "data_selector"),
+            ("items", {"items": [[{"id": 1}], [{"id": 2}]]}, "[*]"),
+            ("data[*].items", {"data": [{"items": [{"id": 1}]}, {"items": [{"id": 2}]}]}, "[*]"),
+        ],
+    )
+    def test_a_selected_value_that_is_no_object_is_a_type_mismatch(self, selector, body, advice):
+        mock = self.pages((200, {}, json.dumps(body).encode()))
+        code, message = self.code_of(self.settings(mock, data_selector=selector))
+        self.assertEqual(code, "type-mismatch", message)
+        self.assertIn(advice, message)
+
+    def test_a_row_that_holds_no_declared_column_is_a_type_mismatch(self):
+        for row in ({"other": 1}, {}):
+            with self.subTest(row=row):
+                mock = self.pages(page([row]))
+                code, message = self.code_of(self.settings(mock))
+                self.assertEqual(code, "type-mismatch", message)
+
     def test_two_fields_for_one_column_are_a_type_mismatch(self):
         for row, mapping in (({"updatedAt": 1, "updated_at": 2}, {}), ({"a": [{"v": 1}, {"v": 2}]}, {"updated_at": "a[*].v"})):
             with self.subTest(row=row):
                 mock = self.pages(page([row]))
                 code, message = self.code_of(self.settings(mock, **({"columns": mapping} if mapping else {})), columns={"updated_at": "number"})
                 self.assertEqual(code, "type-mismatch", message)
-
-    def test_iso_8601_text_under_a_date_or_time_type_is_read_as_one(self):
-        """JSON has neither; text that is not one, or that a datetime would cut, goes on as sent for the child to refuse."""
-        offset = timezone(timedelta(hours=-2))
-        for kind, sent, found in (
-            ("timestamptz", "2000-01-02T03:04:05Z", datetime(2000, 1, 2, 3, 4, 5, tzinfo=UTC)),
-            ("timestamptz", "2000-01-02T03:04:05.123456000-02:00", datetime(2000, 1, 2, 3, 4, 5, 123456, tzinfo=offset)),
-            ("timestamptz", "2000-01-02 03:04+0000", datetime(2000, 1, 2, 3, 4, tzinfo=UTC)),
-            ("timestamp", "2000-01-02T03:04:05.5", datetime(2000, 1, 2, 3, 4, 5, 500000)),
-            ("date", "2000-01-02", date(2000, 1, 2)),
-            ("date", "2000-01-02T00:00:00Z", datetime(2000, 1, 2, tzinfo=UTC)),
-            ("timestamptz", "2000-01-02T03:04:05.1234567Z", "2000-01-02T03:04:05.1234567Z"),
-            ("timestamptz", "2000-01-02", "2000-01-02"),
-            ("timestamptz", "2000-13-02T00:00:00Z", "2000-13-02T00:00:00Z"),
-            ("date", "20000102", "20000102"),
-            ("string", "2000-01-02", "2000-01-02"),
-            ("number", "2000-01-02", "2000-01-02"),
-            ("timestamptz", 946782245, 946782245),
-        ):
-            with self.subTest(kind=kind, sent=sent):
-                mock = self.pages(page([{"at": sent}]))
-                (row,) = self.pull(self.settings(mock), columns={"at": kind})
-                self.assertEqual((row["at"], type(row["at"])), (found, type(found)))
 
     def test_a_number_a_double_would_round_keeps_its_digits_as_text(self):
         """As `url` reads JSON: the child then refuses it under `number` and stages the digits under `string`."""
@@ -674,6 +769,9 @@ class RestApiTests(Support):
             {"params": {"{incremental.start_value}": "x"}},
             {"params": {"_method": "x"}},
             {"columns": {"id": ""}},
+            {"cursor_param": "_method"},
+            {"cursor_end_param": "_METHOD"},
+            *({"headers": {"X-A": value}} for value in ("a\r\nb", "a\tb", "\x00", "\x7f", "\x85", " a", "a ", " ", "\u20ac", "\U0001f600")),
             {"paginator": {"type": "cursor", "cursor_path": ""}},
         ],
     )
@@ -682,7 +780,8 @@ class RestApiTests(Support):
         settings = {"base_url": "https://api.example.com", "path": "x", "data_selector": "items", "paginator": {"type": "single_page"}}
         with self.assertRaises(dlt_sync.Refusal):
             dlt_sync.check_manifest(rest_api.MANIFEST, {**settings, **over}, {})
-        dlt_sync.check_manifest(rest_api.MANIFEST, {**settings, "params": {"q": f"{START}..{END} {{x}}"}, "headers": {"X-A": START}}, {})
+        headers = {"X-A": START, "X-B": "a b, caf\u00e9", "X-C": "", "X-D": f"since {END}"}
+        dlt_sync.check_manifest(rest_api.MANIFEST, {**settings, "params": {"q": f"{START}..{END} {{x}}"}, "headers": headers}, {})
 
     def test_the_nearest_paths_and_addresses_are_accepted(self):
         base = {"data_selector": "items", "paginator": {"type": "single_page"}}

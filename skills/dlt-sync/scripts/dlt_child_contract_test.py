@@ -1343,8 +1343,58 @@ class ChildContractTests(unittest.TestCase):
             path.unlink()
         events, stderr = self.run_to_end(self.run_input("rest_api", asOf="2000-03-01T12:00:00Z", settings={"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}, streams=[self.column_stream("rows", [("id", "number"), ("at", "timestamptz")], boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")]))
         self.assert_clean(events, stderr)
-        self.assertEqual(mock.lines, ["GET /data?since=2000-02-26&until=2000-03-02"])
+        self.assertEqual(mock.lines, ["GET /data?since=2000-02-25&until=2000-03-03"])
         self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], [1.0, 2.0])
+
+    def test_a_built_in_guesses_no_time_zone_in_any_format(self):
+        bare, offset = "2024-01-02T03:04:05", "2024-01-02T03:04:05+02:00"
+        passing = [
+            ("local", "timestamp", bare, datetime(2024, 1, 2, 3, 4, 5)),
+            ("instant", "timestamptz", offset, datetime(2024, 1, 2, 1, 4, 5, tzinfo=UTC)),
+            ("day", "date", "2024-01-02T00:00:00", date(2024, 1, 2)),
+            ("utc_day", "date", "2024-01-02T00:00:00Z", date(2024, 1, 2)),
+        ]
+        failing = [[("at", "timestamp", offset, None)], [("at", "timestamptz", bare, None)]]
+
+        def parquet(values):
+            import pyarrow as pa
+
+            sink = io.BytesIO()
+            pq.write_table(pa.table({name: [datetime.fromisoformat(value)] for name, value in values.items()}), sink)
+            return sink.getvalue()
+
+        formats = {
+            "json": lambda values: (json.dumps(values) + "\n").encode(),
+            "csv": lambda values: f"{','.join(values)}\n{','.join(values.values())}\n".encode(),
+            "parquet": parquet,
+        }
+        for source in (*formats, "rest_api"):
+            for cases in (passing, *failing):
+                with self.subTest(source=source, column=cases[0][:3]):
+                    values = {name: value for name, _, value, _ in cases}
+                    columns = [(name, kind) for name, kind, _, _ in cases]
+                    for path in self.out.iterdir():
+                        path.unlink()
+                    if source == "rest_api":
+                        mock = self.api(lambda *_: (200, {}, {"items": [values]}))
+                        events, stderr = self.rest_run(mock, {}, columns)
+                        rows = self.rows_and_codes(events)[0]
+                    else:
+                        mock = self.tls_mock(formats[source](values))
+                        events, stderr = self.run_to_end(self.url_input(mock, source, columns))
+                        rows = self.rows_by_stream(events).get("file", [])
+                    codes = [e["code"] for e in events if e["type"] == "stream_failed"]
+                    if cases is passing:
+                        self.assertEqual((rows, codes), ([{name: found for name, _, _, found in cases}], []), stderr)
+                    else:
+                        self.assertEqual((rows, codes), ([], ["type-mismatch"]), stderr)
+                        self.assertIn("declare it `timestamp" + ("`" if cases[0][1] == "timestamptz" else "tz`"), stderr)
+        body, columns, _ = self.url_files()["xlsx"]  # a workbook's times hold no offset
+        for path in self.out.iterdir():
+            path.unlink()
+        events, stderr = self.run_to_end(self.url_input(self.tls_mock(body), "xlsx", [(name, "timestamptz" if kind == "timestamp" else kind) for name, kind in columns]))
+        self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
+        self.assertIn("declare it `timestamp`", stderr)
 
     def test_a_first_pull_of_a_number_cursor_that_is_milliseconds_fails_whether_or_not_an_end_is_sent(self):
         def respond(query, headers, mock):
@@ -1678,6 +1728,19 @@ class ArrowConversionTests(unittest.TestCase):
         with self.assertRaises(dlt_sync.Refusal, msg=f"{array.type} as {kind}") as raised:
             self.convert(array, kind)
         self.assertEqual(raised.exception.code, "type-mismatch")
+
+    def test_a_built_ins_arrow_timestamps_keep_to_their_types_zone(self):
+        import pyarrow as pa
+
+        wall = pa.array([datetime(2000, 1, 2, 3), None], pa.timestamp("us"))
+        zoned = pa.array([datetime(2000, 1, 2, 3, tzinfo=UTC), None], pa.timestamp("us", "UTC"))
+        for column, kind, declare in ((wall, "timestamptz", "timestamp"), (zoned, "timestamp", "timestamptz")):
+            with self.assertRaisesRegex(dlt_sync.Refusal, f"x .*declare it `{declare}`") as raised:
+                dlt_sync.convert_column(column, kind, "x", True)
+            self.assertEqual(raised.exception.code, "type-mismatch")
+            self.assertEqual(dlt_sync.convert_column(column.slice(1), kind, "x", True).to_pylist(), [None], "a null holds no time")
+        for column, kind in ((wall, "timestamp"), (zoned, "timestamptz"), (wall.slice(1), "date"), (zoned.slice(1), "date")):
+            self.assertEqual(dlt_sync.convert_column(column, kind, "x", True).to_pylist(), column.to_pylist())
 
     def test_number_takes_integers_up_to_2_pow_53_floats_decimals_and_numeric_strings(self):
         import pyarrow as pa

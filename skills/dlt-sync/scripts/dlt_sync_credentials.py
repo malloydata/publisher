@@ -115,11 +115,12 @@ class _Retry(Retry):
 class CheckedAdapter(HTTPAdapter):
     """The one place every request passes, url.py's own calls of the adapter included: it judges the prepared url and raises `Refusal`, which nothing retries.
 
-    `hosts` are the credential's (host, port) pairs, None without one; `origin` the only (scheme, host, port) a source allows; `only` the one prepared url a token request goes to."""
+    `hosts` are the credential's (host, port) pairs, None without one; `origin` the only (scheme, host, port) a source allows; `only` the one prepared url a token request goes to;
+    `page_max` the most a response may hold once decoded, for a source that parses one whole."""
 
-    def __init__(self, hosts: frozenset[tuple[str, int]] | None = None, origin: tuple[str, str, int] | None = None, only: str | None = None, retries: Mapping[str, Any] | None = None) -> None:
+    def __init__(self, hosts: frozenset[tuple[str, int]] | None = None, origin: tuple[str, str, int] | None = None, only: str | None = None, retries: Mapping[str, Any] | None = None, page_max: int | None = None) -> None:
         super().__init__(max_retries=_Retry(**(retries or {"total": 0, "read": False})))
-        self.hosts, self.origin, self.only = hosts, origin, only
+        self.hosts, self.origin, self.only, self.page_max = hosts, origin, only, page_max
 
     def send(self, request: requests.PreparedRequest, stream: bool = False, timeout: Any = None, verify: Any = True, cert: Any = None, proxies: Any = None) -> requests.Response:
         try:
@@ -148,7 +149,21 @@ class CheckedAdapter(HTTPAdapter):
             if target != where or self.only is not None:  # to another host, listed or not; a token request is never redirected
                 response.close()
                 raise _not_allowed("a redirect of a request that carries a credential to another host is refused", target)
+        if self.page_max is not None:
+            _read_capped(response, self.page_max)  # here, as dlt decodes a whole body before its first response hook
         return response
+
+
+def _read_capped(response: requests.Response, most: int) -> None:
+    """The body, refused past `most` bytes as it is decoded, so a compressed one is never inflated whole."""
+    chunks, size = [], 0
+    for chunk in response.iter_content(1 << 20):
+        size += len(chunk)
+        if size > most:
+            response.close()
+            raise Refusal(f"a page is over {most >> 20} MiB decoded", "ask for fewer rows a page, or read a file that large with url", "stream-too-large")
+        chunks.append(chunk)
+    response._content = b"".join(chunks)
 
 
 def _mounted(session: requests.Session, auth: Any, adapter: CheckedAdapter) -> requests.Session:
@@ -237,9 +252,9 @@ class CredentialSession:
         """Where a `url` source fetches from: a `url` credential's secret address, else `setting`."""
         return self._url if self.kind == "url" else setting
 
-    def open(self, session: requests.Session | None = None, *, origin: str | None = None, retries: Mapping[str, Any] | None = None) -> requests.Session:
+    def open(self, session: requests.Session | None = None, *, origin: str | None = None, retries: Mapping[str, Any] | None = None, page_max: int | None = None) -> requests.Session:
         """`session`, or a new one, with the credential's auth and a `CheckedAdapter` on it.
 
-        `origin` is a url whose scheme, host and port are then the only ones reached; `retries` are urllib3 `Retry` arguments, none by default."""
-        adapter = CheckedAdapter(self._hosts, origin_of(origin) if origin else None, retries=retries)
+        `origin` is a url whose scheme, host and port are then the only ones reached; `retries` are urllib3 `Retry` arguments, none by default; `page_max` is `CheckedAdapter`'s."""
+        adapter = CheckedAdapter(self._hosts, origin_of(origin) if origin else None, retries=retries, page_max=page_max)
         return _mounted(session or requests.Session(), self._auth, adapter)

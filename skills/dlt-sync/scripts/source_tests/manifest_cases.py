@@ -13,9 +13,9 @@ from dlt_builtin_testing import SCRIPTS, Support
 COMMITTED = SCRIPTS / "sources" / "manifest.json"
 # What `check_manifest` and `rule_breach` read, and `default`, which the merge-base check compares.
 MANIFEST_KEYS = {"auth", "settings", "secrets", "atLeastOne", "streams"}
-# `role` is what the server checks a credential against; `defaults` is a default that applies only `when`.
+# `role` is what the server reads a setting as, so it names none by its source; `defaults` is a default that applies only `when`.
 RULE_KEYS = {"type", "required", "default", "defaults", "enum", "pattern", "maxLength", "minimum", "properties", "additionalProperties", "valueKey", "propertyNames", "role"}
-ROLES = {"address", "method", "headers", "params"}
+ROLES = {"address", "method", "headers", "params", "param_name", "key", "cursor"}
 
 
 def built_in_defaults(manifest: dict, name: str, setting: str) -> list:
@@ -68,7 +68,9 @@ class ManifestTests(Support):
         built = {b["name"]: b["settings"] for b in self.manifest()["builtins"]}
         roles = {name: {key: rule["role"] for key, rule in settings.items() if "role" in rule} for name, settings in built.items()}
         self.assertEqual(roles["url"], {"url": "address", "params": "params"})
-        self.assertEqual(roles["rest_api"], {"base_url": "address", "method": "method", "headers": "headers", "params": "params"})
+        self.assertEqual(roles["rest_api"], {"base_url": "address", "method": "method", "headers": "headers", "params": "params", "primary_key": "key", "cursor": "cursor", "cursor_param": "param_name", "cursor_end_param": "param_name"})
+        options = built["rest_api"]["paginator"]["properties"]
+        self.assertEqual({name: rule["role"] for name, rule in options.items() if "role" in rule}, {name: "param_name" for name in options if name.endswith("_param")})
 
     def test_a_default_that_applies_only_sometimes_says_when(self):
         for built in self.manifest()["builtins"]:
