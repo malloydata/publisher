@@ -513,15 +513,16 @@ function sweptTablesOwed(m: Materialization): WriteTarget[] {
    ) {
       return [];
    }
-   // An ingest entry vouches for no name: the drop rebuilds it without `dlt`.
-   const built = new Set(
-      Object.values(m.manifest?.entries ?? {})
-         .filter((e) => !isIngestedTable(e))
-         .map(recordedTableKey),
+   const entries = Object.values(m.manifest?.entries ?? {});
+   const built = new Set(entries.map(recordedTableKey));
+   // Kept here, not at the drop: the drop rebuilds the entry without `dlt`.
+   const ingested = new Set(
+      entries.filter((e) => isIngestedTable(e)).map(recordedTableKey),
    );
    return writeTargetsIn(m.metadata ?? null).filter(
       (t) =>
          !isExtractGeneration(t) &&
+         !ingested.has(recordedTableKey(t)) &&
          (hasReservedTableSuffix(t.physicalTableName) ||
             built.has(recordedTableKey(t))),
    );
