@@ -18,8 +18,10 @@ const REGIONS = 12;
 /** Prime and larger than any row count, so `pad` is distinct on every row. */
 const PAD_MOD = 2_147_483_647;
 
-/** What a model adds to `tagged`, times its number: far above any total. */
-const TAG = 1_000_000_000_000;
+/**
+ * What a model adds to `tagged`, times its number: above any tagged package's
+ * total, and small enough that number 30,000's answer is exact in JavaScript. */
+const TAG = 10_000_000_000;
 
 const keyOf = (i: number): number => (i * 7919) % KEYS;
 /** `data` is the number of the files' owner, added to every row, so a total names it. */
@@ -144,7 +146,7 @@ export interface Origin {
 export function readTag(answer: Row[], rows: number): Origin | undefined {
    const v = Number(answer[0]?.tagged);
    const data = ((v % TAG) - total(rows)) / rows;
-   return Number.isInteger(data) && data >= 0
+   return Number.isSafeInteger(v) && Number.isInteger(data) && data >= 0
       ? { model: Math.floor(v / TAG), data }
       : undefined;
 }
