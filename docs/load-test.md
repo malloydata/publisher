@@ -212,7 +212,8 @@ These two measure memory, CPU and latency, and compare every answer by value, so
 and wrong fails. The harness writes data that is integer arithmetic on the row number and works out
 each expected answer in JavaScript from that arithmetic, using neither Malloy nor DuckDB
 (`perf/lib/answers.ts`). Packages and versions differ in one constant, so an answer also proves which
-one gave it. One wrong answer fails the run at any size.
+one gave it. One wrong answer fails the run at any size; so does an error where an answer was due, which
+is counted apart.
 
 Each sample splits memory into the main heap, the load workers' heaps, DuckDB's own count and, on
 Linux, the process's private memory. Memory is judged on Linux only: on macOS a process's size does

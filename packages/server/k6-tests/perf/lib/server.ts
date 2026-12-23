@@ -90,6 +90,10 @@ export function releaseEntry(version: string): string {
    return entry;
 }
 
+/** The server.mjs a server of this kind runs, installing the release first if it must. */
+export const serverEntry = (s: ServerKind): string =>
+   s.kind === "local" ? SERVER_ENTRY : releaseEntry(s.version);
+
 export const serverLabel = (s: ServerKind): string =>
    s.kind === "local" ? "local" : `${s.version}-${s.runtime}`;
 

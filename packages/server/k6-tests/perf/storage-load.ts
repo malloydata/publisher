@@ -27,6 +27,7 @@ import {
 import {
    askTag,
    Checks,
+   clean,
    Client,
    held,
    load,
@@ -171,7 +172,11 @@ class Versions {
             const gone =
                !this.live.get(pkg)!.has(k) &&
                [404, 410].includes(r.reply.status);
-            return gone ? { reply: r.reply } : r;
+            if (gone) return { reply: r.reply };
+            const state = this.live.get(pkg)!.has(k) ? "published" : "deleted";
+            return r.wrong
+               ? { ...r, wrong: `${idOf(k)}, ${state}: ${r.wrong}` }
+               : r;
          },
       };
    }
@@ -337,6 +342,8 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       );
       const wrong = [warm];
       const figures: Record<string, number> = {};
+      const start0 = await read();
+      const loaded0 = await client.loaded();
       for (const pkg of PACKAGES) {
          const before = await read();
          const had = await client.loaded(pkg);
@@ -363,6 +370,15 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             diskBytes(path.join(root, "publisher_data", ENV, pkg)) /
             1024 /
             versions.live.get(pkg)!.size;
+      }
+      // Private memory moves in steps far larger than one version, so a
+      // package's own figure says less than all of them together.
+      const end = await read();
+      if (JUDGES_MEMORY) {
+         figures["S5 private MiB a version, all"] =
+            ((held(end) ?? NaN) - (held(start0) ?? NaN)) /
+            MIB /
+            ((await client.loaded()) - loaded0);
       }
       const bad = wrong.find((w) => w);
       checks.add(
@@ -469,7 +485,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.add(
          "S3",
          "killed under load, a server comes back with every published version, each right",
-         r.wrongCount === 0 && lost.length === 0 && !wrong,
+         clean(r) && lost.length === 0 && !wrong,
          wrong ??
             (lost.length
                ? `lost ${lost.map(idOf).join(", ")}`
@@ -516,10 +532,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             const last = (await watch.stop()).at(-1);
             const bad = refused.filter((e) => !/ 503 /.test(e));
             return {
-               ok:
-                  r.wrongCount === 0 &&
-                  bad.length === 0 &&
-                  r.requests > r.refused,
+               ok: clean(r) && bad.length === 0 && r.requests > r.refused,
                detail: `${summary(r)}; ${replaced} replaced, ${refused.length} refused${bad[0] ? `, one with ${bad[0]}` : ""}; ${loaded} loaded at the end; private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
             };
          },
@@ -555,7 +568,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.add(
          "S4",
          `answers stay right while ${z.rounds * 2} versions are replaced`,
-         r.wrongCount === 0,
+         clean(r),
          summary(r),
       );
       const read = async () => {

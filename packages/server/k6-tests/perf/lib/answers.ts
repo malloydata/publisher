@@ -30,7 +30,7 @@ const regionOf = (key: number): string =>
    `r${String(key % REGIONS).padStart(2, "0")}`;
 
 /** Labels hold a comma and quotes, which a CSV reader must unquote. */
-const FACT_SQL = (rows: number): string => `SELECT
+export const FACT_SQL = (rows: number): string => `SELECT
    i AS id,
    (i * 7919) % ${KEYS} AS k,
    (i % 7)::INTEGER AS grp,
@@ -102,7 +102,7 @@ export function factSource(
     q is qty.sum()
     no_qty is count() { where: qty is null }
     labels is count(label)
-    weighted is sum(amount * dim.weight)
+    weighted is source.sum(amount * dim.weight)
     tagged is amount.sum() + ${version * TAG}
 ${rollup ? '    #(rollup) grain=["grp"] freshness.window="24h"\n    rolled is amount.sum()\n' : ""}}
 `;

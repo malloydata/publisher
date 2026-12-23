@@ -311,9 +311,12 @@ export interface Job {
 
 export interface LoadResult {
    requests: number;
-   /** Answered 200 with the wrong rows, or failed for a reason that is not a limit. */
+   /** Answered 200 with the wrong rows. */
    wrong: string[];
    wrongCount: number;
+   /** Not answered: an error status other than a 503, or no reply. */
+   failed: string[];
+   failedCount: number;
    /** 503s, which name a limit the server is holding to. */
    refused: number;
    latencies: Map<string, number[]>;
@@ -365,6 +368,8 @@ export async function load(
       requests: 0,
       wrong: [],
       wrongCount: 0,
+      failed: [],
+      failedCount: 0,
       refused: 0,
       latencies: new Map(),
    };
@@ -391,9 +396,13 @@ export async function load(
             continue;
          }
          if (wrong) {
-            result.wrongCount++;
-            if (result.wrong.length < 10) {
-               result.wrong.push(`${job.name}: ${wrong}`);
+            const said = `${job.name}: ${wrong}`;
+            if (reply?.status === 200) {
+               result.wrongCount++;
+               if (result.wrong.length < 10) result.wrong.push(said);
+            } else {
+               result.failedCount++;
+               if (result.failed.length < 10) result.failed.push(said);
             }
             // A dead server refuses at once: do not spin on it.
             if (!reply) await sleep(250);
@@ -408,9 +417,13 @@ export async function load(
    return result;
 }
 
+/** Every request that was not refused with a 503 got its right answer. */
+export const clean = (r: LoadResult): boolean =>
+   r.wrongCount === 0 && r.failedCount === 0;
+
 /** What a load came to, in a check's words. */
 export const summary = (r: LoadResult): string =>
-   `${r.requests} answers, ${r.wrongCount} wrong, ${r.refused} refused with a 503${r.wrong.length ? `; ${r.wrong.slice(0, 3).join("; ")}` : ""}`;
+   `${r.requests} requests, ${r.wrongCount} wrong answers, ${r.failedCount} errors, ${r.refused} refused with a 503${[...r.wrong.slice(0, 3), ...r.failed.slice(0, 3)].map((s) => `; ${s}`).join("")}`;
 
 // ── Memory ────────────────────────────────────────────────────────────────
 

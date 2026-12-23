@@ -6,7 +6,6 @@
 // servers; this decides what they are asked.
 
 import { SQL } from "bun";
-import { DuckDBInstance } from "@duckdb/node-api";
 import {
    existsSync,
    mkdirSync,
@@ -20,6 +19,7 @@ import {
    checkListing,
    dimSource,
    distinct,
+   FACT_SQL,
    ENDLESS_QUERY,
    ENDLESS_SOURCE,
    factSource,
@@ -36,6 +36,7 @@ import {
 import {
    askTag,
    Checks,
+   clean,
    Client,
    held,
    latenciesOf,
@@ -62,6 +63,7 @@ import {
 } from "./lib/load-context.ts";
 import { slope } from "./lib/m0.ts";
 import { promSum } from "./lib/sampler.ts";
+import { serverEntry, type ServerKind } from "./lib/server.ts";
 
 const ENV = "duck";
 /** An unloaded version's sandbox closes after a 30 s drain. */
@@ -128,7 +130,41 @@ interface Lake {
    close(): Promise<void>;
 }
 
-async function openLake(url: string, dir: string): Promise<Lake> {
+/**
+ * Run statements in the DuckDB the server under test ships. A catalog made by
+ * a newer one has a format an older release refuses. In a process of its own,
+ * since one process should not load two builds of the library.
+ */
+async function runWithDuckdbOf(
+   server: ServerKind,
+   statements: string[],
+): Promise<void> {
+   const script = `
+      const { createRequire } = require("module");
+      const { DuckDBInstance } = createRequire(process.env.SERVER_ENTRY)("@duckdb/node-api");
+      const c = await (await DuckDBInstance.create(":memory:")).connect();
+      for (const sql of JSON.parse(process.env.STATEMENTS)) await c.run(sql);
+      c.closeSync();`;
+   const proc = Bun.spawn(["bun", "-e", script], {
+      env: {
+         ...process.env,
+         SERVER_ENTRY: serverEntry(server),
+         STATEMENTS: JSON.stringify(statements),
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+   });
+   const said = await new Response(proc.stderr).text();
+   if ((await proc.exited) !== 0) {
+      throw new Error(`making the managed database: ${said.slice(-500)}`);
+   }
+}
+
+async function openLake(
+   url: string,
+   dir: string,
+   server: ServerKind,
+): Promise<Lake> {
    const admin = new SQL(url);
    const db = `load_lake_${process.pid}`;
    await admin.unsafe(`CREATE DATABASE ${db}`);
@@ -146,20 +182,11 @@ async function openLake(url: string, dir: string): Promise<Lake> {
       };
       const bucketUrl = `${path.join(dir, "lake")}/`;
       mkdirSync(bucketUrl, { recursive: true });
-      const instance = await DuckDBInstance.create(":memory:");
-      const c = await instance.connect();
-      try {
-         await c.run(
-            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres",
-         );
-         await c.run(
-            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${db} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${bucketUrl}')`,
-         );
-         await c.run("CREATE SCHEMA lake.materialized");
-      } finally {
-         c.closeSync();
-         instance.closeSync();
-      }
+      await runWithDuckdbOf(server, [
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres",
+         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${db} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${bucketUrl}')`,
+         "CREATE SCHEMA lake.materialized",
+      ]);
       const ducklakeConnection = {
          catalog: { postgresConnection: { ...pg, databaseName: db } },
          storage: { bucketUrl },
@@ -231,11 +258,12 @@ function growth(
 const ROOMY_SOURCE = `source: roomy is roomy_db.table('fact')
 `;
 
-const roomy = (data: string) => ({
+const roomy = (rows: number) => ({
    name: "roomy_db",
    type: "duckdb",
    duckdbConnection: {
-      setupSQL: `CREATE VIEW IF NOT EXISTS fact AS SELECT * FROM read_parquet('${path.join(data, "fact.parquet").replaceAll("'", "''")}');`,
+      // Made as it is read: a connection may open no file.
+      setupSQL: `CREATE VIEW IF NOT EXISTS fact AS ${FACT_SQL(rows)};`,
    },
 });
 
@@ -308,7 +336,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
 
    mkdirSync(work, { recursive: true });
    const lake = x.extractPostgres
-      ? await openLake(x.extractPostgres, work)
+      ? await openLake(x.extractPostgres, work, x.server)
       : undefined;
    try {
       const root = path.join(work, "root");
@@ -410,7 +438,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          checks.add(
             "D1",
             "every sandbox answers as itself, asked together",
-            together.wrongCount === 0 && first.every((w) => !w),
+            clean(together) && first.every((w) => !w),
             first.find((w) => w) ?? summary(together),
             { "D1 p95 ms": percentile(latenciesOf(together), 0.95) },
          );
@@ -452,7 +480,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             checks.add(
                "D2",
                `${format} answers are right`,
-               r.wrongCount === 0,
+               clean(r),
                summary(r),
                {
                   [`D2 p95 ms ${format}`]: percentile(latenciesOf(r), 0.95),
@@ -521,7 +549,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          checks.add(
             "D4",
             `${z.clients} clients get right answers`,
-            r.wrongCount === 0 && alone.wrongCount === 0,
+            clean(r) && clean(alone),
             `${summary(r)}; p95 ${p95.toFixed(0)} ms, alone ${percentile(latenciesOf(alone), 0.95).toFixed(0)} ms`,
             { "D4 p95 ms": p95, "D4 answers a second": r.requests / z.loadS },
          );
@@ -601,7 +629,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          checks.add(
             "D7",
             "answers stay right before and during builds",
-            quiet.wrongCount === 0 && busy.wrongCount === 0,
+            clean(quiet) && clean(busy),
             `before: ${summary(quiet)}; during: ${summary(busy)}`,
          );
          checks.add(
@@ -705,7 +733,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          checks.add(
             "D8",
             `every answer is its version's while ${z.rounds * 2} versions are replaced`,
-            r.wrongCount === 0,
+            clean(r),
             summary(r),
             { "D8 p95 ms latest": percentile(latenciesOf(r, "latest"), 0.95) },
          );
@@ -797,12 +825,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          })();
          const r: LoadResult = await load(z.clients, roundRobin(all), rebuilds);
          const samples = await watch.stop();
-         checks.add(
-            "D10",
-            "answers stay right",
-            r.wrongCount === 0,
-            summary(r),
-         );
+         checks.add("D10", "answers stay right", clean(r), summary(r));
          const memoryRise = growth(samples, held);
          const long = z.steadyS >= 300;
          checks.add(
@@ -873,7 +896,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                   {
                      name: ENV,
                      packages: [{ name: "spill", location: spillPkg }],
-                     connections: [roomy(path.join(spillPkg, "data"))],
+                     connections: [roomy(z.spill.rows)],
                   },
                ],
             }),
@@ -1004,7 +1027,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             checks.add(
                "D6b",
                "answers stay right under pressure",
-               r.wrongCount === 0,
+               clean(r),
                summary(r),
             );
          } finally {
@@ -1051,7 +1074,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                // A 503 is the governor doing its work; anything else is not.
                const bad = refusals.filter((e) => !/ 503 /.test(e));
                return {
-                  ok: r.wrongCount === 0 && bad.length === 0,
+                  ok: clean(r) && bad.length === 0,
                   detail: `${summary(r)}; ${newest} versions published so far, ${refusals.length} publishes refused${bad[0] ? `, one with ${bad[0]}` : ""}; at the end private ${mibOf(last && held(last))}, main heap ${mibOf(last?.mainHeapBytes)}, worker heap ${mibOf(last?.workerHeapBytes)}, DuckDB's count ${mibOf(last?.duckdbBytes)} MiB`,
                };
             },
