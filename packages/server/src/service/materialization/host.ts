@@ -498,7 +498,7 @@ export type RunStore = Pick<
    | "listOwingMaterializationTargets"
 > &
    // Optional: a store without generation marks mints from its run history
-   // alone, as a release before 0.29.0 does.
+   // alone, as a release before 0.30.0 does.
    Partial<Pick<ResourceRepository, "listStoredGenerationMarks">>;
 
 /**

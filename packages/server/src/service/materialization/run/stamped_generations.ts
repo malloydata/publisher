@@ -20,8 +20,9 @@ import { databaseTableSite } from "./table_site";
  * For a standalone run, the generation each table it is about to build is
  * stamped with (table_ownership.ts, `readBuildStamp`), where the stamp names
  * the instruction's own address (as a stamp abbreviates it, `stampAddress`)
- * at a generation no lower than the one the run minted for it: a build the run store no longer records, which the
- * minter must mint past. The
+ * at a generation no lower than the one the run minted for it: a build the run
+ * store no longer records, which the minter must mint past, or, on a resume,
+ * the build the resume keeps, whose generation the minter names again. The
  * generation marks cover a record deleted on this release; the stamp covers
  * one deleted on a release without them, and a store restored from an older
  * backup.

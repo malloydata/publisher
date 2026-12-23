@@ -522,9 +522,10 @@ export class MaterializationRepository {
 }
 
 /**
- * Raise the generation marks of a package (migration stored_generation_marks) to each of
- * `recorded`, the generations a run record of it names (domain/serving_line.ts,
- * generationsRecordedBy), on `tx`: a mark only ever rises. Called in the
+ * Raise the generation marks of a package (`stored_generation_marks`) to each
+ * of `recorded`, the generations a run record of it names
+ * (domain/serving_line.ts, generationsRecordedBy), on `tx`: a mark only ever
+ * rises. Called in the
  * transaction that writes the record, so no record names a generation above
  * its address's mark, and the mark outlives the record: no run delete
  * touches it (docs/design/stored-generations.md, W5).
