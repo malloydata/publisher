@@ -51,5 +51,114 @@
   "note": "agree on value"
  },
  "derivedAt": "2026-12-08",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:21:30Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "aac49a33424aae3d",
+  "query": "run: observations -> { where: season = 2023 group_by: sites.housing_density_label aggregate: checklist_count order_by: checklist_count desc }\n-> { select: `name` is `housing_density_label`, `value` is `checklist_count`; order_by: `value` desc }",
+  "costUsd": 0.22797160000000002,
+  "verdict": "confirmed",
+  "why": "The query uses the model's distinct count of valid checklists for season 2023, grouped by the density label for that site and season. The five groups add up exactly to the 233,750 checklists in the season, with no double counting. The null group (32,620) is checklists with no recorded housing density.",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: sites.housing_density_code, sites.housing_density_label, has_site is sites.site_id is not null aggregate: checklist_count, n is count(), first_day is min(observation_date), last_day is max(observation_date) }",
+    "shows": "Each label maps to one code (1 Rural, 2 Rural/suburban, 3 Suburban, 4 Urban) with the same counts as the answer; the dates run from 2023-11-01 to 2024-04-29; the null group is 32,085 checklists with no site description plus 535 whose description leaves density blank.",
+    "rows": [
+     {
+      "housing_density_code": 3,
+      "housing_density_label": "Suburban",
+      "has_site": true,
+      "checklist_count": 82792,
+      "n": 888640,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": 2,
+      "housing_density_label": "Rural/suburban",
+      "has_site": true,
+      "checklist_count": 54503,
+      "n": 641437,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": 1,
+      "housing_density_label": "Rural",
+      "has_site": true,
+      "checklist_count": 47192,
+      "n": 536961,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": null,
+      "housing_density_label": null,
+      "has_site": false,
+      "checklist_count": 32085,
+      "n": 350697,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": 4,
+      "housing_density_label": "Urban",
+      "has_site": true,
+      "checklist_count": 16643,
+      "n": 143384,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "housing_density_code": null,
+      "housing_density_label": null,
+      "has_site": true,
+      "checklist_count": 535,
+      "n": 5247,
+      "first_day": "2023-11-01T00:00:00.000Z",
+      "last_day": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: sites -> { group_by: site_id, season aggregate: n is count(), d is count(housing_density_code) } -> { group_by: is_2023 is season = 2023 aggregate: site_seasons is count(), dup_keys is count() { where: n > 1 }, conflicting is count() { where: d > 1 } }",
+    "shows": "No site has more than one description in a season (0 duplicate keys among 16,864 site-seasons in 2023), so the join cannot put a checklist in two density groups.",
+    "rows": [
+     {
+      "is_2023": false,
+      "site_seasons": 44518,
+      "dup_keys": 0,
+      "conflicting": 0
+     },
+     {
+      "is_2023": true,
+      "site_seasons": 16864,
+      "dup_keys": 0,
+      "conflicting": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: checklist_id aggregate: n is count(), s is count(site_id), h is count(sites.housing_density_label) } -> { aggregate: checklists is count(), rows_total is n.sum(), multi_site is count() { where: s > 1 }, multi_density is count() { where: h > 1 }, no_density is count() { where: h = 0 } }",
+    "shows": "Season 2023 has 233,750 distinct checklists, which equals the sum of the five groups; none has more than one site or density, and 32,620 have no density, matching the null row.",
+    "rows": [
+     {
+      "checklists": 233750,
+      "rows_total": 2566366,
+      "multi_site": 0,
+      "multi_density": 0,
+      "no_density": 32620
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

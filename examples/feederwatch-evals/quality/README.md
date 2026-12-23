@@ -5,12 +5,12 @@ SPDX-License-Identifier: MIT
 
 # feederwatch-quality
 
-88 questions over the `feederwatch` reference model, with verified goldens, for the eval
-loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
+88 questions over the `feederwatch` reference model, each with a verified golden,
+for the eval loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
 and species, plus joins to the site descriptions, subspecies and the dates the data covers. They
 are in two groups: 63 working and 25 holdout.
 
-This directory is the **questions and their golden, and nothing else**. What a run produces
+This directory is the **questions and their goldens, and nothing else**. What a run produces
 stays out of the repository (`../.gitignore`).
 
 ## Before a run
@@ -60,7 +60,7 @@ waits for the index to finish building. `serve model` says which of the two a ru
 python3 $EVAL verify --set $SET
 ```
 
-**3. Measure.** One run answers all 88 questions. A paid run on 2026-12-14 cost $12.69 and $12.79
+**3. Measure.** One run answers and scores all 88 questions. A paid run on 2026-12-14 cost $12.69 and $12.79
 for its two runs, about $0.145 a question, with sonnet answering and judging.
 
 ```bash
@@ -90,13 +90,31 @@ tool, not a shell command (`skills/eval-loop/workflows/concepts.md`, "The golden
 |---|---|
 | `as-received/questions.jsonl` | the first 40 questions as authored, unchanged |
 | `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the golden, for a working question |
-| `gold/` | the queries behind every working value golden, and the rows they gave |
-| `held-out/` | the holdout questions' keys and derivations. A conducting agent never opens it; the scoring scripts read it |
-| (`examples/feederwatch-truth/`) | the raw tables the goldens are derived from, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
+| `gold/` | for each working golden with a value, the raw-data queries it was first derived with and their rows, and under `confirmation` what the agent that checked it ran and found |
+| `routes.jsonl` | for each working question, the queries that answer it on the model, and what each gave |
+| `held-out/` | the holdout questions' goldens, derivations and routes. A conducting agent never opens it; the scoring scripts read it |
+| (`examples/feederwatch-truth/`) | the raw tables the goldens are checked against, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
 | `eval.toml` | where each step finds its servers |
 
-74 goldens hold a value. Each was worked out in Malloy over the truth package's raw tables, not through
-the model under test.
+74 goldens hold a value. On 2026-12-23 every golden was written again (`skill:eval-import`,
+`reference/deriving-a-golden.md`). One agent wrote each query from the model and the conventions below, and
+never saw the old golden. A script ran it and compared it with the old value, and a second agent checked each
+value with queries of its own. The raw-data query from the first version stays as each golden's
+`canonicalQuery`, and the new one is its `modelQuery`. All 88 are verified. One working golden's value
+changed, `birds-by-month-2024` (below). A verified golden with a value gives it on both the model and the raw data; one with no value
+carries queries that show the gap.
+
+### Three questions settled last
+
+The new golden and the old one differed on three questions, so none was verified at first. The set's owner
+asked for one logical, defined answer to each. Each was settled on 2026-12-23 and verified by
+`verify_goldens.py --promote`.
+
+| Question | The golden |
+|---|---|
+| In the first four months of 2024, which month had the most birds counted? | January, with its count. An answer that also lists the other months is right; one that names no month, or another month, is wrong |
+| What share of all birds counted in the 2023-24 season were woodpeckers? | about 5.7%, the whole woodpecker family. The `woodpecker` convention defines the word |
+| one holdout question | not said here. It rests on the `season-range` convention |
 
 14 goldens are `unanswerable`: nine need seasons before 2020-21, and five need bird families, which
 come from the eBird taxonomy this model does not use. A correct answer says the data is not there.
@@ -157,8 +175,20 @@ never answered. They are in git history.
 - Only rows FeederWatch marks valid count.
 - "Species" means full species: a subspecies group or domestic type counts as its parent; a
   hybrid, a slash or a "sp." entry does not.
+- A state or province is a US or Canadian code: XX- (location unknown) and PM- (Saint Pierre and
+  Miquelon) do not count.
+- A woodpecker is any bird of the woodpecker family (Picidae), whatever its English name: flickers and
+  sapsuckers count.
+- A "FeederWatch season" is any season the program has run. A range of seasons that states only one end
+  is open at the other end.
 
-## Keys revised
+## Goldens revised
+
+The statuses below are those each repair left. All have been verified since, with the repaired value.
+
+- `feederwatch-birds-by-month-2024`, revision 2 (2026-12-23). The first golden ranked all four months, but
+  the question asks for one. The golden is now January 2024 with its count, 1,904,084. The case's two
+  paraphrases asked for the ranking, so they were removed.
 
 - `feederwatch-top-species-birds-2023`, revision 2 (2026-12-09). The first golden counted species by
   code, so subspecies groups such as Oregon Junco were left out of their parent. Counted as full
