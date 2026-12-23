@@ -285,13 +285,13 @@ where: name ~ '%Alonso%'           -- contains
 where: lower(name) ~ '%alonso%'    -- contains, in any case
 ```
 
-Without a `%`, the pattern must match the whole value. `_` matches any one character; write `\\%` or `\\_` for the character itself. `!~` means "does not match".
+Without a `%`, the pattern must match the whole value. `_` matches any one character; write `\\%` or `\\_` for the character itself. `!~` means "does not match", and keeps rows where the value is null.
 
 Only the `r'...'` form is a regular expression: `name ~ r'^Al(on|f)so'`. It takes no `%`. **SQL Server cannot run it**, so use it only when `%` cannot say what you need.
 
-**SQL Server has no true/false columns.** In `group_by:` or `select:`, turn a condition into a value: `is_match is pick 'yes' when name ~ '%Alonso%' else 'no'`. In `where:`, write the condition by itself, never `= true`.
+**SQL Server has no true/false columns.** In `group_by:` or `select:`, turn a condition into a value: `is_match is pick 'yes' when name ~ '%Alonso%' else 'no'`. In `where:`, write the condition by itself, never `= true`. A stored `bit` column is a number there: `where: flag = 1`.
 
-Both sides of `~` must be strings. For multi-value equality, use the `?` partial-match operator:
+With either pattern, the left side must be a string. For multi-value equality, use the `?` partial-match operator:
 ```malloy
 where: region ? 'US' | 'CA' | 'MX'
 ```
@@ -386,7 +386,7 @@ Read the error against the tables above and below. Most failures match a known p
 | `no viable alternative at input '<word>'` | Often a `;` between fields within one clause (see above); the error points at the field after the `;`. |
 | `unexpected '<field>', expected 'not' or 'null'` | A **reserved word used as a name** (`second`, `hour`, `day`, `month`, `year`, ...) in a multi-line `aggregate:` / `group_by:` list. On its own line the compiler names the reserved word; in a list it points at the NEXT field instead, so it reads as a problem with the line below. Rename the field or backtick it. |
 | `'logical operator' Can't use type <string\|date\|...>` | **A `?` apply before `and` needs parentheses.** `where: t ? 'a' | 'b' and flag` swallows `and flag` into the alternation, and `where: d ? @2015 and x = 'y'` fails the same way. Write `where: (d ? @2015) and x = 'y'`. An apply after `and` compiles as written. The error names the type on the left of the apply, not the missing parentheses, and on a date column can add a spurious `!= null` error on another line. |
-| `SQL Server dialect does not support regular expressions` | Use `~ '%text%'` instead of `~ r'text'`. The message calls it a likely Malloy bug; it is a limit of the database. |
+| `SQL Server dialect does not support regular expressions before SQL Server 2025` | Use `~ '%text%'` instead of `~ r'text'`. Malloy refuses a regular expression on every SQL Server version. |
 | `Circular reference to '<name>' in definition` | A **measure aliased to its own name** (`aggregate: games is games`), which compiles fine until a `having:` references it. Alias to a different name, or drop the alias entirely. |
 | `Unknown function '<name>'. Use '<name>!(...)' to call a SQL function directly.` | Not a Malloy function (`substring` is `substr`; there is no `median` or `percentile` in any form). If `get_context` lists a percentile or median measure, use that. **In an ad-hoc query the suggested `!(...)` fix is a dead end**: server queries compile in restricted mode, where it fails with "direct SQL function calls are not permitted". Use the Malloy spelling or another form (an ordered `limit` for a median-like value); `!(...)` works only in a model file, and pins it to one dialect. |
 | `Required filter "<name>" (dimension: <dim>) was not provided` | The source declares a required `#(filter)`. `get_context` lists it under `source_info.filter_params` with its `name`, `type` and `required`; pass a value through `execute_query`'s filter-parameters argument, keyed by the filter's `name` (not the dimension). A `where:` on the dimension does not satisfy it. |
