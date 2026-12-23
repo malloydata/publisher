@@ -77,8 +77,9 @@ put the server behind your own gateway before exposing it beyond localhost.
 ### Package lists
 
 `GET /environments`, `GET /environments/{env}`, `GET …/packages` and the replies of `POST` and
-`PATCH /environments` list each package as one short entry, read from the server's database. A list loads
-nothing and answers the same whether or not a package is loaded.
+`PATCH /environments` list each package as one short entry, read from the server's database, so the entry is
+the same whether or not the package is loaded. The `GET`s load no package; `POST` and `PATCH` still load the
+environment's packages before they answer.
 
 | Field                        | What it is                                                                                                                                 |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -91,7 +92,9 @@ nothing and answers the same whether or not a package is loaded.
   further version leaves the entry as it was.
 - No `lastCompile` means there is no result yet. That is so for a version not compiled since the upgrade to
   0.30.0, and for one with no complete input contract: only a compile against the contract counts, so a change in
-  the warehouse is never reported here.
+  the warehouse never makes a published version `failed`. A package with no version has no contract: it compiles
+  against the database as it is now, so there a dropped column reads as `failed`.
+- A database that refuses the login, does not answer or times out records nothing: the earlier result stands.
 - After a `failed` compile the package may still answer from the model compiled before. What this server is
   serving now is on `GET /status`; everything else about a package is on `GET …/packages/{pkg}`.
 
