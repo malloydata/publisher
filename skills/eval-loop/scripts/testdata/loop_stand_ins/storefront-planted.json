@@ -1,0 +1,22 @@
+{
+ "source": "Written by hand, not recorded: the replies of the agents the recorded run did not have.",
+ "goldenAgent": {
+  "storefront-tour-best-customers": {
+   "authority": "nobody",
+   "definitions": [
+    {
+     "term": "best",
+     "source": "nobody"
+    }
+   ],
+   "routes": [],
+   "missing": [
+    {
+     "term": "best",
+     "why": "no field of the model says which measure makes a customer one of the best",
+     "lacks": "definition"
+    }
+   ]
+  }
+ }
+}

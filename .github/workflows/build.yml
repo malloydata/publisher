@@ -172,9 +172,10 @@ jobs:
       # - `skills_python`, "Run skills Python tests" in `Lint and check formatting`: every skill,
       #   and each file outside skills/ the Python tests read (the examples, the manifests, the
       #   dlt child protocol, the server files they cross-check), and the script's own definition.
-      # - `history`, "History model through Publisher" in `npx test`: every skill, the server it
-      #   serves the history package with (all of packages/server but its specs and tests/),
-      #   the lockfile and manifests that pick its Malloy, and the DuckDB CLI pin.
+      # - `history`, "History model through Publisher" and "Eval loop end to end" in `npx test`: every
+      #   skill, the storefront examples the loop runs on, the server both run on (all of
+      #   packages/server but its specs and tests/), the lockfile and manifests that pick its
+      #   Malloy, and the DuckDB CLI pin.
       # Both also run when this workflow or the setup action changes. A push, or a diff this
       # cannot read, runs both.
       - id: slow_steps
@@ -187,7 +188,7 @@ jobs:
               if ! grep -Eq '^(skills/|examples/|manifests/|docs/dlt-child-protocol\.yaml|package\.json|packages/server/src/(constants\.ts|settings/registry/|service/package_sources/|service/ingest/|retrieval/|logs-package/)|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' <<<"$files"; then
                 skills_python=false
               fi
-              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
+              if ! grep -Ev '^packages/server/(tests/|.*\.spec\.ts$)' <<<"$files" | grep -E '^(skills/|examples/storefront|packages/server/|bun\.lock|package\.json|packages/[^/]+/package\.json|scripts/duckdb-version\.js|\.github/workflows/build\.yml|\.github/actions/setup-workspace/)' >/dev/null; then
                 history=false
               fi
             fi
@@ -584,6 +585,23 @@ jobs:
         env:
           HISTORY_SERVER_REQUIRED: "1"
         run: python3 -m unittest history_malloy_test history_model_test record_test
+      # The eval loop's commands end to end against this job's built server: only the model
+      # calls and the loader of a stored record are stood in for. On Python 3.11.2, as in the
+      # skills Python job, and without putting it on PATH for the steps after it.
+      - name: Setup Python 3.11.2 for the eval loop
+        id: loop_python
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11.2"
+          update-environment: false
+      - name: Eval loop end to end (npx only)
+        if: matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'
+        working-directory: skills/eval-loop/scripts
+        env:
+          HISTORY_SERVER_REQUIRED: "1"
+          LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
+        run: '"$LOOP_PYTHON" -m unittest loop_end_to_end_test'
       # After the DuckDB CLI step: that step skips when uv is on PATH, and this one puts it there.
       - name: Setup uv
         if: matrix.runtime == 'npx' && needs.test_gate.outputs.dlt_live != 'false'
