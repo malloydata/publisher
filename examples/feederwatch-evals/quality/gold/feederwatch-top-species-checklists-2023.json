@@ -80,5 +80,405 @@
   "note": "agree on name, value; the independent derivation agrees too"
  },
  "derivedAt": "2026-12-10",
- "truthPackage": "feederwatch-truth"
+ "truthPackage": "feederwatch-truth",
+ "confirmation": {
+  "at": "2026-12-23T15:28:31Z",
+  "model": "a8c7d2e50d4d35814c2b732b31ad48b718dc6b44ae46472aae798aa81ff1b7c6",
+  "toldSha": "9e47c86dd9e2fa7a",
+  "query": "run: observations extend { join_one: full_species is species on species.species_level_code = full_species.species_code } -> { where: season = 2023 and species.species_level_code is not null\n group_by: species is full_species.common_name\n aggregate: checklist_count\n order_by: checklist_count desc\n limit: 5 }\n-> { select: `name` is `species`, `value` is `checklist_count`; order_by: `value` desc }",
+  "costUsd": 0.3100438,
+  "verdict": "confirmed",
+  "why": "The five species and their counts hold up. They are distinct valid checklists in season 2023, with subspecies groups rolled up to the parent species, and fifth place (134,838) is well clear of sixth (Blue Jay, 122,377).",
+  "outcome": "verified",
+  "checks": [
+   {
+    "query": "run: observations -> { where: season = 2023 group_by: species.species_level_code aggregate: checklist_count, observation_count, codes is count(species_code), d0 is observation_date.min(), d1 is observation_date.max() order_by: checklist_count desc limit: 12 }",
+    "shows": "Grouping by full-species code without the second join gives the same five counts, with Blue Jay sixth at 122,377; dates run from 2023-11-01 to 2024-04-29. Junco has 155,599 rows but 154,160 distinct checklists, so checklists with several junco forms are counted once.",
+    "rows": [
+     {
+      "species_level_code": "daejun",
+      "checklist_count": 154160,
+      "observation_count": 155599,
+      "codes": 8,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "houfin",
+      "checklist_count": 145377,
+      "observation_count": 145377,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "dowwoo",
+      "checklist_count": 145180,
+      "observation_count": 145180,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "norcar",
+      "checklist_count": 142664,
+      "observation_count": 142664,
+      "codes": 2,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "moudov",
+      "checklist_count": 134838,
+      "observation_count": 134838,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "blujay",
+      "checklist_count": 122377,
+      "observation_count": 122377,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "bkcchi",
+      "checklist_count": 118054,
+      "observation_count": 118054,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "amegfi",
+      "checklist_count": 112667,
+      "observation_count": 112667,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "whbnut",
+      "checklist_count": 103357,
+      "observation_count": 103357,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "houspa",
+      "checklist_count": 95092,
+      "observation_count": 95092,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "tuftit",
+      "checklist_count": 94138,
+      "observation_count": 94138,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     },
+     {
+      "species_level_code": "rebwoo",
+      "checklist_count": 93236,
+      "observation_count": 93236,
+      "codes": 1,
+      "d0": "2023-11-01T00:00:00.000Z",
+      "d1": "2024-04-29T00:00:00.000Z"
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species.species_level_code ? 'daejun' | 'norcar' | 'houfin' | 'dowwoo' | 'moudov' group_by: species.species_level_code, species.common_name, species_code aggregate: checklist_count, observation_count order_by: species_level_code, checklist_count desc limit: 100 }",
+    "shows": "Only the expected codes roll up into the five species: eight Dark-eyed Junco forms, two Northern Cardinal forms, and one code each for the other three.",
+    "rows": [
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco",
+      "species_code": "daejun",
+      "checklist_count": 150231,
+      "observation_count": 150231
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (Oregon)",
+      "species_code": "orejun",
+      "checklist_count": 2553,
+      "observation_count": 2553
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (Slate-colored)",
+      "species_code": "slcjun",
+      "checklist_count": 1977,
+      "observation_count": 1977
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (Pink-sided)",
+      "species_code": "pisjun",
+      "checklist_count": 455,
+      "observation_count": 455
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (Gray-headed)",
+      "species_code": "gyhjun",
+      "checklist_count": 311,
+      "observation_count": 311
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (Red-backed)",
+      "species_code": "rebjun1",
+      "checklist_count": 61,
+      "observation_count": 61
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (White-winged)",
+      "species_code": "whwjun",
+      "checklist_count": 10,
+      "observation_count": 10
+     },
+     {
+      "species_level_code": "daejun",
+      "common_name": "Dark-eyed Junco (cismontanus)",
+      "species_code": "daejun1",
+      "checklist_count": 1,
+      "observation_count": 1
+     },
+     {
+      "species_level_code": "dowwoo",
+      "common_name": "Downy Woodpecker",
+      "species_code": "dowwoo",
+      "checklist_count": 145180,
+      "observation_count": 145180
+     },
+     {
+      "species_level_code": "houfin",
+      "common_name": "House Finch",
+      "species_code": "houfin",
+      "checklist_count": 145377,
+      "observation_count": 145377
+     },
+     {
+      "species_level_code": "moudov",
+      "common_name": "Mourning Dove",
+      "species_code": "moudov",
+      "checklist_count": 134838,
+      "observation_count": 134838
+     },
+     {
+      "species_level_code": "norcar",
+      "common_name": "Northern Cardinal",
+      "species_code": "norcar",
+      "checklist_count": 142659,
+      "observation_count": 142659
+     },
+     {
+      "species_level_code": "norcar",
+      "common_name": "Northern Cardinal (Common)",
+      "species_code": "norcar1",
+      "checklist_count": 5,
+      "observation_count": 5
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: observation_date >= @2023-11-01 and observation_date < @2024-05-01 and species.species_level_code is not null group_by: species.species_level_code aggregate: checklist_count, seasons is count(season), site_days is count(concat(site_id, '|', observation_date::string)) order_by: checklist_count desc limit: 7 }",
+    "shows": "Filtering by observation date from November 2023 through April 2024 instead of by season gives the same counts, all from one season.",
+    "rows": [
+     {
+      "species_level_code": "daejun",
+      "checklist_count": 154160,
+      "seasons": 1,
+      "site_days": 153990
+     },
+     {
+      "species_level_code": "houfin",
+      "checklist_count": 145377,
+      "seasons": 1,
+      "site_days": 145228
+     },
+     {
+      "species_level_code": "dowwoo",
+      "checklist_count": 145180,
+      "seasons": 1,
+      "site_days": 145053
+     },
+     {
+      "species_level_code": "norcar",
+      "checklist_count": 142664,
+      "seasons": 1,
+      "site_days": 142519
+     },
+     {
+      "species_level_code": "moudov",
+      "checklist_count": 134838,
+      "seasons": 1,
+      "site_days": 134709
+     },
+     {
+      "species_level_code": "blujay",
+      "checklist_count": 122377,
+      "seasons": 1,
+      "site_days": 122233
+     },
+     {
+      "species_level_code": "bkcchi",
+      "checklist_count": 118054,
+      "seasons": 1,
+      "site_days": 117923
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: species -> { group_by: is_odd is common_name ~ r'/|hybrid| sp\\.| x ', level_null is species_level_code is null aggregate: n is count(), codes is count(species_code), names is count(common_name) limit: 20 }",
+    "shows": "Species codes and common names are both unique in the species list, so the join cannot duplicate rows and grouping by name cannot merge species.",
+    "rows": [
+     {
+      "is_odd": false,
+      "level_null": false,
+      "n": 892,
+      "codes": 892,
+      "names": 892
+     },
+     {
+      "is_odd": true,
+      "level_null": true,
+      "n": 185,
+      "codes": 185,
+      "names": 185
+     },
+     {
+      "is_odd": true,
+      "level_null": false,
+      "n": 15,
+      "codes": 15,
+      "names": 15
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 aggregate: observation_count, checklist_count, no_species is count() { where: species.species_code is null }, null_level is count() { where: species.species_level_code is null }, null_sub is count() { where: checklist_id is null }, zero_birds is count() { where: bird_count = 0 or bird_count is null } }",
+    "shows": "In season 2023 no observation lacks a species match, none has a null checklist id, and none has a zero or null bird count.",
+    "rows": [
+     {
+      "observation_count": 2566366,
+      "checklist_count": 233750,
+      "no_species": 0,
+      "null_level": 14097,
+      "null_sub": 0,
+      "zero_birds": 0
+     }
+    ],
+    "again": "holds"
+   },
+   {
+    "query": "run: observations -> { where: season = 2023 and species.species_level_code is null group_by: species.common_name, species_code aggregate: checklist_count order_by: checklist_count desc limit: 25 }",
+    "shows": "The excluded entries are all slashes, hybrids or \"sp.\" entries. The largest is Carolina/Black-capped Chickadee at 13,451 checklists, and none could change the top five.",
+    "rows": [
+     {
+      "common_name": "Carolina/Black-capped Chickadee",
+      "species_code": "y00033",
+      "checklist_count": 13451
+     },
+     {
+      "common_name": "Accipiter sp.",
+      "species_code": "accipi",
+      "checklist_count": 266
+     },
+     {
+      "common_name": "Tufted/Black-crested Titmouse",
+      "species_code": "y00327",
+      "checklist_count": 96
+     },
+     {
+      "common_name": "Aphelocoma sp.",
+      "species_code": "scrjay",
+      "checklist_count": 78
+     },
+     {
+      "common_name": "rosy-finch sp.",
+      "species_code": "rosfin",
+      "checklist_count": 57
+     },
+     {
+      "common_name": "Common/Hoary Redpoll",
+      "species_code": "redpol",
+      "checklist_count": 40
+     },
+     {
+      "common_name": "hummingbird sp.",
+      "species_code": "hummin",
+      "checklist_count": 34
+     },
+     {
+      "common_name": "Mallard x American Black Duck (hybrid)",
+      "species_code": "x00004",
+      "checklist_count": 22
+     },
+     {
+      "common_name": "blackbird sp.",
+      "species_code": "blackb",
+      "checklist_count": 19
+     },
+     {
+      "common_name": "Western x Glaucous-winged Gull (hybrid)",
+      "species_code": "x00051",
+      "checklist_count": 8
+     },
+     {
+      "common_name": "Mallard/American Black Duck",
+      "species_code": "y00600",
+      "checklist_count": 7
+     },
+     {
+      "common_name": "House/Purple Finch",
+      "species_code": "y00338",
+      "checklist_count": 6
+     },
+     {
+      "common_name": "Selasphorus sp.",
+      "species_code": "selasp",
+      "checklist_count": 4
+     },
+     {
+      "common_name": "Western/Eastern Cattle Egret",
+      "species_code": "categr",
+      "checklist_count": 4
+     },
+     {
+      "common_name": "hawk sp.",
+      "species_code": "hawk",
+      "checklist_count": 2
+     },
+     {
+      "common_name": "pigeon/dove sp.",
+      "species_code": "dove1",
+      "checklist_count": 2
+     },
+     {
+      "common_name": "Hen/Northern Harrier",
+      "species_code": "norhar",
+      "checklist_count": 1
+     }
+    ],
+    "again": "holds"
+   }
+  ],
+  "restsOn": "both",
+  "approval": "shown",
+  "n": 2
+ }
 }

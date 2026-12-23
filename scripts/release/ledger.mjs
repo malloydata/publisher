@@ -18,8 +18,9 @@
 //              [--usage-from <transcript.jsonl>]
 //   ledger.mjs cost [<ledger.json or its directory>] [--prices <prices.json>]
 //
-// `except` records a named exception when the maintainer approves it, with its
-// `adds` as patch-gate ids, so the gate's --allow reads them from the ledger.
+// `except` records a named exception when its PR passes review (--approved-by is
+// the account that posted the review marker), with its `adds` as patch-gate ids,
+// so the gate's --allow reads them from the ledger.
 // `run` records one agent run against the PR it worked on; with --usage-from
 // it sums the token usage of a Claude Code transcript (only the five totals
 // are written, never the transcript's content or path). `cost` prices the
@@ -733,7 +734,7 @@ export function isGateId(id) {
   return Boolean(m && SURFACE_NAMES.includes(m[1]) && m[2].trim() !== "");
 }
 
-/** The ledger with a named exception appended, as the maintainer approved it:
+/** The ledger with a named exception appended, once its PR passed review:
  * each `adds` id must be a patch-gate id no exception already lists. */
 export function except(
   ledger,

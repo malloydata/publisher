@@ -1,0 +1,14 @@
+{
+ "qid": "feederwatch-top-seasons-checklists",
+ "evidence": [
+  {
+   "query": "run: observations -> { group_by: season, season_label; aggregate: checklist_count, first_date is observation_date.min(), last_date is observation_date.max(); order_by: season }",
+   "result": "Four rows only: 2020 (2020-21) 253167 checklists, 2020-11-07 to 2021-04-30; 2021 (2021-22) 234659, 2021-11-12 to 2022-10-31; 2022 (2022-23) 249604, 2022-11-01 to 2023-04-29; 2023 (2023-24) 233750, 2023-11-01 to 2024-04-29"
+  },
+  {
+   "query": "run: observations -> { where: season < 2020; group_by: season; aggregate: checklist_count; order_by: season }",
+   "result": "No rows"
+  }
+ ],
+ "derivedAt": "2026-12-23"
+}

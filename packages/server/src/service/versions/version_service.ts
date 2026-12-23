@@ -304,6 +304,12 @@ export interface VersionHost<P> {
     */
    latestMoved?(packageName: string, versionId: string): Promise<void>;
    /**
+    * A copy of a version entered the cache, however it did (a load, a
+    * publish, a bind's or reload's swap), in the same step: a query can find
+    * it from here on. Must not throw.
+    */
+   versionFindable?(loaded: P): void;
+   /**
     * A copy of a version was cached, the moment it was: what failed for the
     * version before that copy loaded is over.
     */
@@ -660,6 +666,7 @@ export class VersionService<P = unknown> {
          release: (packageName, versionId, loaded) =>
             this.requireHost().releaseVersion(packageName, versionId, loaded),
          isVersionFault,
+         entered: (loaded) => this.host?.versionFindable?.(loaded),
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
          loaded: (packageName, versionId, loaded) =>

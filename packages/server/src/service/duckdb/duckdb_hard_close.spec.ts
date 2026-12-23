@@ -20,11 +20,7 @@ import {
    onNativeConnect,
    spyOnHandle,
 } from "../../test_helpers/duckdb_fatal_fake";
-import {
-   countCloses,
-   dropUnfinishedStream,
-   probeInChild,
-} from "../../test_helpers/dropped_stream";
+import { countCloses, probeInChild } from "../../test_helpers/dropped_stream";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { threadCount } from "../../test_helpers/thread_count";
@@ -47,7 +43,6 @@ import {
    isKeptDownDuckDBInstance,
    onDuckDBInstanceDead,
    ownDuckDBConnection,
-   pendingDuckDBReleases,
    resetDuckDBDeathForTests,
    attachesCatalog,
 } from "./duckdb_hard_close";
@@ -2792,44 +2787,13 @@ describe("a death is DuckDB's verdict", () => {
       expect(probeInChild("on-the-stack")).toBe(
          "alive, with no strong path from a GC root",
       );
-      expect(probeInChild("dropped")).toBe(
-         "collected, and its instance closed",
-      );
    });
 
-   it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", async () => {
-      await inTempDir(async (dir) => {
-         const pendingBefore = pendingDuckDBReleases();
-         // Dropped from a task of its own, so no frame of this test's stack
-         // points at the wrapper.
-         const dropped = await new Promise<
-            Awaited<ReturnType<typeof dropUnfinishedStream>>
-         >((resolve, reject) =>
-            setImmediate(() => dropUnfinishedStream(dir).then(resolve, reject)),
-         );
-         const closes = countCloses(dropped.activeDB);
-         // Collect until the FinalizationRegistry's cleanup (a task JSC
-         // queues after a collection) closes the instance; each round yields
-         // to a timer so that task runs. The wrapper is not dereferenced
-         // here: a deref keeps it alive to the end of the job, through the
-         // next collection.
-         const deadline = Date.now() + 10_000;
-         while (closes.calls === 0 && Date.now() < deadline) {
-            Bun.gc(true);
-            await new Promise((resolve) => setTimeout(resolve, 10));
-         }
-         // Still alive (#2936, seen only late in long macOS shards). A heap
-         // snapshot of this process would name the holder, but it crashes Bun
-         // on a shard's heap, so a fresh process repeats the drop: a leak in
-         // the code shows there too, with what holds it.
-         if (dropped.wrapper.deref() !== undefined) {
-            throw new Error(
-               `The dropped wrapper is still alive after 10 s. The same drop in a fresh process: ${probeInChild("dropped")}`,
-            );
-         }
-         expect(closes.calls).toBe(1);
-         expect(pendingDuckDBReleases()).toBe(pendingBefore);
-      });
+   it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", () => {
+      // Never in this process: see `probeInChild`.
+      expect(probeInChild("dropped")).toBe(
+         "collected, its instance closed once, 0 releases pending",
+      );
    });
 });
 

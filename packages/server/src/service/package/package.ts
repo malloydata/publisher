@@ -4161,9 +4161,12 @@ export class Package implements LoadGatedPackage {
    }
 
    /** See PlanLifecycle.markStale. */
-   public markBuildPlanStale(changedConnections: Iterable<string> = []): void {
+   public markBuildPlanStale(
+      changedConnections: Iterable<string> = [],
+      movedConnections: Iterable<string> = [],
+   ): void {
       this.connectionEdits++;
-      this.mz.plan.markStale(changedConnections);
+      this.mz.plan.markStale(changedConnections, movedConnections);
    }
 
    /**
