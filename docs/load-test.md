@@ -86,20 +86,84 @@ that package?
 
 The 0.30.0 plan's first item (M0, from [#2454](https://github.com/malloydata/publisher/issues/2454)
 "Measure first") is measured in `scale` too. One package of the `--m0-preset` is published as V
-versions. The server restarts warm and loads versions one by one, a query naming each. At each step
-(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, heap and external memory (RSS
-less the heap). The least-squares slope over the steps is the memory one more loaded version
+versions. The server restarts warm and loads versions one by one, a query naming each
+(`--m0-load read` loads them with a package read, which queries nothing). At each step
+(`--version-steps`, default 1, 10, 50, 100) the runner records RSS, every thread's heap, the
+package-load workers' part of it, and external memory (RSS less the heap). For the local build it
+also forces a full garbage collection on the server's main thread (`perf/lib/heap-probe.ts`) and
+records what is left. The least-squares slope over the steps is the memory one more loaded version
 costs. The report then gives the number of loaded versions that 512 MiB, 1, 2 and 4 GiB would
 hold at that cost. The default of the loaded versions' byte budget (the plan's D27, proposed
-`packageLoad.loadedVersionsMaxBytes`) starts from that
-table. The budget counts a version's serialized size times a factor, which this section does not measure
-yet; M0 has to add it. `m0.json` in the results directory holds the raw points.
+`packageLoad.loadedVersionsMaxBytes`) starts from that table. The budget counts a version's
+serialized size times a factor, which is the live heap per version over the size the script below
+measures. After the last step it queries every loaded version on eight more sources, for what use
+adds to a load, and then deletes every version but one, for what an unload does not give back.
+`m0.json` in the results directory holds the raw points.
 
-Two of #2454's three shapes are measured. `identical` versions differ only in `publisher.json`'s
-`version`. In `changed` versions, one model file also differs: each adds a source to `model_01`.
-The third shape, a version with a manifest bound, is not measured, because the generated packages
-declare no materialization. Under Bun the heap gauge does not count the load threads' heaps, so
-read RSS first. An honest heap gauge is part of the 0.30.0 work.
+The shapes (`--m0-shapes`):
+
+- `identical`: the versions differ only in `publisher.json`'s `version`.
+- `changed`: one model file also differs. Each version adds a source to `model_01`.
+- `unbound`: identical versions that also declare four materialized rollups, none built.
+- `bound`: the same, with a manifest bound to each version that names the four rollups' tables. The
+  difference from `unbound` is the cost of a binding.
+
+To run M0 alone, pass `--steps none --fingerprint-loads 0`. `--m0-max-rss-mib` loads no further
+version once the server passes that size and reports the steps it reached. `--m0-roots DIR` keeps the
+published versions, so a repeat, or a run that was interrupted, does not publish them again.
+
+The size of a compiled package once encoded, raw and compressed, is measured by a separate script
+that starts no server: `bun tests/perf/compiled-model-size.ts DIR…` in `packages/server`.
+
+##### Checking the budget on Linux
+
+M0 measures a server that fills up. `perf/loaded-version-memory.ts` measures what a byte budget on
+loaded versions depends on besides, on the system it runs on:
+
+| Check      | Question                                                                                                                                 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `steps`    | Live heap and RSS per loaded version, bound and unbound. Under Node, also how near the heap comes to its ceiling                         |
+| `replace`  | Where RSS settles while versions are loaded and unloaded at the budget, one every 10 seconds and one every 2                             |
+| `unload`   | Whether the runtime collects on its own after an unload, what a collection returns, and whether the process's RSS and the kernel's agree |
+| `governor` | Whether the memory governor, over its high-water mark with idle versions loaded, unloads more than it needs                              |
+| `saved`    | Versions loaded from a save. Skipped until saved compiled models exist                                                                   |
+
+In the Docker image, which has the server but not the harness, mount the harness beside it. `/m0`
+must be writable by uid 1000, the image's user. On a machine only you use, `chmod 777 "$OUT"` does it
+without `sudo`; not on a shared one, where any account could then change the packages and server
+roots a later run reads:
+
+```bash
+OUT="$PWD/packages/server/k6-tests/results/m0-linux"   # git-ignored
+mkdir -p "$OUT" && sudo chown 1000 "$OUT"
+docker run --rm --init --memory 8g --memory-swap 8g \
+  -v "$PWD/packages/server/k6-tests:/publisher/packages/server/k6-tests:ro" \
+  -v "$OUT:/m0" \
+  <image> bun packages/server/k6-tests/perf/loaded-version-memory.ts --out /m0
+```
+
+On a Linux machine or a CI runner, after `bun run build`, in `packages/server`. Repeat with
+`--runtime node` for Node 24, which the image does not have:
+
+```bash
+bun k6-tests/perf/loaded-version-memory.ts --out DIR
+bun k6-tests/perf/loaded-version-memory.ts --out DIR-node --runtime node
+```
+
+Each `replace` check runs until every version held has been replaced twice (`--turnovers`), and for
+at least `--minutes`. At 1 GiB that is 162 replacements of the small package, about half an hour at
+the slow pace.
+
+`--checks`, `--presets` and `--budgets-mib` narrow a run, and one that is repeated with the same
+`--out` reuses the versions it published. Loading stops at 85% of the container's memory limit
+(`--max-rss-mib`), so a limit that is too small cuts the larger packages short. The script prints one
+summary per check and writes every sample to `loaded-version-memory.json`. A server that exits on its
+own is recorded there with its exit code, signal and last sample, since one that is killed logs
+nothing. A check that could not reach what it measures, such as a `governor` run in which back-pressure
+never set in, says `NOT ANSWERED`, and the script then exits 1, as it does for a failure. Stopped
+with Ctrl+C or SIGTERM, the script stops its server first; killed with SIGKILL, it leaves the server
+running (in the container, both end with it). Until the budget itself exists, the script holds the number of versions the budget would
+allow and unloads with `DELETE`.
 
 #### Entity fingerprints per load (#1727)
 
@@ -196,8 +260,7 @@ off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGH
   each is the next addition.
 - **Builds, reclaim and GC.** The generated templates declare no materializations, so the
   scheduler sweeps find nothing due and no build or reclaim runs. The only reclaim exercised is a
-  version delete. Old failure D has no claim until a materializing template exists. M0's third
-  shape, a version with a manifest bound, waits on the same template.
+  version delete. Old failure D has no claim until a materializing template exists.
 - **Recompiles.** Every fleet package is published from a location, so it is an immutable version,
   and `?reload=true` answers it unchanged. Reloads in `tenants` and `churn` exercise the route,
   not a recompile. Old failure F waits on a watch-mode or unversioned fleet.

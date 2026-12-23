@@ -106,7 +106,10 @@ The governor counts itself stuck when all of these hold for `memory.stuckReadine
 (`PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS`, default 10 minutes):
 
 - back-pressure is active;
-- native memory (RSS less the heap in use, `publisher_memory_native_bytes`) outweighs the heap;
+- native memory outweighs the heap. The rule looks at the main thread's heap alone: RSS less that heap
+  (`publisher_memory_native_bytes` plus `publisher_load_worker_heap_used_bytes`) is more than that heap
+  (`publisher_heap_used_bytes` less `publisher_load_worker_heap_used_bytes`). So the package-load
+  workers' heaps count as native here, though `publisher_memory_native_bytes` leaves them out;
 - no work is in flight at any sample: a query, until its handler ends the response or settles (even
   after its client went away), a package load, dry run, build-plan
   re-derivation, container check or read, manifest bind, a version's table reclaim, an environment

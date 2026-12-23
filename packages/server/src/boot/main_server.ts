@@ -125,6 +125,7 @@ import {
    trackBackgroundWorkAfter,
 } from "../service/core/background_work";
 import { locks } from "../service/locks";
+import { getPackageLoadPool } from "../service/package/load/package_load_pool";
 import {
    inFlightProbe,
    PackageMemoryGovernor,
@@ -338,7 +339,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
 
    // Advisory only: warns when --max-old-space-size looks low for the default
    // row/byte caps, so operators check that before chasing OOMKills.
-   checkHeapConfiguration();
+   checkHeapConfiguration({
+      loadWorkerHeapUsedBytes: () => getPackageLoadPool().workerHeapUsedBytes(),
+   });
    const environmentStore = new EnvironmentStore(SERVER_ROOT);
    const ADMIN_CATALOGS = ADMIN_CATALOG_CONFIG
       ? new CatalogAdmin(ADMIN_CATALOG_CONFIG, environmentStore)
@@ -472,6 +475,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const memoryGovernor = memoryGovernorConfig
       ? new PackageMemoryGovernor(memoryGovernorConfig, undefined, {
            duckdbInstances: openDuckDBInstancesByOwner,
+           loadWorkerHeapUsed: () =>
+              getPackageLoadPool().lastWorkerHeapUsedBytes,
         })
       : null;
    memoryGovernor?.start();
@@ -742,12 +747,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
 
    // Constructed eagerly so a misconfigured PACKAGE_LOAD_WORKERS (e.g. 0) fails
    // the boot rather than the first package load, possibly hours later.
-   {
-      const { getPackageLoadPool } = await import(
-         "../service/package/load/package_load_pool"
-      );
-      getPackageLoadPool();
-   }
+   getPackageLoadPool();
 
    // The admin API (admin-api-doc.yaml): the DuckLake catalogs in the configured
    // catalog database, and controls of this process an operator uses.
