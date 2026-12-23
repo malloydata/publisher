@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
-import type { LastCompile, PackageListRecord } from "../records/last_compile";
+import type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "../records/last_compile";
 import { retiredManifestPath } from "./PackageRepository";
 import { newId, type Row } from "./rows";
 
@@ -11,6 +15,11 @@ import { newId, type Row } from "./rows";
  * names are the caller's.
  */
 export const MAX_FAILED_FIRST_PUBLISHES = 50;
+
+/** A compile that did not succeed. */
+type CompileFailure = (LastCompile | ReadOutcome) & {
+   result: "failed" | "unread";
+};
 
 /**
  * What the package lists read, and the writes behind it: the last compile of
@@ -31,18 +40,18 @@ export class PackageListRepository {
                  EXISTS (SELECT 1 FROM versions x WHERE x.environment_id = p.environment_id AND x.package_name = p.name) AS versioned,
                  false AS never_published,
                  p.description AS p_description, p.location AS p_location,
-                 p.last_compile_result AS p_result, p.last_compile_at AS p_at, p.last_compile_error AS p_error,
+                 p.last_compile_result AS p_result, p.last_compile_at AS p_at, p.last_compile_error AS p_error, p.last_read_failure_at AS p_unread,
                  v.description AS v_description, v.source_location AS v_location,
-                 v.last_compile_result AS v_result, v.last_compile_at AS v_at, v.last_compile_error AS v_error
+                 v.last_compile_result AS v_result, v.last_compile_at AS v_at, v.last_compile_error AS v_error, v.last_read_failure_at AS v_unread
             FROM packages p
             LEFT JOIN versions v
               ON v.environment_id = p.environment_id AND v.package_name = p.name AND v.version_id = p.latest_version
            WHERE p.environment_id = ?
           UNION ALL
           SELECT f.package_name, CAST(NULL AS VARCHAR), false, true,
-                 CAST(NULL AS VARCHAR), f.location, 'failed', f.finished_at, f.error,
+                 CAST(NULL AS VARCHAR), f.location, 'failed', f.finished_at, f.error, f.last_read_failure_at,
                  CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR),
-                 CAST(NULL AS VARCHAR), CAST(NULL AS TIMESTAMP), CAST(NULL AS VARCHAR)
+                 CAST(NULL AS VARCHAR), CAST(NULL AS TIMESTAMP), CAST(NULL AS VARCHAR), CAST(NULL AS TIMESTAMP)
             FROM failed_first_publishes f
            WHERE f.environment_id = ?
              AND NOT EXISTS (SELECT 1 FROM packages p WHERE p.environment_id = f.environment_id AND lower(p.name) = lower(f.package_name))`,
@@ -57,7 +66,8 @@ export class PackageListRepository {
    }
 
    /**
-    * Record a version's compile. Changes nothing for a version with no row, or
+    * Record a version's compile. A failed read is written beside the last
+    * result; any other outcome clears an earlier one. Changes nothing for a version with no row, or
     * one published again since with other content, or when a later compile is
     * recorded already.
     */
@@ -65,17 +75,15 @@ export class PackageListRepository {
       environmentId: string,
       packageName: string,
       version: { versionId: string; contentHash: string },
-      compile: LastCompile,
+      compile: LastCompile | ReadOutcome,
    ): Promise<void> {
-      const [result, at, error] = compileColumns(compile);
+      const { set, values, at } = outcomeUpdate(compile);
       await this.db.run(
-         `UPDATE versions SET last_compile_result = ?, last_compile_at = CAST(? AS TIMESTAMP), last_compile_error = ?
+         `UPDATE versions SET ${set}
            WHERE environment_id = ? AND package_name = ? AND version_id = ? AND content_hash = ?
              AND (last_compile_at IS NULL OR last_compile_at <= CAST(? AS TIMESTAMP))`,
          [
-            result,
-            at,
-            error,
+            ...values,
             environmentId,
             packageName,
             version.versionId,
@@ -90,23 +98,23 @@ export class PackageListRepository {
     * package's lock. A success writes its row, creating one if it has none,
     * and forgets a failed first publish of the name; one older than the
     * result recorded writes only what changed of the package's own facts. A
-    * failure is written to its row, or, for a package that has none, as a
-    * failed first publish.
+    * failure, or a failed read beside the last result, is written to its
+    * row, or, for a package that has none, as a failed first publish.
     */
    async recordPackageCompile(
       environmentId: string,
       packageName: string,
-      compile: LastCompile,
+      compile: LastCompile | (ReadOutcome & { result: "unread" }),
       facts: { location?: string; description?: string } = {},
    ): Promise<void> {
-      const [result, at, error] = compileColumns(compile);
+      const { set, values, at } = outcomeUpdate(compile);
       const location = facts.location ?? null;
       await this.db.transaction(async (tx) => {
-         if (compile.result === "failed") {
+         if (compile.result !== "succeeded") {
             const updated = await tx.all<{ id: string }>(
-               `UPDATE packages SET last_compile_result = ?, last_compile_at = CAST(? AS TIMESTAMP), last_compile_error = ?
+               `UPDATE packages SET ${set}
                  WHERE environment_id = ? AND name = ? RETURNING id`,
-               [result, at, error, environmentId, packageName],
+               [...values, environmentId, packageName],
             );
             if (updated.length === 0) {
                await writeFailedFirstPublish(
@@ -141,7 +149,7 @@ export class PackageListRepository {
                at,
                at,
                location,
-               result,
+               compile.result,
                at,
                environmentId,
                packageName,
@@ -149,10 +157,10 @@ export class PackageListRepository {
          );
          if (inserted.length === 0) {
             await tx.run(
-               `UPDATE packages SET last_compile_result = ?, last_compile_at = CAST(? AS TIMESTAMP), last_compile_error = NULL
+               `UPDATE packages SET ${set}
                  WHERE environment_id = ? AND name = ?
                    AND (last_compile_at IS NULL OR last_compile_at <= CAST(? AS TIMESTAMP))`,
-               [result, at, environmentId, packageName, at],
+               [...values, environmentId, packageName, at],
             );
             // A real change of the package, so its revision moves.
             await tx.run(
@@ -179,7 +187,7 @@ export class PackageListRepository {
    async recordFailedFirstPublish(
       environmentId: string,
       packageName: string,
-      compile: LastCompile & { result: "failed" },
+      compile: CompileFailure,
       location: string | null,
    ): Promise<void> {
       await this.db.transaction((tx) =>
@@ -213,6 +221,33 @@ export function compileColumns(
    ];
 }
 
+/**
+ * What `compile` changes on a package's or a version's row. A failed read
+ * leaves the last result as it is, and is cleared by any later outcome.
+ */
+function outcomeUpdate(compile: LastCompile | ReadOutcome): {
+   set: string;
+   values: (string | null)[];
+   at: string;
+} {
+   const at = compile.finishedAt.toISOString();
+   if (compile.result === "unread") {
+      return {
+         set: "last_read_failure_at = CAST(? AS TIMESTAMP)",
+         values: [at],
+         at,
+      };
+   }
+   const cleared =
+      "last_read_failure_at = CASE WHEN last_read_failure_at > CAST(? AS TIMESTAMP) THEN last_read_failure_at END";
+   if (compile.result === "read") return { set: cleared, values: [at], at };
+   return {
+      set: `last_compile_result = ?, last_compile_at = CAST(? AS TIMESTAMP), last_compile_error = CAST(? AS VARCHAR), ${cleared}`,
+      values: [...compileColumns(compile), at],
+      at,
+   };
+}
+
 /** Remove the failed first publish kept for the name, in whatever case. */
 export async function forgetFailedFirstPublish(
    q: CatalogQueries,
@@ -229,24 +264,26 @@ async function writeFailedFirstPublish(
    tx: CatalogQueries,
    environmentId: string,
    packageName: string,
-   compile: LastCompile & { result: "failed" },
+   compile: CompileFailure,
    location: string | null,
 ): Promise<void> {
    const at = compile.finishedAt.toISOString();
+   const failed = compile.result === "failed";
    // Not for an environment deleted meanwhile: nothing would remove the row.
    await tx.run(
-      `INSERT INTO failed_first_publishes (environment_id, package_name, location, error, finished_at)
-       SELECT ?, ?, CAST(? AS VARCHAR), ?, CAST(? AS TIMESTAMP)
+      `INSERT INTO failed_first_publishes (environment_id, package_name, location, error, finished_at, last_read_failure_at)
+       SELECT ?, ?, CAST(? AS VARCHAR), CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
         WHERE EXISTS (SELECT 1 FROM environments WHERE id = ?)
           AND NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND lower(name) = lower(?))
        ON CONFLICT (environment_id, package_name) DO UPDATE SET
-          location = excluded.location, error = excluded.error, finished_at = excluded.finished_at`,
+          location = excluded.location, last_read_failure_at = excluded.last_read_failure_at${failed ? ", error = excluded.error, finished_at = excluded.finished_at" : ""}`,
       [
          environmentId,
          packageName,
          location,
-         compile.error,
-         at,
+         compile.result === "failed" ? compile.error : null,
+         failed ? at : null,
+         failed ? null : at,
          environmentId,
          environmentId,
          packageName,
@@ -255,7 +292,7 @@ async function writeFailedFirstPublish(
    await tx.run(
       `DELETE FROM failed_first_publishes WHERE environment_id = ? AND package_name NOT IN (
           SELECT package_name FROM failed_first_publishes WHERE environment_id = ?
-           ORDER BY finished_at DESC, package_name LIMIT ${MAX_FAILED_FIRST_PUBLISHES})`,
+           ORDER BY coalesce(last_read_failure_at, finished_at) DESC, package_name LIMIT ${MAX_FAILED_FIRST_PUBLISHES})`,
       [environmentId, environmentId],
    );
 }
@@ -271,6 +308,9 @@ function mapRow(row: Row): PackageListRecord {
          row[`${side}_at`],
          row[`${side}_error`],
       ),
+      lastReadFailureAt: row[`${side}_unread`]
+         ? new Date(row[`${side}_unread`] as string)
+         : null,
    });
    return {
       name: row.name as string,

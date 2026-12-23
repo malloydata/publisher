@@ -24,6 +24,10 @@ const failed = (
    finishedAt: at(second),
    error,
 });
+const unread = (second: number) => ({
+   result: "unread" as const,
+   finishedAt: at(second),
+});
 
 describe("the package lists' rows", () => {
    let close: () => Promise<void>;
@@ -82,11 +86,17 @@ describe("the package lists' rows", () => {
          name: "p",
          versioned: true,
          latestVersion: "2.0.0",
-         package: { description: null, location: null, lastCompile: null },
+         package: {
+            description: null,
+            location: null,
+            lastCompile: null,
+            lastReadFailureAt: null,
+         },
          latest: {
             description: "release 2.0.0",
             location: "/src/2.0.0",
             lastCompile: failed(2),
+            lastReadFailureAt: null,
          },
          neverPublished: false,
       });
@@ -145,6 +155,7 @@ describe("the package lists' rows", () => {
          description: "about p",
          location: "/src/p",
          lastCompile: ok(3),
+         lastReadFailureAt: null,
       });
       // A result is no change of the package; its facts changing is one.
       expect((await repo.getPackageByName(envId, "p"))!.revision).toBe(
@@ -182,6 +193,7 @@ describe("the package lists' rows", () => {
          description: null,
          location: "/watched/p",
          lastCompile: ok(1),
+         lastReadFailureAt: null,
       });
    });
 
@@ -225,6 +237,57 @@ describe("the package lists' rows", () => {
       });
       await repo.deleteFailedFirstPublish(envId, "sales");
       expect(await list()).toEqual([]);
+   });
+
+   it("keeps a version's failed read beside its result until a later compile reads everything", async () => {
+      await publish("p", "1.0.0", { lastCompile: ok(1) });
+      const before = await repo.getVersion(envId, "p", "1.0.0");
+      type Compile = Parameters<typeof repo.recordVersionCompile>[3];
+      const record = async (compile: Compile) => {
+         await repo.recordVersionCompile(
+            envId,
+            "p",
+            { versionId: "1.0.0", contentHash: "h-1.0.0" },
+            compile,
+         );
+         const { lastCompile, lastReadFailureAt } = (await only()).latest;
+         return [lastCompile, lastReadFailureAt];
+      };
+      const read = (second: number): Compile => ({
+         result: "read",
+         finishedAt: at(second),
+      });
+      // One older than the result says nothing of now.
+      expect(await record(unread(0))).toEqual([ok(1), null]);
+      expect(await record(unread(4))).toEqual([ok(1), at(4)]);
+      expect(await record(read(3))).toEqual([ok(1), at(4)]);
+      expect(await record(read(5))).toEqual([ok(1), null]);
+      expect(await record(unread(6))).toEqual([ok(1), at(6)]);
+      expect(await record(failed(7))).toEqual([failed(7), null]);
+      expect(await repo.getVersion(envId, "p", "1.0.0")).toEqual(before);
+   });
+
+   it("keeps an unversioned package's failed read beside its result until the next one", async () => {
+      const record = async (
+         compile: Parameters<typeof repo.recordPackageCompile>[2],
+      ) => {
+         await repo.recordPackageCompile(envId, "p", compile);
+         const row = await only();
+         return [
+            row.neverPublished,
+            row.package.lastCompile,
+            row.package.lastReadFailureAt,
+         ];
+      };
+      // Never read: listed with no result, then beside its first one.
+      expect(await record(unread(1))).toEqual([true, null, at(1)]);
+      expect(await record(failed(2))).toEqual([true, failed(2), null]);
+      expect(await record(unread(3))).toEqual([true, failed(2), at(3)]);
+      expect(await record(ok(4))).toEqual([false, ok(4), null]);
+      expect(await record(unread(5))).toEqual([false, ok(4), at(5)]);
+      // The loaded copy's own result, written again beside it.
+      expect(await record(ok(4))).toEqual([false, ok(4), at(5)]);
+      expect(await record(failed(6))).toEqual([false, failed(6), null]);
    });
 
    it("lists the package's row over a failure an older release left beside it", async () => {

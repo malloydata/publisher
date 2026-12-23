@@ -9,7 +9,11 @@ import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
 import type { EnvironmentRecord } from "./records/environment";
-import type { LastCompile, PackageListRecord } from "./records/last_compile";
+import type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "./records/last_compile";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
 import type { SyncInput, SyncRecord } from "./records/sync";
@@ -23,7 +27,11 @@ import type {
 // callers.
 export type { ConnectionRecord } from "./records/connection";
 export type { EnvironmentRecord } from "./records/environment";
-export type { LastCompile, PackageListRecord } from "./records/last_compile";
+export type {
+   LastCompile,
+   PackageListRecord,
+   ReadOutcome,
+} from "./records/last_compile";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
 export type { SyncInput, SyncRecord } from "./records/sync";
@@ -143,7 +151,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       environmentId: string,
       packageName: string,
       version: { versionId: string; contentHash: string },
-      compile: LastCompile,
+      compile: LastCompile | ReadOutcome,
    ): Promise<void>;
    /**
     * Record how a compile of a package with no version ended, holding its
@@ -153,14 +161,14 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    recordPackageCompile(
       environmentId: string,
       packageName: string,
-      compile: LastCompile,
+      compile: LastCompile | (ReadOutcome & { result: "unread" }),
       facts?: { location?: string; description?: string },
    ): Promise<void>;
    /** Record that a package's first publish failed; nothing when it has a row. */
    recordFailedFirstPublish(
       environmentId: string,
       packageName: string,
-      compile: LastCompile & { result: "failed" },
+      compile: (LastCompile | ReadOutcome) & { result: "failed" | "unread" },
       location: string | null,
    ): Promise<void>;
    /** Forget a failed first publish of a package with no row. */

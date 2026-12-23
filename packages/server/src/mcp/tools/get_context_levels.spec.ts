@@ -19,6 +19,8 @@ type EnvSpec = {
    failed?: Record<string, string>;
    /** Packages that published, whose last compile failed. */
    broken?: Record<string, string>;
+   /** Packages that published, whose last compile could not read the database. */
+   unread?: string[];
    /** The environment's packages cannot be listed: packageRecords throws this. */
    throws?: string;
 };
@@ -75,6 +77,9 @@ function storeOf(
                         ...pkg,
                         ...(spec.broken?.[pkg.name]
                            ? failedCompile(spec.broken[pkg.name])
+                           : {}),
+                        ...(spec.unread?.includes(pkg.name)
+                           ? { lastReadFailure: { code: "c" } }
                            : {}),
                      },
                      neverPublished: false,
@@ -728,17 +733,19 @@ describe("get_context with no package named", () => {
       const { payload } = await call(
          storeOf({
             prod: {
-               packages: [{ name: "a" }, { name: "b" }],
+               packages: [{ name: "a" }, { name: "b" }, { name: "c" }],
                broken: { b: "boom" },
+               unread: ["c"],
             },
          }),
          { environment: "prod" },
       );
       expect(
          payload.packages.map((p: { package: string }) => p.package),
-      ).toEqual(["a", "b"]);
+      ).toEqual(["a", "b", "c"]);
       expect(payload.warnings).toEqual([
          "The last compile of prod/b failed, so it answers from an earlier model or not at all. list_packages says why, and get_status what is served.",
+         "The last compile of prod/c could not read the database, so it answers from an earlier model or not at all. get_status says why.",
       ]);
    });
 

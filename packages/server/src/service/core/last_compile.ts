@@ -14,13 +14,10 @@ import {
    type ErrorKind,
    errorKind,
    VersionLoadRefusedError,
-   withoutConfiguredConnections,
 } from "../../errors";
 import { findingWording } from "../../finding_wording";
 import { withoutAbsolutePaths } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
-import { isReadTextFault } from "../../relation_errors";
-import { databaseFailureClass } from "../../transient_database_errors";
 import { codedLine, codesOfLines } from "./annotations/annotation_reader";
 
 export interface FailedCompile {
@@ -29,8 +26,21 @@ export interface FailedCompile {
    error: string;
 }
 
+/** A compile that could not read something from the database: it says nothing of the package. */
+export interface UnreadCompile {
+   result: "unread";
+   finishedAt: Date;
+}
+
 /** The store's `LastCompile`, which core does not import. */
 type EndedCompile = { result: "succeeded"; finishedAt: Date } | FailedCompile;
+
+/** `PackageListEntry.lastReadFailure.code`. */
+const READ_FAILURE_CODE = "compile-read-failed";
+
+/** Fixed: the database's own words can name users and hosts, and stay in `loadErrors`. */
+const READ_FAILURE_MESSAGE =
+   "The last compile could not read something it needs: a table, the columns of a query, a data file or a connection. So it says nothing about the package. The model may name it wrongly, or the database may have refused or not answered. The error the request got, or loadErrors in the server's status, says which.";
 
 /** `text` naming no server path, with DuckDB's INTERNAL or FATAL text withheld. */
 export function callerVisibleMessage(text: string): string {
@@ -58,11 +68,7 @@ function boundedCompileError(text: string): string {
    return [kept, ...cutCodes.map((code) => codedLine("Also", code))].join("\n");
 }
 
-/**
- * The kinds of error that can say something of the package's own content. An
- * error of any other kind (a refused login, a database that did not answer,
- * a timeout, missing files, a refused fetch) never does.
- */
+/** The kinds of error that say something of the package's own content. */
 const CONTENT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
    "model_compilation",
    "malloy",
@@ -72,6 +78,24 @@ const CONTENT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
    "materialization_eligibility",
    "extract_declarations_refused",
    "version_load_refused",
+]);
+
+/** The kinds that stop a load at a read, before Malloy can report the read as a problem. */
+const READ_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
+   "connection",
+   "connection_auth",
+   "connection_failed",
+   "connection_not_found",
+   "connection_pool_exhausted",
+   "connection_setup_crashed",
+   "database_busy",
+   "duckdb_instance_replacing",
+   "duckdb_instance_unrecoverable",
+   "ducklake_catalog_unavailable",
+   "session_login_timeout",
+   "storage_access_denied",
+   "table_not_found",
+   "unconfigured_connection",
 ]);
 
 /** Malloy's codes for a problem that reports a schema read or a connection. */
@@ -84,47 +108,45 @@ const READ_PROBLEM_CODES: ReadonlySet<string> = new Set([
    "invalid-sql-source",
 ]);
 
-/** The message of each failed read among a compile's problems. */
-function failedReadsOf(problems: unknown): string[] {
-   if (!Array.isArray(problems)) return [];
-   return (problems as { code?: string; message?: string; severity?: string }[])
-      .filter(
+/** Whether a compile's `problems` hold a read or a connection that failed. */
+export function holdsFailedRead(problems: unknown): boolean {
+   return (
+      Array.isArray(problems) &&
+      (problems as { code?: string; severity?: string }[]).some(
          (p) =>
             p.severity !== "warn" &&
             p.severity !== "debug" &&
             READ_PROBLEM_CODES.has(p.code ?? ""),
       )
-      .map((p) => p.message ?? "");
+   );
 }
 
 /**
- * Whether a compile's `problems` hold a read or a connection that failed.
- * Under a version's contract that is never the version's fault: the
- * contract answers its reads.
+ * What `error`, thrown by a compile or by the checks that follow it, says of
+ * the package: `failed` for a mistake in it, `unread` when something could not
+ * be read from the database, and undefined when it is neither (a timeout,
+ * missing files, memory back-pressure, a fault of this server's). Decided by
+ * the error's kind and Malloy's problem codes, never by a message. A failed
+ * read decides for the whole error, since Malloy also reports a mistake for
+ * each name the missing schema would have given. Drift is not the compile's
+ * (`inputFindings` and the 409 report it).
  */
-export function holdsFailedRead(problems: unknown): boolean {
-   return failedReadsOf(problems).length > 0;
-}
-
-/**
- * What `error`, thrown by a compile or by the checks that follow it, says
- * of the package; undefined when it says nothing: a database that did not
- * answer or refused the login, a timeout, a cancel, memory back-pressure or a
- * fault of this server's, after any of which the earlier result stands. A
- * compile reports a failed schema read as one of its own problems, whatever
- * failed it, so each is read by its message. Drift is not the compile's
- * either (`inputFindings` and the 409 report it).
- */
-export function failedCompileOf(error: unknown): FailedCompile | undefined {
+export function compileFailureOf(
+   error: unknown,
+): FailedCompile | UnreadCompile | undefined {
    if (!(error instanceof Error)) return undefined;
-   if (!CONTENT_KINDS.has(errorKind(error))) return undefined;
-   if (databaseFailureClass(error) !== undefined) return undefined;
-   const { problems } = error as { problems?: unknown };
-   if (!failedReadsOf(problems).every(isReadTextFault)) return undefined;
+   const kind = errorKind(error);
+   if (
+      READ_KINDS.has(kind) ||
+      holdsFailedRead((error as { problems?: unknown }).problems)
+   ) {
+      return { result: "unread", finishedAt: new Date() };
+   }
+   if (!CONTENT_KINDS.has(kind)) return undefined;
    return failedCompile(
       error instanceof VersionLoadRefusedError
          ? findingLines(error.findings)
-         : withoutConfiguredConnections(answeredMessage(error)),
+         : answeredMessage(error),
    );
 }
 
@@ -167,5 +189,16 @@ export function lastCompileField(
          message: compile.error,
          ...(codes.length > 0 ? { codes } : {}),
       },
+   };
+}
+
+/** A compile that could not read the database, ended `at`, as a package list answers it. */
+export function lastReadFailureField(
+   at: Date,
+): components["schemas"]["PackageLastReadFailure"] {
+   return {
+      code: READ_FAILURE_CODE,
+      message: READ_FAILURE_MESSAGE,
+      finishedAt: at.toISOString(),
    };
 }

@@ -13,6 +13,8 @@ interface CatalogPackage {
    description?: string;
    /** How its last compile ended; absent when none has a result yet. */
    lastCompile?: components["schemas"]["PackageLastCompile"];
+   /** Present while its last compile could not read the database. */
+   lastReadFailure?: components["schemas"]["PackageLastReadFailure"];
    /** Its first publish failed, so it has nothing to serve. */
    neverPublished: boolean;
 }
@@ -51,6 +53,9 @@ export async function readPackageCatalog(
                name: entry.name,
                ...(entry.description ? { description: entry.description } : {}),
                ...(entry.lastCompile ? { lastCompile: entry.lastCompile } : {}),
+               ...(entry.lastReadFailure
+                  ? { lastReadFailure: entry.lastReadFailure }
+                  : {}),
                neverPublished,
             })),
          });

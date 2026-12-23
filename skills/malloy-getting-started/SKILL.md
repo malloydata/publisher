@@ -84,7 +84,7 @@ that start failing auth after a long session mean the token expired, not that th
 
 Two tools, in this order.
 
-`list_packages` takes no arguments and returns every environment with its packages. That is where the environment and package names come from. It also shows how each package's last compile ended (`lastCompile`), so a package that does not compile is listed with the reason.
+`list_packages` takes no arguments and returns every environment with its packages. That is where the environment and package names come from. It also shows how each package's last compile ended (`lastCompile`), so a package that does not compile is listed with the reason, and `lastReadFailure` while its last compile could not read the database (its error is in `get_status`, or, for a first publish, only in its answer).
 
 `get_context` retrieves against one package. Give it a `search_targets` entry per concept the question needs, and a `scopes` entry naming the environment and package:
 

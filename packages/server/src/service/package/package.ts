@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { gitHubTreeRef } from "../package_sources/github_url";
-import type { LastCompile } from "../../storage/DatabaseInterface";
+import type { LastCompile, ReadOutcome } from "../../storage/DatabaseInterface";
 import type { FetchedManifest } from "../materialization";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
@@ -431,7 +431,11 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
-import { failedCompile, findingLines } from "../core/last_compile";
+import {
+   failedCompile,
+   findingLines,
+   holdsFailedRead,
+} from "../core/last_compile";
 import { plansProxiesAsHost } from "../core/simulation";
 import {
    inheritSessionCapConnections,
@@ -2581,10 +2585,13 @@ export class Package implements LoadGatedPackage {
          : outcome.inputs;
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
       pkg.inputsChecked = !pkg.capturedContract;
-      pkg.compile =
-         modelRefusals.length > 0
-            ? failedCompile(findingLines(modelRefusals))
-            : { result: "succeeded", finishedAt: detectedAt };
+      pkg.compile = outcome.models.some((m) =>
+         holdsFailedRead(m.compilationError?.malloyProblems),
+      )
+         ? { result: "unread", finishedAt: detectedAt }
+         : modelRefusals.length > 0
+           ? failedCompile(findingLines(modelRefusals))
+           : { result: "succeeded", finishedAt: detectedAt };
       pkg.compiledFromContract = outcome.compiledFromContract === true;
       pkg.checkedInputs = checkedInputsOf(outcome.inputs?.checked);
       // The binding check's findings (docs/inputs.md, §4), and each model
@@ -3339,14 +3346,18 @@ export class Package implements LoadGatedPackage {
       return this.skippedInputsFinding !== undefined;
    }
 
-   private compile: LastCompile | undefined;
+   private compile:
+      | LastCompile
+      | (ReadOutcome & { result: "unread" })
+      | undefined;
    private compiledFromContract = false;
 
    /**
     * How the compile that made this copy ended: `failed` when it refused a
-    * model file that does not compile, though the rest serves.
+    * model file that does not compile, though the rest serves, and `unread`
+    * when one could not read its database.
     */
-   public getLastCompile(): LastCompile | undefined {
+   public getLastCompile() {
       return this.compile;
    }
 

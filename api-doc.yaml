@@ -1972,7 +1972,8 @@ paths:
       description: |
         Lists every package of the environment, by name, one short entry each. The list is read
         from the server's database: it loads no package, answers the same whether or not one is
-        loaded, and includes a package that does not compile (`lastCompile.result` is `failed`).
+        loaded, and includes a package that does not compile (`lastCompile.result` is `failed`) or
+        whose database could not be read (`lastReadFailure`).
 
         This endpoint does not reload. A `reload` query parameter is rejected with 400 rather
         than ignored, because answering 200 here reads as a reload that worked. Reload is
@@ -8779,6 +8780,9 @@ components:
         lastCompile:
           readOnly: true
           $ref: "#/components/schemas/PackageLastCompile"
+        lastReadFailure:
+          readOnly: true
+          $ref: "#/components/schemas/PackageLastReadFailure"
         status:
           x-audience: host
           deprecated: true
@@ -8866,10 +8870,10 @@ components:
         files when it has no versions. Added in 0.30.0. Absent when there is no
         result yet. A version's result comes only from a compile against the
         contract it was published with, so a change in the warehouse never
-        changes it. A database that did not answer, a timeout or a cancel
-        records nothing. A package whose first publish failed is listed with its
-        failure; a failed publish of a further version leaves the entry as it
-        was. After a `failed` compile the package may still answer from the model
+        changes it. A compile that could not read the database leaves it as it
+        was and sets `lastReadFailure`; a timeout or a cancel records nothing. A
+        package whose first publish failed is listed with its failure; a failed
+        publish of a further version leaves the entry as it was. After a `failed` compile the package may still answer from the model
         compiled before: `GET /status` says.
       required: [result, finishedAt]
       properties:
@@ -8883,7 +8887,9 @@ components:
           description: When it ended.
         error:
           type: object
-          description: Why it failed. Present only when `result` is `failed`.
+          description: >-
+            The mistake in the package that failed it. Present only when
+            `result` is `failed`.
           required: [message]
           properties:
             message:
@@ -8900,6 +8906,34 @@ components:
               description: >-
                 The codes of the message's coded lines, as
                 `ServerStatus.loadErrors[].codes`. Absent when there are none.
+
+    PackageLastReadFailure:
+      type: object
+      readOnly: true
+      description: >-
+        Present while the package's last compile could not read something from
+        the database: a table, the columns of a query, a data file or a
+        connection. Added in 0.30.0. It says nothing about the package: a
+        mistyped table name, wrong SQL and a broken data file read the same as a
+        refused login or an outage. `lastCompile` beside it is the last real
+        result, or absent when there never was one. The next compile that reads
+        everything removes it. The words are fixed; the database's own message
+        is in the answer to the request that failed, or in
+        `ServerStatus.loadErrors`.
+      required: [code, message, finishedAt]
+      properties:
+        code:
+          type: string
+          description: >-
+            `compile-read-failed`. A later release may add a code; treat one you
+            do not know the same way.
+        message:
+          type: string
+          description: What it means, in fixed words that name nothing of the package or the database.
+        finishedAt:
+          type: string
+          format: date-time
+          description: When that compile ended.
 
     Package:
       type: object

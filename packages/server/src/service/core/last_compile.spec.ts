@@ -11,11 +11,12 @@ import {
    VersionFilesMissingError,
 } from "../../errors";
 import {
+   compileFailureOf,
    failedCompile,
-   failedCompileOf,
    findingLines,
    holdsFailedRead,
    lastCompileField,
+   lastReadFailureField,
    MAX_COMPILE_ERROR_LENGTH,
 } from "./last_compile";
 
@@ -28,90 +29,18 @@ const compileError = (code: string, message: string) =>
 describe("a failed compile's stored text", () => {
    it("is what the request that failed was answered", () => {
       expect(
-         failedCompileOf(new ModelCompilationError({ message: "'x' is bad" }))
-            ?.error,
-      ).toBe("'x' is bad");
+         compileFailureOf(new ModelCompilationError({ message: "'x' is bad" })),
+      ).toMatchObject({ result: "failed", error: "'x' is bad" });
    });
 
-   it("lists no other connection of the environment", () => {
-      const { message } = new UnconfiguredConnectionError("nope", {
-         known: ["finance_db", "hr_db"],
-      });
-      const failed = failedCompileOf(
-         compileError("failed-to-fetch-table-schema", message),
-      );
-      expect(failed?.error).toBe('No connection named "nope" found in config');
-   });
-
-   it("is not kept for an error that is not the package's", () => {
+   it("is not kept for an error that says nothing of the package or its database", () => {
       for (const error of [
-         new ConnectionAuthError("login failed for bob"),
          new VersionFilesMissingError("gone"),
-         new DatabaseBusyError("wh", "canceling statement"),
          new ServiceUnavailableError("busy"),
          new Error("socket hang up"),
       ]) {
-         expect(failedCompileOf(error)).toBeUndefined();
+         expect(compileFailureOf(error)).toBeUndefined();
       }
-   });
-
-   // As each driver words it, under the code Malloy gives a failed read.
-   for (const words of [
-      'Error fetching schema for public.t: password authentication failed for user "u"',
-      "Error fetching schema for public.t: getaddrinfo ENOTFOUND db.invalid",
-      'Error fetching schema for public.t: role "u" does not exist',
-      'Error fetching schema for public.t: database "d" does not exist',
-      "Error fetching schema for public.t: permission denied for schema public",
-      "Error fetching schema for d.t: Access denied for user 'u'@'10.0.0.1' (using password: YES)",
-      "Error fetching schema for table dbo.t: Login failed for user 'u'.",
-      "Incorrect username or password was specified.",
-      "JWT token is invalid.",
-      "invalid_grant: Bad Request",
-      "SQL compilation error: Object 'T' does not exist or not authorized.",
-      "The operation was aborted.",
-      "Query exceeded the timeout",
-      'Failed to attach database pgx: IO Error: Unable to connect to Postgres at "host=h": FATAL: password authentication failed for user "u"',
-      "IO Error: Could not establish connection error for HTTP HEAD to 'https://h/x.parquet'",
-   ]) {
-      it(`is not kept for a read that failed with: ${words}`, () => {
-         for (const error of [
-            compileError("failed-to-fetch-table-schema", words),
-            compileError("invalid-sql-source", `Invalid SQL, ${words}`),
-         ]) {
-            expect(failedCompileOf(error)).toBeUndefined();
-         }
-      });
-   }
-
-   for (const words of [
-      "Catalog Error: Table with name zzz does not exist!",
-      'IO Error: No files found that match the pattern "data/zzz.csv"',
-      'Binder Error: Referenced column "zz" not found in FROM clause!',
-      'relation "public.t" does not exist',
-      'syntax error at or near "selec"',
-      "Not found: Table p:d.t was not found in location US",
-      "SQL compilation error: error line 1 at position 7 invalid identifier 'ZZ'",
-      "'duckdb' is a locked-down DuckDB connection: raw SQL on it runs only as a single SELECT, and it is not a SELECT.",
-   ]) {
-      it(`is kept for a read that failed with: ${words}`, () => {
-         const error = compileError("invalid-sql-source", words);
-         expect(failedCompileOf(error)?.error).toContain(words);
-         expect(holdsFailedRead(error.problems)).toBe(true);
-      });
-   }
-
-   it("is not kept when one of several reads says nothing of the package", () => {
-      expect(
-         failedCompileOf(
-            new ModelCompilationError({
-               message: "two problems",
-               problems: [
-                  { code: "field-not-found", message: "'x' is not defined" },
-                  { code: "invalid-sql-source", message: "socket hang up" },
-               ],
-            } as never),
-         ),
-      ).toBeUndefined();
    });
 
    it("is cut to a fixed length, and keeps the codes of what was cut", () => {
@@ -135,5 +64,60 @@ describe("a failed compile's stored text", () => {
       expect(lines).toHaveLength(2);
       expect(lines[0]).toEndWith(" [load-model-refused]");
       expect(lines[1]).toEndWith(" [load-import-refused]");
+   });
+});
+
+describe("a compile that could not read the database", () => {
+   it("is told by Malloy's code, whatever the message says", () => {
+      for (const code of [
+         "failed-to-fetch-table-schema",
+         "failed-to-fetch-sql-source-schema",
+         "invalid-connection-for-table-source",
+         "invalid-connection-for-sql-source",
+         "invalid-sql-source",
+      ]) {
+         const error = compileError(code, "'x' is not defined");
+         expect(holdsFailedRead(error.problems)).toBe(true);
+         expect(compileFailureOf(error)).toEqual({
+            result: "unread",
+            finishedAt: expect.any(Date),
+         });
+      }
+      expect(
+         compileFailureOf(
+            compileError("field-not-found", "password authentication failed"),
+         )?.result,
+      ).toBe("failed");
+   });
+
+   it("is told by the error's class when the load stopped at the read", () => {
+      for (const error of [
+         new ConnectionAuthError("login failed for bob"),
+         new DatabaseBusyError("wh", "canceling statement"),
+         new UnconfiguredConnectionError("nope", { known: [] }),
+      ]) {
+         expect(compileFailureOf(error)?.result).toBe("unread");
+      }
+   });
+
+   it("is unread though the same error holds a mistake, and not for a warning", () => {
+      const both = (severity: string) =>
+         new ModelCompilationError({
+            message: "two problems",
+            problems: [
+               { code: "field-not-found", message: "'x' is not defined" },
+               { code: "invalid-sql-source", message: "no", severity },
+            ],
+         } as never);
+      expect(compileFailureOf(both("error"))?.result).toBe("unread");
+      expect(compileFailureOf(both("warn"))?.result).toBe("failed");
+   });
+
+   it("is answered in fixed words, with a code and its time", () => {
+      expect(lastReadFailureField(new Date(0))).toEqual({
+         code: "compile-read-failed",
+         message: expect.stringContaining("says nothing about the package"),
+         finishedAt: "1970-01-01T00:00:00.000Z",
+      });
    });
 });

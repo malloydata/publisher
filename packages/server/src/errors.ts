@@ -508,17 +508,6 @@ export function filesystemAccessFailure(
 }
 
 /**
- * `text` with every {@link UnconfiguredConnectionError}'s list of the
- * environment's connections taken out, leaving its `callerMessage`.
- */
-export function withoutConfiguredConnections(text: string): string {
-   return text.replace(
-      /(No connection named "[^"]*" found in config); (?:none is configured here besides|the connections configured here are) .*?each package's own "duckdb"/g,
-      "$1",
-   );
-}
-
-/**
  * The error to answer with when a failure is about the connection rather than
  * the statement: 502 for an unreachable database, 424 for rejected credentials
  * or a missing connection. Undefined otherwise, keeping the route's status.

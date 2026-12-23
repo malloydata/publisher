@@ -10,7 +10,7 @@
 import type { components } from "../../api";
 import type { PackageListRecord } from "../../storage/DatabaseInterface";
 import { packageResource } from "../core/api_resource";
-import { lastCompileField } from "../core/last_compile";
+import { lastCompileField, lastReadFailureField } from "../core/last_compile";
 
 export type PackageListEntry = components["schemas"]["PackageListEntry"] & {
    name: string;
@@ -44,6 +44,9 @@ export function packageListEntryOf(
       ...(facts.location ? { location: facts.location } : {}),
       ...(facts.lastCompile
          ? { lastCompile: lastCompileField(facts.lastCompile) }
+         : {}),
+      ...(facts.lastReadFailureAt
+         ? { lastReadFailure: lastReadFailureField(facts.lastReadFailureAt) }
          : {}),
    };
 }

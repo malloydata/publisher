@@ -912,6 +912,7 @@ describe("versions schema upgrade", () => {
          "last_compile_result",
          "last_compile_at",
          "last_compile_error",
+         "last_read_failure_at",
       ]);
 
       const repo = createDuckDBRepository(db);

@@ -87,15 +87,23 @@ environment's packages before they answer.
 | `versionId`, `latestVersion` | Its `latest` version; null while none is `latest`, absent when it has no versions.                                                         |
 | `description`, `location`    | Its description, and where it was installed from, without credentials. Absent when there is none.                                          |
 | `lastCompile`                | How its last compile ended: `result` (`succeeded` or `failed`), `finishedAt`, and on a failure `error` with the `message` and any `codes`. |
+| `lastReadFailure`            | Present while its last compile could not read the database: `code` (`compile-read-failed`), a fixed `message`, and `finishedAt`.           |
 
 - A package that does not compile is listed, one whose first publish failed included. A failed publish of a
   further version leaves the entry as it was.
 - No `lastCompile` means there is no result yet. That is so for a version not compiled since the upgrade to
   0.30.0, and for one with no complete input contract: only a compile against the contract counts, so a change in
   the warehouse never makes a published version `failed`. A package with no version has no contract: it compiles
-  against the database as it is now, so there a dropped column reads as `failed`.
-- A database that refuses the login, does not answer or times out records nothing: the earlier result stands.
-  So does a read that failed with words Publisher does not know, and a DuckDB catalog that is not attached.
+  against the database as it is now, so there a dropped column the model names reads as `failed`.
+- `failed` means a mistake in the package. A compile that could not read something from the database sets
+  `lastReadFailure` instead and leaves `lastCompile` as it was. That covers a mistyped table or connection name,
+  wrong SQL in an `.sql()` source and a broken data file, as well as a refused login or an outage. The database's
+  own message is not in the list: it is in the answer to the request that failed, or in `loadErrors` on
+  `GET /status`. The next compile that reads everything removes the field.
+- A package that has only ever failed to be read, a first publish included, is listed with `lastReadFailure` and no
+  `lastCompile`. So treat a package as not ready when `lastCompile.result` is `failed`, or when it has
+  `lastReadFailure` and no `lastCompile`.
+- A timeout or a cancelled load records nothing.
 - After a `failed` compile the package may still answer from the model compiled before. What this server is
   serving now is on `GET /status`; everything else about a package is on `GET …/packages/{pkg}`.
 

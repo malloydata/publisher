@@ -32,6 +32,7 @@ import {
 import type {
    CapturedVersionContract,
    LastCompile,
+   ReadOutcome,
    ResourceRepository,
    StoredVersionContract,
    VersionContractStore,
@@ -222,8 +223,9 @@ import {
 } from "../core/simulation";
 import {
    callerVisibleMessage,
-   failedCompileOf,
+   compileFailureOf,
    type FailedCompile,
+   type UnreadCompile,
 } from "../core/last_compile";
 import { type PackageListEntry, packageListEntryOf } from "./package_list";
 import {
@@ -5313,11 +5315,14 @@ export class Environment {
                loaded.getInputContract() !== undefined &&
                loaded.getLoadedContractLocation() === undefined,
             capturedContractOf: (loaded) => this.capturedContractOf(loaded),
-            lastCompileOf: (loaded) =>
-               loaded.compiledAgainstContract()
-                  ? loaded.getLastCompile()
-                  : undefined,
-            failedCompileOf: (error) =>
+            lastCompileOf: (loaded) => {
+               const compile = loaded.getLastCompile();
+               return loaded.compiledAgainstContract() &&
+                  compile?.result !== "unread"
+                  ? compile
+                  : undefined;
+            },
+            compileFailureOf: (error) =>
                error instanceof Error
                   ? this.failedVersionCompiles.get(error)
                   : undefined,
@@ -7454,15 +7459,19 @@ export class Environment {
 
    /**
     * A version's failed compiles, by the error each threw, for a first publish
-    * to keep (VersionHost.failedCompileOf): an error thrown outside the
+    * to keep (VersionHost.compileFailureOf): an error thrown outside the
     * compile, such as one that refuses the request, is not here.
     */
-   private readonly failedVersionCompiles = new WeakMap<Error, FailedCompile>();
+   private readonly failedVersionCompiles = new WeakMap<
+      Error,
+      FailedCompile | UnreadCompile
+   >();
 
    /**
     * `compile`, its result written to the version's row, when it compiled
-    * against the version's contract alone. A version being published has no
-    * row yet: its commit writes the result with it.
+    * against the version's contract alone. Of any other, only whether it could
+    * read everything is written. A version being published has no row yet: its
+    * commit writes the result with it.
     */
    private async recordingVersionCompile(
       packageName: string,
@@ -7474,23 +7483,30 @@ export class Environment {
          const compiled = await compile(() => {
             fromContract = true;
          });
-         if (compiled.compiledAgainstContract()) {
-            await this.recordVersionCompile(
-               packageName,
-               version,
-               compiled.getLastCompile(),
-            );
-         }
+         const ended = compiled.getLastCompile();
+         await this.recordVersionCompile(
+            packageName,
+            version,
+            ended && ended.result !== "unread"
+               ? compiled.compiledAgainstContract()
+                  ? ended
+                  : { result: "read", finishedAt: ended.finishedAt }
+               : ended,
+         );
          return compiled;
       } catch (error) {
          const failed = loadCancelledByClient()
             ? undefined
-            : failedCompileOf(error);
+            : compileFailureOf(error);
          if (failed && error instanceof Error) {
             this.failedVersionCompiles.set(error, failed);
-            if (fromContract) {
-               await this.recordVersionCompile(packageName, version, failed);
-            }
+            await this.recordVersionCompile(
+               packageName,
+               version,
+               fromContract || failed.result === "unread"
+                  ? failed
+                  : { result: "read", finishedAt: failed.finishedAt },
+            );
          }
          throw error;
       }
@@ -7500,7 +7516,7 @@ export class Environment {
    private async recordVersionCompile(
       packageName: string,
       version: { versionId: string; contentHash?: string },
-      compile: LastCompile | undefined,
+      compile: LastCompile | ReadOutcome | undefined,
    ): Promise<void> {
       const environmentId = this.boundEnvironmentId;
       const { versionId, contentHash } = version;
@@ -7532,7 +7548,7 @@ export class Environment {
     */
    private async recordPackageCompile(
       packageName: string,
-      compile: LastCompile | undefined,
+      compile: LastCompile | UnreadCompile | undefined,
       loaded?: Package,
       /** Where a failed install came from. */
       installedFrom?: string | null,
@@ -8808,7 +8824,7 @@ export class Environment {
       });
    }
 
-   /** {@link recordPackageCompile} for a load that threw, when its error is the package's. */
+   /** {@link recordPackageCompile} for a load that threw. */
    private async recordPackageCompileFailure(
       packageName: string,
       error: unknown,
@@ -8817,7 +8833,7 @@ export class Environment {
       if (loadCancelledByClient()) return;
       await this.recordPackageCompile(
          packageName,
-         failedCompileOf(error),
+         compileFailureOf(error),
          undefined,
          installedFrom,
       );

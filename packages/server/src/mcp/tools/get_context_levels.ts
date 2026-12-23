@@ -123,17 +123,25 @@ function healthWarnings(
       );
    }
    if (compiles) {
-      const broken = envs.flatMap((env) =>
-         env.packages
-            .filter(
-               (p) => !p.neverPublished && p.lastCompile?.result === "failed",
-            )
-            .map((p) => `${env.name}/${p.name}`)
-            .filter((name) => name !== except),
-      );
+      const published = (
+         holds: (p: CatalogEnvironment["packages"][0]) => unknown,
+      ) =>
+         envs.flatMap((env) =>
+            env.packages
+               .filter((p) => !p.neverPublished && holds(p))
+               .map((p) => `${env.name}/${p.name}`)
+               .filter((name) => name !== except),
+         );
+      const broken = published((p) => p.lastCompile?.result === "failed");
+      const unread = published((p) => p.lastReadFailure);
       if (broken.length > 0) {
          out.push(
             `The last compile of ${names(broken)} failed, so ${broken.length === 1 ? "it answers" : "they answer"} from an earlier model or not at all. list_packages says why, and get_status what is served.`,
+         );
+      }
+      if (unread.length > 0) {
+         out.push(
+            `The last compile of ${names(unread)} could not read the database, so ${unread.length === 1 ? "it answers" : "they answer"} from an earlier model or not at all. get_status says why.`,
          );
       }
    }

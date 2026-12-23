@@ -4,9 +4,9 @@
 import { describe, expect, it } from "bun:test";
 import {
    isContainerGone,
+   isDuckDBCatalogMissing,
    isDuckDBRelationMissing,
    isMissingRelation,
-   isReadTextFault,
    isTableAbsent,
    isTypeRejection,
    startsInputRecheck,
@@ -326,6 +326,7 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
       for (const message of [
          "Not found: Dataset proj:analytics",
          "Catalog Error: Schema with name analytics does not exist!",
+         'Catalog Error: Table with name "s.t" does not exist because schema "s" does not exist.',
          'ERROR: schema "analytics" does not exist',
          "Unknown database 'analytics'",
          "[SCHEMA_NOT_FOUND] The schema `analytics` cannot be found.",
@@ -346,6 +347,8 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
          "Not found: Dataset proj:analytics was not found in location US",
          // DuckDB's missing attach, not a database that is gone.
          "Catalog Error: Catalog with name lake does not exist!",
+         // The same as DuckDB 2.0 words it, for a three-part name.
+         'Catalog Error: Table with name "lake.s.t" does not exist because schema "lake.s" does not exist.',
          "ECONNREFUSED",
       ]) {
          expect({ message, gone: isContainerGone(new Error(message)) }).toEqual(
@@ -355,146 +358,27 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
    });
 });
 
-// The messages are written from what is known of each driver and warehouse.
-// They were not captured from live ones, so a pass here says what the rule
-// does with these words, not that a warehouse uses them.
-describe("isReadTextFault: whether a failed schema read is the package's fault", () => {
-   const read = (message: string) => [
-      isReadTextFault(message),
-      // As Malloy reports an `.sql()` source's.
-      isReadTextFault(`Invalid SQL, ${message}`),
-   ];
-
-   // An outage, a login, a grant, a quota, the connection's own set-up.
-   it.each([
-      "Error fetching schema for c.s.t: RESOURCE_DOES_NOT_EXIST: SQL warehouse 0123456789abcdef does not exist",
-      "SQL warehouse 0123456789abcdef does not exist.",
-      "AADSTS50034: The user account {EUII Hidden} does not exist in the contoso directory. To sign into this application, the account must be added to the directory.",
-      "AADSTS700016: Application with identifier 'x' was not found in the directory 'contoso'.",
-      "Host '10.0.0.1' is not allowed to connect to this MySQL server",
-      "Too many connections",
-      "SELECT command denied to user 'u'@'h' for table 't'",
-      "Query execution was interrupted, maximum statement execution time exceeded",
-      "Can't create/write to file '/tmp/x' (Errcode: 2 - No such file or directory)",
-      "remaining connection slots are reserved for roles with the SUPERUSER attribute",
-      'no pg_hba.conf entry for host "1.2.3.4", user "u", database "d", no encryption',
-      'role "u" does not exist',
-      "cannot execute CREATE VIEW in a read-only transaction",
-      'IO Error: Unable to connect to Postgres at "host=h": root certificate file "/x/root.crt" does not exist',
-      'IO Error: Unable to connect to Postgres at "dbname=d": connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory',
-      'IO Error: Unable to connect to Postgres at "host=h": connection to server at "h", port 5432 failed: Connection refused',
-      "Tenant or user not found",
-      "no such database: d",
-      "The file at /k.json does not exist, or it is not a file. Error: ENOENT: no such file or directory, lstat '/k.json'",
-      "Unable to read the credential file specified by the GOOGLE_APPLICATION_CREDENTIALS environment variable: The file at /k.json does not exist, or it is not a file.",
-      "ENOENT: no such file or directory, open '/k.json'",
-      "invalid_grant: Invalid grant: account not found",
-      "Quota exceeded: Your project exceeded quota for free query bytes scanned.",
-      "Access Denied: Table p:d.t: User does not have permission to query table p:d.t, or perhaps it does not exist.",
-      "Access Denied: Dataset p:d: Permission bigquery.tables.get denied on dataset p:d (or it may not exist).",
-      "Not found: Project my-billing-project",
-      "Access Denied: Project p: User does not have bigquery.jobs.create permission in project p.",
-      "Could not refresh access token: Unsuccessful response status code. Request failed with status code 500",
-      "No active warehouse selected in the current session.  Select an active warehouse with the 'use warehouse' command.",
-      "SQL compilation error: Cannot perform SELECT. This session does not have a current database. Call 'USE DATABASE', or use a qualified name.",
-      "SQL compilation error:\nShared database is no longer available for use. It will need to be re-created if and when the publisher makes it available again.",
-      "SQL access control error: Insufficient privileges to operate on table 'T'",
-      "Warehouse 'W' cannot be resumed because resource monitor 'M' has exceeded its quota.",
-      "Statement reached its statement or warehouse timeout of 10 second(s) and was canceled.",
-      "User 'U' does not exist",
-      "Login failed for user 'u'.",
-      'Cannot open database "d" requested by the login. The login failed.',
-      "Database 'd' on server 's' is not currently available.  Please retry the connection later.",
-      "The SELECT permission was denied on the object 't', database 'd', schema 'dbo'.",
-      "Access Denied: Cannot select from table c.s.t",
-      "Trino server is still initializing",
-      "Request failed with status code 401",
-      'IO Error: Cannot open database "/x/wh.duckdb" in read-only mode: database does not exist',
-      'Binder Error: Catalog "wh" does not exist!',
-      'Catalog Error: Table with name t does not exist because schema "wh.main" does not exist',
-      "Invalid Input Error: Your MotherDuck token has expired",
-      "HTTP Error: HTTP GET error on 'https://b.s3.amazonaws.com/x.parquet' (HTTP 403)",
-      "Out of Memory Error: failed to allocate",
-      "socket hang up",
-      "getaddrinfo ENOTFOUND db.example",
-      // MySQL's session, in Publisher's words.
-      "MySQL connection \"wh\" could not open a session: Unknown database 'd'",
-      "MySQL connection \"wh\" could not set up its session, so the session was closed: Unknown database 'd'",
-      "Failed to connect to MySQL database with parameters \"host=h\": Unknown database 'd'",
-      "Service account x@p.iam.gserviceaccount.com does not exist",
-      "Login 'reader' does not exist",
-      'Catalog Error: Table with name t does not exist because catalog "wh" does not exist!',
-      "Invalid Input Error: No magic bytes found at end of file 's3://b/x.parquet'",
-      // Says nothing at all.
-      "",
-   ])("not the package's: %s", (message) => {
-      expect(read(message)).toEqual([false, false]);
+describe("isDuckDBCatalogMissing", () => {
+   it("is not a missing relation, so it starts no input re-check", () => {
+      const error = new Error(
+         'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
+      );
+      expect(isMissingRelation(error)).toBe(false);
+      expect(startsInputRecheck(error)).toBe(false);
    });
 
-   // A name that is not there, a broken data file, wrong SQL.
-   it.each([
-      'Invalid Input Error: Error when sniffing file "data/x.csv".\nIt was not possible to automatically detect the CSV Parsing dialect/types',
-      "Invalid Input Error: No magic bytes found at end of file 'data/x.parquet'",
-      'Invalid Input Error: Malformed JSON in file "data/x.json", at byte 1 in line 1',
-      "Catalog Error: Scalar Function with name foo does not exist!",
-      'Binder Error: Table "t" does not have a column named "x"',
-      "Conversion Error: Could not convert string 'a' to INT32",
-      "SQL compilation error:\nsyntax error line 1 at position 0 unexpected 'SELEC'.",
-      "SQL compilation error:\nUnknown function FOO",
-      "Syntax error: Expected end of input but got identifier at [1:1]",
-      "Function not found: FOO at [1:8]",
-      "Name zz not found inside t at [1:10]",
-      'Table "t" must be qualified with a dataset (e.g. dataset.table).',
-      "Not found: Dataset p:d was not found in location US",
-      'column reference "id" is ambiguous',
-      'missing FROM-clause entry for table "x"',
-      'column "t.a" must appear in the GROUP BY clause or be used in an aggregate function',
-      'column "zz" does not exist',
-      "column t.zz does not exist",
-      'syntax error at or near "selec"',
-      'schema "x" does not exist',
-      "Error: Table 'd.t' doesn't exist",
-      "Error: You have an error in your SQL syntax; check the manual",
-      "Error: Unknown column 'zz' in 'field list'",
-      "Invalid object name 'dbo.t'.",
-      "Table dbo.t not found",
-      "'foo' is not a recognized built-in function name.",
-      'The multi-part identifier "a.b" could not be bound.',
-      "line 1:15: Table 'c.s.t' does not exist",
-      "line 1:1: mismatched input 'selec'. Expecting: 'SELECT'",
-      "line 1:8: Function 'foo' not registered",
-      "line 1:8: Column 'zz' cannot be resolved",
-      "[TABLE_OR_VIEW_NOT_FOUND] The table or view c.s.t cannot be found.",
-      "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column with name zz cannot be resolved.",
-      "[UNRESOLVED_ROUTINE] Cannot resolve routine foo on search path",
-      "[PARSE_SYNTAX_ERROR] Syntax error at or near 'selec'.",
-      'No connection named "nope" found in config',
-      // As DuckDB 1.5 words a file too short, cut off, and not an Excel one.
-      "Invalid Input Error: File 'data/x.parquet' too small to be a Parquet file",
-      "Invalid Input Error: Footer length error in file 'data/x.parquet'",
-      "IO Error: Failed to open zip for reading",
-      // A statement's, not the session's.
-      "Unknown database 'shop'",
-      // Named with a word that, outside a name, says an identity.
-      'relation "public.user" does not exist',
-      "Table 'shop.account' doesn't exist",
-      "Catalog Error: Table with name login does not exist!",
-      "line 1:15: Table 'c.s.warehouse' does not exist",
-      'Catalog Error: Table with name t does not exist because schema "s" does not exist',
-   ])("the package's: %s", (message) => {
-      expect(read(message)).toEqual([true, true]);
-   });
-
-   // A missing table and a lost grant share one message on each of these, so
-   // neither answer is right for both. What the rule says of them today.
-   it("reads a table that is missing or not granted as each warehouse words it", () => {
+   it("reads DuckDB 2.0's dotted schema as a missing catalog, and a bare one as a missing schema", () => {
       expect(
-         read("Error fetching schema for public.t: Unable to read schema."),
-      ).toEqual([true, true]);
-      expect(
-         read(
-            "SQL compilation error:\nObject 'DB.S.T' does not exist or not authorized.",
+         isDuckDBCatalogMissing(
+            'Catalog Error: Table with name "lost.main.t" does not exist because schema "lost.main" does not exist.',
          ),
-      ).toEqual([false, false]);
+      ).toBe(true);
+      for (const message of [
+         'Catalog Error: Table with name "nos.t" does not exist because schema "nos" does not exist.',
+         "Catalog Error: Table with name t does not exist!",
+         'Binder Error: Referenced column "x" not found in FROM clause!',
+      ]) {
+         expect(isDuckDBCatalogMissing(message)).toBe(false);
+      }
    });
 });

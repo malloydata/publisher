@@ -56,9 +56,10 @@ import {
    type PackageScope,
 } from "../core/package_manifest";
 import {
+   compileFailureOf,
    failedCompile,
    type FailedCompile,
-   failedCompileOf,
+   type UnreadCompile,
 } from "../core/last_compile";
 import { refuseUnderSimulation, simulationActive } from "../core/simulation";
 import { requestedVersionId } from "../core/version_id";
@@ -359,10 +360,10 @@ export interface VersionHost<P> {
     */
    lastCompileOf?(loaded: P): LastCompile | undefined;
    /**
-    * The compile `error` failed, when it was thrown by `loadVersion`'s
-    * compile and is the package's own fault.
+    * How the compile `error` failed, when it was thrown by `loadVersion`'s
+    * compile: by the package's own fault, or by a read of its database.
     */
-   failedCompileOf?(error: unknown): FailedCompile | undefined;
+   compileFailureOf?(error: unknown): FailedCompile | UnreadCompile | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
    /**
@@ -1303,8 +1304,9 @@ export class VersionService<P = unknown> {
          // Set when the commit itself lost its connection, and only then.
          let commitOutcomeUnknown = false;
          // Why a package's first publish is refused, when the package is at
-         // fault: listed, though it has no version.
-         let failed: FailedCompile | undefined;
+         // fault or its database could not be read: listed, though it has no
+         // version.
+         let failed: FailedCompile | UnreadCompile | undefined;
          try {
             held = first ? await store.holdLegacy(packageName) : null;
             const placing = async (): Promise<void> => {
@@ -1371,7 +1373,7 @@ export class VersionService<P = unknown> {
             try {
                refusal = options.validate?.(loaded);
             } catch (error) {
-               failed = failedCompileOf(error);
+               failed = compileFailureOf(error);
                throw error;
             }
             if (refusal) {
@@ -1487,7 +1489,7 @@ export class VersionService<P = unknown> {
                      ),
                   );
             }
-            failed ??= host.failedCompileOf?.(err);
+            failed ??= host.compileFailureOf?.(err);
             if (first && failed) {
                try {
                   await this.registry.recordFailedFirstPublish(

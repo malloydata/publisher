@@ -299,7 +299,8 @@ Concretely:
   request was answered with: credentials, storage URLs and server paths are removed, but a compile
   error can name tables and quote the model. A load that refuses some model files and serves the rest
   is reported in fixed words that name no file. A gateway whose users may query a package but not read
-  its models withholds `lastCompile.error` from them.
+  its models withholds `lastCompile.error` from them. `lastReadFailure` is fixed words: what a database
+  answered to a failed read, which can name users and hosts, is never in a list.
 - **The API is unauthenticated by default.** Unless
   [bearer-token authentication](#bearer-token-authentication) is on, REST on `:4000` and MCP on
   `:4040` ask a caller for nothing: anyone who can reach the port can list packages, compile Malloy,

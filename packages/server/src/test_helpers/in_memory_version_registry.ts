@@ -26,6 +26,7 @@ import type {
    PackageListRecord,
    PackageRecord,
    PromoteRule,
+   ReadOutcome,
    Version,
 } from "../storage/DatabaseInterface";
 
@@ -86,19 +87,36 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       [...packages.entries()].find(([, row]) => row.id === id);
 
    const compiles = new Map<string, LastCompile>();
+   const unread = new Map<string, Date>();
+   const isResult = (
+      compile: LastCompile | ReadOutcome,
+   ): compile is LastCompile =>
+      compile.result === "succeeded" || compile.result === "failed";
    const failed = new Map<string, PackageListRecord>();
    const recordFailed = (
       environmentId: string,
       name: string,
-      lastCompile: LastCompile,
+      compile: LastCompile | ReadOutcome,
       location: string | null,
    ) => {
-      const none = { description: null, location: null, lastCompile: null };
-      failed.set(packageKey(environmentId, name), {
+      const key = packageKey(environmentId, name);
+      const none = {
+         description: null,
+         location: null,
+         lastCompile: null,
+         lastReadFailureAt: null,
+      };
+      const outcome = isResult(compile)
+         ? { lastCompile: compile }
+         : {
+              lastCompile: failed.get(key)?.package.lastCompile ?? null,
+              lastReadFailureAt: compile.finishedAt,
+           };
+      failed.set(key, {
          name,
          versioned: false,
          latestVersion: null,
-         package: { ...none, location, lastCompile },
+         package: { ...none, location, ...outcome },
          latest: none,
          neverPublished: true,
       });
@@ -124,11 +142,14 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                      lastCompile:
                         compiles.get(packageKey(environmentId, row.name)) ??
                         null,
+                     lastReadFailureAt:
+                        unread.get(packageKey(environmentId, row.name)) ?? null,
                   },
                   latest: {
                      description: latest?.description ?? null,
                      location: latest?.sourceLocation ?? null,
                      lastCompile: null,
+                     lastReadFailureAt: null,
                   },
                   neverPublished: false,
                };
@@ -145,13 +166,16 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       recordPackageCompile: async (
          environmentId: string,
          name: string,
-         compile: LastCompile,
+         compile: LastCompile | ReadOutcome,
          facts: { location?: string; description?: string } = {},
       ) => {
          const key = packageKey(environmentId, name);
          if (packages.has(key)) {
-            compiles.set(key, compile);
-         } else if (compile.result === "failed") {
+            if (isResult(compile)) {
+               compiles.set(key, compile);
+               unread.delete(key);
+            } else unread.set(key, compile.finishedAt);
+         } else if (!isResult(compile) || compile.result === "failed") {
             recordFailed(environmentId, name, compile, facts.location ?? null);
          } else {
             const now = new Date();
@@ -171,7 +195,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       recordFailedFirstPublish: async (
          environmentId: string,
          name: string,
-         compile: LastCompile,
+         compile: LastCompile | ReadOutcome,
          location: string | null,
       ) => recordFailed(environmentId, name, compile, location),
       deleteFailedFirstPublish: async (environmentId: string, name: string) => {

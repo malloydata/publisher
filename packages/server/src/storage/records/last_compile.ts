@@ -13,6 +13,16 @@ export type LastCompile =
         error: string;
      };
 
+/**
+ * A compile that gave no result of the package. `unread`: it could not read
+ * something from the database, which is kept beside the last result. `read`:
+ * it read everything, though not from the version's contract, so it only
+ * clears an earlier `unread`.
+ */
+export type ReadOutcome =
+   | { result: "unread"; finishedAt: Date }
+   | { result: "read"; finishedAt: Date };
+
 /** What a package list reads of one package, in one statement. */
 export interface PackageListRecord {
    name: string;
@@ -24,7 +34,7 @@ export interface PackageListRecord {
    package: ListedFacts;
    /** Its `latest` version's row. */
    latest: ListedFacts;
-   /** Its first publish failed: it has no `packages` row and never served. */
+   /** No publish of it succeeded: it has no `packages` row and never served. */
    neverPublished: boolean;
 }
 
@@ -32,4 +42,6 @@ interface ListedFacts {
    description: string | null;
    location: string | null;
    lastCompile: LastCompile | null;
+   /** When the last compile failed to read the database; null when it did not. */
+   lastReadFailureAt: Date | null;
 }

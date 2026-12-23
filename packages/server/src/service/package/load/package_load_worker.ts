@@ -56,7 +56,6 @@ import {
 } from "../../reports/report";
 import { HackyDataStylesAccumulator } from "../../model/data_styles";
 import { overlayKey } from "../../core/overlay_key";
-import { holdsFailedRead } from "../../core/last_compile";
 import { ModelCompilationError, PackageManifestError } from "../../../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
@@ -2162,9 +2161,7 @@ async function loadPackage(
    const compiledFromContract =
       job.inputs?.contract !== undefined &&
       job.inputs.mode === "enforce" &&
-      jobInputs?.readPastContract === false &&
-      // Its connection gone, or not to be opened: not the version's fault.
-      !models.some((m) => holdsFailedRead(m.compilationError?.malloyProblems));
+      jobInputs?.readPastContract === false;
 
    const compileEnd = performance.now();
    const schemaFetchDurationMs = schemaWait.waitMs;

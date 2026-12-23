@@ -41,6 +41,11 @@ const SUCCEEDED = {
    result: "succeeded",
    finishedAt: "2026-12-22T00:00:00.000Z",
 };
+const UNREAD = {
+   code: "compile-read-failed",
+   message: "fixed words",
+   finishedAt: "2026-12-22T00:00:00.000Z",
+};
 const FAILED = {
    result: "failed",
    finishedAt: "2026-12-22T00:00:00.000Z",
@@ -64,7 +69,7 @@ describe("list_packages", () => {
                      // Listed over REST, and not shown to an agent.
                      location: "/srv/models/sales",
                   }),
-                  record({ name: "Analytics" }),
+                  record({ name: "Analytics", lastReadFailure: UNREAD }),
                   record({ name: "broken", lastCompile: FAILED }, true),
                ],
             };
@@ -82,7 +87,7 @@ describe("list_packages", () => {
             {
                name: "ok",
                packages: [
-                  { name: "Analytics" },
+                  { name: "Analytics", lastReadFailure: UNREAD },
                   { name: "broken", lastCompile: FAILED },
                   {
                      name: "sales",
