@@ -27,8 +27,15 @@ export const MIB = 2 ** 20;
 /**
  * `pending`: needs work that has not landed; the detail names it.
  * `not judged`: this run or this machine cannot answer it.
+ * `not measured`: a reading it needs did not come.
  */
-export type Outcome = "holds" | "FAILS" | "reported" | "not judged" | "pending";
+export type Outcome =
+   | "holds"
+   | "FAILS"
+   | "reported"
+   | "not judged"
+   | "not measured"
+   | "pending";
 
 export interface Check {
    scenario: "duckdb" | "storage";
@@ -54,7 +61,7 @@ export const BASELINE_BARS: ReadonlyArray<
    ["D1 private MiB per sandbox, flushed", 1.5],
    ["D2 p95 ms", 1.25],
    ["D4 p95 ms", 1.25],
-   ["D6 flushed private MiB", 1.35],
+   ["D6 flushed private MiB", 1.25],
    ["S1 ready ms", 1.25],
    ["S1 CPU s to ready", 1.25],
 ];
@@ -133,6 +140,38 @@ export class Checks {
             answered: sum((r) => r.answered),
             refused: sum((r) => r.refused + r.ranOut),
          },
+      );
+   }
+
+   /**
+    * Fail the run for a check that was asked for and proved nothing: one of
+    * `asked` with no verdict or a reading missing, or, with `mustMeasure`, any
+    * check with a reading missing.
+    */
+   proved(asked: readonly string[], mustMeasure: boolean): void {
+      if (asked.length === 0 && !mustMeasure) return;
+      const verdicts = ["holds", "FAILS", "reported"];
+      const without = asked.filter(
+         (id) =>
+            !this.list.some((c) => c.id === id && verdicts.includes(c.outcome)),
+      );
+      const unread = this.list
+         .filter(
+            (c) =>
+               c.outcome === "not measured" &&
+               (mustMeasure || asked.includes(c.id)),
+         )
+         .map((c) => `${c.id}, ${c.claim}`);
+      this.add(
+         "all",
+         "no check asked for is left without a measurement",
+         without.length === 0 && unread.length === 0,
+         [
+            without.length ? `no verdict from ${without.join(", ")}` : "",
+            ...unread.map((u) => `not measured: ${u}`),
+         ]
+            .filter((s) => s)
+            .join("; ") || "none is",
       );
    }
 

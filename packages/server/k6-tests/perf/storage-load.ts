@@ -43,9 +43,11 @@ import {
    type Job,
 } from "./lib/drive.ts";
 import {
+   asked,
    JUDGES_MEMORY,
    underCeiling,
    wants,
+   type CheckId,
    type LoadContext,
 } from "./lib/load-context.ts";
 import { procSample } from "./lib/proc.ts";
@@ -284,7 +286,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
    const configPath = path.join(work, "config.json");
    await writeConfig(configPath, versions);
    const phase = async (
-      id: string,
+      id: CheckId,
       run: () => Promise<void>,
    ): Promise<void> => {
       if (!wants(x, id)) return;
@@ -624,7 +626,11 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.add(
          "S4",
          "deleting all but one version of each package unloads them",
-         loaded.settled && boxes.settled && !wrong,
+         wrong || !loaded.settled || !boxes.settled
+            ? false
+            : boxes.value === undefined || loadedBefore <= PACKAGES.length
+              ? "not measured"
+              : true,
          wrong ??
             `${loadedBefore} loaded, then ${loaded.value}; ${boxes.value ?? "?"} sandboxes after ${(boxes.ms / 1000).toFixed(0)} s; main heap ${mibOf(full.mainHeapBytes)} to ${mibOf(after.mainHeapBytes)}, held ${mibOf(held(full))} to ${mibOf(held(after))} MiB`,
          {
@@ -689,5 +695,6 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          );
       });
    }
+   checks.proved(asked(x, "storage"), x.mustMeasure);
    return checks.list;
 }

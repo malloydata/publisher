@@ -91,6 +91,38 @@ export const LOAD_SIZES: Record<string, LoadSize> = {
    },
 };
 
+/** The phases of each scenario: what --checks takes. */
+export const CHECK_IDS = {
+   duckdb: [
+      "D1",
+      "D2",
+      "D3",
+      "D4",
+      "D5",
+      "D6",
+      "D6b",
+      "D7",
+      "D8",
+      "D9",
+      "D10",
+      "D10b",
+   ],
+   storage: [
+      "S1",
+      "S2",
+      "S3",
+      "S4",
+      "S5",
+      "S6",
+      "S7",
+      "S7b",
+      "S8",
+      "S9",
+      "S10",
+   ],
+} as const;
+export type CheckId = (typeof CHECK_IDS)[keyof typeof CHECK_IDS][number];
+
 export interface StartRequest {
    root: string;
    configPath: string;
@@ -109,7 +141,9 @@ export interface LoadContext {
    dataDir: string;
    server: ServerKind;
    /** Phases to run, by id; undefined runs them all. */
-   only?: Set<string>;
+   only?: ReadonlySet<CheckId>;
+   /** Fail the run when a check could not take a reading it needs. */
+   mustMeasure: boolean;
    /** A Postgres the harness may create databases in, for the extract (D7). */
    extractPostgres?: string;
    /** The release S10 upgrades from; undefined skips it. */
@@ -123,8 +157,15 @@ export interface LoadContext {
 /** Memory is judged on Linux: elsewhere resident size does not fall when memory is freed. */
 export const JUDGES_MEMORY = process.platform === "linux";
 
-export const wants = (x: LoadContext, id: string): boolean =>
+export const wants = (x: LoadContext, id: CheckId): boolean =>
    !x.only || x.only.has(id);
+
+/** The phases of `scenario` --checks named; none when it named none. */
+export const asked = (
+   x: LoadContext,
+   scenario: keyof typeof CHECK_IDS,
+): readonly CheckId[] =>
+   x.only ? CHECK_IDS[scenario].filter((id) => x.only!.has(id)) : [];
 
 /** The settings of a run under a memory limit: the governor on, at the same figure. */
 export const ceilingEnv = (
@@ -187,11 +228,15 @@ export async function underCeiling(
          checks.add(
             id,
             `the process stays under ${mib} MiB, ${named}`,
-            limit ? kills === 0 && alive && peak < mib * MIB : "not judged",
+            kills > 0 || !alive
+               ? false
+               : peak > 0
+                 ? peak < mib * MIB
+                 : "not measured",
             limit
                ? `most memory the kernel could not take back ${(peak / MIB).toFixed(0)} MiB, ${kills} killed for memory`
                : "needs Linux and sudo, to make a memory limit",
-            { [`${id} peak MiB, ${named}`]: limit ? peak / MIB : undefined },
+            { [`${id} peak MiB, ${named}`]: peak > 0 ? peak / MIB : undefined },
          );
       } finally {
          await x.stop();

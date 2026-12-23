@@ -306,7 +306,7 @@ that. It path-filters, which is only safe because it is not required (see below)
 `load-test.yml` runs the fleet load test (`docs/load-test.md`): any of its scenarios (`tenants`, `scale`,
 `churn`, `duckdb`, `storage`), or the old-versus-new comparison. A throwaway Postgres holds the catalog, so
 it can count catalog statements per request, and the managed database of the `duckdb` scenario's extract. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
-(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
+(`workflow_call`). It holds no secret and runs only on Credible's on-demand runners.
 
 `nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
 other jobs are hooks, each off on the schedule until its repository variable is `'true'`:

@@ -734,7 +734,7 @@ function checksSection(run: LoadedRun): string[] {
       out.push(
          `## Scenario: ${scenario}`,
          "",
-         `${[...tally].map(([outcome, n]) => `${n} ${outcome}`).join(", ")}. "pending" waits for work that has not landed; "not judged" is a question this run or this machine cannot answer; "reported" is a figure with no bar. None of the three is a pass. Memory is judged on Linux only.`,
+         `${[...tally].map(([outcome, n]) => `${n} ${outcome}`).join(", ")}. "pending" waits for work that has not landed; "not judged" is a question this run or this machine cannot answer; "not measured" is a check whose reading did not come; "reported" is a figure with no bar. None of the four is a pass. Memory is judged on Linux only.`,
          "",
          table(
             ["", "check", "outcome", "answered", "refused", "measured"],

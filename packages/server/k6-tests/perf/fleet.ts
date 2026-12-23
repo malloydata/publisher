@@ -41,6 +41,7 @@ import {
    checkPorts,
    parseServerKind,
    SERVER_ENTRY,
+   serverEntry,
    serverLabel,
    startServer,
    serverRssBytes,
@@ -82,7 +83,9 @@ import { runDuckdb } from "./duckdb-load.ts";
 import { runStorage } from "./storage-load.ts";
 import { sleep, type Check } from "./lib/drive.ts";
 import {
+   CHECK_IDS,
    LOAD_SIZES,
+   type CheckId,
    type LoadContext,
    type LoadSize,
 } from "./lib/load-context.ts";
@@ -206,7 +209,8 @@ export interface FleetOptions {
    m0MaxRssBytes: number;
    load: LoadSize;
    /** duckdb, storage: phases to run; undefined runs them all. */
-   loadChecks?: Set<string>;
+   loadChecks?: ReadonlySet<CheckId>;
+   mustMeasure: boolean;
    extractPostgres?: string;
    upgradeFrom?: ServerKind;
 }
@@ -237,7 +241,8 @@ all is tenants, scale and churn. Join several with commas.
   --fingerprint-loads N         scale, #1727: loads per variant in the entity fingerprint probe (0 skips)
   --store-postgres URL          put the catalog on Postgres (a fresh database per server root)
                                 and count catalog statements per request (docs/load-test.md)
-  --checks D1,S3,…              duckdb, storage: run only these phases (default all)
+  --checks D1,S3,…              duckdb, storage: run only these phases (default all), and fail if one gives no verdict
+  --must-measure                duckdb, storage: fail the run when a check could not take a reading it needs
   --extract-postgres URL        duckdb: a Postgres to make the extract's managed database in (D7 skips it without)
   --upgrade-from V|none         storage: the release whose folder S10 upgrades (default 0.29.1)
   --duration S                  seconds per measured run; churn uses S per window, duckdb S for its steady run
@@ -252,6 +257,27 @@ all is tenants, scale and churn. Join several with commas.
   --keep-temp                   keep the temp server roots
 `;
 
+function parseChecks(
+   raw: string | undefined,
+   scenarios: readonly Scenario[],
+): ReadonlySet<CheckId> | undefined {
+   if (raw === undefined) return undefined;
+   const known: readonly CheckId[] = scenarios
+      .filter(isLoad)
+      .flatMap((s) => [...CHECK_IDS[s]]);
+   return new Set(
+      raw.split(",").map((id) => {
+         const check = known.find((k) => k === id);
+         if (!check) {
+            throw new Error(
+               `--checks: unknown check "${id}"; ${scenarios.join(",")} has ${known.join(", ") || "none"}`,
+            );
+         }
+         return check;
+      }),
+   );
+}
+
 export function parseFleetArgs(argv: string[]): FleetOptions {
    const positional: string[] = [];
    const flags = new Map<string, string[]>();
@@ -261,7 +287,8 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
          console.log(USAGE);
          process.exit(0);
       }
-      if (a === "--keep-temp") flags.set("keep-temp", ["true"]);
+      if (a === "--keep-temp" || a === "--must-measure")
+         flags.set(a.slice(2), ["true"]);
       else if (a.startsWith("--")) {
          const value = argv[++i];
          if (value === undefined) throw new Error(`${a} needs a value`);
@@ -397,9 +424,8 @@ export function parseFleetArgs(argv: string[]): FleetOptions {
       m0Roots: one("m0-roots") && path.resolve(one("m0-roots")!),
       m0MaxRssBytes: num("m0-max-rss-mib", Infinity, 1) * 2 ** 20,
       load: { ...load, steadyS: num("duration", load.steadyS, 1) },
-      loadChecks: one("checks")
-         ? new Set(one("checks")!.split(","))
-         : undefined,
+      loadChecks: parseChecks(one("checks"), scenarios),
+      mustMeasure: flags.has("must-measure"),
       extractPostgres: one("extract-postgres"),
       upgradeFrom:
          upgradeFrom === "none" ? undefined : parseServerKind(upgradeFrom),
@@ -638,6 +664,7 @@ class Runner {
          dataDir: this.o.dataDir,
          server: this.o.server,
          only: this.o.loadChecks,
+         mustMeasure: this.o.mustMeasure,
          extractPostgres: this.o.extractPostgres,
          upgradeFrom: this.o.upgradeFrom,
          start: (s) =>
@@ -1632,6 +1659,14 @@ export async function runFleet(o: FleetOptions): Promise<string> {
       );
    }
    mkdirSync(o.out, { recursive: true });
+   // Now, not hours in when S10 is reached: a CI job's npm credentials expire.
+   if (
+      o.upgradeFrom &&
+      o.scenarios.includes("storage") &&
+      (!o.loadChecks || o.loadChecks.has("S10"))
+   ) {
+      serverEntry(o.upgradeFrom);
+   }
    let catalog: CatalogStore | undefined;
    if (o.storePostgres) {
       if (o.server.kind === "local") {

@@ -8,10 +8,8 @@
 #
 # - workflow_dispatch, to run it by hand, and workflow_call, which is how
 #   nightly.yml's `load-test` and `soak` jobs run it. Neither of those runs on
-#   the nightly schedule yet: each waits on a decision about the runner it
-#   needs (#2903 step 3, #1897), and turning one on is its repository variable
-#   (see nightly.yml), not a change here.
-
+#   the nightly schedule until its repository variable is set (see nightly.yml).
+#
 # It runs on Credible's donated on-demand runners (CONTEXT.md), never GitHub's
 # hosted ones, which the whole organization shares: a run holds its machine for
 # hours. There is no fallback, and the machine is used again after the job, so
@@ -146,9 +144,11 @@ jobs:
           COMPARE: ${{ inputs.compare }}
           STORE_POSTGRES: ${{ inputs.store_postgres }}
           EXTRA: ${{ inputs.extra }}
+          # The runner empties this folder, also after a run that was killed.
+          TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          args=(--size "$SIZE" --out results/run)
+          args=(--size "$SIZE" --out results/run --must-measure)
           # Not in a comparison: the release has no Postgres store, and both
           # sides must read the same kind of store.
           if [ "$STORE_POSTGRES" = "true" ] && [ -z "$COMPARE" ]; then

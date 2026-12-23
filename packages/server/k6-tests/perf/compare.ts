@@ -220,7 +220,7 @@ function checksCompare(old: LoadedRun, cur: LoadedRun): string[] {
       "",
       table(["figure", "old", "new", "new/old", "verdict"], rows),
       "",
-      "A hosted runner varies by 10 to 20% from run to run: read a single result near its bar as undecided.",
+      "Runs on GitHub's hosted machines varied by 10 to 20%; other machines have not been measured. Read a single result near its bar as undecided.",
       "",
    ];
 }

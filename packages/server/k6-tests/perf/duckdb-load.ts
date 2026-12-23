@@ -56,9 +56,11 @@ import {
    type Memory,
 } from "./lib/drive.ts";
 import {
+   asked,
    JUDGES_MEMORY,
    underCeiling,
    wants,
+   type CheckId,
    type LoadContext,
 } from "./lib/load-context.ts";
 import { slope } from "./lib/m0.ts";
@@ -391,7 +393,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          await x.probe("gc");
          return sampleMemory(server, await client.metrics());
       };
-      const phase = async (id: string, run: () => Promise<void>) => {
+      const phase = async (id: CheckId, run: () => Promise<void>) => {
          if (wants(x, id)) await checks.phase(id, run);
       };
 
@@ -483,7 +485,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             "D1",
             "one sandbox for each loaded version",
             boxes.value === undefined
-               ? "not judged"
+               ? "not measured"
                : boxes.settled && boxes.value <= loaded,
             `${boxes.value ?? "?"} sandboxes, ${loaded} versions loaded`,
          );
@@ -830,7 +832,7 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
             "D8",
             "a replaced version's sandbox closes",
             end.value === undefined || Number.isNaN(base)
-               ? "not judged"
+               ? "not measured"
                : end.settled,
             `${end.value ?? "?"} open, ${before.sandboxes ?? "?"} before, ${want} versions kept, after ${(end.ms / 1000).toFixed(0)} s`,
          );
@@ -919,9 +921,11 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
          checks.add(
             "D10",
             "memory grows by at most 1% a minute over the last half",
-            JUDGES_MEMORY && long && memoryRise
-               ? memoryRise.perMinute <= 0.01
-               : "not judged",
+            !JUDGES_MEMORY || !long
+               ? "not judged"
+               : memoryRise
+                 ? memoryRise.perMinute <= 0.01
+                 : "not measured",
             memoryRise
                ? `${(memoryRise.perMinute * 100).toFixed(2)}% a minute, ${mibOf(memoryRise.rise)} MiB over it`
                : "no samples",
@@ -1181,5 +1185,6 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
       await x.stop();
       await lake?.close();
    }
+   checks.proved(asked(x, "duckdb"), x.mustMeasure);
    return checks.list;
 }
