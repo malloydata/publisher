@@ -1,6 +1,6 @@
 # Inputs: contracts, providers and one resolution order
 
-> **Status: the rule is decided, and enforced since 0.25.0.** It is stated in
+> **Status: decided, and built in part.** The rule is stated in
 > [bindings](design/bindings.md), with who owns each part and what is not built yet. 0.25.0 captures each published version's contract, compiles against
 > it and checks its inputs (I1 to I6, I12, I14), and enforces it: an input whose check fails
 > refuses the sources that read it (I7, I9, `refuseOnDrift`, on by default). Stored tables under
@@ -35,7 +35,7 @@ database is put back, those sources serve again, with no republish and no reload
 | A column changes type | adopted silently | detected by the next check and refused (`load-type-field-mismatch`); a query the warehouse rejects with a type error starts that check. A widening warns (`load-type-field-widened`), as does a declared `number` over a bigint (`load-type-field-precision`) |
 | A column nothing in the version depends on changes | unaffected, until an ad-hoc query names it | not drift: nothing happens |
 | A column is added to a table or query the version reads | picked up by the next compile, if a source exposes it | outside the version's contract; reported as `load-input-columns-added` (info), naming the column: publish a new version to serve it. While the check observes, a load still compiles live, so a source that exposes every column may already answer for it |
-| The column comes back | a republish | the source serves again on the next passing check, which Publisher's own timer runs (§4, "When it runs") |
+| The column comes back | a republish | the source serves again on the next passing check. Publisher's own timer runs one (§4, "When it runs"): since 0.25.1 for a missing table, since 0.27.0 for a dropped or retyped column |
 | An author's model | untouched | untouched: the contract is inferred and stored by Publisher, unless the author declares one |
 
 **A word on "binding".** In this page "binding" is the runtime's choice of a relation for one read.
@@ -370,7 +370,7 @@ provider, the target relation, the reason and the time. The reasons are exactly 
 `provider`, `environment`, `runtime-default`, `refused` and `healed`. Staleness is not a binding: it
 belongs on the serve verdict. Expiry removes the stored table's binding: its record says
 `refused`, with `load-table-expired`, and the source answers per [§5](#5-serving-and-refusal), live
-or refused.
+or refused. (Whether the record holds stored tables is [open](design/bindings.md#open).)
 
 - **Publisher returns its resolution** in the publish load's answer, as an `inputs` array with the
   rows `GET …/versions/{v}/inputs` serves ([§7](#7-the-read)).
@@ -446,7 +446,8 @@ body, and the push after it applies the same flags with no recompile.
   ([Appendix D](#appendix-d-publisher-work-and-malloy-asks)), built in 0.25.0, applies refuse and
   heal without a reload ([the push](#the-binding-record)). Queries already pinned finish as they
   started.
-- **A rebind is treated like a republish.** A `table()` path is fixed at compile, so moving a handle
+- **A rebind is treated like a republish.** (Whether it must recompile is
+  [open](design/bindings.md#open).) A `table()` path is fixed at compile, so moving a handle
   to a different target (an environment binding, a provider, a fixture) recompiles that version
   against the new target, which is checked against the same contract. I13 applies the binding-target
   change without a reload; the target change then starts this recompile, which the host coordinates

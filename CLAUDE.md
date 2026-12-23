@@ -25,7 +25,7 @@ CodeRabbit comments on a PR into `main` when it has capacity, and what it says i
 
 ## Reading a stored table
 
-A model depends on contracts, not tables, and materialization alone decides whether a stored table or an extract still serves a source. Before writing code that loads, compiles, caches or queries over a stored table, an extract or an input, read [docs/design/bindings.md](docs/design/bindings.md).
+A model depends on contracts, not tables, and materialization alone decides whether a stored table or an extract still serves a source. Before writing code that stores, loads, compiles, caches or queries over a stored table, an extract or an input, read [docs/design/bindings.md](docs/design/bindings.md).
 
 ## Adding or changing a setting
 

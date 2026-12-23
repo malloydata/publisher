@@ -129,7 +129,7 @@ there for the primitive, then follow the application you need.
 
 ## Design
 
-Each page's status line says what is decided, what is built and what is open.
+Most pages open with a status line that says what is decided, what is built and what is open.
 
 | Doc                                                                | Read it when you want to…                                                                                                                                                                                     |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
