@@ -432,12 +432,14 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
-         // Its input contract (migration 0022) goes in the same commit.
-         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
-            environmentId,
-            packageName,
-            versionId,
-         ]);
+         // Its input contract and its last binding check go in the same commit.
+         for (const table of ["version_contracts", "version_input_checks"]) {
+            await tx.run(`DELETE FROM ${table} WHERE ${KEY}`, [
+               environmentId,
+               packageName,
+               versionId,
+            ]);
+         }
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -509,8 +511,10 @@ export class VersionRepository {
          if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
-         // Its versions' input contracts (migration 0022) go in the same commit.
-         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
+         // Its versions' input contracts and binding checks go in the same commit.
+         for (const table of ["version_contracts", "version_input_checks"]) {
+            await tx.run(`DELETE FROM ${table} ${byPackage}`, key);
+         }
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
@@ -731,10 +735,12 @@ async function deletePackageRows(
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
-   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
-      environmentId,
-      packageName,
-   ]);
+   for (const table of ["version_contracts", "version_input_checks"]) {
+      await tx.run(`DELETE FROM ${table} ${byPackage}`, [
+         environmentId,
+         packageName,
+      ]);
+   }
    await tx.run(
       `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
       [environmentId, packageName],

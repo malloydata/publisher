@@ -196,6 +196,10 @@ export function createDuckDBRepository(
          ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
+      getVersionInputChecks: (environmentId, packageName, versionId) =>
+         contracts.getChecks(environmentId, packageName, versionId),
+      putVersionInputChecks: (environmentId, packageName, versionId, checks) =>
+         contracts.putChecks(environmentId, packageName, versionId, checks),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
       setVersionFiles: (environmentId, packageName, versionId, fileManifest) =>

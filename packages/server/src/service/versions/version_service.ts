@@ -109,6 +109,8 @@ export interface VersionHost<P> {
     * `aheadOfBind`: a copy a bind loads before its lock, under the manifest
     * it names; binding that manifest as it loads adopts nothing, since the
     * bind may yet be refused. The bind adopts it under the lock.
+    * `registered`: loaded from its row, so its last check is stored and its
+    * inputs are checked once it serves (docs/inputs.md, §4).
     */
    loadVersion(
       packageName: string,
@@ -123,6 +125,7 @@ export interface VersionHost<P> {
          contractLocation?: string;
          accepted?: boolean;
          aheadOfBind?: boolean;
+         registered?: boolean;
       },
    ): Promise<P>;
    /** Release a loaded version's connections; it is no longer served. */
@@ -3644,8 +3647,8 @@ export class VersionService<P = unknown> {
          store.versionPath(packageName, placed.dirName),
          manifestPath === undefined ? placed : { ...placed, manifestPath },
          manifestPath === undefined
-            ? { accepted: true }
-            : { accepted: true, aheadOfBind: true },
+            ? { accepted: true, registered: true }
+            : { accepted: true, registered: true, aheadOfBind: true },
       );
    }
 

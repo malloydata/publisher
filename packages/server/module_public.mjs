@@ -53,6 +53,8 @@ export const MODULE_PUBLIC = {
       "contract",
       "contract_config",
       "binding_check",
+      "check_file",
+      "check_state",
       "uncached_schema_read",
    ],
    "service/entities": ["plan", "extract", "to_api"],
@@ -338,8 +340,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/environment/environment.ts -> service/inputs/contract_location":
       "reorg",
-   "service/environment/environment.ts -> service/inputs/inputs_metrics":
-      "reorg",
    "service/environment/environment.ts -> service/inputs/refusal": "reorg",
    "service/environment/environment.ts -> service/inputs/verdict": "reorg",
    "service/environment/environment.ts -> service/package/configured_publish_retry":
@@ -570,7 +570,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/package/package.ts -> service/extracts/extract_stored_upstreams":
       "reorg",
-   "service/package/package.ts -> service/inputs/check_file": "reorg",
    "service/package/package.ts -> service/inputs/inputs_metrics": "reorg",
    "service/package/package.ts -> service/inputs/refusal": "reorg",
    "service/package/package.ts -> service/inputs/verdict": "reorg",

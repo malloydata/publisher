@@ -117,6 +117,9 @@ stands in front of Publisher and does all of the following:
      relation the connection can see exists (404 `TABLE_NOT_FOUND` against a 409), for any name
      it asks about; it never names another table's owner. Both are acceptable only because the
      gateway admits the operator alone.
+   - the input check (`POST …/packages/{packageName}/versions/{versionId}/checks`) and the package
+     read with `?reload=true`. From 0.30.0 each reads the schema of every table the version reads
+     from the warehouse and answers after it, so allow them only to operators.
 5. Forwards who is asking in the caller header (`x-publisher-caller`, renamed with
    `PUBLISHER_CALLER_HEADER`) and a `traceparent`, so
    the [access record](access-record.md) names the caller.
@@ -674,6 +677,21 @@ a source that should not answer schema questions to outsiders wants a lock as we
   changed in between. And `#(carries)` and classification would have to treat it as exposing the
   joined source's fields. See
   [materialization.md](materialization.md#a-gate-reached-through-a-join-is-never-frozen).
+
+- **A version's tables are checked after it starts to answer** (0.30.0). A published version compiles
+  from the column types its input contract holds, and a check then compares them with the tables
+  ([inputs.md](inputs.md#4-the-binding-check)). Until the first check after a load ends, a gate, an
+  `#(access_filter)` or a classification over a column that changed type while the version was not
+  loaded is applied as the contract describes the column. Drift an earlier check found is refused
+  from the first answer. The check normally takes one schema read per table, after a wait for its turn.
+  At most four checks run at once in an environment, and two that read one connection, so after a restart
+  the wait grows with the number of versions loaded, most of all when many read the same connection.
+  One that cannot finish is stopped, its tables after `packageLoad.jobTimeoutMs` (two minutes by
+  default) and its extracts after that or 30 seconds for each four of them, whichever is longer. It runs
+  again, first about two minutes later and then less often, up to every 30 minutes. To admit no query
+  before the check, have an operator call `POST …/versions/{versionId}/checks`, or reload the version,
+  before the gateway routes queries to it, and see that no input is reported as
+  `load-check-incomplete`.
 
 - **Inlined rows are not files.** A DuckLake catalog that records a `data_inlining_row_limit` above 0
   keeps a small table as rows in its catalog database, where a read-only view or storage secret

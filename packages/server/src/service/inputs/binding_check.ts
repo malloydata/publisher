@@ -3,7 +3,8 @@
 
 /**
  * The binding check (docs/inputs.md, §4): each input a version reads, held
- * to its contract after the version compiles, in the package-load worker.
+ * to its contract. `package/load/run_binding_check.ts` reads and runs it, in
+ * the background after a version loads.
  *
  * - An **inferred** contract is compared with the bound table's live schema
  *   column by column: Malloy type, number kind and native type, so
@@ -32,6 +33,7 @@ import type {
    InputContract,
    VersionContract,
 } from "./contract";
+import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
 import { spelledType } from "../materialization/domain/column_contract";
 import { losslessWidening } from "../materialization/domain/lossless_widening";
@@ -85,6 +87,31 @@ export type LoadFinding = components["schemas"]["LoadFinding"];
 
 /** A finding as the worker drafts it; the main thread gives it its `id` and time. */
 export type FindingDraft = Omit<LoadFinding, "id" | "detectedAt" | "phase">;
+
+/**
+ * One input a version reads, as its compile bound it: what the binding check
+ * needs of the models, so it compiles none of them. Plain data, from the load
+ * worker.
+ */
+export interface CheckRead {
+   connectionName: string;
+   handle: string;
+   kind: InputKind;
+   /** An `.sql()` source's SELECT, as compiled. */
+   selectStr?: string;
+   /** The table path the handle is bound to; absent when it is not one. */
+   path?: string;
+   /** The path the compile asked for, when `path` answered it (a DuckLake table under its catalog). */
+   asked?: string;
+   /** The table is an extract's target: its binder answers for it. */
+   extractTarget?: true;
+   /** The sources that read it, sorted. */
+   sources: string[];
+   /** For a table, the sources with a plain read of it (see `InputRead.plainSources`). */
+   plainSources?: string[];
+   /** See `InputRead.typeConflicts`. */
+   typeConflicts?: string[];
+}
 
 /** What the check read of one input's bound relation. */
 export interface LiveRelation {
@@ -190,6 +217,66 @@ function capturedField(input: InputContract, name: string): unknown {
    return columnNamed(fieldsOf(input.schema), name, (f) =>
       typeof f.name === "string" ? f.name : undefined,
    );
+}
+
+/**
+ * What an extract's target holds, `schema`, read as `input` predicted it.
+ * A contract captured before the first build holds columns predicted from the
+ * extract query's Malloy types, which say neither a number's kind nor whether
+ * a timestamp keeps its zone as the copy stores it (a Trino `integer` is
+ * predicted `BIGINT` and copied as `INTEGER`): those differences are the
+ * prediction's, at any depth, never the target's change.
+ */
+export function targetAsPredicted(
+   input: InputContract,
+   schema: unknown,
+): unknown {
+   type Field = {
+      name?: unknown;
+      type?: unknown;
+      numberType?: unknown;
+      fields?: unknown;
+      elementTypeDef?: unknown;
+   };
+   const align = (want: Field | undefined, got: Field): Field => {
+      if (!want || typeFamily(want.type) !== typeFamily(got.type)) return got;
+      const aligned: Field = { ...got, type: want.type };
+      if (got.type === "number") aligned.numberType = want.numberType;
+      if (Array.isArray(got.fields)) {
+         const members = fieldsOf(want) as Field[];
+         aligned.fields = (got.fields as Field[]).map((m) =>
+            align(
+               members.find((w) => w.name === m.name),
+               m,
+            ),
+         );
+      }
+      if (got.elementTypeDef !== undefined) {
+         aligned.elementTypeDef = align(
+            want.elementTypeDef as Field | undefined,
+            got.elementTypeDef as Field,
+         );
+      }
+      return aligned;
+   };
+   return {
+      ...(schema as object),
+      fields: (fieldsOf(schema) as Field[]).map((f) => {
+         const column = columnNamed(
+            input.columns,
+            String(f.name),
+            (c) => c.name,
+         );
+         return align(
+            column && {
+               ...(capturedField(input, column.name) as Field | undefined),
+               type: column.type,
+               numberType: column.numberKind,
+            },
+            f,
+         );
+      }),
+   };
 }
 
 /** The live schema field named `name`. */

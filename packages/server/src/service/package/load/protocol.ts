@@ -37,8 +37,8 @@
 
 import type { VersionFiles } from "../../versions/package_content_hash";
 import type { IndexFreshnessFact } from "../../materialization/domain/freshness_facts";
-import type { CheckFile, VersionContract } from "../../inputs/contract";
-import type { FindingDraft } from "../../inputs/binding_check";
+import type { VersionContract } from "../../inputs/contract";
+import type { CheckRead, FindingDraft } from "../../inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../../model/author_sql_inventory";
 import type { PhysicalTableRead } from "../../model/physical_table_reads";
@@ -144,8 +144,13 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * `LoadInputsRequest.mode` is gone, a served copy's job carries the
  * contract ({@link CompileServedCopyRequest.contract}), and
  * `ConnectionMetadata.extractAddresses` names each address's target.
+ *
+ * 24: the binding check runs on the main thread (run_binding_check.ts): a load
+ * returns what each input is bound to (`LoadInputsResult.reads`), and
+ * `LoadInputsRequest.unchecked` and `checkFile` and
+ * `LoadInputsResult.checked` are gone.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 23;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 24;
 
 /**
  * What a load does about a published version's input contracts
@@ -160,14 +165,10 @@ interface LoadInputsRequest {
    capture?: boolean;
    /**
     * The version's stored contract, in the machine form (docs/inputs.md,
-    * §8). The compile answers every input it holds from it, and the binding
-    * check compares what each holds now with it.
+    * §8). The compile answers every input it holds from it, and reads none
+    * of them.
     */
    contract?: VersionContract;
-   /** Compile and plan from the contract alone, with no binding check. */
-   unchecked?: true;
-   /** The check file of the contract's declared inputs, written on the main thread. */
-   checkFile?: CheckFile;
    /** The `contractLargeColumns` setting, read on the main thread. */
    contractLargeColumns?: number;
 }
@@ -178,17 +179,10 @@ export interface LoadInputsResult {
    contract?: VersionContract;
    /** Why a capture that was asked for returned no contract; the load itself stands. */
    captureError?: string;
-   /**
-    * The binding check's findings, for a load handed a contract
-    * (docs/inputs.md, §4); the main thread gives each its `id`. Reported
-    * only: nothing is refused.
-    */
+   /** A capture's findings (docs/inputs.md, §2); the main thread gives each its `id`. */
    findings?: FindingDraft[];
-   /**
-    * The inputs the check read, by connection and handle: one it did not
-    * read (no compiled model reads it) keeps the verdict it had.
-    */
-   checked?: { connectionName: string; handle: string }[];
+   /** Each input the compiled models read: what the binding check reads. */
+   reads?: CheckRead[];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -825,11 +819,6 @@ export interface SchemaForTablesRequest {
    jobId: string;
    connectionName: string;
    tables: Record<string, string>;
-   /**
-    * The binding check's read (docs/inputs.md, §4): a failure is reported as
-    * a finding, never taken as the load's refusal.
-    */
-   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -849,8 +838,6 @@ export interface SchemaForSqlRequest {
    jobId: string;
    connectionName: string;
    sentence: unknown;
-   /** See {@link SchemaForTablesRequest.diagnostic}. */
-   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -878,11 +865,6 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
-   /**
-    * The binding check's read: each table's catalog read again, and a read
-    * that fails is unknown, never the last reading (docs/inputs.md, §4).
-    */
-   fresh?: true;
    /**
     * The contract capture's read: a table whose read failed and stands on
     * its last reading is omitted, so a capture never records an earlier

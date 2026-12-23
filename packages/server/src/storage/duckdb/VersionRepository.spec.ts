@@ -11,7 +11,10 @@ import { NewVersion } from "../DatabaseInterface";
 import { locks } from "../../service/locks";
 import { DuckDBConnection, isUniqueViolation } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
-import type { ResourceRepository } from "../DatabaseInterface";
+import type {
+   ResourceRepository,
+   VersionContractStore,
+} from "../DatabaseInterface";
 import { initializeSchema } from "./schema";
 import type { CatalogDriver } from "../catalog_driver";
 import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
@@ -158,6 +161,56 @@ describe("DuckDBConnection.transaction", () => {
       expect(Number((await db.get<{ n: number }>("SELECT n FROM t"))!.n)).toBe(
          11,
       );
+   });
+});
+
+describe("a version's last input check", () => {
+   const contractsOf = (repo: ResourceRepository) =>
+      repo as unknown as VersionContractStore;
+
+   it("is kept for the content its version holds, the last one standing", async () => {
+      const { repo } = await freshRepo();
+      const store = contractsOf(repo);
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      const checks = () => store.getVersionInputChecks(ENV_ID, PKG, "1.0.0");
+      expect(await checks()).toBeNull();
+      for (const checkState of ["first", "second"]) {
+         await store.putVersionInputChecks(ENV_ID, PKG, "1.0.0", {
+            contentHash: "hash-1.0.0",
+            checkState,
+         });
+      }
+      expect(await checks()).toEqual({
+         contentHash: "hash-1.0.0",
+         checkState: "second",
+      });
+      // A check of a copy whose version was published again, or deleted.
+      await store.putVersionInputChecks(ENV_ID, PKG, "1.0.0", {
+         contentHash: "other",
+         checkState: "late",
+      });
+      await store.putVersionInputChecks(ENV_ID, PKG, "9.0.0", {
+         contentHash: "hash-9.0.0",
+         checkState: "late",
+      });
+      expect((await checks())?.checkState).toBe("second");
+      expect(
+         await store.getVersionInputChecks(ENV_ID, PKG, "9.0.0"),
+      ).toBeNull();
+   });
+
+   it("goes with its version", async () => {
+      const { repo } = await freshRepo();
+      const store = contractsOf(repo);
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      await store.putVersionInputChecks(ENV_ID, PKG, "1.0.0", {
+         contentHash: "hash-1.0.0",
+         checkState: "s",
+      });
+      await repo.deleteVersion(ENV_ID, PKG, "1.0.0");
+      expect(
+         await store.getVersionInputChecks(ENV_ID, PKG, "1.0.0"),
+      ).toBeNull();
    });
 });
 
