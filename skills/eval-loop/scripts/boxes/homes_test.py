@@ -190,5 +190,47 @@ class Homes(unittest.TestCase):
             self.assertEqual([n for n in names if n not in have], [], home)
 
 
+# The boxes that still import the executable, and how many times. A box takes what it needs from the module
+# that owns it: record.py imports the boxes, so the import is a circle, and when record.py is running as
+# __main__ it loads a second copy of it. Lower a number or drop a line here; never add one.
+IMPORT_THE_EXECUTABLE = {"decide_rules.py": 3, "store.py": 1}
+
+
+def imports_of(tree: ast.Module, module: str) -> list[int]:
+    """The line of each import of `module`, inside a function too, and by name (`import_module("record")`)."""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            hit = any(a.name == module for a in n.names)
+        elif isinstance(n, ast.ImportFrom):
+            hit = n.module == module and not n.level
+        else:
+            hit = (isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
+                   and n.args[0].value == module
+                   and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("import_module", "__import__"))
+        if hit:
+            out.append(n.lineno)
+    return sorted(out)
+
+
+class NoBoxImportsTheExecutable(unittest.TestCase):
+    def test_only_the_boxes_listed_import_record(self):
+        found = {}
+        for f in sorted(pathlib.Path(__file__).resolve().parent.glob("*.py")):
+            lines = [] if f.name.endswith("_test.py") else imports_of(ast.parse(f.read_text()), "record")
+            if lines:
+                found[f.name] = lines
+        self.assertEqual({f: len(lines) for f, lines in found.items()}, IMPORT_THE_EXECUTABLE,
+                         f"imports of record.py at {found}. Fix: import the module that owns the name, or lower "
+                         f"the number in IMPORT_THE_EXECUTABLE when one is gone")
+
+    def test_every_way_to_import_it_is_seen(self):
+        for text in ("import record", "import json, record as r", "from record import write",
+                     "def f():\n    import record", "import importlib\nimportlib.import_module('record')",
+                     "__import__('record')"):
+            self.assertEqual(len(imports_of(ast.parse(text), "record")), 1, text)
+        self.assertEqual(imports_of(ast.parse("import record_text\nfrom record_text import clip"), "record"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
