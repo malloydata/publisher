@@ -36,6 +36,7 @@ from boxes.measure_search import key_fields_in
 
 import agent_harness  # noqa: E402
 import ledger  # noqa: E402
+import record_text  # noqa: E402
 from agent_harness import build_workspace  # noqa: E402
 from check_contamination import check as path_check  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
@@ -101,12 +102,11 @@ def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
     calls (the host's count, else its searches and queries added up), what
     the answerer cost, and its tokens (read, cache included, and written).
     None for what the attempt did not record."""
-    import record  # here: record imports the boxes
     e = event or {}
     calls = _num(e.get("host_tool_uses"))
     whole = lambda x: None if x is None else int(x)  # noqa: E731
-    return {"final_query": record.clip("measurement_item", "final_query", e.get("final_query")),
-            "answer_text": record.clip("measurement_item", "answer_text", e.get("answer_text")),
+    return {"final_query": record_text.clip("measurement_item", "final_query", e.get("final_query")),
+            "answer_text": record_text.clip("measurement_item", "answer_text", e.get("answer_text")),
             "seconds": _num(e.get("wall_seconds")), "turns": whole(_num(e.get("num_turns"))),
             "tool_calls": whole(calls if calls is not None else _sum(e.get("n_get_context"), e.get("n_execute"))),
             "cost_usd": _num(e.get("cost_usd")),

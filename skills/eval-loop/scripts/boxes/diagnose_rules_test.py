@@ -14,9 +14,9 @@ SKILLS = SCRIPTS.parent.parent
 class Codes(unittest.TestCase):
     def test_rule_unwritten_is_stored_as_itself_not_other(self):
         # The hand copy in record.py had no RULE_UNWRITTEN, so it was stored as OTHER.
-        import record
+        import record_schema
         self.assertEqual(dr.CODES["RULE_UNWRITTEN"], "quality")
-        self.assertIn("RULE_UNWRITTEN", record.ISSUE_CODES)
+        self.assertIn("RULE_UNWRITTEN", record_schema.ISSUE_CODES)
         self.assertEqual(dr.stored_code("RULE_UNWRITTEN"), "RULE_UNWRITTEN")
         self.assertEqual(dr.stored_code("PERSIST-NOT-BUILT"), "OTHER")  # no old spellings kept
         self.assertEqual(dr.stored_code("NO-SUCH-CODE"), "OTHER")
@@ -48,7 +48,7 @@ class Codes(unittest.TestCase):
         self.assertIs(dr.unprobed(probed), probed)
 
     def test_no_second_copy_of_the_codes_or_owners(self):
-        record = (SCRIPTS / "record.py").read_text()
+        record = "".join((SCRIPTS / f).read_text() for f in ("record.py", "record_schema.py"))
         self.assertNotIn('ISSUE_CODES = ("', record)
         self.assertNotIn('FLIP_OWNER = {"', record)
         self.assertNotIn("READING_DIMENSIONS", record)

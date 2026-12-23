@@ -1131,8 +1131,8 @@ class AfterAnEditInTheLoop(Checked):
                       "\"not checked\"", said)
 
     def test_the_agent_call_is_inside_the_budget(self):
-        import record
-        with self.assertRaises(record.Refused) as e:
+        import refusals
+        with self.assertRaises(refusals.Refused) as e:
             self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}], ["count"],
                            budget=0.1)
         # Paid run 7 measured the call at $0.22, where the estimate was $1.

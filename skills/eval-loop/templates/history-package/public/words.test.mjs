@@ -6,6 +6,7 @@ import { checkTries, checkLeftOut, setRules, rule, testWords, flipWords, leftOut
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
+const FW = RULES_FILE.framework
 import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, traceChecks, traceCheckName, keptOffAim, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
@@ -443,9 +444,9 @@ test('the Overview says what each loop is measured on, where it is now, and what
 test('a missed question says what went wrong, who owns the fix, and whether the loop can act on it', () => {
   assert.equal(whyNotTitle(40), 'Why not all right')
   const slip = missWords({ split: 'holdout', judge_reason: 'The answer filtered on the wrong season. It dropped 32,000 checklists.', doubted: false })
-  assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.', groups: [] })
-  // The failure groups Diagnose named for it, in the framework's words, each once; "none" is no group.
-  assert.deepEqual(missWords({ split: 'dev', judge_reason: 'x.' }, [{ owner: 'model', failure_group: 'X7' }, { owner: 'model', failure_group: 'X7' }, { owner: 'agent-skill', failure_group: 'none' }]).groups, [FW.failure_groups.X7])
+  assert.deepEqual(slip, { split: 'holdout', what: 'The answer filtered on the wrong season.', owner: 'The agent’s judgement', act: 'No: holdout questions are never targeted, by design.', cause: '' })
+  // Why, as Diagnose found it: the failure group in the framework's words, each once; "none" is no group.
+  assert.equal(missWords({ split: 'dev', judge_reason: 'x.' }, [{ owner: 'model', failure_group: 'X7' }, { owner: 'model', failure_group: 'X7' }, { owner: 'agent-skill', failure_group: 'none' }]).cause, `${FW.failure_groups.X7}.`)
   // The sentence that says what differs, not the one that says what matched; "golden" is said as "key".
   assert.equal(missWords({ split: 'dev', judge_reason: 'The five species match the golden. The counts do not: 154,160 against the golden’s 150,231.' }).what,
     'The counts do not: 154,160 against the right answer’s 150,231.')
@@ -498,14 +499,14 @@ test('no string the app shows says confirm', async () => {
 })
 // A candidate's status is said the way its mark on a chart says it: "tried, not kept", "not measured: the run was
 // voided", "kept". Never a stored state's name ("Rejected", "Void", "Refused"): not in the app's own strings, and not
-// in the labels the model reads from record.py's STATUS_LABEL or writes into a run's timeline.
+// in the labels the model reads from record_schema.STATUS_LABEL or writes into a run's timeline.
 test('a candidate status never reads Rejected, Void or Refused', async () => {
   const { readFileSync } = await import('node:fs')
   const banned = /\b(rejected|void|refused)\b/i
   const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-  // record.py's STATUS_LABEL: the label of every step and candidate status.
-  const block = read('../../../scripts/record.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
-  assert.ok(block, 'record.py has a STATUS_LABEL')
+  // record_schema.STATUS_LABEL: the label of every step and candidate status.
+  const block = read('../../../scripts/record_schema.py').match(/^STATUS_LABEL = \{([\s\S]*?)\}$/m)?.[1]
+  assert.ok(block, 'record_schema.py has a STATUS_LABEL')
   const labels = [...block.matchAll(/"([a-z_]+)": "([^"]*)"/g)].map((m) => [m[1], m[2]])
   assert.ok(labels.length > 10)
   for (const [code, label] of labels) assert.doesNotMatch(label, banned, `STATUS_LABEL["${code}"] = "${label}"`)
@@ -898,8 +899,8 @@ test('every page leads with its result, and the rest is summary cards or folds u
   const body = (page) => { const b = app.slice(app.indexOf(`function ${page}(`)); return b.slice(0, b.indexOf('\n}\n')) }
   const b = body('candidatePage')
   const first = b.indexOf('blocks(')
-  // Its search check first (hidden for a change that had none), then its lead: the answer check.
-  assert.ok(b.slice(first, first + 70).includes('blocks(candidateSearchBlock(id), candidateLeadBlock(id))'), 'candidatePage leads with its search check, then candidateLeadBlock')
+  // What it did and the result first, then its search check (hidden for a change that had none).
+  assert.ok(b.slice(first, first + 70).includes('blocks(candidateLeadBlock(id), candidateSearchBlock(id))'), 'candidatePage leads with candidateLeadBlock, then its search check')
   assert.ok(b.indexOf('detail(') > first, 'candidatePage folds the rest under More detail')
   // The Overview: answers right, then query time, each first to latest with its chart: the same block the Quality and
   // Latency pages lead with, so the two never disagree. No before-and-after bars, no More detail.
@@ -1318,6 +1319,26 @@ test('a measurement is titled from its label, and its answers add up', async () 
   assert.equal(notRightReason({ retrieval_group: 'missed_wrong' }), 'A field was never returned')
   assert.equal(notRightReason({ retrieval_group: 'found_wrong' }), 'Its calls returned the fields')
   assert.equal(notRightReason({}), '')
+})
+test('a failed question says why, from the diagnosis: never only that search had no field to search for', async () => {
+  const { causeWords, causesBefore, notRightReason, missWords } = await import('./words.js')
+  const X7 = FW.failure_groups.X7
+  // A real run's rows: the diagnosed cause, and the judge's flag of the same term.
+  const summer = { qid: 'q1', run_id: 'r1', code: 'MISSING', failure_group: 'X7', owner: 'model', subject: 'term: summer (sales season)' }
+  const flag = { qid: 'q1', run_id: 'r1', code: 'UNDEFINED-TERM', failure_group: 'X8', owner: 'model', subject: 'summer, on order_items' }
+  assert.equal(causeWords([summer, flag]), `${X7}: summer (sales season).`)
+  assert.equal(causeWords([flag]), 'A word the model does not define: summer, on order_items.')
+  assert.equal(causeWords([]), '')
+  assert.equal(causeWords([{ code: 'NEVER-ASKED', failure_group: 'none' }]), 'The agent never searched for it.')
+  const nothing = { retrieval_group: 'not_checkable', retrieval_state: 'nothing_to_find' }
+  assert.equal(notRightReason(nothing, causeWords([summer])), `${X7}: summer (sales season).`)
+  assert.equal(notRightReason({ retrieval_group: 'found_wrong' }, `${X7}.`), `${X7}. Its calls returned the fields.`)
+  // A held-out question's cause names no term of it.
+  assert.equal(missWords({ split: 'holdout', judge_reason: 'x.' }, [summer]).cause, `${X7}.`)
+  // A change's page: the newest diagnosis before the change was tried, never one of the model with the change in it.
+  const at = { r1: '2026-12-23T17:13:00', r2: '2026-12-23T17:20:00', r3: '2026-12-23T17:40:00' }
+  const rows = [summer, { ...summer, run_id: 'r2', subject: 'summer dates' }, { ...summer, run_id: 'r3', subject: 'later' }]
+  assert.deepEqual([...causesBefore(rows, '2026-12-23T17:30:00', (r) => at[r])], [['q1', `${X7}: summer dates.`]])
 })
 
 test('an answer’s needs say what search returned, and the right answer reads plainly', async () => {
@@ -2081,7 +2102,6 @@ test('a query a confirm left out of the comparison is listed with why, from its 
 })
 
 // ---- One answer's page: the try's outcome, the three lists, the series (reference/framework.md; rules.json `framework`) ----
-const FW = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8')).framework
 
 test('a try says its outcome in the words of rules.json, and a wrong one how it was wrong', async () => {
   const { tryOutcomeWords, verdictText, routeCheckWords, authorityWords, editKindLine } = await import('./words.js')

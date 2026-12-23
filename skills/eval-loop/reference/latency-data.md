@@ -4,7 +4,7 @@ Every number the cost model and the history app use, with its unit, the step
 that writes it, and what a missing value means. `scripts/costmodel.py` and the
 history model (`scripts/history_model.py`) cite this page.
 
-`SCHEMA` in `scripts/record.py` declares these tables, their columns, types,
+`SCHEMA` in `scripts/record_schema.py` declares these tables, their columns, types,
 keys and allowed values; `R` writes the rows and the history model reads them.
 An unknown column is dropped, or refused when `R_REFUSE_UNKNOWN_COLUMNS=1` is
 set. The local optimization package (`scripts/optimization_package.py`) still

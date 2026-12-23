@@ -460,7 +460,7 @@ source: issues is finding_item extend {
     question_count is count(qid)
   #(doc) One measurement's diagnosis, filtered by run_id: each issue and the questions it explains.
   view: by_issue is {
-    select: issue_id, qid, code, owner, component
+    select: issue_id, qid, code, owner, component, subject, failure_group, run_id
     order_by: issue_id, qid
     limit: 2000
   }

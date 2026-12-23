@@ -100,7 +100,10 @@ lead as something to check.
    the lock names the session. When the conductor set `R_HOLDER`, or you run
    elsewhere, `R repair` refuses and prints the holder; run it again as
    `R_HOLDER=<that holder> R repair ...`. `R repair` refuses while a
-   candidate is open, so the conductor decides or rejects it first. Once
+   candidate is open, so the conductor decides or rejects it first. It also
+   refuses while another command works on the run, another repair included,
+   and names it: run it again once that one ended. `R judge-check` may run
+   beside it. Once
    stored, `R repair` judges the base's answers to that question again under
    the new golden and prints how often the base passed before and after: the
    repair's gain, reported apart from any edit's.
