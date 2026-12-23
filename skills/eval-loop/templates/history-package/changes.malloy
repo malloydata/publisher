@@ -130,6 +130,10 @@ source: kept_changes is kept_change_rows extend {
 source: quality_verdicts is measurement extend {
   join_many: v is verdict on v.scorecard_id = scorecard_id
   join_one: sc is scorecard on sc.scorecard_id = scorecard_id
+  join_one: ci is check_item on ci.from_table = 'check_item' and ci.qid = v.qid
+    and ci.check_key = concat(workflow_run_id, '|', check_n::string)
+  // A question its check took out of every count (its golden went to review after the answers) has no reading.
+  where: ci.qid is null or ci.reading is not null
   where: kind = 'quality' and ((instrument ?? '') = '' or instrument = 'answer') and (measurement_id ?? '') != run_id
     and (`full` ?? (rerun is null and ((selection ?? '') = '' or selection = 'all') and status = 'complete'))
     and not (voided ?? false) and v.qid is not null
@@ -189,7 +193,7 @@ source: quality_try_rows is quality_verdicts -> {
 
 #(doc) Each check's questions by the stored reading of their tries (check_item.reading, compare_rules.check_reading, the loop's own): right on every try, on some, on none, or no try right or wrong; the same for the working and held-out questions.
 source: check_readings is check_item -> {
-  where: from_table = 'check_item'
+  where: from_table = 'check_item' and reading is not null
   group_by: check_key
   aggregate:
     questions is count()

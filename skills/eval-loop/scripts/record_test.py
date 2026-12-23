@@ -6604,6 +6604,78 @@ class StepsTest(Base):
                 self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run <a run's name", msg)
         self.assertEqual(self.fake.calls, [])
 
+    def goldens(self, **status):
+        """The set, every golden verified but the ones named."""
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"{q}?", "split": "holdout" if q == "q9" else "dev",
+             "golden": {"kind": "scalar", "authority": "data", "value": {"n": 1},
+                        "status": status.get(q, "verified")}}) + "\n" for q in QIDS))
+
+    def counted(self):
+        """The newest check's numbers, wherever a person reads them."""
+        self.R("end")
+        ck = self.rows("opt_check__")[-1]
+        run = next(r for r in self.rows("opt_workflow__") if r["quality_out_of"])
+        run = [run[k] for k in ("quality_low", "quality_high", "quality_right_every", "quality_out_of")]
+        (whole,) = self.model(
+            "run: quality_verdicts -> { aggregate: n is v.count(), passes is v.count() { where: v.outcome_now = 'pass' } }")
+        return ({k: ck[k] for k in ("cases", "no_golden", "unscored", "passed_a", "passed_b")}, run,
+                (whole["passes"], whole["n"]),
+                [r["detail"] for r in self.model("run: timeline -> { select: seq, what, detail }") if r["what"] == "check"],
+                {(r["side"], r["passed"], r["scored"]) for r in self.rows("opt_check_try_split__") if r["split"] == "all"})
+
+    def test_a_golden_sent_to_review_after_the_answers_leaves_both_the_right_answers_and_the_total(self):
+        # The app said "10 and 10 of 9 right": the check took the question out of the total alone.
+        self.goldens()
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.goldens(q1="needs_review")
+        self.assertEqual(self.R("check")[0], 0)
+        self.assertIn("run a: all 9 of 9 right", self.R("show")[1])
+        ck, run, whole, said, splits = self.counted()
+        self.assertEqual(ck, {"cases": "10", "no_golden": "1", "unscored": "0", "passed_a": "9", "passed_b": "9"})
+        self.assertEqual(run, ["9", "9", "9", "9"])
+        self.assertEqual(whole, (18, 18))   # the quality page, over both tries
+        self.assertEqual(said, ["9 and 9 of 9 right, 1 question left out"])
+        self.assertEqual(splits, {("a", "9", "9"), ("b", "9", "9")})
+
+    def test_a_question_out_of_the_total_hides_no_other_that_nothing_scored(self):
+        self.goldens()
+        self.fake.default = {**self.fake.default, "q2": None}
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.goldens(q1="needs_review")
+        self.R("check")
+        ck = self.rows("opt_check__")[-1]
+        self.assertEqual((ck["no_golden"], ck["unscored"], ck["passed_a"]), ("1", "1", "8"))
+
+    def test_a_golden_verified_after_the_answers_is_in_the_total_and_unscored(self):
+        self.goldens(q1="needs_review")
+        self.fake.qids = [q for q in QIDS if q != "q1"]   # a run asks no question whose golden cannot be scored
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        self.goldens()
+        self.R("check")
+        ck = self.rows("opt_check__")[-1]
+        self.assertEqual({k: ck[k] for k in ("cases", "no_golden", "unscored", "passed_a", "passed_b")},
+                         {"cases": "10", "no_golden": "0", "unscored": "1", "passed_a": "9", "passed_b": "9"})
+
+    def test_a_check_given_up_or_of_one_try_counts_the_same_way(self):
+        self.goldens(q1="needs_review")
+        self.fake.qids = [q for q in QIDS if q != "q1"]   # a run asks no question whose golden cannot be scored
+        for words in (["measure", "--quick"], ["check", "--abandon"]):
+            with self.subTest(words=words):
+                self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+                if words[0] == "check":
+                    self.R("measure")
+                self.R(*words)
+                ck = self.rows("opt_check__")[-1]
+                self.assertEqual((ck["cases"], ck["no_golden"], ck["passed_a"]), ("10", "1", "9"))
+                self.R("end")
+
     def test_r_show_of_a_measure_quality_run_names_its_check_and_gives_the_causes(self):
         # A plain measurement has no role and no base check: it read "check 1 ():" and "failure clusters of check
         # None", with no cause under any.

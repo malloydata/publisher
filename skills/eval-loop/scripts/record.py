@@ -229,7 +229,7 @@ import subprocess
 import sys
 import time
 import urllib.error
-from typing import Callable
+from typing import Callable, Iterable
 
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 # A golden's record_json holds its truth rows, uncapped: a long list key goes
@@ -2597,11 +2597,12 @@ def check_lines(a, st: State, n: str, ck: dict, splits: dict[str, str], per_ques
     """One check's scores for each group, and the working questions' verdicts
     in its runs. A holdout or test question is counted, never named."""
     lines, verdicts = [], {}
+    gone = check_left_out(a, st, n)
     for side in ("a", "b"):
         runs = []
         for label in ck.get(side) or []:
             try:
-                runs.append(with_summary(a, {"label": label}, st.get("rows_dir")))
+                runs.append(with_summary(a, {"label": label}, st.get("rows_dir"), gone))
             except SystemExit:
                 continue
         if runs:
@@ -6124,17 +6125,18 @@ wilson = score_rules.wilson
 split_counts = score_rules.split_counts
 
 
-def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
+def quality_summary(run: pathlib.Path, set_dir: pathlib.Path, gone: Iterable[str] = ()) -> dict:
     """One quality run's answer rows and the numbers a check needs, from its
     folder: for a run the record does not hold (a judged copy, or improve
-    mode's runs). R reads a stored run from the record (with_summary)."""
+    mode's runs). R reads a stored run from the record (with_summary). The questions `gone` are in none."""
     import export_run as ex
     from ledger import read_jsonl
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     import set_store
     cases = {c["qid"]: c for c in set_store.read_cases(set_dir)}
     from boxes import score_rules
-    rows = ex.rows_attempts(run, events, cases)
+    events = [e for e in events if e.get("qid") not in gone]
+    rows = [r for r in ex.rows_attempts(run, events, cases) if r["qid"] not in gone]
     # Whether each answer counts (score_rules.counts) is read off its score
     # event; one that does not is in no total, so it is not passed either.
     scores = {(e.get("qid"), e.get("sample")): e for e in events if e.get("kind") == "score"}
@@ -6269,11 +6271,11 @@ class _NoRows(dict):
     """A state that names no rows folder: answer_search_lines then reads the out folder."""
 
 
-def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
+def with_summary(a, r: dict, rows_dir: str | None = None, gone: Iterable[str] = ()) -> dict:
     """A run entry of a check, with its numbers read again when state was
     rebuilt: from the run's stored verdicts (the record, or the rows of `R
     begin --resume ... --rows DIR`), else, for a judged copy the record never
-    holds, from its run folder."""
+    holds, from its run folder. The questions `gone` are in none of them."""
     if "outcomes" not in r:
         rows = run_answers(a, r["label"], rows_dir)
         run = run_dir(a, r["label"])
@@ -6281,7 +6283,8 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
             raise Refused(f"run {r['label']} is in neither the stored rows{' in ' + rows_dir if rows_dir else ''} "
                           f"nor its run folder.", "fetch its stored answers (pull_set.py --answers <W>), or "
                           "R check --abandon and measure again")
-        q = stored_summary(rows) if rows else quality_summary(run, a.set_dir)
+        q = stored_summary([x for x in rows if x["qid"] not in gone]) if rows else \
+            quality_summary(run, a.set_dir, gone)
         r.update({k: v for k, v in q.items() if k != "rows"})
     return r
 
@@ -10467,12 +10470,42 @@ def check_scorecards(a, st: State, p: dict) -> dict:
     return cards
 
 
-def check_comparison(p: dict, cards: dict):
+def check_questions(a, p: dict, rows_dir: str | None) -> tuple[list[str], set[str]]:
+    """The one set of questions a check counts: those whose golden can be scored now. Returns the questions of
+    it that are left out, and those of them its runs had scored (the golden went to review since), which are
+    taken out of each run's numbers here, so the right answers and the total are of the same questions."""
+    now_ = set(unscorable_in_set(a.set_dir, p.get("members")))
+    runs = p["a"] + p["b"]
+    left = now_ | {q for r in runs for q in r.get("no_golden") or []}
+    gone = {q for r in runs for q, v in (r.get("verdicts") or {}).items() if v is not None and q in now_}
+    for r in runs:
+        if gone & set(r.get("verdicts") or {}):
+            r.update(with_summary(a, {"label": r["label"]}, rows_dir, gone))
+    return sorted(left), gone
+
+
+def never_scored(a, p: dict) -> int:
+    """How many questions of a check that compared nothing (abandoned, or of one try) have no golden that can be
+    scored and no verdict of a run. Nothing chose its questions again, so what its runs scored stays counted."""
+    runs = p["a"] + p["b"]
+    left = set(unscorable_in_set(a.set_dir, p.get("members"))) | {q for r in runs for q in r.get("no_golden") or []}
+    return len(left - {q for r in runs for q, v in (r.get("verdicts") or {}).items() if v is not None})
+
+
+def check_left_out(a, st: State, n: str) -> set[str]:
+    """The questions check `n` took out of its runs' numbers (compare_rules.left_out), from its stored Comparison."""
+    ck = next((c for c in stored_rows(a, "check") if c.get("workflow_run_id") == st.wf
+               and str(c.get("check_n")) == str(n)), {})
+    return compare_rules.left_out(i for i in stored_rows(a, "comparison_item")
+                                  if ck.get("comparison_id") and i.get("comparison_id") == ck["comparison_id"])
+
+
+def check_comparison(p: dict, cards: dict, gone: set[str] = frozenset()):
     """The Comparison of a check: run a's Scorecards pooled against run b's
-    (boxes/compare.pool), each side one model."""
+    (boxes/compare.pool), each side one model. `gone`: check_questions' second."""
     from boxes import compare
     try:
-        return compare.pool([cards[r["label"]] for r in p["a"]], [cards[r["label"]] for r in p["b"]])
+        return compare.pool([cards[r["label"]] for r in p["a"]], [cards[r["label"]] for r in p["b"]], gone=gone)
     except compare.CompareRefused as e:
         raise Refused(str(e).removeprefix("Refused: "), "measure run a and run b of one model the same way")
 
@@ -10541,7 +10574,10 @@ def cmd_check(a) -> int:
         with_summary(a, r, st.get("rows_dir"))
     cases = check_size(a, p)
     cards = check_scorecards(a, st, p)
-    cmp_ = check_comparison(p, cards)
+    # Every doubt counts toward the check's limit, one about a golden sent to review since included.
+    doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])
+    no_golden, gone = check_questions(a, p, st.get("rows_dir"))
+    cmp_ = check_comparison(p, cards, gone)
     flips: list[dict] = []
     flip_findings: list = []
     untriaged = 0  # flips in a pair compared from stored rows: never classified
@@ -10584,12 +10620,9 @@ def cmd_check(a) -> int:
     changed = [i["qid"] for i in cmp_.items if flipped(i) and i["qid"] not in aside]
     va = {q: v for r in p["a"] for q, v in r["verdicts"].items()}
     vb = {q: v for r in p["b"] for q, v in r["verdicts"].items()}
-    no_golden = sorted({q for r in p["a"] + p["b"] for q in r.get("no_golden") or []}
-                       | set(unscorable_in_set(a.set_dir, p.get("members"))))
     unscored = max(cases - sum(r["scored"] for r in side) for side in (p["a"], p["b"])) if cases else \
         max(sum(1 for v in side_v.values() if v is None) for side_v in (va, vb))
     unscored = max(unscored - len(no_golden), 0)
-    doubted, matched_elsewhere = split_doubts(p["a"] + p["b"])
     run_failed = sum(f.get("class") == "run_failed" for f in flips)
     voided, recovered = {}, {}
     for r in p["a"] + p["b"]:
@@ -10893,7 +10926,7 @@ def abandon_check(a, st: State, p: dict | None) -> int:
                 with_summary(a, r, st.get("rows_dir"))
             except SystemExit:
                 r.update(verdicts={}, scored=0, passed=0, splits={}, doubted=[])
-    numbers = {"cases": check_size(a, p),
+    numbers = {"cases": check_size(a, p), "no_golden": never_scored(a, p),
                "passed_a": sum(r.get("passed") or 0 for r in p["a"]) if p["a"] else None,
                "passed_b": sum(r.get("passed") or 0 for r in p["b"]) if p["b"] else None}
     finish_check(a, st, p, "INVALID", ["abandoned"], numbers)
@@ -11373,7 +11406,9 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
     if not numbers:
         r = p["a"][0]
         cases = count_lines(a.set_dir / "cases.jsonl")
-        numbers = {"cases": cases, "unscored": cases - r["scored"] if cases else None,
+        no_golden = never_scored(a, p)
+        numbers = {"cases": cases, "no_golden": no_golden,
+                   "unscored": max(cases - no_golden - r["scored"], 0) if cases else None,
                    "doubted": len(r.get("doubted") or []), "passed_a": r["passed"]}
     if cmp_ is not None:
         record_store(a, st).write_comparison(cmp_)
