@@ -510,7 +510,7 @@ class _Checked(BasePaginator):
             past_empty = "run again, or, only if the API sends empty pages by design, set paginator.stop_after_empty_page: false: a page that comes back empty by mistake is then skipped without an error"
         if self._more:
             if self._says_more() is None:
-                fix = "run again, or leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"
+                fix = "run again, or leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early may then show nothing"
             else:
                 fix = past_empty or "fix the paginator's settings"
             raise Refusal(f"has_more_path says there are more rows (true{stopped}: {fix}", fix)
@@ -528,7 +528,7 @@ class _Checked(BasePaginator):
         reached = self._at - pager.base_index + (pager.value_step if self._rows else 0)
         if self._total <= (max(reached, 1) if pages else reached):  # an empty range may count as one page
             return
-        no_total = f"leave paginator.total_path out if the API counts {'one page too many' if pages else 'rows it does not send'}: a pull that ends early then shows nothing"
+        no_total = f"leave paginator.total_path out if the API counts {'one page too many' if pages else 'rows it does not send'}: a pull that ends early may then show nothing"
         if self._rows:
             fix = f"leave out paginator.has_more_path, which reads false there, if that is wrong, or {no_total}"
         elif past_empty and self._says_total() is not None and self._total > reached + pager.value_step:

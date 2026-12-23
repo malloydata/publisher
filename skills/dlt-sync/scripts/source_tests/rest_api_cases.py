@@ -213,9 +213,9 @@ class RestApiTests(Support):
             ({"type": "cursor"}, [page(rows(1), more=True)], "fix the paginator's settings"),
             ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], PAST_EMPTY),
             ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})], "fix the paginator's settings"),
-            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), (204, {}, b"")], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"),
-            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=None)], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"),
-            ({"type": "offset", "limit": 1}, [page(rows(1), more=True), (200, {}, b'{"error": "no"}')], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early then shows nothing"),
+            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), (204, {}, b"")], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early may then show nothing"),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=None)], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early may then show nothing"),
+            ({"type": "offset", "limit": 1}, [page(rows(1), more=True), (200, {}, b'{"error": "no"}')], "leave paginator.has_more_path out if the API sends true on its last page: a pull that ends early may then show nothing"),
         ],
     )
     def test_a_stop_while_has_more_path_last_read_true_fails(self, paginator, answers, fix):
@@ -331,7 +331,7 @@ class RestApiTests(Support):
             code, message = self.code_of(self.settings(mock, {**paginator, "stop_after_empty_page": stop}))
             self.assertEqual(code, "source-error", message)
             self.assertIn("total_path says there are more pages (2 in all, after 1 rows)", message)
-            self.assertTrue(message.endswith(f"stops here: {CHECK_PAGES}run again, or leave paginator.total_path out if the API counts one page too many: a pull that ends early then shows nothing"), message)
+            self.assertTrue(message.endswith(f"stops here: {CHECK_PAGES}run again, or leave paginator.total_path out if the API counts one page too many: a pull that ends early may then show nothing"), message)
             for total in (0, 1):  # an empty range
                 self.assertEqual(self.pull(self.settings(self.pages(page([], total=total)), {**paginator, "stop_after_empty_page": stop})), [])
 
