@@ -10,7 +10,6 @@ import { recordInputCheckDuration } from "../inputs/inputs_metrics";
 import { settings } from "../../settings";
 import {
    contractForms,
-   contractsMalloyText,
    ContractTypeUncheckedError,
    type DecodedContract,
    decodeContractInputs,
@@ -7069,8 +7068,6 @@ export class Environment {
       if (!contract || !loaded.capturedInputContract()) return undefined;
       return {
          contract: JSON.stringify(contract),
-         contractsMalloy: contractsMalloyText(contract),
-         capturedAt: contract.capturedAt,
       };
    }
 
@@ -7111,8 +7108,6 @@ export class Environment {
             {
                contentHash: version.contentHash ?? null,
                contract: JSON.stringify(contract),
-               contractsMalloy: contractsMalloyText(contract),
-               capturedAt: contract.capturedAt,
             },
          );
          this.storedCaptures.add(loaded);
@@ -13029,13 +13024,18 @@ function decodesAsContract(stored: string): boolean {
 
 /**
  * The owner a version's row names, read alone (§1.4.1): what a site that
- * decides from the row, before or without a copy, asks the policy of.
+ * decides from the row, before or without a copy, asks the policy of. A
+ * row read from the store is read from its `owner` (#2852); a version held
+ * in memory, which was never read (no `owner`), by its mark.
  */
 function rowOwner(version: {
    hostOwned: boolean;
    owner?: string | null;
 }): VersionOwner {
-   return decodeOwner(version.owner, version.hostOwned);
+   if (version.owner === undefined) {
+      return version.hostOwned ? LEGACY_HOST : STANDALONE;
+   }
+   return decodeOwner(version.owner);
 }
 
 /** Whether anything, a dangling link included, is at `target`. */

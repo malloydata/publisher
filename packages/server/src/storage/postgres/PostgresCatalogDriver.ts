@@ -3,14 +3,16 @@
 
 import {
    Client,
+   type ClientBase,
    type ClientConfig,
    Pool,
    type PoolClient,
    type QueryConfig,
    types,
 } from "pg";
+import { ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
-import { Lock } from "../../service/locks";
+import { Lock, locks } from "../../service/locks";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { StoreShape } from "../duckdb/schema_shape";
 import { CatalogReachability, isConnectionFailure } from "./catalog_health";
@@ -61,6 +63,53 @@ function param(value: unknown): unknown {
    return value instanceof Date ? value.toISOString() : value;
 }
 
+/**
+ * Whether `query` only reads. Anything else is a write, which runs on the
+ * session that holds the store's lock ({@link PostgresCatalogDriver}); one
+ * misread as a write only runs there needlessly.
+ */
+export function isReadQuery(query: string): boolean {
+   return (
+      /^\s*(SELECT|WITH)\b/i.test(query) &&
+      !/\b(INSERT|UPDATE|DELETE|MERGE)\b/i.test(query)
+   );
+}
+
+/** The store's lock, as the key every process of one store shares. */
+const STORE_LOCK_KEY =
+   "hashtext('malloy-publisher:' || current_schema())::bigint";
+
+/**
+ * A session, named by its pid and start time: pids are reused. The epoch, as
+ * text, so a session's time zone does not change the name. Postgres hides the
+ * start from a role without the login role's privileges (a login that sets
+ * another role), which leaves the pid and a bare `@`.
+ */
+const SESSION_NAME =
+   "a.pid || '@' || coalesce(extract(epoch FROM a.backend_start)::text, '')";
+
+/**
+ * The session holding the store's lock; `name` is null once that session has
+ * exited. Postgres splits a bigint advisory key over classid and objid, with
+ * objsubid 1.
+ */
+const STORE_LOCK_HOLDER = `
+   SELECT l.pid, a.pid IS NULL AS exited, ${SESSION_NAME} AS name
+   FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+   WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+     AND ((l.classid::bigint << 32) | l.objid::bigint) = ${STORE_LOCK_KEY}`;
+
+/** A write refused because this server does not hold the store's lock. The boot waits on it. */
+export class StoreLockUnavailableError extends ServiceUnavailableError {}
+
+/** How long a close waits for the statement in progress. */
+const CLOSE_DRAIN_MS = 5_000;
+
+/** How often, and how many times, a retake waits for this server's own old session to go. */
+const OWN_SESSION_RETRY_MS = 200;
+const OWN_SESSION_RETRIES = 10;
+
 interface PostgresCatalogOptions {
    /** Most sessions the catalog opens. */
    maxConnections?: number;
@@ -81,6 +130,16 @@ interface PostgresCatalogOptions {
  * a time, as on the embedded `publisher.db`: the repositories were written for
  * a single writer whose reads and writes never interleave, and one process per
  * catalog is still the rule (docs/publisher-v1.md, open question 4).
+ *
+ * Once this driver has taken the store's lock ({@link holdStoreLock}), every
+ * write runs on the session that holds it, so no write can land after the
+ * lock is gone: when that session drops, the lock and the means to write go
+ * together. The next write, or the next ping, takes the lock back first. If
+ * another process took it meanwhile, the store is that process's: every write
+ * here is refused from then on, and the server stays not ready until it is
+ * restarted, because what it holds in memory no longer matches the store.
+ * Before {@link opened}, a lost lock fails the statement instead, and the boot
+ * starts over: another process may have migrated the store meanwhile.
  */
 export class PostgresCatalogDriver implements CatalogDriver {
    readonly dialect = "postgres";
@@ -89,6 +148,20 @@ export class PostgresCatalogDriver implements CatalogDriver {
    private readonly sessionConfig: ClientConfig;
    /** The session holding the store's lock, once taken. */
    private storeLock: Client | null = null;
+   /** Set once this driver has held the lock: writes then need it. */
+   private lockRequired = false;
+   /** Whether the boot finished opening the store ({@link opened}). */
+   private open = false;
+   /** Another process holds the store's lock that this one lost. Final. */
+   private takenOver = false;
+   private closed = false;
+   /**
+    * This driver's sessions that hold the lock or may ({@link SESSION_NAME}),
+    * to tell its own old one from another process's.
+    */
+   private readonly lockSessions = new Set<string>();
+   /** Told once, when another process turns out to hold the store. */
+   onTakenOver: (() => void) | null = null;
    /** The store's own connection (`storeConn`, rank 95): one query at a time. */
    private readonly mutex = new Lock("storeConn", "postgres");
    /** Whether the server answers, from each query's outcome and the pings. */
@@ -133,11 +206,16 @@ export class PostgresCatalogDriver implements CatalogDriver {
    async all<T>(query: string, params?: unknown[]): Promise<T[]> {
       return this.mutex.run(() =>
          this.observed(async () => {
-            const result = await this.pool.query(
-               numberedParams(query),
-               (params ?? []).map(param),
-            );
-            return result.rows as T[];
+            const held = isReadQuery(query) ? null : await this.writeSession();
+            const text = numberedParams(query);
+            const values = (params ?? []).map(param);
+            if (!held) return (await this.pool.query(text, values)).rows as T[];
+            try {
+               return (await held.query(text, values)).rows as T[];
+            } catch (error) {
+               if (isConnectionFailure(error)) this.dropLock(held, error);
+               throw error;
+            }
          }),
       );
    }
@@ -178,6 +256,7 @@ export class PostgresCatalogDriver implements CatalogDriver {
             .finally(() => {
                pinging = false;
             });
+         locks.detach(() => this.checkLock(intervalMs));
       }, intervalMs);
       timer.unref?.();
       return () => clearInterval(timer);
@@ -190,9 +269,11 @@ export class PostgresCatalogDriver implements CatalogDriver {
 
    async transaction<T>(fn: (tx: CatalogQueries) => Promise<T>): Promise<T> {
       return this.mutex.run(async () => {
-         const client: PoolClient = await this.observed(() =>
-            this.pool.connect(),
-         );
+         const held = await this.observed(() => this.writeSession());
+         const pooled: PoolClient | null = held
+            ? null
+            : await this.observed(() => this.pool.connect());
+         const client: ClientBase = (held ?? pooled)!;
          const all = async <R>(query: string, params?: unknown[]) =>
             (
                await client.query(
@@ -239,7 +320,8 @@ export class PostgresCatalogDriver implements CatalogDriver {
             throw error;
          } finally {
             client.off("error", onClientError);
-            client.release(broken);
+            pooled?.release(broken);
+            if (held && broken) this.dropLock(held, broken);
          }
       });
    }
@@ -291,43 +373,208 @@ export class PostgresCatalogDriver implements CatalogDriver {
     * two stores in one database do not share it.
     */
    async holdStoreLock(): Promise<boolean> {
-      if (this.storeLock) return true;
-      const session = new Client(this.sessionConfig);
-      session.on("error", (error) => {
-         if (this.storeLock !== session) return;
-         // The server dropped the session, and the lock with it.
-         this.storeLock = null;
-         logger.warn(
-            "Lost the Postgres store's lock: another process could open the store",
-            { code: "store_lock_lost", error: (error as Error).message },
-         );
-      });
       // Through observed(), so a server that cannot be reached here is the
       // outage readiness reports, as for any other statement.
-      return this.observed(async () => {
-         try {
-            await session.connect();
-            const { rows } = await session.query(
-               "SELECT pg_try_advisory_lock(hashtext('malloy-publisher:' || current_schema())) AS held",
-            );
-            if (rows[0]?.held === true) {
-               this.storeLock = session;
-               return true;
-            }
-         } catch (error) {
-            await session.end().catch(() => undefined);
-            throw error;
-         }
-         await session.end().catch(() => undefined);
-         return false;
+      return this.mutex.run(() =>
+         this.observed(
+            async () =>
+               this.storeLock !== null || (await this.takeLock()) === "held",
+         ),
+      );
+   }
+
+   /**
+    * The boot has migrated the store and goes on to read it: from here,
+    * another process taking the store is final.
+    */
+   opened(): void {
+      this.open = true;
+   }
+
+   /**
+    * Whether this driver may write: it holds the store's lock, or never took
+    * one (a spec, the scratch schema). False from the moment the lock's session
+    * drops until the lock is back.
+    */
+   get holdsStore(): boolean {
+      return !this.lockRequired || this.storeLock !== null;
+   }
+
+   /**
+    * One try at the lock on a new session. `ours`: the server still has this
+    * driver's own dropped session, which is told to end. `other`: another
+    * process holds it. `gone`: whoever held it let go before it could be read.
+    */
+   private async takeLock(): Promise<"held" | "ours" | "other" | "gone"> {
+      const session = new Client(this.sessionConfig);
+      let failure: Error | undefined;
+      session.on("error", (error: Error) => {
+         failure = error;
+         // The server dropped the session, and the lock with it.
+         this.dropLock(session, error);
       });
+      let result: "held" | "ours" | "other" | "gone";
+      try {
+         await session.connect();
+         // Kept before the try, so a lock whose answer never arrives is
+         // still known as this driver's own.
+         const self = (
+            await session.query(
+               `SELECT ${SESSION_NAME} AS name FROM pg_stat_activity a WHERE a.pid = pg_backend_pid()`,
+            )
+         ).rows[0]?.name as string;
+         this.lockSessions.add(self);
+         const { rows } = await session.query(
+            `SELECT pg_try_advisory_lock(${STORE_LOCK_KEY}) AS held`,
+         );
+         if (rows[0]?.held === true) {
+            // It dropped, or the store closed, before the lock could be kept.
+            if (failure) throw failure;
+            if (this.closed) throw new Error("The Postgres store is closed");
+            this.storeLock = session;
+            this.lockRequired = true;
+            this.lockSessions.clear();
+            this.lockSessions.add(self);
+            return "held";
+         }
+         this.lockSessions.delete(self);
+         const holder = (await session.query(STORE_LOCK_HOLDER)).rows[0] as
+            | { pid: number; exited: boolean; name: string | null }
+            | undefined;
+         if (!holder || holder.exited) result = "gone";
+         else if (holder.name && this.lockSessions.has(holder.name))
+            result = "ours";
+         else result = "other";
+         // Known by its pid alone, it might be another's by now: wait for it.
+         if (result === "ours" && !holder!.name!.endsWith("@")) {
+            await session.query("SELECT pg_terminate_backend($1)", [
+               holder!.pid,
+            ]);
+         }
+      } catch (error) {
+         endQuietly(session);
+         throw error;
+      }
+      endQuietly(session);
+      return result;
+   }
+
+   /**
+    * The session to write on, holding the store's lock, which is taken back
+    * first when it was lost; null when this driver never took one. Throws
+    * when the lock cannot be had. Under the statement lock.
+    */
+   private async writeSession(): Promise<Client | null> {
+      if (!this.lockRequired) return null;
+      if (this.closed) throw new Error("The Postgres store is closed");
+      if (this.takenOver) throw storeTakenOver();
+      if (!this.storeLock && !this.open) {
+         throw new StoreLockUnavailableError(
+            "This server lost the Postgres store's lock while opening the store.",
+         );
+      }
+      for (let attempt = 0; !this.storeLock; attempt++) {
+         const outcome = await this.takeLock();
+         if (this.closed) throw new Error("The Postgres store is closed");
+         if (outcome === "held") {
+            logger.info("Took the Postgres store's lock back");
+            break;
+         }
+         if (outcome === "other") {
+            this.takenOver = true;
+            logger.error(
+               "Another Publisher process took this Postgres store after this one lost its lock; this server stays not ready and refuses writes until it is restarted",
+            );
+            this.onTakenOver?.();
+            throw storeTakenOver();
+         }
+         if (attempt >= OWN_SESSION_RETRIES) {
+            throw new StoreLockUnavailableError(
+               "The Postgres store's lock is still held by this server's earlier session, so the write was refused. Try again.",
+            );
+         }
+         await new Promise((resolve) =>
+            setTimeout(resolve, OWN_SESSION_RETRY_MS),
+         );
+      }
+      return this.storeLock;
+   }
+
+   /** Forget `session`'s lock, if it is the one held, and start taking it back. */
+   private dropLock(session: Client, error: unknown): void {
+      if (this.storeLock !== session) return;
+      this.storeLock = null;
+      endQuietly(session);
+      if (this.closed) return;
+      logger.warn(
+         "Lost the Postgres store's lock; taking it back before the next write",
+         { code: "store_lock_lost", error: (error as Error).message },
+      );
+      // Apart from the statement that found it, whose lock it would wait on.
+      locks.detach(() => this.checkLock());
+   }
+
+   /** The check in progress, so pings do not queue behind a long transaction. */
+   private checkingLock = false;
+
+   /**
+    * Prove the lock's session still answers, and take the lock back when it
+    * does not, so a session dropped without a word is noticed and an idle
+    * server is ready again without waiting for a write.
+    */
+   private async checkLock(timeoutMs = 5_000): Promise<void> {
+      if (this.checkingLock || !this.lockRequired || this.takenOver) return;
+      this.checkingLock = true;
+      try {
+         await this.mutex.run(async () => {
+            if (this.closed) return;
+            const session = await this.writeSession();
+            if (!session) return;
+            const probe = () =>
+               session.query({
+                  text: "SELECT 1",
+                  query_timeout: timeoutMs,
+               } as QueryConfig);
+            // Twice: after this process was itself blocked past the timeout,
+            // the first times out with its answer waiting to be read.
+            await probe()
+               .catch(probe)
+               .catch((error: unknown) => this.dropLock(session, error));
+         });
+      } catch {
+         // Said where it happened (the outage, or the takeover); the
+         // next ping tries again.
+      } finally {
+         this.checkingLock = false;
+      }
    }
 
    async close(): Promise<void> {
+      this.closed = true;
+      // The statement in progress may be a write on the lock's session, which
+      // ending it would cut off. Those queued behind it are refused.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+         this.mutex.run(async () => undefined),
+         new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, CLOSE_DRAIN_MS);
+         }),
+      ]).finally(() => clearTimeout(timer));
       const lock = this.storeLock;
       this.storeLock = null;
       // Ending the session releases the lock.
       await lock?.end().catch(() => undefined);
       await this.pool.end();
    }
+}
+
+function storeTakenOver(): StoreLockUnavailableError {
+   return new StoreLockUnavailableError(
+      "Another Publisher process holds this server's Postgres store, so the write was refused. Restart this server to open the store again once the other has stopped.",
+   );
+}
+
+/** End `session` without waiting: one that stopped answering never says goodbye. */
+function endQuietly(session: Client): void {
+   void session.end().catch(() => undefined);
 }

@@ -34,6 +34,9 @@ import { syncs } from "./0030_syncs";
 import { versionFiles } from "./0031_version_files";
 import { materializationTargets } from "./0032_materialization_targets";
 import { emptyRetiredTables } from "./0033_empty_retired_tables";
+import { materializationHostFence } from "./0034_materialization_host_fence";
+import { emptyRetrievalCopies } from "./0035_empty_retrieval_copies";
+import { ownerAndRunColumns } from "./0036_owner_and_run_columns";
 import type { Migration } from "./migration";
 
 /**
@@ -77,4 +80,7 @@ export const MIGRATIONS: readonly Migration[] = [
    versionFiles,
    materializationTargets,
    emptyRetiredTables,
+   materializationHostFence,
+   emptyRetrievalCopies,
+   ownerAndRunColumns,
 ];

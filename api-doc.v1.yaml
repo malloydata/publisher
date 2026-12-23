@@ -193,6 +193,10 @@ info:
     connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a
     package keeps them from that package's callers at its gateway.
 
+    - With the opt-in `auth.bearerTokens` setting on, every operation but `GET /status` answers 401 `UNAUTHENTICATED`
+    (with `WWW-Authenticate: Bearer`) to a request that sends none of its tokens, in `Authorization: Bearer` or in `X-Publisher-Auth`.
+    `GET /status` answers a request that sends neither header with only `operationalState` and `redacted: true`, and 401 to one whose token does not match.
+
     - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds, except a
     503 `CONNECTION_UNRECOVERABLE`, which has none. `/status`
     is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports `initializing`
@@ -234,8 +238,11 @@ info:
 
 
     Publisher authenticates nobody. Put it behind the gateway that authenticates your users before exposing it beyond
-    localhost; see `docs/security-posture.md`. No operation here answers `401`: a gateway may answer `401` or `403` on
-    its own before a request reaches Publisher, in its own body shape. Each operation declares only the codes its shape
+    localhost; see `docs/security-posture.md`. No operation declares `401`: a gateway may answer `401` or `403` on
+    its own before a request reaches Publisher, in its own body shape. The one exception is the opt-in
+    `auth.bearerTokens` listener check above, which answers `401` `UNAUTHENTICATED` on any operation but `GET /status`
+    (and `GET /status` itself when a token is sent that does not match); it sits in front of every operation, so no
+    operation lists it. Each operation declares only the codes its shape
     can produce: `404` when it names a resource, `409` on writes and on `:reload` and `:unload`, `412` when it
     takes `If-Match`, `413` when it takes a body or its result can exceed a cap (`RESULT_TOO_LARGE`), `403` on a
     resource write under `resources.readOnly` and on an `#(authorize)` gate, `410` when it uses an archived version's
@@ -6505,6 +6512,7 @@ components:
         - CONNECTION_CRASHED_BY_QUERY
         - CONNECTION_SETUP_CRASHED
         - RATE_LIMITED
+        - UNAUTHENTICATED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED
         - CONNECTION_NOT_FOUND
@@ -11962,10 +11970,6 @@ components:
           x-audience: host
           writeOnly: true
           $ref: "#/components/schemas/ServingState"
-        gitCommitSha:
-          type: string
-          readOnly: true
-          description: The git commit the version was published from. Absent for a source that is not git.
         revision:
           $ref: "#/components/schemas/Revision"
           readOnly: true
