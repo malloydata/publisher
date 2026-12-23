@@ -124,7 +124,7 @@ function checksCompare(old: LoadedRun, cur: LoadedRun): string[] {
       });
    const failing = (run: LoadedRun): string[] =>
       run.checks
-         .filter((c) => c.outcome === "FAILS" || c.outcome === "known fault")
+         .filter((c) => c.outcome === "FAILS")
          .map((c) => `- ${c.id} ${c.outcome}: ${c.claim}: ${c.detail}`);
    const list = (what: string, items: string[]): string[] => [
       `**${what}**${items.length ? "" : ": none"}`,

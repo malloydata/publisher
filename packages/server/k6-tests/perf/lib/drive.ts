@@ -25,17 +25,10 @@ export const MIB = 2 ** 20;
 // ── Checks ────────────────────────────────────────────────────────────────
 
 /**
- * `known fault`: fails today, with a fix on its way; never counted as a pass.
  * `pending`: needs work that has not landed; the detail names it.
  * `not judged`: this run or this machine cannot answer it.
  */
-export type Outcome =
-   | "holds"
-   | "FAILS"
-   | "known fault"
-   | "reported"
-   | "not judged"
-   | "pending";
+export type Outcome = "holds" | "FAILS" | "reported" | "not judged" | "pending";
 
 export interface Check {
    scenario: "duckdb" | "storage";

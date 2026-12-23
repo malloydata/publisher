@@ -3,7 +3,7 @@
 
 // The `storage` scenario: package versions in memory and on disk, every answer
 // checked (docs/load-test.md, S1 to S10). Rows that wait for work not yet
-// landed are listed as pending, with what they wait for. Run it with
+// landed are listed as pending, with the 0.30.0 plan's row they wait for. Run it with
 // perf/fleet.ts.
 
 import {
@@ -325,7 +325,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.pending(
          "S2",
          "a restart with the saves deleted is right, and ready in at most 1.25 × the time",
-         "saved compiled models (C2a)",
+         "saved compiled models (C2a, C2b)",
       );
    }
 
@@ -392,7 +392,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.pending(
          "S5",
          "a version with one file changed costs at most a quarter of a full one",
-         "sharing compiled models between versions (the storage design)",
+         "compiled models shared between versions (C2a, M4)",
       );
    });
 
@@ -437,7 +437,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       checks.pending(
          "S6",
          "a plan is computed when asked for, once, and never at a restart",
-         "plans on demand (the storage design)",
+         "build plans made on request (C2d)",
       );
    });
 

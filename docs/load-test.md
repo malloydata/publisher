@@ -219,8 +219,9 @@ Each sample splits memory into the main heap, the load workers' heaps, DuckDB's 
 Linux, the process's private memory. Memory is judged on Linux only: on macOS a process's size does
 not fall when it frees memory.
 
-A check's outcome is `holds`, `FAILS`, or one of four that are not a pass: `known fault` (it fails, and
-a fix is on its way), `pending` (it waits for work that has not landed, which it names), `not judged`
+A check's outcome is `holds`, `FAILS`, or one of three that are not a pass:
+`pending` (it waits for work that has not landed; the row named is one of the
+[0.30.0 plan](plans/0.30.0-plan.md)'s), `not judged`
 (this run or machine cannot answer it) and `reported` (a figure with no bar). "vs" marks a bar
 against the comparison baseline, which `compare.md` judges.
 
@@ -239,19 +240,19 @@ against the comparison baseline, which `compare.md` judges.
 | D10      | The whole mix, steady, with rebuilds                                                                           | over the last half: private memory ≤ 1% a minute; open files and threads flat. Judged at 5 minutes or longer                                                     |
 | D10b     | Queries, loads and replacements in a memory limit the kernel enforces, governor on, default load workers and 4 | right; memory the kernel cannot take back stays under the limit for the whole run; nothing is killed                                                             |
 
-| `storage` | What it does                                                                                            | Holds when                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| S1        | Restart with many versions: time and CPU to ready, to every `latest`'s first answer, to every version's | right; time and CPU to ready ≤ 1.25 × (vs). Pending: a restart compiles nothing                       |
-| S2        | Restart with the saves deleted                                                                          | pending saved compiled models                                                                         |
-| S3        | Kill the server under queries and publishes, then restart                                               | every version whose publish answered is there and right; the one cut off is whole or absent           |
-| S4        | Replace versions under load, then delete all but one of each package                                    | right; the deleted ones unload and their sandboxes close                                              |
-| S5        | Versions that change nothing, one model file, or the file all others import                             | reported: memory and disk per version. Pending: sharing                                               |
-| S6        | A build plan asked for once, again, and by eight clients at once                                        | the same plan each time. Pending: computed only when asked for, and once                              |
-| S7        | Reads over every version, and replacements, in the memory limit of D10b                                 | as D10b                                                                                               |
-| S7b       | More versions than the byte budget on loaded versions holds                                             | pending the budget                                                                                    |
-| S8        | A manifest bound under load                                                                             | pending a bind that recompiles nothing ([#2745](https://github.com/malloydata/publisher/issues/2745)) |
-| S9        | Damaged saves, and a full disk                                                                          | pending saved compiled models                                                                         |
-| S10       | A server root an earlier release made (`--upgrade-from`), opened by this build                          | every version answers right                                                                           |
+| `storage` | What it does                                                                                            | Holds when                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| S1        | Restart with many versions: time and CPU to ready, to every `latest`'s first answer, to every version's | right; time and CPU to ready ≤ 1.25 × (vs). Pending: a restart compiles nothing (C2a, C2b)                |
+| S2        | Restart with the saves deleted                                                                          | pending saved compiled models (C2a, C2b)                                                                  |
+| S3        | Kill the server under queries and publishes, then restart                                               | every version whose publish answered is there and right; the one cut off is whole or absent               |
+| S4        | Replace versions under load, then delete all but one of each package                                    | right; the deleted ones unload and their sandboxes close                                                  |
+| S5        | Versions that change nothing, one model file, or the file all others import                             | reported: memory and disk per version. Pending: sharing (C2a, M4)                                         |
+| S6        | A build plan asked for once, again, and by eight clients at once                                        | the same plan each time. Pending: computed only when asked for, and once (C2d)                            |
+| S7        | Reads over every version, and replacements, in the memory limit of D10b                                 | as D10b                                                                                                   |
+| S7b       | More versions than the byte budget on loaded versions holds                                             | pending the budget (M4)                                                                                   |
+| S8        | A manifest bound under load                                                                             | pending a bind that recompiles nothing (C5, [#2745](https://github.com/malloydata/publisher/issues/2745)) |
+| S9        | Damaged saves, and a full disk                                                                          | pending saved compiled models (C2a, C2d)                                                                  |
+| S10       | A server root an earlier release made (`--upgrade-from`), opened by this build                          | every version answers right                                                                               |
 
 D10b and S7 make a cgroup with `sudo`, so they are `not judged` where there is no passwordless one.
 The page cache fills any limit and is given back on demand, so they count what cannot be given back.
@@ -320,7 +321,7 @@ off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGH
   DuckDB, S7 is inferred from latency and memory.
 - **Environment PATCH and create as N grows** (A, still loading every package). A `scale` op for
   each is the next addition.
-- **Builds, reclaim and GC.** The generated templates declare no materializations, so the
+- **Builds, reclaim and GC**, outside `duckdb`'s D7 and D10. The other scenarios' templates declare no materializations, so the
   scheduler sweeps find nothing due and no build or reclaim runs. The only reclaim exercised is a
   version delete. Old failure D has no claim until a materializing template exists.
 - **Recompiles.** Every fleet package is published from a location, so it is an immutable version,
