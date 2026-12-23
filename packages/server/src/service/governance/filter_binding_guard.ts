@@ -1490,10 +1490,7 @@ function genuineBases(
 /**
  * The other sources `modelDef` holds at `current`'s location. For an inline
  * `X extend {...}`, which has no sourceID and keeps X's location, these are
- * X and its copies. Each caller decides whether `current` is one, and which
- * of these it can use: {@link genuineBases} takes each as a base;
- * {@link inlineExtendChildAnchor} takes only one with its own sourceID,
- * which it can prove in that declaration's compile.
+ * X and its copies. The caller decides whether `current` is one.
  */
 function sourcesAtLocationOf(
    current: SourceDef,
@@ -1866,20 +1863,17 @@ function declarationOf(
    modelDef: ModelDef | undefined,
 ): SourceDef | undefined {
    if (!modelDef || typeof struct.sourceID !== "string") return undefined;
-   const declared = [
+   return declarationsIn(modelDef).find((d) => isSameDeclaration(d, struct));
+}
+
+/** Every source `modelDef` holds, by name (`contents`) or in its source registry. */
+function declarationsIn(modelDef: ModelDef): SourceDef[] {
+   return [
       ...Object.values(modelDef.contents),
       ...Object.values(modelDef.sourceRegistry ?? {}).map((v) => v.entry),
-   ];
-   for (const value of declared) {
-      if (
-         value &&
-         isSourceDef(value as SourceDef) &&
-         (value === struct || isSameDeclaration(value as SourceDef, struct))
-      ) {
-         return value as SourceDef;
-      }
-   }
-   return undefined;
+   ].filter(
+      (value): value is SourceDef => !!value && isSourceDef(value as SourceDef),
+   );
 }
 
 /** `struct`'s anchor: its own declaration, else the one `parent` reached it by. */
@@ -1968,9 +1962,12 @@ export function assertInheritedSourceFiltersBind(
          alreadyProven,
          nextUnresolved,
          undefined,
-         anchor && hop
-            ? { declaration: anchor.declaration, hops: [...anchor.hops, hop] }
-            : hop && inlineExtendChildAnchor(struct, next, hop, modelDef),
+         hop &&
+            childAnchor(anchor, next, hop, modelDef, {
+               freshness,
+               resolveSibling,
+               proving: new Set(),
+            }),
          memo,
       );
    // No `fields` means not a real compiled struct (e.g. a test double):
@@ -2008,32 +2005,63 @@ export function assertInheritedSourceFiltersBind(
 }
 
 /**
- * The anchor of `next`, `struct`'s child at `hop`, when `struct` has none of
- * its own because it is a request's inline `X extend {...}` (no sourceID, X's
- * location) and `next` is X's own child there, unmodified: the same object,
- * or the same declaration ({@link isSameDeclaration}), the bar
- * {@link declarationOf} holds a declaration to. A join or base the extend
- * changed matches nothing and stays unanchored, so it is denied as before.
+ * The anchor of `next`, reached at `hop` from a struct anchored at `parent`:
+ * `parent` one hop further on, when its declaration has a compile of its own.
+ *
+ * A struct the request made (an inline `X extend {...}`, or a source its text
+ * declares) has none, so `next` is anchored on a declaration of this compile
+ * that has one and holds the same child at the same hop, unmodified: the same
+ * object, or the copy an `extend` makes of it ({@link isExtendCopy}). What is
+ * proven of that child in its declaration's own compile holds for `next`,
+ * which is the same struct. A join or base the request changed or wrote
+ * matches nothing and stays unproven, so it is denied.
  */
-function inlineExtendChildAnchor(
-   struct: SourceDef,
+function childAnchor(
+   parent: Anchor | undefined,
    next: SourceDef,
    hop: AnchorHop,
    modelDef: ModelDef | undefined,
+   lookup: OwnCompileLookup,
 ): Anchor | undefined {
-   if (!modelDef || typeof struct.sourceID === "string" || !struct.location) {
-      return undefined;
-   }
-   for (const declaration of sourcesAtLocationOf(struct, modelDef)) {
-      // An anchor is proven in its declaration's own compile, found by its
-      // sourceID; a source with none cannot be.
-      if (typeof declaration.sourceID !== "string") continue;
+   const further = parent && {
+      declaration: parent.declaration,
+      hops: [...parent.hops, hop],
+   };
+   if (!modelDef || (further && ownCompileOf(further, lookup))) return further;
+   for (const declaration of declarationsIn(modelDef)) {
       const theirs = followHops(declaration, [hop], modelDef)?.struct;
-      if (theirs && (theirs === next || isSameDeclaration(theirs, next))) {
-         return { declaration, hops: [hop] };
-      }
+      if (!theirs || !isExtendCopy(theirs, next)) continue;
+      const anchor = { declaration, hops: [hop] };
+      if (ownCompileOf(anchor, lookup)) return anchor;
    }
-   return undefined;
+   return further;
+}
+
+/**
+ * Whether `copy` is `original` as an `extend` copies a joined source: Malloy
+ * rebuilds the join and each of its fields as new objects, with every property
+ * carried over by reference (`editJoinsFromIncludeState`). So each property
+ * must be the same value or the same object, and `fields`, the only one
+ * rebuilt, is compared the same way, element by element. Anything a request
+ * redefines, renames, hides or annotates differs in one of them, and an equal
+ * definition written elsewhere holds other objects.
+ */
+function isExtendCopy(original: object, copy: object): boolean {
+   if (original === copy) return true;
+   const a = original as Record<string, unknown>;
+   const b = copy as Record<string, unknown>;
+   return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => {
+      const x = a[key];
+      const y = b[key];
+      if (x === y) return true;
+      return (
+         key === "fields" &&
+         Array.isArray(x) &&
+         Array.isArray(y) &&
+         x.length === y.length &&
+         x.every((field, i) => isExtendCopy(field, y[i]))
+      );
+   });
 }
 
 /** A query source's own query: where it was written, and its stages. */
@@ -2215,14 +2243,8 @@ function proveThroughHolder(
    if (!modelDef) return false;
    const at = firstFieldUsageLocation(condition);
    const candidates = new Set<SourceDef>();
-   for (const value of [
-      ...Object.values(modelDef.contents),
-      ...Object.values(modelDef.sourceRegistry ?? {}).map((v) => v.entry),
-   ]) {
-      const def = value as SourceDef | undefined;
+   for (const def of declarationsIn(modelDef)) {
       if (
-         def &&
-         isSourceDef(def) &&
          def !== struct &&
          !isSameDeclaration(def, struct) &&
          !(unresolved && isSameDeclaration(def, unresolved)) &&
@@ -2330,10 +2352,16 @@ function ownCompileBoundHit(anchor: Anchor, proof: ConditionProof): boolean {
    );
 }
 
+/** What finding a declaration's own compile reads of a proof. */
+type OwnCompileLookup = Pick<
+   ConditionProof,
+   "freshness" | "resolveSibling" | "proving"
+>;
+
 /** `anchor`'s declaration in its own file's compile, by sourceID; undefined on a cycle or past the walk bound. */
 function ownCompileOf(
    anchor: Anchor,
-   proof: ConditionProof,
+   proof: OwnCompileLookup,
 ): { compile: ModelDef; own: SourceDef; sourceID: string } | undefined {
    const saved = savedDeclarationOf(anchor.declaration, proof.freshness);
    const sourceID = saved ? saved.sourceID : anchor.declaration.sourceID;

@@ -16,7 +16,11 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { GivenValue } from "@malloydata/malloy";
-import { NotQueryableError, QueryCompileError } from "../../errors";
+import {
+   AccessDeniedError,
+   NotQueryableError,
+   QueryCompileError,
+} from "../../errors";
 import { expectAccessDenied } from "../../test_helpers/authorize_fixture";
 import {
    GIVENS_FLAG,
@@ -215,6 +219,33 @@ run: b -> { group_by: id order_by: id }`;
       // The filter has no field to land on in the derived source, so it is
       // refused rather than run unfiltered.
       await expectAccessDenied(run(derived("slim_q"), ANALYST("o1")));
+   });
+
+   it("says to write the steps as one query, and names nothing hidden", async () => {
+      const denial = async (givens: Record<string, GivenValue>) =>
+         (await rejection(run(derived("slim_q"), givens))) as AccessDeniedError;
+      const err = await denial(ANALYST("o1"));
+      expect(err.message).toBe(
+         'Access denied for source "b": this query declares it over a query\'s output ("->"), and the access check on the source behind that output could not be made there. The givens sent are not the cause. Write the steps as one query instead: run: … -> { … } -> { … }.',
+      );
+      expect(err.rewriteAsOneQuery).toBe(true);
+      // The rows the caller asked for, or none, get the same answer.
+      expect((await denial(ANALYST("nobody"))).message).toBe(err.message);
+      // What it says to do answers, still filtered.
+      expect(await run(further("slim_q"), ANALYST("o1"))).toEqual([
+         { id: 1 },
+         { id: 2 },
+      ]);
+      // A given the gate reads is missing: the denial any query of it gets.
+      const missing = await denial({ ROLES: ["analyst"] });
+      expect(missing.rewriteAsOneQuery).toBe(false);
+      expect(missing.message).toBe(
+         (
+            (await rejection(
+               run(further("slim_q"), { ROLES: ["analyst"] }),
+            )) as Error
+         ).message,
+      );
    });
 
    it("refuses a refinement of the query's own stage, which would read the hidden source's fields", async () => {

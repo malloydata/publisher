@@ -461,6 +461,31 @@ class ReboundGraft extends Error {
 }
 
 /**
+ * A grafted gate that reads its own field on the rows it filters, but was
+ * checked on the output of `declared`, a source the request's text derives
+ * from them with `->`, where that field is gone.
+ */
+class GateFieldDroppedByOutput extends Error {
+   constructor(
+      message: string,
+      readonly declared: string,
+   ) {
+      super(message);
+      this.name = "GateFieldDroppedByOutput";
+   }
+}
+
+/** Whether the caller sent every given `rowLevel`'s gates read. */
+function suppliedEveryGiven(
+   rowLevel: readonly RowLevelGraftEntry[],
+   givens: Record<string, GivenValue>,
+): boolean {
+   return rowLevel.every((g) =>
+      g.givenNames.every((name) => Object.hasOwn(givens, name)),
+   );
+}
+
+/**
  * The file an unverified filter's declaration is in, for the log: `/compile`
  * append scope compiles the saved model and the caller's text as one virtual
  * file (`__compile_check.malloy`), so a declaration there is the saved
@@ -3346,6 +3371,17 @@ export class QueryGovernor {
             modelPath: this.modelPath,
             error: errMessage(err),
          });
+         // A caller missing a given a gate reads gets the plain denial, as
+         // on any other query of the source.
+         if (
+            err instanceof GateFieldDroppedByOutput &&
+            suppliedEveryGiven(rowLevel, givens)
+         ) {
+            throw AccessDeniedError.derivedOutput(
+               rowLevel[0].label,
+               err.declared,
+            );
+         }
          throw AccessDeniedError.forSource(rowLevel[0].label);
       }
    }
@@ -3820,8 +3856,60 @@ export class QueryGovernor {
                   graftScope.modelDef,
                   this.siblingModelDefResolver,
                );
-            throw refusal ? new ReboundGraft(refusal, label) : err;
+            if (refusal) throw new ReboundGraft(refusal, label);
+            // Refused all the same; only the message differs. It names
+            // `site`, so only one the request's own text declares.
+            const declared = (site as { as?: string }).as;
+            if (
+               declared !== undefined &&
+               site.location?.url.startsWith("internal://") &&
+               landing === undefined &&
+               this.gateBindsOnInput(
+                  entryPoint,
+                  site,
+                  condition,
+                  graftScope.modelDef,
+                  executedModelDef,
+               )
+            ) {
+               throw new GateFieldDroppedByOutput(errMessage(err), declared);
+            }
+            throw err;
          }
+      }
+   }
+
+   /**
+    * Whether `condition`, which does not bind on `site`'s own output, binds
+    * on the source `site` derives from, where the graft landed.
+    */
+   private gateBindsOnInput(
+      entryPoint: SourceDef | undefined,
+      site: SourceDef,
+      condition: FilterCondition,
+      graftModelDef: ModelDef,
+      executedModelDef: ModelDef | undefined,
+   ): boolean {
+      const input = condition.code
+         ? this.resolveFilterListLandingStruct(
+              site,
+              executedModelDef,
+              condition.code,
+              0,
+           )
+         : undefined;
+      if (!input || input === site) return false;
+      try {
+         assertGraftedGateBindsToDeclaringSource(
+            entryPoint,
+            input,
+            condition,
+            graftModelDef,
+            this.siblingModelDefResolver,
+         );
+         return true;
+      } catch {
+         return false;
       }
    }
 
@@ -3918,10 +4006,7 @@ export class QueryGovernor {
       region: CallerRegion | undefined,
    ): AccessDeniedError | undefined {
       if (!(err instanceof ReboundGraft)) return undefined;
-      const supplied = rowLevel.every((g) =>
-         g.givenNames.every((name) => Object.hasOwn(givens, name)),
-      );
-      if (!supplied) return undefined;
+      if (!suppliedEveryGiven(rowLevel, givens)) return undefined;
       // Named for the graft whose gate failed, not the run target: a caller
       // join into a rebound source names that source.
       return this.inheritedFilterDenial(

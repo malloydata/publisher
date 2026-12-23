@@ -2893,12 +2893,20 @@ export class AccessDeniedError extends Error {
     */
    readonly inheritedFilter?: InheritedFilterReason;
 
+   /**
+    * Set when a row filter could not be checked on a source the request's
+    * text declares over a query's output ({@link derivedOutput}): the same steps written
+    * as one query are checked, so the advice is to rewrite, not to send givens.
+    */
+   readonly rewriteAsOneQuery: boolean;
+
    constructor(
       message: string,
       options?: {
          source?: string;
          gate?: "lock" | "row_filter";
          inheritedFilter?: InheritedFilterReason;
+         rewriteAsOneQuery?: boolean;
       },
    ) {
       super(message);
@@ -2908,6 +2916,7 @@ export class AccessDeniedError extends Error {
       if (options?.inheritedFilter !== undefined) {
          this.inheritedFilter = options.inheritedFilter;
       }
+      this.rewriteAsOneQuery = options?.rewriteAsOneQuery ?? false;
    }
 
    /**
@@ -2922,6 +2931,19 @@ export class AccessDeniedError extends Error {
          source,
          gate,
       });
+   }
+
+   /**
+    * The gate refusal for `source`, reached through `declared`, a source the
+    * request's text declares over a query's output, when the caller sent every given the
+    * gate reads: what to do instead. It names only the caller's own source;
+    * the one behind it, its filter and its fields may be hidden from them.
+    */
+   static derivedOutput(source: string, declared: string): AccessDeniedError {
+      return new AccessDeniedError(
+         `Access denied for source "${declared}": this query declares it over a query's output ("->"), and the access check on the source behind that output could not be made there. The givens sent are not the cause. Write the steps as one query instead: run: … -> { … } -> { … }.`,
+         { source, gate: "row_filter", rewriteAsOneQuery: true },
+      );
    }
 
    /**
