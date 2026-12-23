@@ -694,7 +694,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     status = measure_rules.run_status(stopped=False, moved=moved, items=summary["cases"],
                                       void=summary["errors"])
     served = (pin_rules.served_pins(a.publisher, a.environment, a.package,
-                                    rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
+                                    rb.served_model_bytes(a.publisher, a.environment, a.package, a.model_path)
                                     if a.model_path else None)
               if a.target != "platform" and getattr(a, "publisher", None) else
               pin_rules.served_pins(None, None, None))

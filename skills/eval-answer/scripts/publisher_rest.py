@@ -699,21 +699,27 @@ def package_skill_names(base: str, environment: str, package: str) -> list[str]:
                   and isinstance(r.get("name"), str))
 
 
-def served_model_path(base: str, environment: str, package: str,
-                      model_path: str) -> pathlib.Path | None:
-    """Where the running Publisher reads this model from, or None.
+def served_model_bytes(base: str, environment: str, package: str,
+                       model_path: str) -> bytes | None:
+    """The model file the running Publisher answers from, or None.
 
-    A snapshot host serves a copy, so the working tree is not the answer and a
-    judge shown the working tree may be reading a model the run never used.
+    Asked of the server, never read from the working tree: a judge shown the
+    working tree may be reading a model the run never used. A watched package
+    is mounted from its own folder, which no route names, so only the server
+    has its text; a copy an earlier start left under the server's root may be
+    another model. The folder is read only when the server gives no text.
     """
     try:
+        text = package_models(base, environment, package, [model_path])[model_path]
+        if text:
+            return text.encode()
+    except (OSError, ValueError):   # the server does not hold it, or withholds it
+        pass
+    try:
         root = served_package_dir(base, environment, package)
+        return (root / model_path).read_bytes() if root else None
     except Exception:            # noqa: BLE001 - absence is reported, not fatal
         return None
-    if root is None:
-        return None
-    p = root / model_path
-    return p if p.exists() else None
 
 
 def package_version(base: str, environment: str, package: str) -> dict[str, Any]:

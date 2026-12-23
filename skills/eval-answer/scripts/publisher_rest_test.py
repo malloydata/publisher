@@ -60,21 +60,29 @@ class ServedPackageDirTests(unittest.TestCase):
         (self.root / "p" / "1.0.1").mkdir(parents=True)
         (self.root / "p" / "1.0.1" / "m.malloy").write_text("source: s is x")
 
-    def resolve(self, version_id):
+    def resolve(self, version_id, text=None):
         def fake(base, path, timeout=30):
             if path == "api/v0/projects":
                 return [{"name": "e", "location": str(self.root)}]
             if path == "api/v0/environments/e/packages/p":
                 return {"versionId": version_id, "latestVersion": version_id}
+            if text and path == "api/v0/environments/e/packages/p/models/m.malloy":
+                return {"sourceText": text}
             raise OSError(path)
         with unittest.mock.patch.object(publisher_rest, "get_json", side_effect=fake):
             return (publisher_rest.served_package_dir("http://x", "e", "p"),
-                    publisher_rest.served_model_path("http://x", "e", "p", "m.malloy"))
+                    publisher_rest.served_model_bytes("http://x", "e", "p", "m.malloy"))
 
     def test_a_published_package_resolves_to_latest_s_directory(self):
         d, m = self.resolve("1.0.1")
         self.assertEqual(d, self.root / "p" / "1.0.1")
-        self.assertEqual(m, self.root / "p" / "1.0.1" / "m.malloy")
+        self.assertEqual(m, b"source: s is x")
+
+    def test_a_watched_package_s_model_is_the_server_s_own_text(self):
+        # No route names the folder a watched package is mounted from. An older start's copy may be there.
+        self.assertEqual(self.resolve(None, "source: s is watched")[1], b"source: s is watched")
+        (self.root / "p" / "m.malloy").write_text("source: s is left_over")
+        self.assertEqual(self.resolve(None, "source: s is watched")[1], b"source: s is watched")
 
     def test_build_metadata_maps_to_the_server_s_folder_name(self):
         (self.root / "p" / "1.0.0_b1").mkdir()

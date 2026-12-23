@@ -153,7 +153,7 @@ import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import slices  # noqa: E402
 from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
-                            package_version, served_model_path,
+                            package_version, served_model_bytes,
                             served_package_dir)
 from score_retrieval import (  # noqa: E402
     cascade, coverage_report_summary, load_coverage_report, score_case,
@@ -1690,8 +1690,8 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
     if not mp or mp == a.model_path:
         return default
     if mp not in _MODEL_SRC_CACHE:
-        served = served_model_path(a.publisher, a.environment, a.package, mp)
-        _MODEL_SRC_CACHE[mp] = served.read_text() if served else default
+        served = served_model_bytes(a.publisher, a.environment, a.package, mp)
+        _MODEL_SRC_CACHE[mp] = served.decode() if served else default
     return _MODEL_SRC_CACHE[mp]
 
 
@@ -2675,13 +2675,13 @@ def main(argv: list[str] | None = None) -> int:
               "answer text and the golden alone")
     else:
         snap = a.out / "model.malloy"
-        served = served_model_path(a.publisher, a.environment, a.package,
-                                   a.model_path)
-        served_sha = sha256(served.read_bytes()) if served else None
+        served = served_model_bytes(a.publisher, a.environment, a.package,
+                                    a.model_path)
+        served_sha = sha256(served) if served else None
         if snap.exists():
             model_src, pinned_sha = snap.read_text(), sha256(snap.read_bytes())
         elif served:
-            shutil.copyfile(served, snap)
+            snap.write_bytes(served)
             model_src, pinned_sha = snap.read_text(), served_sha
         else:
             model_src, pinned_sha = "", None
@@ -2692,7 +2692,7 @@ def main(argv: list[str] | None = None) -> int:
                    f"pinned to (served {str(served_sha)[:12]}, pinned "
                    f"{str(pinned_sha)[:12]})"
                    if served_sha and pinned_sha else
-                   "the served model could not be located")
+                   "the server gave no text for the model")
             print(f"  ! not re-executing predictions: {why}")
 
     # Lint the set's routes before a dollar is spent: a question with no

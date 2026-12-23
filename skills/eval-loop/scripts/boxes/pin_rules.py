@@ -526,9 +526,9 @@ PIN_KEYS = ("runId", "started", "environment", "package", "modelPath",
 
 
 def served_pins(publisher: str | None, environment: str | None, package: str | None,
-                model_file: pathlib.Path | None = None) -> dict[str, Any]:
+                model: bytes | None = None) -> dict[str, Any]:
     """packageSha and servedRevision as the server states them, and modelSha,
-    the hash of the served model file's bytes when the file is known. Each is
+    the hash of the served model file's bytes (`model`) when they are known. Each is
     None when it cannot be read; never raises."""
     out: dict[str, Any] = {"packageSha": None, "servedRevision": None, "modelSha": None}
     if publisher and environment and package:
@@ -539,11 +539,8 @@ def served_pins(publisher: str | None, environment: str | None, package: str | N
             out["servedRevision"] = ident.get("servedRevision")
         except Exception:  # noqa: BLE001 -- a pin it cannot read is null, not fatal
             pass
-    if model_file is not None:
-        try:
-            out["modelSha"] = hashlib.sha256(pathlib.Path(model_file).read_bytes()).hexdigest()
-        except OSError:
-            pass
+    if model is not None:
+        out["modelSha"] = hashlib.sha256(model).hexdigest()
     return out
 
 
