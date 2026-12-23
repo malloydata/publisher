@@ -147,7 +147,8 @@ def terms_of(R, a, st) -> list[dict[str, Any]]:
     own words state an answer is `hidden`: listed without them, and nobody is asked what it means."""
     import ledger
     cases = ledger.read_cases(a.set_dir) if (a.set_dir / "cases.jsonl").is_file() else []
-    terms = propose_rules.undefined_terms(cases, R.run_findings(a, st), R.set_conventions(a), R.fixed_by_kept(st))
+    terms = propose_rules.undefined_terms(cases, R.run_findings(a, st), R.set_conventions(a), R.fixed_by_kept(st),
+                                          R.fixed_by_kept(st, "define"))
     known = known_text(R, a) if terms else ""
     return [{"term": "a term whose words state an answer", "qids": t["qids"], "hidden": True}
             if leaked(a, t["term"], known=known) else t for t in terms]

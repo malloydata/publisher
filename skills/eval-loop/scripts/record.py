@@ -10711,10 +10711,11 @@ def run_findings(a, st: State) -> list[dict]:
                                                for side in ("a", "b") for x in ck.get(side) or []))) or []
 
 
-def fixed_by_kept(st: State) -> set[str]:
-    """The questions a kept edit of this run aimed at."""
+def fixed_by_kept(st: State, kind: str | None = None) -> set[str]:
+    """The questions a kept edit of this run aimed at; with `kind`, an edit of that kind."""
     import definitions
-    return {q for c in st.cands().values() if c.get("last") in definitions.KEPT for q in c.get("targets") or []}
+    return {q for c in st.cands().values() if c.get("last") in definitions.KEPT
+            and (kind is None or c.get("edit_kind") == kind) for q in c.get("targets") or []}
 
 
 def rejected_edits(a) -> list[dict]:

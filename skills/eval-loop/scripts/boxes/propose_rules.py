@@ -739,21 +739,22 @@ def one_line(text: Any) -> str:
 
 
 def undefined_terms(cases: Iterable[dict[str, Any]], findings: Iterable[dict[str, Any]], conventions: Any = (),
-                    fixed: Iterable[str] = ()) -> list[dict[str, Any]]:
+                    fixed: Iterable[str] = (), defined: Iterable[str] = ()) -> list[dict[str, Any]]:
     """The terms of this run nobody has defined: [{"term", "qids"}], working
     questions only. A golden says so (a definition whose source is `nobody`;
     its term is read and nothing else of it), or an open finding does
     (MISSING_DEFINITION, UNDEFINED_TERM). A term the set's conventions define
     is left out. So is a missing definition whose questions are all in
-    `fixed`: a kept edit aimed at them and closed it."""
+    `fixed`: a kept edit aimed at them and closed it. So is an undefined term
+    whose questions are all in `defined`: a kept define edit aimed at them."""
     working = {c["qid"]: c for c in cases if c.get("split") in WORKING_SPLITS}
-    fixed = set(fixed)
-    defined = {one_line(c.get("term")).casefold() for c in conventions or () if isinstance(c, dict)}
+    fixed, defined = set(fixed), set(defined)
+    settled = {one_line(c.get("term")).casefold() for c in conventions or () if isinstance(c, dict)}
     out: dict[str, dict[str, Any]] = {}
 
     def add(term: Any, qids: Iterable[str]) -> None:
         term, qids = one_line(term), [q for q in qids if q in working]
-        if term and qids and term.casefold() not in defined:
+        if term and qids and term.casefold() not in settled:
             e = out.setdefault(term.casefold(), {"term": term, "qids": []})
             e["qids"] += [q for q in qids if q not in e["qids"]]
     for qid, c in working.items():
@@ -761,6 +762,8 @@ def undefined_terms(cases: Iterable[dict[str, Any]], findings: Iterable[dict[str
             if isinstance(d, dict) and d.get("source") == "nobody":
                 add(d.get("term"), [qid])
     for f in findings:
+        if f.get("primary_code") == UNDEFINED_TERM and set(f.get("qids") or []) <= defined:
+            continue
         add(undefined_by(f, fixed), f.get("qids") or [])
     return list(out.values())
 
@@ -772,6 +775,8 @@ def undefined_by(finding: dict[str, Any], fixed: Iterable[str] = ()) -> str | No
     code, term = finding.get("primary_code"), one_line(finding.get("subject"))
     if code != UNDEFINED_TERM and not (code == MISSING_DEFINITION and set(finding.get("qids") or []) - set(fixed)):
         return None
+    # The judge names a term as "term, on source" (eval-judge's model_gap): the term is the part before the source.
+    term = re.sub(r", on [\w.]+$", "", term)
     if re.fullmatch(r"[\w:.]+", term):
         term = re.split(r"[:.]", term)[-1].replace("_", " ")  # a field's name (`orders:net_revenue`), in words
     return term

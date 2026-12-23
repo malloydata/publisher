@@ -284,6 +284,25 @@ class ProposedDefinitions(unittest.TestCase):
         # A kept edit that aimed at the missing definition's question closed it; the undefined term stays.
         self.assertEqual([t["term"] for t in pr.undefined_terms(cases, findings, conventions, ["q3"])], ["Active user"])
 
+    def test_a_term_a_convention_or_a_kept_define_edit_settles_is_not_asked_about_again(self):
+        """A real run asked a person about "customer" and "summer": both conventions of the set, and both
+        written into the model by the edit it had just kept."""
+        cases = [{"qid": "q1", "split": "dev"}, {"qid": "q2", "split": "dev"},
+                 {"qid": "q3", "split": "dev", "golden": {"definitions": [{"term": "best", "source": "nobody"}]}}]
+        lacks = lambda term, *qids: {**issue("i", qids=qids, code="UNDEFINED-TERM"), "subject": term}  # noqa: E731
+        asked = lambda findings, *more, **kw: [t["term"] for t in pr.undefined_terms(cases, findings, *more, **kw)]  # noqa: E731
+        customer, summer = lacks("customer, on customers", "q1"), lacks("summer (sales season dates), on order_items", "q2")
+        # The judge names a term as "term, on source": the convention's term is the part before the source.
+        self.assertEqual(asked([customer, lacks("customer, new, on customers", "q1")], [{"id": "c", "term": "customer"}]),
+                         ["best", "customer, new"])
+        # A term worded otherwise is settled by the question the kept define edit aimed at, never by its words.
+        self.assertEqual(asked([summer], [{"id": "summer", "term": "summer"}]), ["best", "summer (sales season dates)"])
+        self.assertEqual(asked([summer], defined=["q2"]), ["best"])
+        self.assertEqual(asked([lacks("summer, on orders", "q1", "q2")], defined=["q2"]), ["best", "summer"])
+        # An edit of another kind says what no term means, and a golden that says nobody defined it still stands.
+        self.assertEqual(asked([summer], fixed=["q2"]), ["best", "summer (sales season dates)"])
+        self.assertEqual(asked([], fixed=["q3"], defined=["q3"]), ["best"])
+
     def test_evidence_that_is_not_there_defines_nothing(self):
         real = {"kind": "docs", "where": "guide.md", "says": "active user was seen in 90 days"}
         data = {"kind": "data", "where": "run: s", "says": "most are recent"}
