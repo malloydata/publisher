@@ -106,16 +106,18 @@ def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) ->
             for q in sorted(lines) if q in shas]
 
 
-def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: values.Workload) -> values.Routes:
+def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: values.Workload,
+                     only_held: bool = False) -> values.Routes:
     """`got` with only the routes checked against the goldens of `w`. A Workload keeps its id when a golden is
     repaired, so the newest Routes stored for it may say how the golden before the repair is reached. Such a
     question, and one `got` does not hold, is read from the set's routes files, which hold it once it was
-    checked again; with none there it has no route and cannot be judged."""
+    checked again; with none there it has no route and cannot be judged. `only_held` adds no question `got`
+    does not hold: a Scorecard made again reads what it read, not a route written since."""
     shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
     old = {it["qid"] for it in got.items if it["qid"] in shas and (it.get("golden_sha") or "") != shas[it["qid"]]}
-    held = {it["qid"] for it in got.items} - old
-    again = [it for it in route_items(pathlib.Path(set_dir), w, got.content_hash) if it["qid"] not in held] \
-        if set_dir and set(shas) - held else []
+    wanted = old if only_held else set(shas) - {it["qid"] for it in got.items} | old
+    again = [it for it in route_items(pathlib.Path(set_dir), w, got.content_hash) if it["qid"] in wanted] \
+        if set_dir and wanted else []
     if not old and not again:
         return got
     return dataclasses.replace(got, workload_id=w.id, items=sorted(
@@ -137,7 +139,7 @@ def routes_for(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, 
     if st is None:
         return None
     try:
-        got = of_these_goldens(st.routes(named), set_dir, w) if named else routes_now(
+        got = of_these_goldens(st.routes(named), set_dir, w, only_held=True) if named else routes_now(
             st, set_dir, w, st.subject(subject_id))
     except Exception:  # noqa: BLE001 -- a subject not in the store, or no set: no routes, said per item
         if named:

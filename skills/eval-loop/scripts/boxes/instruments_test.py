@@ -113,6 +113,12 @@ class Registry(unittest.TestCase):
             chain.keep_scorecard(st, m, sc, by, fixtures.SUBJECT, w, "run")
             self.assertEqual(st.routes(sc.routes_id).id, sc.routes_id)
             self.assertEqual(redo.rescore(st, sc, lambda *_: by)[1].id, sc.id)
+            # Scored before a question had a route, and made again after one was written: the same Scorecard.
+            few = fixtures.routes(w, {q: n for q, n in fixtures.ROUTE_NEEDS.items() if q != "missed"})
+            st.write_routes(few)
+            sc = score_search.score(m, score_search.goldens(set_dir, w.id), w, by, few)
+            st.write_scorecard(sc)
+            self.assertEqual(redo.rescore(st, sc, lambda *_: by)[1].id, sc.id)
 
     def test_a_search_measure_of_a_set_with_no_search_targets_says_so_once(self):
         import json
