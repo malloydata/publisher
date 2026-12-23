@@ -26,6 +26,7 @@ import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 import { threadCount } from "../../test_helpers/thread_count";
 import { duckDBKillerOf } from "../../duckdb_fatal";
 import * as lockdown from "./duckdb_lockdown";
+import * as tokens from "./duckdb_tokens";
 import {
    abandonedDuckDBInstanceCount,
    bindDuckDBHandle,
@@ -1456,7 +1457,7 @@ describe("DuckDB instance death", () => {
    it('a single statement without ATTACH or ";" is never lexed', async () => {
       await inTempDir(async (dir) => {
          const connection = await openIn(dir);
-         const lexer = spyOn(lockdown, "tokenizeDuckDBSQL");
+         const lexer = spyOn(tokens, "tokenizeDuckDBSQL");
          try {
             await connection.runSQL(
                "-- tag\nSELECT CASE WHEN true THEN 1 END AS n",
@@ -1509,11 +1510,9 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       expect(attachesCatalog("/* a /* b */ c */ ATTACH ':memory:' AS x")).toBe(
          true,
       );
-      expect(lockdown.firstDuckDBWord("-- x\n /* y */ Select 1")).toBe(
-         "select",
-      );
-      expect(lockdown.firstDuckDBWord('"begin"')).toBeUndefined();
-      expect(lockdown.firstDuckDBWord("/* open")).toBeUndefined();
+      expect(tokens.firstDuckDBWord("-- x\n /* y */ Select 1")).toBe("select");
+      expect(tokens.firstDuckDBWord('"begin"')).toBeUndefined();
+      expect(tokens.firstDuckDBWord("/* open")).toBeUndefined();
    });
 
    it("a handle retired mid-call is held with its catalog instance when a sibling kills it", async () => {
