@@ -501,6 +501,24 @@ head's tree with `git merge-tree --write-tree` of those parents. Anything else,
 whatever its name (an extra commit on top, another minor, `main` itself), is reviewed at its tier
 and squashed.
 
+### A PR that was only updated from its base
+
+A reviewed PR into a release branch that is rebased onto the branch's newest commit, with its own changes identical, does
+not need its specs run again. `git range-diff <old base>..<old head> <new base>..<new head>` must show every commit as equal (`=`).
+
+- **Drift, typecheck and lint run on the new head.** The full suites run on the release branch after the merge.
+- **A security change always gets the full checks again,** and its security review at the new head: a PR that touches a
+  [security path](#security-paths), or that fixes a security problem in any other file.
+- **The review's summary says which checks ran at which head,** in one line above the marker:
+  `Checks: drift, typecheck and lint at <new sha>; specs at <old sha>, range-diff equal`.
+- **A clash found on the branch after such a merge is counted in the release's ledger,** in the evidence of that PR's
+  step. The rule is looked at again after two minor releases.
+
+**The merge script does not support this rule yet, so it changes nothing today.** `merge-when-green.mjs` derives the full
+check list at the new head and refuses a marker that leaves a spec out, and a marker never lists a spec that did not run
+at the head it names. Until the script supports the rule, every rebased PR still needs its full list at the new head
+([decision of 2026-12-23](process-decisions/accepted/2026-12-23-no-full-retest-after-a-pure-base-update.md)).
+
 ### Security paths
 
 Most PRs merge with no per-PR human review, so changes that weaken what Publisher
