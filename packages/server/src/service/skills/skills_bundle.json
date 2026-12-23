@@ -36,8 +36,8 @@
                "size": 32043
             },
             "scripts/dlt_sync.py": {
-               "digest": "sha256:6d287f97c704553292e07ef5a02aca5f0892682c1a2c9f8b113a0138655204e6",
-               "size": 165457
+               "digest": "sha256:3e2ff37ea48fb3a79462d519895b1b3e23f54ad057d872b6d970a615a6d22462",
+               "size": 165693
             },
             "scripts/dlt_sync.py.lock": {
                "digest": "sha256:fd9ff9fb8504d1fb1ec4c1d189750ccb1618097aad058b3f86618d015d1a0221",

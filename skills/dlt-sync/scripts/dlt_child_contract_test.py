@@ -2162,6 +2162,9 @@ class ItemKindTests(unittest.TestCase):
                         out = dlt_sync.declared_item(item, {"a_b": "number"}, normalize, partial)
                         out = out if isinstance(out, dict) else out.to_pylist()[0]
                         self.assertEqual((out["a_b"], sorted(out)), (2.0, ["a__b", "a_b"]))
+                # Two columns that would both be renamed keep their names, so that dlt names the collision.
+                two = pa.table({"Amount": [1], "AMOUNT": [2]})
+                self.assertEqual(dlt_sync.declared_item(two, {"amount": "number"}, normalize, partial).schema.names, ["Amount", "AMOUNT"])
 
     @unittest.skipUnless(importable("pydantic"), "pydantic is not installed")
     def test_a_pydantic_model_and_a_list_of_them_are_converted_or_refused(self):

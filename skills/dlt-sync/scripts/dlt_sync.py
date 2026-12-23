@@ -1518,6 +1518,10 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
         column = normalize(name)
         return column if column in declared and column not in present else name
 
+    def columns_of(names: list[str]) -> list[str]:
+        renamed = [column_of(name, names) for name in names]  # two that would share a name keep their own, for dlt to refuse
+        return [new if renamed.count(new) == 1 else name for name, new in zip(names, renamed, strict=True)]
+
     if isinstance(item, dict):
         if partial:
             return {column_of(key, item): convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
@@ -1527,10 +1531,10 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
         if partial:
             names = list(item.schema.names)
             columns = [convert_column(item.column(name), declared[normalize(name)], name) if normalize(name) in declared else item.column(name) for name in names]
-            return json_hinted(type(item).from_arrays(columns, names=[column_of(name, names) for name in names]))
+            return json_hinted(type(item).from_arrays(columns, names=columns_of(names)))
         names = [name for name in item.schema.names if normalize(name) in declared]
         columns = [convert_column(item.column(name), declared[normalize(name)], name, builtin) for name in names]
-        return type(item).from_arrays(columns, names=[column_of(name, names) for name in names])
+        return type(item).from_arrays(columns, names=columns_of(names))
     if isinstance(item, list):
         return [declared_item(entry, declared, normalize, partial, builtin) for entry in item]
     if item is None:  # dlt skips it
