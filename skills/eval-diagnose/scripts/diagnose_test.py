@@ -1019,6 +1019,35 @@ class ModelGaps(unittest.TestCase):
         diagnose.mark_passing(gaps, events, ["q"])
         self.assertFalse([e for e in gaps if e.get("passing") or e.get("sameAs")])
 
+    def test_a_mistake_a_golden_s_checker_found_is_filed_once_and_moves_no_score(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        set_dir, run = root / "set", root / "run"
+        (set_dir / "gold").mkdir(parents=True); run.mkdir()
+        (set_dir / "set.json").write_text('{"name": "s"}')
+        (set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        qids = {"q1": "dev", "q2": "dev", "h": "holdout", "old": "dev", "raw": "dev"}
+        (set_dir / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": s, "golden": {"kind": "scalar", "value": {"n": 41907}}}) + "\n" for q, s in qids.items()))
+        for q in qids:
+            (set_dir / "gold" / f"{q}.json").write_text(json.dumps({"confirmation": {
+                "model": {"old": "m0", "raw": None}.get(q, "m1"),
+                "modelFinding": {"field": f"orders.{'n' if q in ('q1', 'q2') else q}", "what": "counts lines, so 41907"}}}))
+        (run / "run.json").write_text('{"packageSha": "m1"}')
+        events = json.dumps(self.score("q1", [], verdict="no_match")) + "\n"
+        (run / "events.jsonl").write_text(events)
+        for _ in range(2):   # a second pass files it over the first
+            with mock.patch("builtins.print"):
+                self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir), "--no-role-skills",
+                                                "--only", "q2"]), 0)
+        [issue] = [e for l in (run / "findings.jsonl").read_text().splitlines() if (e := json.loads(l))["kind"] == "issue"]
+        self.assertEqual(issue["qids"], ["q2"])
+        [issue, _] = diagnose.checked_model_issues({c["qid"]: c for c in diagnose.ledger.read_cases(set_dir)}, set_dir, run)
+        self.assertEqual((issue["qids"], issue["primary_code"], issue["owner"], issue["subject"]),
+                         (["q1", "q2"], "WRONG-DEFINITION", "model", "orders.n"))
+        self.assertNotIn("41907", json.dumps(issue))
+        self.assertEqual((run / "events.jsonl").read_text(), events)
+
     def test_holdout_test_and_contaminated_are_left_out(self):
         cases = {"h": {"qid": "h", "split": "holdout"}, "t": {"qid": "t", "split": "test"},
                  "c": {"qid": "c", "split": "dev"}}
