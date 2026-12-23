@@ -9306,6 +9306,27 @@ class AbandonTest(Base):
         self.assertAlmostEqual(steps[label], aside, places=4)
         self.assertAlmostEqual(record.spent_usd(a, st), 6.0, places=2)
 
+    def test_an_interrupted_attempt_set_aside_reads_as_a_first_attempt_with_no_score(self):
+        # Its step had no end, so it read done, with the later attempt's score beside it.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+
+        def killed():
+            (d,) = (self.work / "runs").iterdir()
+            m = json.loads((d / "run.json").read_text())
+            (d / "run.json").write_text(json.dumps({**m, "status": None}))
+            shutil.rmtree(d / "artifacts")   # stopped before its answers were saved
+            raise KeyboardInterrupt
+        self.fake.after_run = killed
+        with self.assertRaises(KeyboardInterrupt):
+            self.R("measure")
+        self.fake.after_run = None
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = [r for r in self.model("run: timeline -> { select: seq, label, status, detail, what }") if r["what"] == "step"]
+        first, second = sorted(rows, key=lambda r: r["seq"])
+        self.assertEqual((first["status"], first["detail"]), ("retried", None))
+        self.assertTrue(first["label"].startswith("First attempt to measure "), first)
+        self.assertEqual((second["status"], second["detail"]), ("done", "10 of 10 right"))
+
     def test_a_run_set_aside_keeps_its_measurement_row_under_the_name_of_its_folder(self):
         """Paid run 10 (FeederWatch): an aborted run was recorded, set aside and run again under the same
         label. The new run's measurement row replaced the first one's, so the first run's Scorecard named

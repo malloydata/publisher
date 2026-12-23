@@ -2171,7 +2171,7 @@ def batch_names_run(f: pathlib.Path, run_id: str) -> bool:
         return any(r.get("run_id") == run_id for r in csv.DictReader(fh))
 
 
-def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
+def set_aside_unfinished(a, st: State, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
@@ -2180,7 +2180,9 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     candidate's questions never reaches here with a recorded label:
     rerun_label gives the next try a label of its own. A run that stopped
     with every answer of its `asked` questions paid for is not set aside:
-    it is refused, with the free rebuild as the fix (stopped_after_paying)."""
+    it is refused, with the free rebuild as the fix (stopped_after_paying).
+    The step of an attempt that was killed has no end: it is ended here, stopped,
+    or the history would read it as done, with the new run's score."""
     if not (run / "run.json").is_file():
         return
     try:
@@ -2214,12 +2216,20 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
                       + (", ..." if len(stored) > 1 else "") + "). A stored row cannot be taken back, so any the "
                       "new run does not write again would read as the new run's.",
                       "R check --abandon drops this check; the next R measure measures under new labels")
+    steps = read_rows(out, "step", workflow_run_id=st.wf, run_id=run.name)
+    ended = {r["seq"] for r in steps if r["event"] != "started"}
+    last = datetime.datetime.fromtimestamp(max(f.stat().st_mtime for f in run.rglob("*") if f.is_file()),
+                                           datetime.timezone.utc).isoformat(timespec="seconds")
     aside = workdir(a) / "set-aside"
     aside.mkdir(parents=True, exist_ok=True)
     k = 1
     while (aside / f"{run.name}-{k}").exists():
         k += 1
     run.rename(aside / f"{run.name}-{k}")
+    for r in steps:
+        if r["seq"] not in ended:
+            write_step(a, st, int(r["seq"]), "ended", r["task"], command=True, status="stopped",
+                       reason="interrupted", run_id=run.name, label=r["label"], at=last)
     print(f"# {run.name} was {status!r}: moved to {aside / f'{run.name}-{k}'} and run again.",
           file=sys.stderr)
 
@@ -2461,10 +2471,11 @@ def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
 # ---------------------------------------------------------------- steps
 
 def write_step(a, st: State, seq: int, event: str, task: str, command: bool = False,
-               status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "") -> None:
+               status: str = "", reason: str = "", run_id: str = "", label: str = "", why: str = "",
+               at: str = "") -> None:
     write(a.out, "step", step_batch(st.wf, seq, event, task, command), [{
         **base_row(st), "seq": seq, "task": task, "kind": TASK_KIND[task], "event": event,
-        "at": now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
+        "at": at or now(), "status": status, "reason": reason, "run_id": run_id, "command": command,
         "label": clip("step", "label", label or ("" if command else TASK_LABEL[task]), one_line=True),
         "why": clip("step", "why", why, one_line=True)}])
 
@@ -7662,7 +7673,7 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     rc = 0
     set_aside_bound(a, label, "R measure again")
     moved_run_guard(a, st, run, label, "R measure again")
-    set_aside_unfinished(a, run, size)
+    set_aside_unfinished(a, st, run, size)
     if not (run / "run.json").is_file():
         task = st.task()
         seq = st.next_seq()
@@ -9784,7 +9795,7 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
     task = st.task()
     set_aside_bound(a, label, "R measure --rerun again")
     moved_run_guard(a, st, run, label, "R measure --rerun again")
-    set_aside_unfinished(a, run, len(qs))
+    set_aside_unfinished(a, st, run, len(qs))
     if not (run / "run.json").is_file():
         seq = st.next_seq()
         st.save()
@@ -13434,7 +13445,7 @@ def confirm_reruns(a, st: State, cf: dict, kept: list[dict], want: dict[str, int
                                  "--recover", "--only", ",".join(qs)], len(qs))
             set_aside_bound(a, label, "R decide again")
             moved_run_guard(a, st, run, label, "R decide again")
-            set_aside_unfinished(a, run, len(qs))
+            set_aside_unfinished(a, st, run, len(qs))
             seq = st.next_seq()
             st.save()
             said = (f"Rerun {i} of {len(plan)} for confirm check {cf['check']}, round {round_}, on the model "

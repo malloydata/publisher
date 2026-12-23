@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
+import { checkTries, checkLeftOut, setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
@@ -54,6 +54,14 @@ test('numbers', () => {
   assert.equal(between(70, 70, 82), '70 of 82')
   assert.equal(plural(1, 'run'), '1 run')
   assert.equal(plural(2, 'query', 'queries'), '2 queries')
+})
+test('a check counts its tries over the questions it could score, and says how many it left out', () => {
+  const k = { cases: 15, no_golden: 4, passed_a: 9, passed_b: 8 }
+  assert.deepEqual(checkTries(k), ['9 of 11', '8 of 11'])
+  assert.equal(checkLeftOut(k), '4 of its 15 questions are left out: they have no verified golden')
+  assert.equal(checkLeftOut({ ...k, no_golden: 1 }), '1 of its 15 questions is left out: it has no verified golden')
+  assert.equal(checkLeftOut({ ...k, no_golden: null }), null)
+  assert.deepEqual(checkTries({ cases: 10, no_golden: null, passed_a: 9, passed_b: null }), ['9 of 10', '?'])
 })
 test('a candidate effect says whether it was measured or predicted', () => {
   assert.equal(effectText({}), null)

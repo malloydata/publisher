@@ -333,6 +333,10 @@ export const tokenWords = (read, written) => (count(read) === null && count(writ
 export const pct = (x) => `${Math.round(Number(x) * 100)}%`
 /** "9 of 10"; null when there is no first number. */
 export const of = (v, n) => (v === null || v === undefined ? null : n === null || n === undefined ? `${v}` : `${v} of ${n}`)
+/** A check's two tries, each "9 of 11": over the questions it could score, as each try's own page counts them. */
+export const checkTries = (k) => [k.passed_a, k.passed_b].map((v) => of(v, k.cases == null ? null : k.cases - (k.no_golden || 0)) ?? '?')
+/** The questions of a check no try answered, as they have no verified golden; null with none. */
+export const checkLeftOut = (k) => (k.no_golden ? `${k.no_golden} of its ${plural(k.cases, 'question')} ${k.no_golden === 1 ? 'is left out: it has' : 'are left out: they have'} no verified golden` : null)
 /** "49% to 97%" for a stored range; "" for none. */
 export const range = (low, high) => (low === null || low === undefined ? '' : `${pct(low)} to ${pct(high)}`)
 /** "70 to 75 of 82" for the two runs of a check, or "70 of 82" when they agree. */

@@ -624,7 +624,7 @@ def run_stop_reason(steps: Iterable[dict[str, Any]]) -> str | None:
     return max(reasons, default="") or None
 
 
-RUN_NUMBERS_VERSION = 2  # 2: a blocked workflow step counts as stopped
+RUN_NUMBERS_VERSION = 3  # 3: a question with no golden to score it by is in no total; 2: a blocked step is stopped
 
 
 def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, Any]],
@@ -634,7 +634,7 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
 
     `checks`: its checks that have no voided run, each with its `verdict`
     (VALID, INVALID, unverified), `role`, `selection` (of its first run),
-    `cases`, `passed_a`, `passed_b`, and its questions right on every try
+    `cases`, `no_golden`, `passed_a`, `passed_b`, and its questions right on every try
     and on some (`right_every`, `right_some`). A quality number counts only
     from a VALID check of every question; a focus check answered fewer. The
     baseline check is carried whatever its verdict.
@@ -644,7 +644,9 @@ def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, An
     (the step facts are read at the same time). A workflow step that stopped, is
     blocked or was lost counts as stopped; a command that failed inside a step that went
     on does not."""
-    checks = list(checks)
+    # A check's `cases` counts every question of it; its tries answered only those a golden can score.
+    checks = [c if c.get("cases") in (None, "") else {**c, "cases": int(c["cases"]) - int(c.get("no_golden") or 0)}
+              for c in checks]
     counted = [c for c in checks if c.get("verdict") == "VALID" and (c.get("selection") or "all") == "all"]
     base = [c for c in checks if c.get("role") == "baseline"]
 

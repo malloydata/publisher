@@ -369,6 +369,18 @@ class Voided(unittest.TestCase):
 
 
 class Timeline(unittest.TestCase):
+    def test_a_check_in_the_timeline_counts_the_questions_it_could_score(self):
+        # It said "9 and 9 of 15 right" under two tries that each said "9 of 11 right".
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        write(d, "check", [{"workflow_run_id": "w", "check_n": n, "role": "", "verdict": "VALID", "cases": 15,
+                            "no_golden": k, "passed_a": 9, "passed_b": 9, "at": f"2026-12-10T0{n}:30:00+00:00"}
+                           for n, k in ((1, 4), (2, 1), (3, 0))])
+        got = model_rows(d, "run: timeline -> by_time + { where: what = 'check' }")
+        self.assertEqual([r["detail"] for r in got],
+                         ["9 and 9 of 11 right, 4 questions left out", "9 and 9 of 14 right, 1 question left out",
+                          "9 and 9 of 15 right"])
+
     def test_a_keep_a_later_check_overturned_says_so(self):
         """readthrough T-2: a latency change confirmed, then refused as slower by a later check, read "kept" and
         then "not kept" with nothing between. Its status stays the latest outcome; the timeline carries both, and
