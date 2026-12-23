@@ -278,11 +278,13 @@ def rule_breach(rule: Mapping[str, Any], value: Any, path: str) -> str | None:
 
 
 def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
-    """Each setting, nested ones included, that both manifests have and whose older default the current one changes or drops, as `<source>.<setting>`."""
+    """Each setting, nested ones included, that both manifests have and whose default the current one changes, drops or adds, as `<source>.<setting>`.
+
+    A `default` moved into `defaults` cases that all give it is no change, and neither is a case added to a setting that has some."""
 
     def defaults_of(rule: Mapping[str, Any]) -> dict[tuple, str]:
         """The default under each combination of conditions, `()` for an unconditional one; as text, so False is not 0."""
-        found = {(): json.dumps(rule["default"], sort_keys=True)} if "default" in rule else {}
+        found = {(): json.dumps({"value": rule["default"]}, sort_keys=True)} if "default" in rule else {}
         for case in rule.get("defaults", ()):
             outcome = json.dumps({name: value for name, value in case.items() if name != "when"}, sort_keys=True)
             for conditions in itertools.product(*([(name, value) for value in allowed or [None]] for name, allowed in sorted(case["when"].items()))):
@@ -299,5 +301,12 @@ def changed_defaults(older: Mapping[str, Any], current: Mapping[str, Any]) -> li
                 pending.append((f"{path}.{name}", rule.get("properties", {})))
         return found
 
+    def kept(old: dict[tuple, str], new: dict[tuple, str]) -> bool:
+        if not old:
+            return not new  # gaining one changes what a sync that left the setting out reads
+        if () in old and () not in new:
+            return set(new.values()) == {old[()]}
+        return all(new.get(key) == value for key, value in old.items())
+
     before, after = defaults(older), defaults(current)
-    return sorted(path for path in before.keys() & after.keys() if any(after[path].get(key) != value for key, value in before[path].items()))
+    return sorted(path for path, found in before.items() if path in after and not kept(found, after[path]))

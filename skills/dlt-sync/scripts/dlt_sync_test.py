@@ -1815,8 +1815,17 @@ class ChangedDefaultsTests(unittest.TestCase):
     def test_the_same_defaults_are_no_change(self):
         self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), self.manifest()), [])
 
-    def test_a_setting_that_had_no_default_may_gain_one(self):
-        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), self.manifest(limit=10)), [])
+    def test_a_setting_that_had_no_default_and_gains_one_is_named(self):
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), self.manifest(limit=10)), ["url.limit"])
+        conditional = self.manifest(extra={"limit": {"type": "integer", "defaults": [{"value": 10, "when": {"type": ["offset"]}}]}})
+        self.assertEqual(dlt_sync.support.changed_defaults(self.manifest(), conditional), ["url.limit"])
+
+    def test_a_default_that_moves_into_defaults_with_its_value_is_no_change(self):
+        older = self.manifest(limit=10)
+        moved = lambda *values: self.manifest(extra={"limit": {"type": "integer", "defaults": [{"value": v, "when": {"type": [f"t{i}"]}} for i, v in enumerate(values)]}})
+        self.assertEqual(dlt_sync.support.changed_defaults(older, moved(10, 10)), [])
+        for values in ((11,), (10, 11), ()):
+            self.assertEqual(dlt_sync.support.changed_defaults(older, moved(*values)), ["url.limit"], values)
 
     def test_a_default_that_changes_or_goes_is_named_by_its_path(self):
         older = self.manifest()
