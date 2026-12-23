@@ -589,7 +589,7 @@ run start, and an address the child refuses is its `source-address-refused`, rep
 | Secrets | a key the source declares only as a secret (`token=`) is `pipeline-invalid`, pointing at `credential=`. Every setting passes the settings check (below), minus the reserved keys |
 | Credential | one the environment lacks, whose `hosts` do not cover the tag's address, whose `methods` lack the tag's `method`, whose `auth` sends a header or parameter the tag also sets (`cursor_param`, `cursor_end_param` and the paginator's own included), or whose `auth` is `url` on another source, is `pipeline-credential-invalid` |
 | Freshness | `freshness.window=` and `freshness.max=` (§2); one that is not a duration is `pipeline-invalid`. `freshness.fallback` and `refresh.*` are `pipeline-unknown-key`: the fallback is fixed at `refuse`, and a package has one schedule, no cron per table ([freshness](freshness.md#5-open-decisions), Decisions 9 and 11) |
-| Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved or non-identifier name, a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
+| Declared columns | from the compiled type, through the load primitive's reserved-name and case-collision rules: a reserved name, one that does not match `^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$` (dlt's snake_case changes it, so no field of a row would match: `region__c` is declared `region_c`, and `class_` `classx`), a case collision, more than 300 fields, or a type without the stream's key or cursor, which the manifest or the tag names, is `pipeline-type-invalid`; the build's matching edge is defensive only |
 | Notebook | `#(pipeline) dlt=` in a `.malloynb` cell, where it is never read, is `pipeline-invalid` |
 | Types | [inputs §9](inputs.md#9-decided-and-open), item 2's mapping, with dlt's `timezone` hint false for `timestamp` and true for `timestamptz` |
 | Type check | each staged range, against the declared type, before the load: a column never sent, a value that doesn't fit, a NULL key. A failure fails its range, `ingest-type-mismatch` or `ingest-merge-key-null`, and §4's commit rule applies. At load, inputs' check on the bound snapshot, with `detail.contractOrigin: declared` |
@@ -712,10 +712,13 @@ in `withheldFields` by reading their values, so a secret under a key this releas
    item 4 sees what the source holds. A source that can't be asked for an end is always 1 range. A bound written inside
    a request can't be left out, so it is filled in ([Appendix L](#appendix-l-the-rest_api-source)).
 3. Bounds are RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type; `cursor_format` changes only
-   what a `rest_api` request sends.
+   what a `rest_api` request sends. It sends the start one unit of that format early, since an API may give only what
+   comes after its start.
 4. With no boundary, a pull of a `number` cursor whose source returned rows, every one of them more than a year after
    `asOf`, fails `type-mismatch`: the cursor is not in unix seconds, and the pull would otherwise commit an empty table
    as built. Any other pull whose rows are all past `asOf` commits what it kept, and the next run picks them up.
+5. A pull whose source returned rows, not one of them with a value for the cursor, fails `type-mismatch`, naming the
+   cursor column: no row could be held to a range, and the next pull would start from the beginning again.
 
 A `cursor` stream needs a key, since only the keyed merge absorbs the lag's overlap; without one the
 child ends it, `type-mismatch`, before any source call, and a host sent such a plan refuses it, `ingest-plan-rejected`.
@@ -880,7 +883,7 @@ refused `LOAD_BUSY` while a build holds the lock; `load-table-expired` two hours
 |---|---|
 | Skill | every Appendix G code has a fix, and every command it names exists |
 | Commands | `dlt preview`'s output, from a type with one field, publishes as pasted; it prints a row value only with `--rows`; its default network keeps the proxy variables |
-| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, where one with `data: null` still fails; a preview leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
+| Child | a 401, a 403, a 404, a 429 and a rate-limited 403 each give their code; an API that echoes each `auth.type`'s secret in a row fails the stream, and one that echoes it in a next link does not; no form of a secret reaches an error's text; a page that leaves out its list fails, a `200` holding only an error included, and is empty under `missing_is_empty`, as one with `items: null` and a `204` are, where one with `data: null` for the parent still fails; a preview leaves out a field that echoes a secret and names it; no setting's default differs from the last release's manifest; a first pull keeps a row older than 2000, fails on a cursor in milliseconds with `cursor_end_param` set or not, and commits an empty table when its only rows are just past `asOf` |
 | Unit | range and boundary rules; the tag-to-settings mapping; the settings digest, which a credential's new name changes and its new secret does not; the address: an unrelated model edit, another package with the same settings, and a changed connection setting each keep it, and a retype, an added or removed column, a settings change, a credential rename, and the same table and settings on another connection each change it; the child's hosts check, on the prepared request's URL and not the one asked for, a redirect, a next link, another port and `https://evil.com\@api.acme.com/` included; the type-to-hint map; the child's type rule; the code table and its `retryable` |
 | Contract | the child's protocol, by the tests in `packages/server/dlt/`, run against the command from outside; the pipeline plan entry and status row in v0 and v1 |
 | Load | each Appendix C finding, `pipeline-column-added` on a table that lacks a declared column included; each row of §3's ownership table; the settings check over a tag; each Appendix L rule; a published version whose credential was removed or narrowed, which loads and serves; binding and pinning; a stored reader's refusal |
@@ -951,13 +954,13 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `headers.<name>` | strings. Not `Authorization`, `Cookie`, `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-*`, one that overrides the method (`X-HTTP-Method-Override` and its variants), or the header the credential's `auth` sends |
 | `json { … }` | with `POST` only: the body, as nested tag values. A number is a number, `@true` and `@false` are booleans, and a bare `true` is refused, since the parser reads it as text |
 | `data_selector` | required; a path to the rows: `$` (the whole body), keys and single indexes, a key with other characters written `['a b']`, with at most one `[*]`. No filters, slices, unions, `..`, parentheses or spaces around a step. dlt guesses without one. With `[*]`, each element of that list must give one row, or the page fails: elements that are lists, and a map of rows, can't be selected that way. For a list inside each row, select the outer list and land the inner one as a `string` column. An index reads that one element only. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only an error |
-| `missing_is_empty` | `@true` for an API that leaves out an empty list: a page that holds the selector's parent but not its last key is then empty. Default false, since such an API's error can look the same |
+| `missing_is_empty` | `@true` for an API that leaves out an empty list, sends `null` for it, or answers `204`: a page that holds the selector's parent but not its last key, or `null` there, is then empty, and so is a `204`. Default false, since such an API's error can look the same |
 | `columns.<column>` | a path in the row, written as `data_selector` is but with no `[*]`, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch`, as does a row that holds none of the declared columns. A name the type does not declare is refused; a preview, whose columns are what the author will declare, refuses only one that is not in snake_case |
 | `primary_key` | a column or a list. With `cursor` it is the merge key; alone it keys the replace |
-| `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds |
+| `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds. Take the time a row last changed: under a `created` cursor, a row edited after it landed is never read again |
 | `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below. A `cursor` needs `cursor_param` or a start placeholder: an end alone is refused |
-| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A `timestamp` cursor's `rfc3339` bound is sent with no offset, although strict RFC 3339 has one; an API that wants one there takes `{incremental.start_value}Z` in `params`. A coarser format widens the range outward, and `date`, unless the cursor is a `date`, sends each bound a day wider, since the API may read dates in its own zone. The child drops the rows outside the range. The format changes nothing about how a row's own value is read |
-| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page; `cursor_param` has one only when `cursor_body_path` is not set. `page` needs `base_page`, the first page's number. `total_path`, `has_more_path`, `cursor_path` and `next_url_path` are paths as a `columns` one is. A `*_body_path` is keys of letters, digits, `_`, `@` and `-` joined by dots, such as `page.after`: dlt splits it on the dots to write the body |
+| `cursor_format` | how a bound is sent: `rfc3339`, `date`, `unix` or `unix_ms`. The default follows the cursor's type. A `timestamp` cursor's `rfc3339` bound is sent with no offset, although strict RFC 3339 has one; an API that wants one there takes `{incremental.start_value}Z` in `params`. The start is sent one unit early, a day for `date`, a second for `rfc3339` and `unix` and a millisecond for `unix_ms`, since an API may give only what comes after it. A coarser format widens the range outward, and `date`, unless the cursor is a `date`, sends each bound one more day wider, since the API may read dates in its own zone. The child drops the rows outside the range. The format changes nothing about how a row's own value is read |
+| `paginator` | required: `single_page`, `page_number`, `offset`, `cursor`, `header_cursor`, `header_link` or `json_link`, with dlt's options as children. The manifest states every default and when it applies, and the module passes each one, so a dlt upgrade moves none. They are dlt's, but for `total_path`, which has none, since an API that sends no total would fail its first page, and for what an API must be asked: `base_page` (`page_number`), the first page's number, `limit` (`offset`), `cursor_path` (`cursor`) and `next_url_path` (`json_link`) are required, since a wrong one can read the first page and pass. `cursor_param` has a default only when `cursor_body_path` is not set. `total_path` counts rows under `offset`, and pages under `page_number`. `total_path`, `has_more_path`, `cursor_path` and `next_url_path` are paths as a `columns` one is. A `*_body_path` is keys of letters, digits, `_`, `@` and `-` joined by dots, such as `page.after`: dlt splits it on the dots to write the body |
 | `credential` | names the environment credential, which holds how its secret is sent ([§7](#7-execution-and-security)). `auth` is `pipeline-unknown-key` |
 
 No two settings may send the same query parameter, among `params` keys, `cursor_param`, `cursor_end_param` and the
@@ -998,12 +1001,24 @@ decimal to plain digits.
 is to rename one in the file. A repeat the type does not declare takes a suffix. A key repeated inside one JSON
 object is its last value, as JSON parsers read it.
 
-**A pull lands every row the API has for the range, or fails.** A page is parsed whole and holds at most 128 MiB once
+**A pull lands every row the API gives for the range, or fails.** A page is parsed whole and holds at most 128 MiB once
 decoded, else `stream-too-large`; parsed, that much can take about 1.3 GiB of memory as ordinary rows and 4 GiB as tiny
 objects. A single file larger than that belongs to `url`, as a top-level array or newline-delimited JSON: it reads no
 wrapper object. A repeated next link, cursor or page, more than 1,000 pages in a row with no rows, and a stop while
-`has_more_path` reads true each fail `source-error`. `maximum_page` and `maximum_offset` cut a pull short, and it passes
-without saying so.
+`has_more_path` reads true each fail `source-error`. So does an empty page that `total_path` says is not the end.
+`maximum_page` and `maximum_offset` cut a pull short, and it passes without saying so.
+
+**`offset` and `page_number` can miss a row that moves.** They count from the front, so when a row already read is
+deleted, or sorts later than it did, each row after it moves up one, and one of them moves to a page already read. A
+`total_path` that falls during a pull fails it, `source-error`, and the next run is the retry. A rise does not, since it
+repeats rows and loses none. With no `total_path`, or where one row leaves as another arrives, nothing shows it. So use
+the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the
+time of the last update.
+
+**A cursor from the last row.** Some APIs take the id of the last row read as their cursor, and send no next one. Point
+`cursor_path` at it, and give `has_more_path`, since the last page has a last row too:
+`paginator="cursor" paginator.cursor_path="data[-1].id" paginator.cursor_param="starting_after"
+paginator.has_more_path="has_more"`.
 
 **Under `offset`,** set `limit` to the API's documented maximum, and give `total_path` or `has_more_path`: without them
 a page the API caps can read as the end. A page under `limit` that comes before any full one, with more rows after it,

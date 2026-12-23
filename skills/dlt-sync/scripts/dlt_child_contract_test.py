@@ -759,9 +759,12 @@ class ChildContractTests(unittest.TestCase):
     def test_a_nan_cursor_is_a_null_one(self):
         for arrow in (False, True):
             with self.subTest(arrow=arrow):
-                events, rows, stderr = self.deaf_run(["nan"], arrow, kind="number")
+                events, rows, stderr = self.deaf_run(["nan", "946900000"], arrow, kind="number")
                 self.assert_clean(events, stderr)
-                self.assertEqual([i for i, _ in rows], [1] * 8, rows)
+                self.assertEqual(sorted(i for i, _ in rows), [1] * 8 + [2], rows)
+                events, _, stderr = self.deaf_run(["nan"], arrow, kind="number")
+                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], events)
+                self.assertIn("no row has a value for the cursor", stderr)
 
     def test_a_cursor_type_that_is_not_the_cursors_declared_type_is_a_type_mismatch(self):
         kinds = ("number", "date", "timestamp", "timestamptz")
@@ -1343,7 +1346,7 @@ class ChildContractTests(unittest.TestCase):
         rows, _ = self.rows_and_codes(events)
         self.assertEqual([row["id"] for row in rows], ["1", "2", "3"])
         self.assertEqual(rows[1], {"id": "2", "title": "t2", "updated_at": datetime(2000, 2, 26, 0, 0, 0, 500000, tzinfo=UTC)})
-        sent = query.replace("{incremental.start_value}", "2000-02-26T00:00:00Z")
+        sent = query.replace("{incremental.start_value}", "2000-02-25T23:59:59Z")
         self.assertEqual(mock.lines, ["POST /graphql", "POST /graphql"])
         self.assertEqual([json.loads(body) for body in mock.bodies], [{"query": sent, "variables": {"first": 100}}, {"query": sent, "variables": {"first": 100, "after": "c1"}}])
         del mock.bodies[:]
@@ -1360,7 +1363,7 @@ class ChildContractTests(unittest.TestCase):
             path.unlink()
         events, stderr = self.run_to_end(self.run_input("rest_api", asOf="2000-03-01T12:00:00Z", settings={"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}, streams=[self.column_stream("rows", [("id", "number"), ("at", "timestamptz")], boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")]))
         self.assert_clean(events, stderr)
-        self.assertEqual(mock.lines, ["GET /data?since=2000-02-25&until=2000-03-03"])
+        self.assertEqual(mock.lines, ["GET /data?since=2000-02-24&until=2000-03-03"])
         self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], [1.0, 2.0])
 
     def test_a_built_in_guesses_no_time_zone_in_any_format(self):
@@ -1445,9 +1448,10 @@ class ChildContractTests(unittest.TestCase):
             ("rate limited", (403, {"Retry-After": "1"}, {}), {}, "source-error"),
             ("too many requests", (429, {"Retry-After": "1"}, {}), {}, "source-error"),
             ("only an error", (200, {}, {"error": "no"}), {}, "source-error"),
-            ("a null list", (200, {}, {"items": None}), {"missing_is_empty": True}, "source-error"),
-            ("a repeated next link", (200, {}, {"items": [{"id": 1}], "next": "/data"}), {"paginator": {"type": "json_link"}}, "source-error"),
-            ("a next link to another host", (200, {}, {"items": [], "next": f"{other.base}/data"}), {"paginator": {"type": "json_link"}}, "credential-host-refused"),
+            ("a null list", (200, {}, {"items": None}), {}, "source-error"),
+            ("a 204", (204, {}, b""), {}, "source-error"),
+            ("a repeated next link", (200, {}, {"items": [{"id": 1}], "next": "/data"}), {"paginator": {"type": "json_link", "next_url_path": "next"}}, "source-error"),
+            ("a next link to another host", (200, {}, {"items": [], "next": f"{other.base}/data"}), {"paginator": {"type": "json_link", "next_url_path": "next"}}, "credential-host-refused"),
             ("two fields for one column", (200, {}, {"items": [{"updated_at": 1, "updatedAt": 2}]}), {}, "type-mismatch"),
         ]
         for label, answer, settings, code in cases:
@@ -1457,10 +1461,45 @@ class ChildContractTests(unittest.TestCase):
                 self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
                 self.assertEqual(list(self.out.iterdir()), [])
         self.assertEqual(other.lines, [])
-        mock = self.api(lambda *_: (200, {}, {"total": 0}))
-        events, stderr = self.rest_run(mock, {"missing_is_empty": True}, [("id", "number")])
-        self.assert_clean(events, stderr)
-        self.assertEqual(self.rows_and_codes(events), ([], []))
+        for answer in ((200, {}, {"total": 0}), (200, {}, {"items": None}), (204, {}, b"")):
+            mock = self.api(lambda *_, answer=answer: answer)
+            events, stderr = self.rest_run(mock, {"missing_is_empty": True}, [("id", "number")])
+            self.assert_clean(events, stderr)
+            self.assertEqual(self.rows_and_codes(events), ([], []))
+
+    def test_the_contracts_name_pattern_is_the_childs(self):
+        stream = schemas()["RunInputStream"]["properties"]
+        for name in (stream["name"], stream["type"]["items"]["properties"]["name"]):
+            self.assertEqual(name["pattern"], dlt_sync.IDENTIFIER.pattern)
+
+    def test_a_pull_whose_rows_all_lack_the_cursor_fails_naming_it(self):
+        cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
+        columns = [("id", "number"), ("at", "timestamptz")]
+        for nulls in ([{"id": 1, "stamp": "2000-01-03T00:00:00Z"}], [{"id": 1, "at": None}, {"id": 2}]):
+            for stream in ({}, {"boundary": "2000-02-29T00:00:00Z", "cursorType": "timestamptz"}):
+                mock = self.api(lambda *_: (200, {}, {"items": nulls}))
+                events, stderr = self.rest_run(mock, cursor, columns, **stream)
+                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
+                self.assertIn("no row has a value for the cursor at", stderr)
+        # One value in one range of eight is enough, and so is no row at all.
+        for items in ([{"id": 1, "at": "2000-01-03T00:00:00Z"}, {"id": 2}], []):
+            mock = self.api(lambda query, *_: (200, {}, {"items": items if len(mock.lines) == 1 else items[1:]}))
+            events, stderr = self.rest_run(mock, cursor, columns)
+            self.assert_clean(events, stderr)
+            self.assertEqual(len([e for e in events if e["type"] == "range_complete"]), 8)
+
+    def test_a_built_ins_value_that_does_not_fit_is_not_told_of_an_add_map(self):
+        for items, columns, fix in (
+            ([{"id": "x"}], [("id", "number")], "(fix: declare a type that holds the value (`string` takes any scalar))"),
+            ([{"other": 1}], [("id", "number")], "(fix: point data_selector at the rows, or name their fields in columns)"),
+            ([1], [("id", "number")], "(fix: point data_selector at the rows)"),
+            ([], [(f"c{i}", "number") for i in range(301)], "over the limit of 300"),
+        ):
+            with self.subTest(fix):
+                events, stderr = self.rest_run(self.api(lambda *_: (200, {}, {"items": items})), {}, columns)
+                self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
+                self.assertIn(fix, stderr)
+                self.assertNotIn("add_map", stderr)
 
     def test_a_url_pull_fails_by_the_code_of_what_went_wrong_and_says_why_but_not_the_address(self):
         path = "/data?sig=0123456789abcdef"
@@ -1514,7 +1553,7 @@ class ChildContractTests(unittest.TestCase):
         ):
             for mock.mode in ("row", "error", "next"):
                 with self.subTest(auth=auth, mode=mock.mode):
-                    events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link"}}, [("id", "number"), ("note", "string")], credential=auth, secrets=secrets)
+                    events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link", "next_url_path": "next"}}, [("id", "number"), ("note", "string")], credential=auth, secrets=secrets)
                     if mock.mode == "row":
                         self.assert_secret_in_rows(events, stderr, secrets)
                     elif mock.mode == "error":
@@ -1926,12 +1965,12 @@ class ChildContractTests(unittest.TestCase):
         ids, unix = [("id", "number")], 951264000  # 2000-02-23, 7 days before asOf
         filled = {"params": {"q": "{incremental.start_value}..{incremental.end_value}"}}
         cases = {
-            "a boundary is ignored": (ids, {}, {"boundary": "1999-01-01T00:00:00Z", "cursorType": "timestamptz"}, "?since=2000-02-23T00%3A00%3A00Z", "2000-02-23T00:00:00Z"),
-            "no cursor type": (ids, {}, {}, "?since=2000-02-23T00%3A00%3A00Z", "2000-02-23T00:00:00Z"),
-            "the request's cursor type": (ids, {}, {"cursorType": "number"}, f"?since={unix}", unix),
-            "the declared cursor": (ids + [("at", "timestamptz")], {"cursor_format": "unix"}, {}, f"?since={unix}", "2000-02-23T00:00:00Z"),
-            "no end parameter": (ids, {"cursor_end_param": None}, {}, "?since=2000-02-23T00%3A00%3A00Z", "2000-02-23T00:00:00Z"),
-            "a placeholder": (ids, {**filled, "cursor_param": None, "cursor_end_param": None}, {}, "?q=2000-02-23T00%3A00%3A00Z..2000-03-01T00%3A00%3A00Z", "2000-02-23T00:00:00Z"),
+            "a boundary is ignored": (ids, {}, {"boundary": "1999-01-01T00:00:00Z", "cursorType": "timestamptz"}, "?since=2000-02-22T23%3A59%3A59Z", "2000-02-23T00:00:00Z"),
+            "no cursor type": (ids, {}, {}, "?since=2000-02-22T23%3A59%3A59Z", "2000-02-23T00:00:00Z"),
+            "the request's cursor type": (ids, {}, {"cursorType": "number"}, f"?since={unix - 1}", unix),
+            "the declared cursor": (ids + [("at", "timestamptz")], {"cursor_format": "unix"}, {}, f"?since={unix - 1}", "2000-02-23T00:00:00Z"),
+            "no end parameter": (ids, {"cursor_end_param": None}, {}, "?since=2000-02-22T23%3A59%3A59Z", "2000-02-23T00:00:00Z"),
+            "a placeholder": (ids, {**filled, "cursor_param": None, "cursor_end_param": None}, {}, "?q=2000-02-22T23%3A59%3A59Z..2000-03-01T00%3A00%3A00Z", "2000-02-23T00:00:00Z"),
         }
         for name, (columns, over, stream, query, low) in cases.items():
             with self.subTest(name):

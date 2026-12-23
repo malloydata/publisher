@@ -26,6 +26,8 @@ COLUMNS = {"id": "number", "note": "string", "updated_at": "timestamptz"}
 LOW, HIGH = datetime(2000, 1, 1, 12, 30, tzinfo=UTC), datetime(2000, 2, 1, 6, 0, tzinfo=UTC)
 START, END = "{incremental.start_value}", "{incremental.end_value}"
 TOKEN = "sekret-0123456789"
+# The option each of these paginators has no default for.
+NEEDED = {"page_number": {"base_page": 0}, "cursor": {"cursor_path": "cursors.next"}, "json_link": {"next_url_path": "next"}}
 # The rules a manifest pattern cannot say, as a case file a server in another language runs too.
 RULES = json.loads((Path(__file__).parent / "rest_api_rules.json").read_text())
 
@@ -83,7 +85,7 @@ class RestApiTests(Support):
 
     def settings(self, mock, paginator="single_page", **over):
         paginator = {"type": paginator} if isinstance(paginator, str) else paginator
-        return {"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": paginator, **over}
+        return {"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {**NEEDED.get(paginator["type"], {}), **paginator}, **over}
 
     def pull(self, settings, *, columns=COLUMNS, window=None, send_end=True, auth=None, secrets=None, hosts=None, preview=False):
         credential = None if auth is None else {"hosts": hosts or [urlsplit(settings["base_url"]).netloc], "auth": auth}
@@ -291,9 +293,76 @@ class RestApiTests(Support):
         mock = self.offset_api(6, hidden={2, 3})
         self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": 2, "total_path": "total", **paginator})), found)
 
-    def test_page_numbers_total_counts_pages_so_its_empty_page_ends_the_pull(self):
-        mock = self.pages(page(rows(1), total=30), page([], total=30))
-        self.assertEqual(self.pull(self.settings(mock, {"type": "page_number", "total_path": "total"})), rows(1))
+    @parametrize("base_page", [0, 1])
+    def test_page_numbers_total_counts_pages_and_an_empty_page_before_the_last_fails_naming_that_unit(self, base_page):
+        paginator = {"type": "page_number", "total_path": "total", "base_page": base_page}
+        for total in (3, 30):  # 30 rows, given as pages
+            mock = self.pages(page(rows(1), total=total), page([], total=total), page(rows(3), total=total))
+            code, message = self.code_of(self.settings(mock, paginator))
+            self.assertEqual(code, "source-error", message)
+            self.assertIn("total_path says there are more pages", message)
+            self.assertTrue(message.endswith("give paginator.total_path a count of pages, not of rows, or set paginator.stop_after_empty_page: false"), message)
+        for answers in ([page([], total=1)], [page([], total=0)], [page(rows(1), total=2), page([], total=2)], [page(rows(1), total=2), page([], total=None)]):
+            mock = self.pages(*answers)
+            self.assertEqual(self.pull(self.settings(mock, paginator)), rows(1) if len(answers) == 2 else [])
+
+    # --- rows that move while they are paged
+
+    @parametrize("paginator", [{"type": "offset", "limit": 1}, {"type": "page_number"}])
+    def test_a_total_that_falls_during_a_pull_fails_and_one_that_rises_does_not(self, paginator):
+        settings = {**paginator, "total_path": "total"}
+        for last in (page(rows(3), total=2), page(rows(3), total="2"), page([], total=2)):
+            mock = self.pages(page(rows(1), total=3), page(rows(2), total=3), last)
+            code, message = self.code_of(self.settings(mock, settings))
+            self.assertEqual(code, "source-error", message)
+            self.assertIn("total_path fell from 3 to 2", message)
+        mock = self.pages(page(rows(1), total=2), page(rows(2), total=3), page(rows(3), total=3))
+        self.assertEqual(self.pull(self.settings(mock, settings)), rows(1, 2, 3))
+        mock = self.pages(page(rows(1), total=3), page(rows(2), total=4), page(rows(3), total=3))
+        self.assertIn("total_path fell from 4 to 3", self.code_of(self.settings(mock, settings))[1])
+        mock = self.pages(page(rows(1), n=3), page(rows(2), n=2))  # a total it was not told of
+        self.assertEqual(self.pull(self.settings(mock, paginator)), rows(1, 2))
+
+    def test_totals_are_compared_within_one_range_only(self):
+        mock = self.pages(page(rows(1), total=1), page([], total=0))
+        settings = self.settings(mock, {"type": "offset", "limit": 1, "total_path": "total"})
+        self.assertEqual((self.pull(settings), self.pull(settings)), (rows(1), []))
+
+    @parametrize(
+        "paginator, extra, said",
+        [
+            ({"type": "offset", "limit": 1, "total_path": "total"}, {}, "paginator.total_path finds no number in a page"),
+            ({"type": "page_number", "total_path": "total"}, {"total": {"note": "LEAK"}}, "paginator.total_path finds no number in a page"),
+            ({"type": "offset", "limit": 1, "total_path": "total"}, {"total": "LEAK"}, "paginator.total_path finds no number in a page"),
+            ({"type": "offset", "limit": 1, "total_path": "total", "has_more_path": "more"}, {"total": 3}, "paginator.has_more_path finds no true or false in a page"),
+            ({"type": "page_number", "has_more_path": "more"}, {"more": "LEAK"}, "paginator.has_more_path finds no true or false in a page"),
+            ({"type": "cursor", "has_more_path": "more"}, {"more": {"note": "LEAK"}}, "paginator.has_more_path finds no true or false in a page"),
+        ],
+    )
+    def test_a_page_without_the_total_or_has_more_the_settings_name_fails_and_none_of_it_is_quoted(self, paginator, extra, said):
+        mock = self.pages(page([{"id": 1, "note": "LEAK"}], cursors={"next": "b"}, **extra))
+        with self.assertRaises(Exception) as failed:
+            self.pull(self.settings(mock, paginator))
+        causes = list(dlt_sync_support.causes(failed.exception, context=False))
+        self.assertEqual(dlt_sync.child_code(failed.exception), "source-error")
+        self.assertIn(said, str(causes[-1]))
+        self.assertNotIn("LEAK", " ".join(map(str, causes)))
+
+    def test_a_has_more_that_is_no_boolean_on_the_last_page_is_not_quoted_either(self):
+        mock = self.pages(page(rows(1), more=True), page([], more="LEAK"))
+        code, message = self.code_of(self.settings(mock, {"type": "page_number", "has_more_path": "more"}))
+        self.assertEqual((code, message), ("source-error", "paginator.has_more_path finds no true or false in a page"))
+
+    def test_a_cursor_from_the_last_row_reads_to_the_end(self):
+        """An API that takes the last row's id as its cursor sends no next one, so `has_more_path` says where it ends."""
+        ids = [1, 2, 3, 4, 5]
+
+        def respond(query, headers, mock):
+            after = [i for i in ids if i > int(query.get("starting_after", 0))]
+            return 200, {}, json.dumps({"data": rows(*after[:2]), "has_more": len(after) > 2}).encode()
+
+        paginator = {"type": "cursor", "cursor_path": "data[-1].id", "cursor_param": "starting_after", "has_more_path": "has_more"}
+        self.assertEqual(self.pull(self.settings(self.mock(respond), paginator, data_selector="data")), rows(*ids))
 
     # --- a data_selector walks one list, one row per element
 
@@ -529,31 +598,59 @@ class RestApiTests(Support):
 
     @parametrize(
         "selector, body",
-        [("items", {}), ("data.items", {"data": {}}), ("data.items[*]", {"data": {"other": 1}}), ("$.items", {"total": 0})],
+        [
+            ("items", {}),
+            ("data.items", {"data": {}}),
+            ("data.items[*]", {"data": {"other": 1}}),
+            ("$.items", {"total": 0}),
+            ("items", {"items": None}),
+            ("items[*]", {"items": None}),
+            ("data.edges[*].node", {"data": {"edges": None}}),
+            ("results[0].hits", {"results": [{"hits": None}]}),
+            ("$", None),
+            ("$[*]", None),
+        ],
     )
-    def test_missing_is_empty_passes_a_page_that_leaves_out_the_list_and_holds_its_parent(self, selector, body):
+    def test_missing_is_empty_passes_a_page_that_leaves_out_the_list_or_holds_null_for_it(self, selector, body):
         mock = self.pages((200, {}, json.dumps(body).encode()))
-        self.assertEqual(self.pull(self.settings(mock, data_selector=selector, missing_is_empty=True)), [])
+        settings = self.settings(mock, data_selector=selector)
+        self.assertEqual(self.pull({**settings, "missing_is_empty": True}), [])
+        with self.assertRaises(Exception) as failed:
+            self.pull({**settings, "base_url": self.pages((200, {}, json.dumps(body).encode())).base})
+        *_, cause = dlt_sync_support.causes(failed.exception, context=False)
+        self.assertIn("missing_is_empty", cause.fix)
+
+    @parametrize("paginator", ["single_page", "page_number", "cursor", "json_link", "header_link", {"type": "offset", "limit": 1, "total_path": "total"}])
+    def test_missing_is_empty_reads_a_204_as_an_empty_page(self, paginator):
+        for selector in ("items", "data.items[*]", "$", "$[*]", "results[0].hits"):
+            with self.subTest(selector):
+                mock = self.pages((204, {}, b""))
+                self.assertEqual(self.pull(self.settings(mock, paginator, data_selector=selector, missing_is_empty=True)), [])
+                self.assertEqual(len(mock.lines), 1)
 
     @parametrize(
         "selector, body",
         [
-            ("items", {"items": None}),
             ("data.items", {}),
             ("data.items", {"data": None}),
             ("data.items", {"data": []}),
             ("data.edges[*].node", {"data": {}}),
-            ("data", {"data": None}),
-            ("$", None),
+            ("items", None),
+            ("items[*]", {"items": [None]}),
+            ("data.edges[*].node", {"data": {"edges": [{"node": None}]}}),
             ("data[*].items", {"data": [{}, 5]}),
         ],
     )
-    def test_missing_is_empty_still_fails_a_null_or_a_page_without_the_parent(self, selector, body):
+    def test_missing_is_empty_still_fails_a_null_row_or_a_page_without_the_parent(self, selector, body):
         mock = self.pages((200, {}, json.dumps(body).encode()))
-        self.assertEqual(self.code_of(self.settings(mock, data_selector=selector, missing_is_empty=True))[0], "source-error")
+        with self.assertRaises(Exception) as failed:
+            self.pull(self.settings(mock, data_selector=selector, missing_is_empty=True))
+        *_, cause = dlt_sync_support.causes(failed.exception, context=False)
+        self.assertEqual(dlt_sync.child_code(failed.exception), "source-error")
+        self.assertNotIn("missing_is_empty", cause.fix)
 
     def test_an_answer_that_is_not_json_or_not_a_page_fails(self):
-        for status, body, said in ((200, b"<html>", "not UTF-8 JSON"), (204, b"", "not UTF-8 JSON"), (300, b'{"items": [{"id": 1}]}', "not a page"), (302, b'{"items": []}', "not a page")):
+        for status, body, said in ((200, b"<html>", "not UTF-8 JSON"), (204, b"", "answered 204, which holds no page"), (300, b'{"items": [{"id": 1}]}', "not a page"), (302, b'{"items": []}', "not a page")):
             with self.subTest(status=status):
                 mock = self.pages((status, {}, body))
                 code, message = self.code_of(self.settings(mock))
@@ -682,23 +779,23 @@ class RestApiTests(Support):
     @parametrize(
         "cursor_format, column, window, start, end",
         [
-            (None, "timestamptz", (LOW, HIGH), "2000-01-01T12:30:00Z", "2000-02-01T06:00:00Z"),
-            (None, "timestamp", (LOW, HIGH), "2000-01-01T12:30:00", "2000-02-01T06:00:00"),
-            (None, "date", (date(2000, 1, 1), date(2000, 2, 2)), "2000-01-01", "2000-02-02"),
-            (None, "number", (946729800, 949384800), 946729800, 949384800),
-            ("date", "timestamptz", (LOW, HIGH), "1999-12-31", "2000-02-03"),
-            ("date", "timestamptz", (LOW, datetime(2000, 2, 1, tzinfo=UTC)), "1999-12-31", "2000-02-02"),
-            ("date", "timestamp", (LOW, HIGH), "1999-12-31", "2000-02-03"),
-            ("date", "date", (date(2000, 1, 1), date(2000, 2, 2)), "2000-01-01", "2000-02-02"),
-            ("date", "number", (946729800, 949384800), "1999-12-31", "2000-02-03"),
-            ("rfc3339", "date", (date(2000, 1, 1), date(2000, 2, 2)), "2000-01-01T00:00:00Z", "2000-02-02T00:00:00Z"),
-            ("rfc3339", "number", (946729800, 949384800), "2000-01-01T12:30:00Z", "2000-02-01T06:00:00Z"),
-            ("unix", "timestamptz", (LOW, HIGH), 946729800, 949384800),
-            ("unix_ms", "timestamptz", (LOW, HIGH), 946729800000, 949384800000),
-            ("unix_ms", "number", (946729800, 949384800), 946729800000, 949384800000),
+            (None, "timestamptz", (LOW, HIGH), "2000-01-01T12:29:59Z", "2000-02-01T06:00:00Z"),
+            (None, "timestamp", (LOW, HIGH), "2000-01-01T12:29:59", "2000-02-01T06:00:00"),
+            (None, "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-31", "2000-02-02"),
+            (None, "number", (946729800, 949384800), 946729799, 949384800),
+            ("date", "timestamptz", (LOW, HIGH), "1999-12-30", "2000-02-03"),
+            ("date", "timestamptz", (LOW, datetime(2000, 2, 1, tzinfo=UTC)), "1999-12-30", "2000-02-02"),
+            ("date", "timestamp", (LOW, HIGH), "1999-12-30", "2000-02-03"),
+            ("date", "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-31", "2000-02-02"),
+            ("date", "number", (946729800, 949384800), "1999-12-30", "2000-02-03"),
+            ("rfc3339", "date", (date(2000, 1, 1), date(2000, 2, 2)), "1999-12-31T23:59:59Z", "2000-02-02T00:00:00Z"),
+            ("rfc3339", "number", (946729800, 949384800), "2000-01-01T12:29:59Z", "2000-02-01T06:00:00Z"),
+            ("unix", "timestamptz", (LOW, HIGH), 946729799, 949384800),
+            ("unix_ms", "timestamptz", (LOW, HIGH), 946729799999, 949384800000),
+            ("unix_ms", "number", (946729800, 949384800), 946729799999, 949384800000),
         ],
     )
-    def test_each_bound_is_sent_in_cursor_format_wherever_the_request_takes_it(self, cursor_format, column, window, start, end):
+    def test_each_bound_is_sent_in_cursor_format_with_the_start_one_unit_early_wherever_the_request_takes_it(self, cursor_format, column, window, start, end):
         mock = self.pages(page([]))
         settings = self.settings(
             mock,
@@ -730,7 +827,7 @@ class RestApiTests(Support):
         mock = self.pages(page([]))
         settings = self.settings(mock, cursor="at", params={"filter": f"{START}Z..{END}Z"})
         self.pull(settings, columns={"at": "timestamp"}, window=(LOW, HIGH))
-        self.assertEqual(query_of(mock.lines[0]), {"filter": "2000-01-01T12:30:00Z..2000-02-01T06:00:00Z"})
+        self.assertEqual(query_of(mock.lines[0]), {"filter": "2000-01-01T12:29:59Z..2000-02-01T06:00:00Z"})
 
     # --- the plan
 
@@ -868,7 +965,7 @@ class RestApiTests(Support):
             ("items", {"items": [None, {"id": 1}]}, "data_selector"),
             ("items", {"items": [1, 2]}, "data_selector"),
             ("items", {"items": "none"}, "data_selector"),
-            ("items", {"items": [[{"id": 1}], [{"id": 2}]]}, "point data_selector at the rows"),
+            ("items", {"items": [[{"id": 1}], [{"id": 2}]]}, "finds a list where a row should be"),
         ],
     )
     def test_a_selected_value_that_is_no_object_is_a_type_mismatch(self, selector, body, advice):
@@ -915,7 +1012,7 @@ class RestApiTests(Support):
                     self.pull(self.settings(mock, columns={name: "tags[0]"}), preview=True)
                 *_, cause = dlt_sync_support.causes(failed.exception, context=False)
                 self.assertEqual(dlt_sync.child_code(failed.exception), "type-mismatch")
-                self.assertIn(use, str(cause))
+                self.assertIn(use, cause.fix)
 
     def test_two_fields_for_one_column_are_a_type_mismatch(self):
         mock = self.pages(page([{"updatedAt": 1, "updated_at": 2}]))

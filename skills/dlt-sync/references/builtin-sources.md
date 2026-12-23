@@ -37,7 +37,15 @@ The file is downloaded whole, then read in pieces. Only a `200` is the file, aft
 
 ## `rest_api`
 
-A pull lands every row the API has for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short. A page holds at most 128 MiB decoded. A page or cursor the API repeats, and more than 1,000 empty pages in a row, fail it. Appendix L says how to choose `data_selector`, the paginator and the cursor.
+A pull lands every row the API gives for the range, or fails, except that `maximum_page` and `maximum_offset` cut it short. A page holds at most 128 MiB decoded. A page or cursor the API repeats, more than 1,000 empty pages in a row, and an empty page that `total_path` says is not the last, fail it. `total_path` counts rows under `offset`, and pages under `page_number`.
+
+**`offset` and `page_number` can miss a row that moves to a page already read while they page.** A `total_path` that falls during a pull fails it, and the next run is the retry; nothing else shows it. Use the API's own cursor if it has one. Else sort by what never changes, such as the created time or the id, and never by the time of the last update.
+
+**A cursor from the last row.** For an API that takes the last row's id as its cursor and sends no next one, set `paginator.cursor_path="data[-1].id"` and `paginator.has_more_path`, since the last page has a last row too.
+
+**`cursor` is the time a row last changed.** Under a `created` cursor, a row edited after it landed is never read again. The start is sent one unit of `cursor_format` early, since an API may give only what comes after it, and the child drops the rows outside the range. A pull whose rows all lack a cursor value is `type-mismatch`.
+
+Appendix L says how to choose `data_selector`, the paginator and the cursor.
 
 ## Adding a source
 

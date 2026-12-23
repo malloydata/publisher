@@ -8,7 +8,8 @@
               data_selector     the path to a page's rows: `$`, keys and single indexes, a key with other characters written `['a b']`,
                                 with at most one `[*]`. A page fails where it finds nothing, not even an empty list, or not one row in
                                 each element of the `[*]` list; an index reads that one element and no other
-              missing_is_empty  optional: a page that holds the selector's parent but not its last key is empty
+              missing_is_empty  optional: a page that holds the selector's parent but not its last key, or null
+                                for the list, is empty, and so is a 204
               columns           optional: column to the path of its field in a row, with no `[*]`; else the field whose snake_case name matches
               primary_key       optional: the merge key with a cursor, else the key of the replace
               cursor            optional: the column the request is bounded by; the stream is then merged
@@ -18,14 +19,18 @@
                                 and a `*_body_path` is keys joined by dots
     secrets:  the fields of a bearer, api_key, http_basic or oauth2_client_credentials credential; only the session reads them
 
-The bounds may also stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and
-`{incremental.end_value}`. The module fills them in and gives dlt no `incremental`, whose comparison of a row's value
-as text drops rows; the child drops the rows outside a range itself. Every other brace is sent as written.
+A start is sent one unit of `cursor_format` early, since an API may give only what comes after it. The bounds may also
+stand in a string of `params`, `headers` or `json` as `{incremental.start_value}` and `{incremental.end_value}`. The
+module fills them in and gives dlt no `incremental`, whose comparison of a row's value as text drops rows; the child
+drops the rows outside a range itself. Every other brace is sent as written.
 
-A pull lands every row the API has for the range or fails: each row is an object that holds a declared column, and a
+A pull lands every row the API gives for the range or fails: each row is an object that holds a declared column, and a
 paginator that would loop, read more than EMPTY_PAGES_MAX pages in a row with no rows, or stop while `has_more_path`
-reads true, fails it. So does `offset` where a page under `limit`, before any full one, is followed by another or has
-more after it by `has_more_path` or `total_path`, and where an empty page ends the pull below `total_path`.
+reads true, fails it. So does an empty page that ends the pull below `total_path`, which counts rows under `offset` and
+pages under `page_number`, and `offset` where a page under `limit`, before any full one, is followed by another or has
+more after it by `has_more_path` or `total_path`.
+`offset` and `page_number` count from the front, so a row that moves to a page already read is missed: a `total_path`
+that falls fails the pull, and nothing else shows it.
 Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: without them a page the API caps or empties can read as the end.
 A page the API cuts short after a full one, for its size say, reads as hidden rows, so the rows it left out are not read: keep `limit` low enough that it cuts none.
 `maximum_page` and `maximum_offset` truncate: a pull that reaches one passes, with the rows after it left out.
@@ -72,6 +77,7 @@ PAGE_MAX_BYTES = 128 << 20
 EMPTY_PAGES_MAX = 1000
 # A bound written inside a request cannot be left out, so a pull with no boundary starts here.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+UNITS = {"rfc3339": timedelta(seconds=1), "date": timedelta(days=1), "unix": timedelta(seconds=1), "unix_ms": timedelta(milliseconds=1)}
 
 
 def _any_case(word: str) -> str:
@@ -109,6 +115,10 @@ BODY_PATH = r"^[A-Za-z_@][A-Za-z0-9_@-]*(?:\.[A-Za-z_@][A-Za-z0-9_@-]*)*$"
 
 def _default(value: Any, *paginators: str, unless: str | None = None) -> dict[str, Any]:
     return {"value": value, "when": {"type": list(paginators), **({unless: None} if unless else {})}}
+
+
+def _required(paginator: str) -> dict[str, Any]:
+    return {"required": True, "when": {"type": [paginator]}}
 
 
 def _option(kind: str, *defaults: Mapping[str, Any], **rule: Any) -> dict[str, Any]:
@@ -165,11 +175,11 @@ MANIFEST: dict[str, Any] = {
             "additionalProperties": False,
             "properties": {
                 "type": {"type": "string", "enum": list(PAGINATORS)},
-                "base_page": _option("integer", _default(0, "page_number"), minimum=0),
+                "base_page": _option("integer", _required("page_number"), minimum=0),
                 "page": _option("integer", {"from": "base_page", "when": {"type": ["page_number"]}}, minimum=0),
                 "page_param": _option("string", _default("page", "page_number", unless="page_body_path"), **_PARAM_OPTION),
                 "page_body_path": _option("string", _default(None, "page_number"), **_BODY_OPTION),
-                "limit": _option("integer", {"required": True, "when": {"type": ["offset"]}}, minimum=1),
+                "limit": _option("integer", _required("offset"), minimum=1),
                 "offset": _option("integer", _default(0, "offset"), minimum=0),
                 "offset_param": _option("string", _default("offset", "offset", unless="offset_body_path"), **_PARAM_OPTION),
                 "offset_body_path": _option("string", _default(None, "offset"), **_BODY_OPTION),
@@ -180,12 +190,12 @@ MANIFEST: dict[str, Any] = {
                 "maximum_offset": _option("integer", _default(None, "offset"), minimum=1),
                 "stop_after_empty_page": _option("boolean", _default(True, "page_number", "offset"), _default(False, "cursor")),
                 "has_more_path": _option("string", _default(None, "page_number", "offset", "cursor"), **_FIELD_OPTION),
-                "cursor_path": _option("string", _default("cursors.next", "cursor"), **_FIELD_OPTION),
+                "cursor_path": _option("string", _required("cursor"), **_FIELD_OPTION),
                 "cursor_param": _option("string", _default("cursor", "cursor", "header_cursor", unless="cursor_body_path"), **_PARAM_OPTION),
                 "cursor_body_path": _option("string", _default(None, "cursor"), **_BODY_OPTION),
                 "cursor_key": _option("string", _default("next", "header_cursor"), **_TEXT_OPTION),
                 "links_next_key": _option("string", _default("next", "header_link"), **_TEXT_OPTION),
-                "next_url_path": _option("string", _default("next", "json_link"), **_FIELD_OPTION),
+                "next_url_path": _option("string", _required("json_link"), **_FIELD_OPTION),
             },
         },
     },
@@ -244,11 +254,11 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
         unfit = next((c for c in columns if not c.strip() or _NAMING.normalize_identifier(c) != c), None)
         if unfit is not None:
             use = _NAMING.normalize_identifier(unfit) if unfit.strip() else "a name with a letter or digit"
-            raise dlt_sync_support.mismatch(f"columns.{unfit} is not a column name in snake_case: name it {use}")
+            raise Refusal(f"columns.{unfit} is not a column name in snake_case", f"name it {use}", "type-mismatch")
     else:
         undeclared = next((column for column in columns if column not in request.columns), None)
         if undeclared is not None:
-            raise dlt_sync_support.mismatch(f"columns.{undeclared} is a column the stream's type does not declare")
+            raise Refusal(f"columns.{undeclared} is a column the stream's type does not declare", "declare it, or remove the entry", "type-mismatch")
     _refuse_what_the_credential_sends(settings, _paginator_options(paginator), credential.sends)
     params = dict(settings.get("params", {}))
     text, typed = _bounds(request, params)
@@ -284,8 +294,9 @@ def _bounds(request: dlt_sync_support.PullRequest, params: dict[str, Any]) -> tu
     cursor_format = settings.get("cursor_format") or next(case["value"] for case in _SETTINGS["cursor_format"]["defaults"] if kind in case["when"]["$cursorType"])
     low, high = request.window
     # An API may read a date in its own zone, so one made from a time is a day wider; the child drops what falls outside.
-    margin = timedelta(days=0 if kind == "date" else 1)
-    start = _bound(EPOCH, cursor_format, kind) if low is None else _bound(low, cursor_format, kind, -margin)
+    margin = timedelta(days=1 if cursor_format == "date" and kind != "date" else 0)
+    # An API may send only what comes after its start, which would lose the rows on it for good.
+    start = _bound(EPOCH, cursor_format, kind) if low is None else _bound(low, cursor_format, kind, -margin - UNITS[cursor_format])
     end = _bound(high, cursor_format, kind, margin, upper=True)
     if low is not None and "cursor_param" in settings:
         params[settings["cursor_param"]] = str(start)
@@ -306,10 +317,11 @@ def _bound(value: int | date | datetime, cursor_format: str, kind: str, margin: 
         if upper and moment.time() != time():
             day += timedelta(days=1)
         return (day + margin).isoformat()
+    moment += margin
     if cursor_format == "rfc3339":
         # A `timestamp` column holds no zone, so its bound is written with none.
         return moment.replace(tzinfo=None).isoformat() if kind == "timestamp" else moment.isoformat().replace("+00:00", "Z")
-    return int(moment.timestamp()) * (1000 if cursor_format == "unix_ms" else 1)
+    return (moment - EPOCH) // UNITS[cursor_format]
 
 
 def _strings(value: Any, key: bool = False) -> Iterator[tuple[str, bool]]:
@@ -379,8 +391,6 @@ def _paginator_options(paginator: Mapping[str, Any]) -> dict[str, Any]:
             if cases[0].get("required"):
                 raise Refusal(f"paginator.{name} is needed by the {kind} paginator", "set it")
             options[name] = options[cases[0]["from"]] if "from" in cases[0] else cases[0]["value"]
-    if "page" in given and "base_page" not in given:  # dlt counts `total_path` from base_page, not from page
-        raise Refusal("paginator.base_page, the number of the first page, is needed beside paginator.page", "set paginator.base_page")
     return options
 
 
@@ -406,6 +416,7 @@ class _Checked(BasePaginator):
         self._rows = 0  # in the last page
         self._empty = 0  # pages in a row with no rows
         self._short: int | None = 0  # the rows of an offset page under `limit`; None once a page holds `limit`
+        self._total: int | None = None  # what `total_path` last read
 
     @property
     def has_next_page(self) -> bool:
@@ -424,7 +435,21 @@ class _Checked(BasePaginator):
         if counts and data and not self._new(self._read, data):
             raise self._repeats()
         offset = self.paginator.current_value if isinstance(self.paginator, OffsetPaginator) else None
-        self.paginator.update_state(response, data)  # first, as it refuses a total or a has_more it cannot read
+        total = self._says("total_path", int)
+        if total is not None:
+            if self._total is not None and total < self._total:
+                raise Refusal(
+                    f"total_path fell from {self._total} to {total} during the pull, so a row not yet read may have moved to a page already read",
+                    "run again; if it keeps falling, use the API's own cursor, or sort by a field that never changes",
+                )
+            self._total = total
+        try:
+            self.paginator.update_state(response, data)
+        except ValueError:  # a total or a has_more dlt cannot read, whose message quotes the page
+            option = "total_path" if total is None and getattr(self.paginator, "total_path", None) else "has_more_path"
+            if getattr(self.paginator, option, None) is None:
+                raise
+            raise self._unreadable(option) from None
         if offset is not None and data:
             self._check_limit(offset)
         if isinstance(self.paginator, BaseReferencePaginator) and not self.paginator._next_reference:
@@ -450,7 +475,7 @@ class _Checked(BasePaginator):
             return
         if self._rows >= limit:  # only this shows the API takes the limit: a longer short page may be a cap less hidden rows
             self._short = None
-        elif self._short or self._says_more() or self._total_past(offset + self._rows):
+        elif self._short or self._says_more() or (self._total or 0) > offset + self._rows:
             most = max(self._short, self._rows)
             raise Refusal(f"the API returned {most} rows for limit={limit}; set paginator.limit to {most}", "set paginator.limit to at most what the API returns")
         else:
@@ -458,29 +483,39 @@ class _Checked(BasePaginator):
 
     def _refuse_more(self) -> None:
         """Fails a stop the source says is short of its rows."""
+        pager, unit = self.paginator, "rows"
+        after_empty = not self._rows and getattr(pager, "stop_after_empty_page", False)
+        fix = "set paginator.stop_after_empty_page: false" if after_empty else "fix the paginator's settings"
         said = "has_more_path" if self._says_more() else None
-        # `page_number`'s total counts pages, and authors who give it an item count end on the empty page.
-        if said is None and not self._rows and isinstance(self.paginator, OffsetPaginator) and self._total_past(self.paginator.current_value):
-            said = "total_path"
+        total = None if said or self._rows else self._says("total_path", int)
+        if total is not None:
+            # An empty page is short of a count of rows where it starts below it, and of a count of pages where it is not the last.
+            if isinstance(pager, OffsetPaginator):
+                said = "total_path" if total > pager.current_value else None
+            elif total > pager.current_value - pager.base_index + 1:
+                said, unit, fix = "total_path", "pages", f"give paginator.total_path a count of pages, not of rows, or {fix}"
         if said:
-            after_empty = not self._rows and getattr(self.paginator, "stop_after_empty_page", False)
-            fix = "set paginator.stop_after_empty_page: false" if after_empty else "fix the paginator's settings"
-            raise Refusal(f"{said} says there are more rows, and the paginator stops here: {fix}", fix)
+            raise Refusal(f"{said} says there are more {unit}, and the paginator stops here: {fix}", fix)
 
-    def _says(self, option: str) -> Any:
-        """What the paginator's `option` path finds in the last page, or None."""
+    def _says(self, option: str, kind: Any = lambda value: value) -> Any:
+        """What the paginator's `option` path finds in the last page as `kind`, or None where it finds nothing that is one."""
         path = getattr(self.paginator, option, None)
-        return next(iter(jsonpath.find_values(path, self._response.json())), None) if path else None
+        found = next(iter(jsonpath.find_values(path, self._response.json())), None) if path else None
+        try:
+            return None if found is None else kind(found)
+        except (TypeError, ValueError):
+            return None
 
     def _says_more(self) -> bool:
         more = self._says("has_more_path")
-        return more is not None and str2bool(str(more))
-
-    def _total_past(self, offset: int) -> bool:
         try:
-            return int(self._says("total_path")) > offset
-        except (TypeError, ValueError):  # no total_path, or a total that is no number, which dlt refuses on a page with rows
-            return False
+            return more is not None and str2bool(str(more))
+        except ValueError:  # which quotes it
+            raise self._unreadable("has_more_path") from None
+
+    @staticmethod
+    def _unreadable(option: str) -> Exception:
+        return Refusal(f"paginator.{option} finds no {'number' if option == 'total_path' else 'true or false'} in a page", f"point paginator.{option} at a field every page holds")
 
     def _new_request(self, request: Any) -> bool:
         return self._new(self._sent, [request.url, request.params or None, request.json])  # a followed link leaves None where the first sent {}
@@ -531,20 +566,24 @@ def _page_check(selector: Any, missing_is_empty: bool) -> Any:
             return
         if not 200 <= response.status_code < 300:
             raise Refusal(f"the source answered {response.status_code}, which is not a page")
+        no_content = response.status_code == 204
+        if no_content and not missing_is_empty:
+            raise Refusal("the source answered 204, which holds no page", "set missing_is_empty if that is how it sends an empty list")
         try:
             # A number a double would round stays as written.
-            body = json.loads(response.content.decode("utf-8-sig"), parse_float=dlt_sync_support.exact_float, parse_constant=dlt_sync_support.refuse_constant)
+            body = None if no_content else json.loads(response.content.decode("utf-8-sig"), parse_float=dlt_sync_support.exact_float, parse_constant=dlt_sync_support.refuse_constant)
         except ValueError:
             raise Refusal("the source's answer is not UTF-8 JSON") from None
         response.json = lambda **_: body  # dlt and each paginator read this parse
         found = [match.value for match in selector.find(body)]
         listed = [] if walked is None else [match.value for match in walked.find(body)]
+        null = (found if walked is None else listed) == [None]  # which dlt reads as no rows
         # So the paginator counts what the API pages: a missing match is a row short, and dlt takes a lone list match for the page.
-        if listed and (not isinstance(listed[0], list) or len(found) != len(listed[0]) or any(isinstance(value, list) for value in found)):
+        if listed and not null and (not isinstance(listed[0], list) or len(found) != len(listed[0]) or any(isinstance(value, list) for value in found)):
             raise Refusal("data_selector does not find one row in each element of a list", "end it at the list the API pages, and land a list inside a row as a `string` column")
-        empty = not found and (listed == [[]] or (missing_is_empty and _leaves_out_the_list(selector, body)))
-        if found == [None] or not (found or empty):
-            raise Refusal("data_selector finds nothing in a page, not even an empty list", "point it at the rows, or set missing_is_empty")
+        empty = listed == [[]] or (missing_is_empty and (no_content or null or (not found and _leaves_out_the_list(selector, body))))
+        if not empty and found in ([], [None]):
+            raise Refusal("data_selector finds nothing in a page, not even an empty list", "point it at the rows" + ("" if missing_is_empty else ", or set missing_is_empty"))
 
     return check
 
@@ -567,7 +606,7 @@ def _columns(row: Any, columns: Mapping[str, str], paths: Mapping[str, Any], pre
     """The row as declared column to value (in a preview, every column): by the column's JSONPath, else the field whose snake_case name it is."""
     if not isinstance(row, dict):
         found = "a list" if isinstance(row, list) else "no object"
-        raise dlt_sync_support.mismatch(f"data_selector finds {found} where a row should be: point data_selector at the rows")
+        raise Refusal(f"data_selector finds {found} where a row should be", "point data_selector at the rows", "type-mismatch")
     named: dict[str, list[Any]] = {}
     for name, value in row.items():
         if name.strip():  # dlt's naming takes no blank name
@@ -583,5 +622,5 @@ def _columns(row: Any, columns: Mapping[str, str], paths: Mapping[str, Any], pre
         if found:
             cut[column] = found[0]
     if not cut:
-        raise dlt_sync_support.mismatch("a row holds none of the declared columns: point data_selector at the rows, or name their fields in columns")
+        raise Refusal("a row holds none of the declared columns", "point data_selector at the rows, or name their fields in columns", "type-mismatch")
     return cut

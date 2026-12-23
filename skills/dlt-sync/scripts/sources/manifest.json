@@ -141,7 +141,7 @@
             "base_page": {
               "defaults": [
                 {
-                  "value": 0,
+                  "required": true,
                   "when": {
                     "type": [
                       "page_number"
@@ -200,7 +200,7 @@
             "cursor_path": {
               "defaults": [
                 {
-                  "value": "cursors.next",
+                  "required": true,
                   "when": {
                     "type": [
                       "cursor"
@@ -316,7 +316,7 @@
             "next_url_path": {
               "defaults": [
                 {
-                  "value": "next",
+                  "required": true,
                   "when": {
                     "type": [
                       "json_link"

@@ -2758,6 +2758,9 @@ class ChildMainTests(unittest.TestCase):
         for columns, said, code in (
             (base + (("Order Id", "number"),), "column 'Order Id' is not an ingest identifier", "type-mismatch"),
             (base + (("a-b", "string"),), "column 'a-b' is not an ingest identifier", "type-mismatch"),
+            (base + (("region__c", "string"),), "(fix: declare it region_c, or rename the field in the source)", "type-mismatch"),
+            (base + (("class_", "string"),), "(fix: declare it classx, or rename the field in the source)", "type-mismatch"),
+            (base + (("a__v_text", "string"),), "(fix: declare it a_v_text, or rename the field in the source)", "type-mismatch"),
             (base + wide, f"would have {dlt_sync.MAX_COLUMNS + 1} columns, over the limit of {dlt_sync.MAX_COLUMNS}", "type-mismatch"),
         ):
             self.fake.pulls.clear()

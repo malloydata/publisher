@@ -106,7 +106,7 @@ components:
       properties:
         name:
           type: string
-          pattern: "^[a-z_][a-z0-9_]{0,62}$"
+          pattern: "^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$"
         type:
           description: The stream's top-level fields, in Malloy's names, which the child hints and stages.
           type: array
@@ -116,7 +116,11 @@ components:
             required: [name, type]
             properties:
               name:
+                description: >-
+                  A name dlt's snake_case leaves as it is, since a row's field is matched after it: no `__`, and no `_`
+                  at the end. Any other is `type-mismatch` before the first range.
                 type: string
+                pattern: "^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$"
               type:
                 $ref: "#/components/schemas/ColumnType"
         cursorType:

@@ -3,6 +3,7 @@
 
     uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_behavior_test
 """
+import itertools
 import json
 import os
 import shutil
@@ -352,6 +353,20 @@ class DltBehaviorTests(unittest.TestCase):
             dlt_sync.check_columns(files[0].columns, (), dlt_sync.Spec("shouting", "replace", (), None))
         self.assertIn("reserves", str(refused.exception))
         self.assertEqual(refused.exception.code, "type-mismatch")
+
+    def test_a_column_name_is_an_identifier_exactly_when_snake_case_keeps_it(self):
+        """The host holds a declared name to the pattern alone, with no Python to normalise it."""
+        normalize = dlt_sync.snake_case()
+        for size in range(1, 7):
+            for name in map("".join, itertools.product("a1_", repeat=size)):
+                if not name[0].isdigit():
+                    self.assertEqual(bool(dlt_sync.IDENTIFIER.fullmatch(name)), normalize(name) == name, name)
+                    if normalize(name) != name:
+                        with self.assertRaises(dlt_sync.Refusal) as refused:
+                            dlt_sync.check_columns({name: "string"}, (), dlt_sync.Spec("s", "replace", (), None), declared=True)
+                        self.assertEqual(refused.exception.fix, f"declare it {normalize(name)}, or rename the field in the source")
+        for name, taken in (("a" * 63, True), ("a" * 64, False), ("a" * 62 + "_", False), ("a\n", False), ("", False), ("1a", False), ("A", False)):
+            self.assertEqual(bool(dlt_sync.IDENTIFIER.fullmatch(name)), taken, name)
 
     def test_an_arrow_json_column_is_staged_as_json(self):
         import pyarrow as pa

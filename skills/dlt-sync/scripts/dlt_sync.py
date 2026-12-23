@@ -118,10 +118,13 @@ MAX_COLUMNS = 300
 MAX_KEY_COLUMNS = 16
 LOOKBACK = timedelta(hours=1)
 FLOOR = datetime(2000, 1, 1, tzinfo=UTC)
-IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
-IDENTIFIER_TEXT = "lowercase letters, digits and underscores, at most 63"
+# What dlt's snake_case leaves as it is: a declared name it would change matches no field of a row.
+IDENTIFIER = re.compile(r"^(?!.*__)(?!.*_$)[a-z_][a-z0-9_]{0,62}$")
+IDENTIFIER_TEXT = "lowercase letters, digits and single underscores, at most 63, with none at the end"
+STAGED_COLUMN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")  # a pull with no declared type keeps a `__` in a field's own name
 RESERVED_COLUMNS = ("file_row_number", "rowid")  # what Publisher's keyed merge calls a staged row (storage_table_load.ts RESERVED_NAMES), which admin loads refuse
 RESERVED_COLUMN_PREFIX = "__publisher_"
+VALUE_FIX = "declare a type that holds the value (`string` takes any scalar)"
 ADD_MAP_EXAMPLE = "resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
 
 REWRITE_BATCH_ROWS = 65_536
@@ -232,24 +235,26 @@ def cursor_kind(arrow_type: str) -> str:
     )
 
 
-def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec, limit: int = MAX_COLUMNS) -> None:
-    """Rules on a run's staged columns (name to Arrow type), the cursor's type among them."""
+def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec, limit: int = MAX_COLUMNS, declared: bool = False) -> None:
+    """Rules on a run's staged columns (name to Arrow type), the cursor's type among them, or on the ones its type declares."""
     for name in columns:
-        if not IDENTIFIER.fullmatch(name):
-            raise Refusal(f"column {name!r} is not an ingest identifier ({IDENTIFIER_TEXT})", "rename the field in the source", "type-mismatch")
         if name in RESERVED_COLUMNS or name.startswith(RESERVED_COLUMN_PREFIX):
             raise Refusal(f"column {name!r} is a name Publisher's keyed merge reserves", "rename the field in the source", "type-mismatch")
-        if "__v_" in name:
+        if "__v_" in name and not declared:
             raise Refusal(
                 f"column {name!r} is a variant: a field changed type within this run",
                 "make the field one type in an add_map (dlt would otherwise split it into one column per type)",
                 "type-mismatch",
             )
+        if not (IDENTIFIER if declared else STAGED_COLUMN).fullmatch(name):
+            landed = re.sub("_+", "_", re.sub("_+$", lambda end: "x" * len(end[0]), name))  # what snake_case makes of underscores
+            fix = f"declare it {landed}, or rename the field in the source" if declared and IDENTIFIER.fullmatch(landed) else "rename the field in the source"
+            raise Refusal(f"column {name!r} is not an ingest identifier ({IDENTIFIER_TEXT})", fix, "type-mismatch")
     total = len(set(stored) | set(columns))
     if total > limit:
         raise Refusal(
             f"stream {spec.stream} would have {total} columns, over the limit of {limit}",
-            "drop fields in an add_map, or keep nested records in one JSON column",
+            "drop fields, or keep nested records in one JSON column",
             "type-mismatch",  # the declared type's width, which the load caps too: a model fix, so it backs off
         )
     if spec.cursor in columns:
@@ -275,7 +280,7 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
         if found:
             return Refusal(f"a column changed type within this run: {found}", "make the field one type in an add_map")
     if chain and chain[-1][0] == "Refusal":  # the child's own conversion rule, raised while dlt pulled the rows
-        return Refusal(chain[-1][1], "declare a type that holds the value (`string` takes any scalar), or convert it in the source with an `add_map`")
+        return Refusal(chain[-1][1], f"{VALUE_FIX}, or convert it in the source with an `add_map`")
     return Refusal(f"dlt failed: {chain[-1][0] if chain else 'error'}: {innermost}", RERUN_FIX)
 
 
@@ -1596,8 +1601,8 @@ def extract_stream(
             raise
         causes = list(support.causes(error, context=False))  # a `from None` cause keeps a context that says nothing
         inner = causes[-1]
-        if type(inner) is Refusal and inner.code != "type-mismatch":  # raised while dlt pulled: its own message and fix stand
-            refusal = Refusal(str(inner), inner.fix)
+        if type(inner) is Refusal and (builtin or inner.code != "type-mismatch"):  # raised while dlt pulled: its own message and fix stand
+            refusal = Refusal(str(inner), inner.fix or (VALUE_FIX if inner.code == "type-mismatch" else None))
         else:
             refusal = explain_failure([(type(cause).__name__, str(cause)) for cause in causes])
             fix = next((found for cause in reversed(causes) if (found := getattr(cause, "fix", None))), None)
@@ -1686,11 +1691,13 @@ class CursorRows:
         self.cursor, self.normalize = cursor, normalize
         self.far_after = (as_of + timedelta(days=365)).timestamp()
         self.far = self.near = False  # over all ranges: a `number` cursor more than a year past asOf, and any other row
+        self.null = self.valued = False  # over all ranges: a row with no cursor value, and one with
 
     def keeps(self, value: Any, window: tuple[Any, Any]) -> bool:
         if value is None or value != value:  # a NaN is a NULL
-            self.near = True
+            self.near = self.null = True
             return True
+        self.valued = True
         if isinstance(value, float) and value > self.far_after:
             self.far = True
         else:
@@ -1717,6 +1724,10 @@ class CursorRows:
     def none_in_reach(self) -> bool:
         """Every row the source gave is more than a year past asOf: a `number` cursor that is not in unix seconds."""
         return self.far and not self.near
+
+    def none_valued(self) -> bool:
+        """The source gave rows and not one has a cursor value, so nothing held them to a range and the next pull has no boundary."""
+        return self.null and not self.valued
 
 
 def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Collection[str]) -> tuple[Any, dict[str, str], list[str]]:
@@ -1921,7 +1932,7 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
             if column not in stream.columns:
                 raise Refusal(f"{column} is not among the declared fields of {stream.name}", "declare it in the source's type", "type-mismatch")
     if stream.columns:
-        check_columns(stream.columns, stream.stored, replace(spec, cursor=None))  # the rules `check_range` applies to what a pull staged, on what the type declares
+        check_columns(stream.columns, stream.stored, replace(spec, cursor=None), declared=True)  # the rules `check_range` applies to what a pull staged, on what the type declares
     open_start = found.facts is None  # a built-in's first pull has no lower bound, so no older row is dropped
     if spec.mode == "replace":
         return None, [(None if open_start else to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
@@ -2006,6 +2017,8 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
             staged = pull(asked, window, f"{stream.name}.r{index}")
             if index == len(ranges) - 1 and stream.boundary is None and found.held and found.held.none_in_reach():
                 raise mismatch(f"every {spec.cursor} is more than a year after asOf, so the cursor is not in unix seconds")
+            if index == len(ranges) - 1 and found.held and found.held.none_valued():
+                raise Refusal(f"no row has a value for the cursor {spec.cursor}", "point that column at the field that holds it", "type-mismatch")
             objects = check_range(run, stream, spec, staged)
             left_out = {"omitted": found.omitted} if run.preview else {}
             wire.emit("range_complete", stream=stream.name, range=index, **{"from": low, "to": high}, objects=objects, **left_out)
