@@ -1618,6 +1618,13 @@ class ScrubTests(unittest.TestCase):
         for text in written:
             self.assertRegex(dlt_sync.scrub(text, [secret]), r"^['\"]?(it\\'s )?\*\*\*.{0,4}$", text)
 
+    def test_a_secret_is_masked_as_json_text_inside_json_text_writes_it(self):
+        for secret in ('tok"en-0123456789', "tok\\en-0123456789", "tok\u00e9n-0123456789"):
+            for ascii_only in (True, False):
+                text = json.dumps({"sent": json.dumps({"k": secret}, ensure_ascii=ascii_only)}, ensure_ascii=False)
+                with self.subTest(text):
+                    self.assertEqual(dlt_sync.scrub(text, [secret]).count("***"), 1, text)
+
     def test_a_short_secrets_encodings_do_not_blank_ordinary_text(self):
         secret = "a b/c"
         text = f"{quote(secret, safe='')} {quote_plus(secret)} {base64.b64encode(secret.encode()).decode()}"
@@ -2160,6 +2167,7 @@ class PreviewTableTests(unittest.TestCase):
             "date": (["2024-01-02", None], "date", "date32[day]"),
             "mixed": (["2024-01-02", "soon"], "string", "string"),
             "all null": ([None, None], "string", "string"),
+            "a time UTC cannot hold": (["0001-01-01T00:00:00+01:00"], "string", "string"),
         }
         for name, (values, kind, arrow) in cases.items():
             with self.subTest(name):
@@ -2221,6 +2229,16 @@ class PreviewTableTests(unittest.TestCase):
         with self.assertRaises(Refusal) as refused:
             self.table([{"a": secret}], forms=[secret])
         self.assertEqual(refused.exception.code, "secret-in-rows")
+
+    def test_two_fields_of_one_name_are_a_type_mismatch(self):
+        with self.assertRaises(Refusal) as refused:
+            self.table([{"userName": 1, "user_name": 2}])
+        self.assertEqual(refused.exception.code, "type-mismatch")
+
+    def test_the_byte_bound_is_16_mib(self):
+        rows, seen = self.source(50, lambda i: {"blob": "x" * (1 << 20)})
+        self.table(rows)
+        self.assertEqual(seen["asked"], 16)
 
     def test_an_extension_column_is_typed_by_its_values(self):
         import pyarrow as pa

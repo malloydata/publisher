@@ -362,10 +362,11 @@ the child.
   model and the credential from the environment's config, so a nested `json` body or an `auth` needs no second form. The
   author starts from the tag and a type with one field, such as `type: OrdersT is { id :: string }`: preview skips the
   finding that a type lacks the key or cursor. The child stages every field the source sends, up to 1,000 rows or
-  128 MiB, asking for the last seven days when the tag has a `cursor` and dropping no row outside them. A field the type
+  16 MiB, asking for the last seven days when the tag has a `cursor` and dropping no row outside them. A field the type
   does not declare takes the first of `boolean`, `number` (never read from text), `timestamptz`, `timestamp` and `date`
-  that every sampled value fits, else `string`, and a nested one is JSON. A field that no type holds, such as a
-  timestamp with nanoseconds, fails the preview. The command reads the columns and their types from that file, deletes
+  that every sampled value fits, else `string`, and a nested one is JSON. A timestamp or time finer than a
+  microsecond is a `string`; one inside a nested value can't be read, and fails the preview as it fails a pull of that
+  file. The command reads the columns and their types from that file, deletes
   it, and prints each stream's `type:` block, tag and source line, ready to paste, with a nested field as a comment to
   map with `columns`. A field that holds a secret is left out and named with the reason, where a pull that declares it
   fails (§7), and a secret in a field's name fails the preview. It prints row values only with `--rows`, since they
@@ -735,7 +736,7 @@ startup; one child runs at a time per Publisher process.
 | `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
-| `preview` | absent in a pull; `true` from `dlt preview`: stage one range, stopping at 1,000 rows or 128 MiB and dropping no row outside the range, with every field the source sends and not only the declared ones, less any that holds a secret, which it names (§6). A secret in a field's name fails it |
+| `preview` | absent in a pull; `true` from `dlt preview`: stage one range, stopping at 1,000 rows or 16 MiB and dropping no row outside the range, with every field the source sends and not only the declared ones, less any that holds a secret, which it names (§6). A secret in a field's name fails it |
 
 | Event `type` (names pending, [Decision 3](external-pipelines.md#7-open-decisions)) | Fields | Meaning |
 |---|---|---|
@@ -951,7 +952,7 @@ source: issues is lake.virtual('tracker.issues')::IssueT
 | `json { … }` | with `POST` only: the body, as nested tag values. A number is a number, `@true` and `@false` are booleans, and a bare `true` is refused, since the parser reads it as text |
 | `data_selector` | required; a JSONPath to the rows: `$` (the whole body), keys and single indexes, with at most one `[*]`. dlt guesses without one. Filters, slices, `..`, unions and a second `[*]` are refused. With `[*]`, each element of that list must give one row, or the page fails: elements that are lists, and a map of rows, can't be selected that way. For a list inside each row, select the outer list and land the inner one as a `string` column. An index reads that one element only. A page where it finds nothing, not even an empty list, fails the range `source-error`, since an API can answer `200` with only an error |
 | `missing_is_empty` | `@true` for an API that leaves out an empty list: a page that holds the selector's parent but not its last key is then empty. Default false, since such an API's error can look the same |
-| `columns.<column>` | a JSONPath in the row, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch`, as does a row that holds none of the declared columns. A name the type does not declare is refused |
+| `columns.<column>` | a JSONPath in the row, for a column whose field is nested or named otherwise. Without it, a column takes the field whose snake_case name matches. No match is a field not sent; two or more fail `type-mismatch`, as does a row that holds none of the declared columns. A name the type does not declare is refused; a preview, whose columns are what the author will declare, refuses only one that is not in snake_case |
 | `primary_key` | a column or a list. With `cursor` it is the merge key; alone it keys the replace |
 | `cursor` | the column whose bounds the request carries; it means merge, and needs `primary_key`. A `number` cursor is whole unix seconds |
 | `cursor_param`, `cursor_end_param` | the parameters the bounds go in. Or the bounds are written in the request, below. A `cursor` needs `cursor_param` or a start placeholder: an end alone is refused |

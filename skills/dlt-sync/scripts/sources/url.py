@@ -764,7 +764,7 @@ def _names(header: Iterable[Any], assigned: dict[str, str] | None = None) -> lis
     """
     keyed = assigned is not None
     assigned = assigned if assigned is not None else {}
-    taken = {_NAMING.normalize_path(name) for name in assigned.values()}
+    taken = {_NAMING.normalize_identifier(name) for name in assigned.values()}
     names: list[str] = []
     for i, cell in enumerate(header):
         raw = "" if cell is None else str(cell)
@@ -772,7 +772,7 @@ def _names(header: Iterable[Any], assigned: dict[str, str] | None = None) -> lis
             names.append(assigned[raw])
             continue
         name = raw.strip() or f"column_{i}"
-        while (normal := _NAMING.normalize_path(name)) in taken:
+        while (normal := _NAMING.normalize_identifier(name)) in taken:
             name = f"{name}_{i}"
         taken.add(normal)
         names.append(name)

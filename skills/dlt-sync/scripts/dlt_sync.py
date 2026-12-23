@@ -127,7 +127,7 @@ ADD_MAP_EXAMPLE = "resource.add_map(lambda row: {**row, 'updated_at': datetime.f
 
 REWRITE_BATCH_ROWS = 65_536
 PREVIEW_ROWS = 1000
-PREVIEW_BYTES = 128 << 20  # a preview stops here with fewer rows
+PREVIEW_BYTES = 16 << 20  # a preview stops here with fewer rows
 PREVIEW_WINDOW = timedelta(days=7)
 RENAME_SAMPLE_ROWS = 1000
 
@@ -1450,6 +1450,25 @@ def failed_job_reason(info: Any) -> str:
     return ""
 
 
+def nanosecond_texts(column: Any) -> list[str | None]:
+    """A `timestamp[ns]` or `time64[ns]` column as `text_of` writes each value, with nine digits for one Python's own types cannot hold."""
+    import pyarrow as pa
+
+    ticks = column.cast(pa.int64()).to_pylist()
+    coarse = pa.timestamp("us", column.type.tz) if pa.types.is_timestamp(column.type) else pa.time64("us")
+    values = pa.array([None if tick is None else tick // 1000 for tick in ticks], pa.int64()).cast(coarse).to_pylist()
+
+    def text(tick: int | None, value: Any) -> str | None:
+        if tick is None:
+            return None
+        if not tick % 1000:
+            return text_of(value)
+        whole, _, rest = value.isoformat(timespec="microseconds").partition(".")
+        return f"{whole}.{rest[:6]}{tick % 1000:03}{rest[6:]}"
+
+    return [text(tick, value) for tick, value in zip(ticks, values, strict=True)]
+
+
 def convert_column(column: Any, kind: str, name: str, builtin: bool = False) -> Any:
     """An Arrow column as its declared type under `convert_value`'s rule: exact conversions in Arrow, any other value by value."""
     import pyarrow as pa
@@ -1470,6 +1489,8 @@ def convert_column(column: Any, kind: str, name: str, builtin: bool = False) -> 
             return column
         if kind == "string" and (pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type)):
             return column.cast(target)
+        if kind == "string" and (pa.types.is_timestamp(arrow_type) or pa.types.is_time64(arrow_type)) and arrow_type.unit == "ns":
+            return pa.array(nanosecond_texts(column), target)  # `to_pylist` refuses one finer than a microsecond
         if kind == "date" and (pa.types.is_date32(arrow_type) or pa.types.is_date64(arrow_type)):
             return column.cast(target, safe=True)
         if kind == "date" and pa.types.is_timestamp(arrow_type):
@@ -1487,24 +1508,29 @@ def convert_column(column: Any, kind: str, name: str, builtin: bool = False) -> 
 
 
 def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[str], str], partial: bool = False, builtin: bool = False) -> Any:
-    """The item cut to the declared fields (matched after snake_case) and each value converted to its declared type, so an undeclared field never reaches dlt.
+    """The item cut to the declared fields (matched after snake_case) and each value converted to its declared type under its column's name, so an undeclared field never reaches dlt.
 
     With `partial` an undeclared field stays, as it would with no declaration at all: only the declared ones are converted."""
     import pyarrow as pa
 
+    def column_of(name: str, present: Collection[str]) -> str:
+        # dlt reads `a__b` as a path, not as the column `a_b`; beside a field already named `a_b` it keeps its own name.
+        column = normalize(name)
+        return column if column in declared and column not in present else name
+
     if isinstance(item, dict):
         if partial:
-            return {key: convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
-        return {key: convert_value(value, declared[normalize(key)], builtin, key) for key, value in item.items() if normalize(key) in declared}
+            return {column_of(key, item): convert_value(value, declared[normalize(key)]) if normalize(key) in declared else value for key, value in item.items()}
+        return {column_of(key, item): convert_value(value, declared[normalize(key)], builtin, key) for key, value in item.items() if normalize(key) in declared}
     if isinstance(item, (pa.Table, pa.RecordBatch)):
         item = support.dense(item)
         if partial:
             names = list(item.schema.names)
             columns = [convert_column(item.column(name), declared[normalize(name)], name) if normalize(name) in declared else item.column(name) for name in names]
-            return json_hinted(type(item).from_arrays(columns, names=names))
+            return json_hinted(type(item).from_arrays(columns, names=[column_of(name, names) for name in names]))
         names = [name for name in item.schema.names if normalize(name) in declared]
         columns = [convert_column(item.column(name), declared[normalize(name)], name, builtin) for name in names]
-        return type(item).from_arrays(columns, names=names)
+        return type(item).from_arrays(columns, names=[column_of(name, names) for name in names])
     if isinstance(item, list):
         return [declared_item(entry, declared, normalize, partial, builtin) for entry in item]
     if item is None:  # dlt skips it
@@ -1742,7 +1768,7 @@ def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Coll
         return None, {}, []
 
     if tables:  # a built-in yields dicts or Arrow, never both
-        table = support.dense(pa.concat_tables(tables))
+        table = support.nested_as_json(pa.concat_tables(tables, promote_options="default"))  # a later batch may add a key
         fields: Iterable[tuple[str, Any]] = zip(table.column_names, table.columns, strict=True)
     else:
         fields = ((name, [row.get(name) for row in rows]) for name in dict.fromkeys(name for row in rows for name in row))
@@ -1757,8 +1783,6 @@ def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Coll
     kinds: dict[str, str] = {}
     omitted: set[str] = set()
     for raw, values in fields:
-        if not raw.strip():  # dlt's naming takes no blank name
-            continue
         name = normalize(raw)
         if any(form in raw or form in name for form in forms):
             raise Refusal("a field name holds the sync's secret", None, "secret-in-rows")
@@ -1771,9 +1795,9 @@ def preview_table(items: Iterable[Any], declared: Mapping[str, str], forms: Coll
             text = any(isinstance(value, str) for value in values)
             scanned = pa.array([None if value is None else text_of(value) for value in values], pa.string())
         else:
-            nested = pa.types.is_nested(values.type) or values.type == pa.json_()
+            nested = values.type == pa.json_()
             text = pa.types.is_string(values.type) or pa.types.is_large_string(values.type) or pa.types.is_string_view(values.type)
-            scanned = support.json_text(values.to_pylist(), pa.types.is_map(values.type)) if pa.types.is_nested(values.type) else values
+            scanned = values
         if pattern and holds_secret(scanned, pattern):  # before any conversion, which a declared type the secret does not fit would fail
             omitted.add(name)
         elif name in declared:

@@ -805,8 +805,8 @@ class PartialItemTests(unittest.TestCase):
 
     def test_a_dict_keeps_its_undeclared_fields_and_converts_the_declared_ones(self):
         item = {"id": 1, "Total": "12.5", "note": {"a": 1}}
-        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE, True), {"id": 1, "Total": 12.5, "note": {"a": 1}})
-        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE), {"Total": 12.5})
+        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE, True), {"id": 1, "total": 12.5, "note": {"a": 1}})
+        self.assertEqual(dlt_sync.declared_item(item, {"total": "number"}, self.NORMALIZE), {"total": 12.5})
         with self.assertRaises(Refusal):
             dlt_sync.declared_item({"total": "ten"}, {"total": "number"}, self.NORMALIZE, True)
 

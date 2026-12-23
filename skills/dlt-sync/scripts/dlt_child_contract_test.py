@@ -169,6 +169,7 @@ COLUMNS = {
     "binary": lambda v: pa.array([("<" + v + ">").encode()], pa.binary()),
     "json": lambda v: pa.ExtensionArray.from_storage(pa.json_(), pa.array([json.dumps({"k": v})])),
     "struct": lambda v: pa.array([{"k": v}]),
+    "integer": lambda v: pa.array([int(v.split()[-1])]),
 }
 
 
@@ -199,6 +200,8 @@ def pull(request):
         yield from ({"id": i, "note": value if i == 899 else "n"} for i in range(1000))
     elif shape == "only":
         yield {"note": value}
+    elif shape == "wrapped":
+        yield {"id": 1, "note": {"sent": json.dumps({"k": value})}}
     else:
         row = {"text": {"note": value}, "nested": {"note": {"sent": [value]}}, "nested_key": {"note": {value: 1}}, "field": {"note": "n", value: 1}}
         yield [{"id": 1, **row["text"]}] if shape == "page" else {"id": 1, **row[shape]}
@@ -1741,6 +1744,93 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(pulled, rows)
         return types, rows
 
+    def url_preview_then_pull(self, body, fmt):
+        mock = self.tls_mock(body)
+
+        def run_of(columns, run):
+            for path in self.out.iterdir():
+                path.unlink()
+            return self.run_to_end(self.url_input(mock, fmt, columns, **run))
+
+        return self.preview_then_pull(run_of)
+
+    def as_each_format(self, table):
+        """The table as a csv, a newline-delimited json and a parquet file."""
+        import io
+
+        rows, parquet = table.to_pylist(), io.BytesIO()
+        pq.write_table(table, parquet)
+        csv = "\n".join([",".join(table.column_names), *(",".join(str(v) for v in row.values()) for row in rows)])
+        return {"csv": csv.encode() + b"\n", "json": b"".join(json.dumps(row).encode() + b"\n" for row in rows), "parquet": parquet.getvalue()}
+
+    def test_a_url_column_whose_name_dlt_would_read_as_a_path_lands_under_the_name_a_preview_gives(self):
+        import pyarrow as pa
+
+        for fmt, body in self.as_each_format(pa.table({"id": [1, 2], "Amount__c": [5, 6]})).items():
+            with self.subTest(fmt):
+                _, rows = self.url_preview_then_pull(body, fmt)
+                self.assertEqual(rows, [{"id": 1.0, "amount_c": 5.0}, {"id": 2.0, "amount_c": 6.0}])
+        # Two names that are one to dlt: the first is that name, and the second takes its position as a suffix.
+        for fmt, body in self.as_each_format(pa.table({"id": [1], "a__b": [2], "a_b": [3]})).items():
+            with self.subTest("two of one name", fmt=fmt):
+                _, rows = self.url_preview_then_pull(body, fmt)
+                self.assertEqual(rows, [{"id": 1.0, "a_b": 2.0, "a_b_2": 3.0}])
+
+    def test_a_preview_keeps_a_key_first_seen_in_a_later_batch(self):
+        pad = "\\u0041" * 3400  # 20 KB of a line that decodes to 3.4 KB, so the second batch is under the preview's byte bound
+        late = ', "late": 7'
+        lines = [f'{{"id": {i}, "pad": "{pad}"{late if i == 900 else ""}}}' for i in range(1000)]
+        mock = self.tls_mock("\n".join(lines).encode())
+        types, rows, _ = self.previewed(*self.run_to_end(self.url_input(mock, "json", [("id", "number")], preview=True)))
+        self.assertEqual(list(types), ["id", "pad", "late"])
+        self.assertEqual((len(rows), rows[900]["late"], rows[0]["late"]), (1000, 7.0, None))
+
+    def test_a_time_finer_than_a_microsecond_is_a_string_a_pull_takes(self):
+        import io
+
+        import pyarrow as pa
+
+        ns, hour = 1704164645_123456789, 3600_000000000
+        table = pa.table({
+            "id": pa.array([1, 2]),
+            "at": pa.array([ns, ns - 789], pa.timestamp("ns")),
+            "zoned": pa.array([ns, None], pa.timestamp("ns", "UTC")),
+            "clock": pa.array([hour + 1, hour], pa.time64("ns")),
+        })
+        parquet = io.BytesIO()
+        pq.write_table(table, parquet)
+        types, rows = self.url_preview_then_pull(parquet.getvalue(), "parquet")
+        self.assertEqual([types[name] for name in ("at", "zoned", "clock")], ["string"] * 3)
+        self.assertEqual(rows, [
+            {"id": 1.0, "at": "2024-01-02T03:04:05.123456789", "zoned": "2024-01-02T03:04:05.123456789+00:00", "clock": "01:00:00.000000001"},
+            {"id": 2.0, "at": "2024-01-02T03:04:05.123456", "zoned": None, "clock": "01:00:00"},
+        ])
+
+    def test_a_url_preview_leaves_out_the_column_that_holds_the_secret(self):
+        path = "/data?sig=0123456789abcdef"
+        mock = self.tls_mock(f"id,note\n1,GET {path}\n".encode())
+        secrets = {"url": mock.base + path}
+        run = self.url_input(mock, "csv", [("id", "number")], preview=True, credential={"hosts": [f"127.0.0.1:{mock.port}"], "auth": {"type": "url"}}, secrets=secrets)
+        del run["settings"]["url"]  # the secret is the address
+        self.assert_left_out(*self.run_to_end(run), secrets, [{"id": 1.0}])
+
+    def test_a_previews_last_scan_refuses_a_secret_that_only_conversion_makes_text(self):
+        secrets = {"token": "1234567890123"}  # echoed as an integer column, which the column scan does not read, and declared as text
+        events, stderr = self.leaky(self.echo_server(), "bearer", secrets, echo="auth", shape="integer", preview=True)
+        self.assert_secret_in_rows(events, stderr, secrets)
+
+    def test_a_secret_in_json_text_inside_a_nested_field_is_left_out_or_fails(self):
+        mock = self.echo_server()
+        for secret in ('tok"en-0123456789', "tok\\en-0123456789", "tok\u00e9n-0123456789"):
+            secrets = {"token": secret}
+            with self.subTest(secret=secret, run="pull"):
+                events, stderr = self.leaky(mock, "bearer", secrets, echo="auth", shape="wrapped")
+                self.assert_secret_in_rows(events, stderr, secrets)
+            with self.subTest(secret=secret, run="preview"):
+                for path in self.out.iterdir():
+                    path.unlink()
+                self.assert_left_out(*self.leaky(mock, "bearer", secrets, echo="auth", shape="wrapped", columns=[("id", "number")], preview=True), secrets, [{"id": 1.0}])
+
     def items_mock(self, items):
         return self.api(lambda *_: (200, {}, {"items": items}))
 
@@ -1762,14 +1852,7 @@ class ChildContractTests(unittest.TestCase):
         files = {"csv": csv, "json": b"\n".join(json.dumps(row).encode() for row in self.PREVIEWED), "parquet": self.url_files()["parquet"][0]}
         for fmt, body in files.items():
             with self.subTest(fmt):
-                mock = self.tls_mock(body)
-
-                def run_of(columns, run, mock=mock, fmt=fmt):
-                    for path in self.out.iterdir():
-                        path.unlink()
-                    return self.run_to_end(self.url_input(mock, fmt, columns, **run))
-
-                types, rows = self.preview_then_pull(run_of)
+                types, rows = self.url_preview_then_pull(body, fmt)
                 self.assertEqual(types["id"], "double")
                 self.assertEqual(len(rows), 2 if fmt == "csv" else 3)
 
@@ -2024,6 +2107,21 @@ def importable(name):
         return False
     return True
 
+    def test_a_nanosecond_time_is_text_as_python_writes_it_with_nine_digits_where_python_cannot_hold_it(self):
+        import pyarrow as pa
+
+        second = 1704164645_000000000
+        cases = {
+            pa.timestamp("ns"): [(second, "2024-01-02T03:04:05"), (second + 123456000, "2024-01-02T03:04:05.123456"), (second + 1, "2024-01-02T03:04:05.000000001"), (-1, "1969-12-31T23:59:59.999999999"), (None, None)],
+            pa.timestamp("ns", "America/New_York"): [(second + 123456000, "2024-01-01T22:04:05.123456-05:00"), (second + 123456789, "2024-01-01T22:04:05.123456789-05:00")],
+            pa.timestamp("ns", "+05:30"): [(second + 123456789, "2024-01-02T08:34:05.123456789+05:30")],
+            pa.time64("ns"): [(3600_000000000, "01:00:00"), (3600_123456000, "01:00:00.123456"), (3600_123456789, "01:00:00.123456789"), (None, None)],
+        }
+        for kind, values in cases.items():
+            with self.subTest(str(kind)):
+                ticks, texts = zip(*values, strict=True)
+                self.assertEqual(self.convert(pa.array(ticks, kind), "string").to_pylist(), list(texts))
+
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
 class ItemKindTests(unittest.TestCase):
@@ -2048,6 +2146,22 @@ class ItemKindTests(unittest.TestCase):
         self.assert_mismatch({"id": 1, "flag": 5})
         self.assert_mismatch([{"id": 1, "flag": True}, {"id": 2**53 + 1, "flag": True}])
         self.assert_mismatch(pa.table({"id": [1], "flag": [5]}))
+
+    def test_a_declared_field_is_given_its_columns_name(self):
+        import pyarrow as pa
+
+        normalize = dlt_sync.snake_case()
+        row, columns = {"Amount__c": 5, "Other__c": 1}, {"amount_c": "number"}
+        for partial, kept in ((False, {}), (True, {"Other__c": 1})):
+            with self.subTest(partial=partial):
+                self.assertEqual(dlt_sync.declared_item(row, columns, normalize, partial), {"amount_c": 5.0, **kept})
+                self.assertEqual(dlt_sync.declared_item(pa.Table.from_pylist([row]), columns, normalize, partial).to_pylist(), [{"amount_c": 5.0, **kept}])
+                # A field that already has the column's name is the column; one that only normalises to it keeps its own, as an undeclared one does.
+                for two in ({"a__b": 1, "a_b": 2}, {"a_b": 2, "a__b": 1}):
+                    for item in (two, pa.Table.from_pylist([two])):
+                        out = dlt_sync.declared_item(item, {"a_b": "number"}, normalize, partial)
+                        out = out if isinstance(out, dict) else out.to_pylist()[0]
+                        self.assertEqual((out["a_b"], sorted(out)), (2.0, ["a__b", "a_b"]))
 
     @unittest.skipUnless(importable("pydantic"), "pydantic is not installed")
     def test_a_pydantic_model_and_a_list_of_them_are_converted_or_refused(self):

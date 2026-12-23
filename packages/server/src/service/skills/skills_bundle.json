@@ -36,8 +36,8 @@
                "size": 32043
             },
             "scripts/dlt_sync.py": {
-               "digest": "sha256:416f6ada0cb0d989b73902e004a3953115dd8464382fb151fd50163e4b81fc11",
-               "size": 164050
+               "digest": "sha256:6d287f97c704553292e07ef5a02aca5f0892682c1a2c9f8b113a0138655204e6",
+               "size": 165457
             },
             "scripts/dlt_sync.py.lock": {
                "digest": "sha256:fd9ff9fb8504d1fb1ec4c1d189750ccb1618097aad058b3f86618d015d1a0221",
@@ -48,20 +48,20 @@
                "size": 15025
             },
             "scripts/dlt_sync_support.py": {
-               "digest": "sha256:13c533118e6ec57fcf1f6f083aada63e0733ae0fc32b55fe063bba64f7152286",
-               "size": 15381
+               "digest": "sha256:4751827ad06204a5f63b75f1a77cb48c9309576c4552427383470da6db8bc9db",
+               "size": 15500
             },
             "scripts/sources/manifest.json": {
                "digest": "sha256:ec31934a7c6f1389241e89b7eabdbfaac524f38dea841393483c33e7bcf02f5e",
                "size": 15653
             },
             "scripts/sources/rest_api.py": {
-               "digest": "sha256:08c6adab7118df2fbbb23937b023b8a899b1510e3edfc575e7c1dda2a2900387",
-               "size": 34940
+               "digest": "sha256:e5e1cb2df98c707a9e32dbae27f9a405ba64005371fcfc203e86980eceeba32c",
+               "size": 35429
             },
             "scripts/sources/url.py": {
-               "digest": "sha256:f63cf6e6b451fccf96ae621a7f4ae1748161a531c19b5f70193795b201292310",
-               "size": 41357
+               "digest": "sha256:4ce2b82e5d2f9b83b2bf55827039c1eb986bd6f109616aceac04cc5a057a716a",
+               "size": 41369
             }
          },
          "bodies": {

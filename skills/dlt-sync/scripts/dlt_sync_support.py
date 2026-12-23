@@ -39,9 +39,10 @@ def escapes(text: str) -> set[str]:
 
 
 def encodings(value: str) -> set[str]:
-    """`value` as a row or a message may hold it: raw, percent-encoded, as `escapes` writes any of those, and within the base64 a binary value is staged as."""
+    """`value` as a row or a message may hold it: raw, percent-encoded, as `escapes` writes any of those once or twice, and within the base64 a binary value is staged as."""
     texts = {value, quote(value), quote(value, safe=""), quote_plus(value)}
-    texts |= {escaped for text in texts for escaped in escapes(text)}
+    for _ in range(2):  # JSON text inside a nested value is escaped again when that value is staged
+        texts |= {escaped for text in texts for escaped in escapes(text)}
     data = value.encode()
     for pad in range(3):  # at each offset in a longer value, less the characters that its neighbours change
         texts.add(base64.b64encode(bytes(pad) + data).decode()[(0, 2, 3)[pad] : (pad + len(data)) * 4 // 3])

@@ -234,9 +234,15 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
     settings = request.settings
     credential = request.session or dlt_sync_credentials.CredentialSession()
     paginator = settings["paginator"]
-    undeclared = next((column for column in settings.get("columns", {}) if column not in request.columns), None)
-    if undeclared is not None and not request.preview:
-        raise dlt_sync_support.mismatch(f"columns.{undeclared} is a column the stream's type does not declare")
+    if request.preview:  # its columns are what the author declares, so each must be a name the preview can give
+        unfit = next((c for c in settings.get("columns", {}) if not c.strip() or _NAMING.normalize_identifier(c) != c), None)
+        if unfit is not None:
+            use = _NAMING.normalize_identifier(unfit) if unfit.strip() else "a name with a letter or digit"
+            raise dlt_sync_support.mismatch(f"columns.{unfit} is not a column name in snake_case: name it {use}")
+    else:
+        undeclared = next((column for column in settings.get("columns", {}) if column not in request.columns), None)
+        if undeclared is not None:
+            raise dlt_sync_support.mismatch(f"columns.{undeclared} is a column the stream's type does not declare")
     _refuse_what_the_credential_sends(settings, _paginator_options(paginator), credential.sends)
     params = dict(settings.get("params", {}))
     text, typed = _bounds(request, params)

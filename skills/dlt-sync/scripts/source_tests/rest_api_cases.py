@@ -887,6 +887,16 @@ class RestApiTests(Support):
                 self.assertIn(said, f"{cause} {getattr(cause, 'fix', None)}")
                 self.assertNotIn(TOKEN, str(cause))
 
+    def test_a_preview_refuses_a_columns_name_that_no_column_would_have(self):
+        for name, use in (("firstTag", "first_tag"), ("a__b", "a_b"), (" ", "letter or digit")):
+            with self.subTest(name):
+                mock = self.pages(page([{"tags": ["t"]}]))
+                with self.assertRaises(Exception) as failed:
+                    self.pull(self.settings(mock, columns={name: "tags[0]"}), preview=True)
+                *_, cause = dlt_sync_support.causes(failed.exception, context=False)
+                self.assertEqual(dlt_sync.child_code(failed.exception), "type-mismatch")
+                self.assertIn(use, str(cause))
+
     def test_two_fields_for_one_column_are_a_type_mismatch(self):
         for row, mapping in (({"updatedAt": 1, "updated_at": 2}, {}), ({"a": [{"v": 1}, {"v": 2}]}, {"updated_at": "a[*].v"})):
             with self.subTest(row=row):
