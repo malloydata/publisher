@@ -15633,5 +15633,14 @@ class SharedTablesTest(unittest.TestCase):
         text = record_schema.STORAGE_DOC.read_text()
         a, b = text.index(record_schema.STORAGE_BEGIN), text.index(record_schema.STORAGE_END) + len(record_schema.STORAGE_END)
         self.assertEqual(text[a:b], record_schema.storage_reference(),
-                         "recording.md's table of stored tables is stale. Fix: python3 -c 'import record; "
-                         "record.write_storage_reference()' in eval-loop/scripts")
+                         "recording.md's table of stored tables is stale. Fix: python3 -c 'import record_schema; "
+                         "record_schema.write_storage_reference()' in eval-loop/scripts")
+
+    def test_a_stale_table_is_written_again_and_the_page_around_it_kept(self):
+        page = record_schema.STORAGE_DOC.read_text()
+        with tempfile.TemporaryDirectory() as t:
+            doc = pathlib.Path(t) / "recording.md"
+            doc.write_text(page.replace(record_schema.STORAGE_END, "| `gone` | key | 1 | |\n" + record_schema.STORAGE_END))
+            with mock.patch.object(record_schema, "STORAGE_DOC", doc):
+                record_schema.write_storage_reference()
+            self.assertEqual(doc.read_text(), page)
