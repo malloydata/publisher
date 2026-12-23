@@ -28,6 +28,7 @@ import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
    primaryKeyOf,
+   joinsZonedQuery,
    queryStageZone,
    queryTimezoneOf,
 } from "../../model/ir/compiled_model";
@@ -136,9 +137,10 @@ import {
    readsOptOuts,
    SOURCE_ZONE_DECLINE,
    sourceZoneDiffers,
+   readersOf,
    readsInAnotherZone,
    readsRerootedTables,
-   readZonesOf,
+   stageReadsOf,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
 } from "./served_copy_checks";
@@ -1101,13 +1103,14 @@ export class ServedCopyServe {
     * takes its offset in the zone's wall time, so across a daylight-saving
     * change a read at the build's own clock needs up to an hour older than
     * the build stored. A table's zone-dependent columns alone are decided
-    * per column (`checkZonedColumns`).
+    * per column (`checkZonedColumns`). The zone is that of each query that
+    * reads the table, the caller's or a source's own ({@link stageReadsOf}).
     */
    private async checkTimeZone(
       attempt: AnswerAttempt,
       tablesRead: readonly Binding[],
    ): Promise<void> {
-      const { compiled, decline, prepared } = attempt;
+      const { compiled, decline } = attempt;
       const zoned = tablesRead.filter(
          (b) =>
             compiled.computedTables?.has(b.tablePath) ||
@@ -1117,8 +1120,14 @@ export class ServedCopyServe {
       const computed = zoned.some((b) =>
          compiled.computedTables?.has(b.tablePath),
       );
-      const zones = readZonesOf(compiled, await prepared());
-      if (zoned.some((b) => readsInAnotherZone(compiled, zones, b))) {
+      const stages = await stageReadsOf(attempt);
+      if (
+         zoned.some((b) =>
+            readersOf(stages, b).some((s) =>
+               readsInAnotherZone(compiled, s.zones, b),
+            ),
+         )
+      ) {
          decline(
             computed
                ? "the query reads a table in another time zone than it was built in (its rows, or a joined source's stored fields, depend on it)"
@@ -1348,6 +1357,7 @@ export class ServedCopyServe {
             });
             return undefined;
          }
+         joinedLeftOut = [...joinedLeftOut, ...(pair.leftOut ?? [])];
       }
       return {
          url,
@@ -2963,7 +2973,9 @@ export function staleOnChain(
  * (`stageZoned`), and a query reads one only where it truncates it again in
  * that zone (`checkZonedColumns`): `DATE_TRUNC` of a value already truncated
  * in a zone, in that zone, is that value. Otherwise each is left out
- * (`leftOut`) and a query reading it answers live. A source with no zone
+ * (`leftOut`) and a query reading it answers live, as is one that may pass
+ * through a truncation a joined source's query cut in its own zone
+ * ({@link joinsZonedQuery}). A source with no zone
  * keeps its columns (`restated`), built in the source's own zone, and a
  * query that reads one in another zone is declined (`checkZonedColumns`).
  */
@@ -2992,7 +3004,10 @@ function zonedTruncations(
    };
    const truncated = columns.filter(truncation).map((c) => c.name);
    const queryShaped = (def as { query?: unknown } | undefined)?.query;
-   if (queryShaped === undefined || !(queryTimezoneOf(def) ?? chainZone)) {
+   if (
+      queryShaped === undefined ||
+      (!(queryTimezoneOf(def) ?? chainZone) && !joinsZonedQuery(def))
+   ) {
       return { columns: [...columns], leftOut: [], restated: truncated };
    }
    const stage = restatesStageZoned ? queryStageZone(def) : undefined;

@@ -188,8 +188,9 @@ export function sameZone(
  * Malloy compiles a query-shaped source, carrying the zone it inherits).
  * Only over a base that is not itself query-shaped, so each truncation is
  * computed by one of these stages: a base's query may pass through a
- * truncation it computed in its own zone. Undefined when the base is
- * query-shaped or not inline, or the zones are not all one.
+ * truncation it computed in its own zone, and so may a joined source's
+ * ({@link joinsZonedQuery}). Undefined when the base is query-shaped or not
+ * inline, when such a join is reached, or the zones are not all one.
  */
 export function queryStageZone(
    def: unknown,
@@ -211,7 +212,8 @@ export function queryStageZone(
       base === null ||
       typeof base !== "object" ||
       base.query !== undefined ||
-      base.type === "query_source"
+      base.type === "query_source" ||
+      joinsZonedQuery(def)
    ) {
       return undefined;
    }
@@ -261,6 +263,55 @@ export function stageZonedTruncations(def: unknown): Set<string> {
                (f.type === "timestamp" || f.type === "timestamptz"),
          )
          .map((f) => String(f.as ?? f.name)),
+   );
+}
+
+/**
+ * Whether a query-shaped source's query reaches, through a join, a source
+ * whose own query sets a zone (`visits is raw -> { timezone: …; … }`): a
+ * truncation it passes through was cut in that zone, not in one its stages
+ * or its base name. Every query it is built on is read, and a stage that
+ * does not record its joins counts each one.
+ */
+export function joinsZonedQuery(def: unknown, depth = 0): boolean {
+   if (depth > MAX_WALK_DEPTH) return true;
+   const query = (
+      def as { query?: { structRef?: unknown; pipeline?: unknown } } | undefined
+   )?.query;
+   if (query === undefined) return false;
+   const stages = (Array.isArray(query.pipeline) ? query.pipeline : []) as (
+      | { activeJoins?: unknown; extendSource?: unknown }
+      | undefined
+   )[];
+   const reached = stages.every((s) => Array.isArray(s?.activeJoins))
+      ? new Set(
+           stages.flatMap((s) =>
+              (s!.activeJoins as { path?: unknown[] }[]).map((j) =>
+                 String(j.path?.[0]),
+              ),
+           ),
+        )
+      : undefined;
+   const base = query.structRef as { fields?: unknown } | null | undefined;
+   const joins = [base?.fields, ...stages.map((s) => s?.extendSource)]
+      .flatMap((fields) => (Array.isArray(fields) ? fields : []))
+      .filter(
+         (f) =>
+            f?.join !== undefined &&
+            (reached === undefined || reached.has(String(f.as ?? f.name))),
+      );
+   return joins.some(holdsZonedQuery) || joinsZonedQuery(base, depth + 1);
+}
+
+/**
+ * Whether a joined source is, or joins, one whose query sets a zone. Its own
+ * `timezone:` alone sets none: a join is read in the zone of its reader.
+ */
+export function holdsZonedQuery(def: unknown): boolean {
+   const d = def as { query?: unknown; fields?: unknown } | undefined;
+   if (d?.query !== undefined && anyTimezone(d.query)) return true;
+   return (Array.isArray(d?.fields) ? d.fields : []).some(
+      (f) => f?.join !== undefined && holdsZonedQuery(f),
    );
 }
 

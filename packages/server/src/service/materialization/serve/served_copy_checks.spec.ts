@@ -679,6 +679,94 @@ describe("checkZonedColumns", () => {
    });
 });
 
+/**
+ * A source that reads a stored day in a query of its own (issue #3103), as
+ * each database's SQL is generated, with no connection: the copy restates the
+ * day over the stored value, so the reader's stage truncates it again in its
+ * own zone, which the check declines unless it is the zone it was cut in.
+ */
+describe("checkZonedColumns over a source with a query of its own", () => {
+   const COPY = `##! experimental { virtual_source }
+type: visits__served is { id::number, visit_day::timestamp }
+source: visits is w.virtual('visits_handle')::visits__served extend {
+  rename: visit_day__stored is visit_day
+  dimension: visit_day is visit_day__stored.day
+}
+source: by_day is visits -> { group_by: visit_day }
+source: by_day_paris is visits -> { timezone: 'Europe/Paris'; group_by: visit_day }
+source: by_id is visits -> { group_by: id }
+source: joins_unread is visits extend {
+  join_one: by_day on visit_day__stored = by_day.visit_day
+}
+`;
+   const virtualMap = new Map([
+      ["w", new Map([["visits_handle", "visits_table"]])],
+   ]);
+
+   for (const [dialectName, cutInUTC] of [
+      ["standardsql", "DATETIME(base.`visit_day`, 'UTC')"],
+      ["snowflake", "DATE_TRUNC('day', base.\"visit_day\")"],
+      ["postgres", "DATE_TRUNC('day', base.\"visit_day\")"],
+   ] as const) {
+      it(`${dialectName}: declines a stage in another zone, and no other`, async () => {
+         const copy = new SingleConnectionRuntime({
+            connection: {
+               name: "w",
+               dialectName,
+               getDigest: () => "w",
+            } as never,
+         }).loadModel(COPY);
+         const def = (
+            (await copy.getModel()) as unknown as { _modelDef: typeof modelDef }
+         )._modelDef;
+         const id = def.contents.visits.sourceID!;
+         const compiled = compiledWith({
+            modelDef: def,
+            stageZonedTruncations: new Map([
+               [id, { zone: "Europe/Paris", names: new Set(["visit_day"]) }],
+            ]),
+         } as Partial<Compiled>);
+         const codeOf = async (query: string) =>
+            (
+               await declineOf(() =>
+                  checkZonedColumns(
+                     {
+                        ...attemptFor(compiled, query),
+                        prepared: () =>
+                           readPreparedQuery(copy.loadQuery(query)),
+                     },
+                     [
+                        {
+                           sourceIDs: [id],
+                           virtualHandle: "visits_handle",
+                        } as unknown as Binding,
+                     ],
+                  ),
+               )
+            )?.code;
+         const wrong = "run: by_day -> { select: * }";
+         expect(await copy.loadQuery(wrong).getSQL({ virtualMap })).toContain(
+            cutInUTC,
+         );
+         expect(await codeOf(wrong)).toBe("served_copy_time_zone");
+         expect(
+            await codeOf(
+               "run: by_day -> { timezone: 'Europe/Paris'; select: * }",
+            ),
+         ).toBe("served_copy_time_zone");
+         for (const kept of [
+            "run: by_day_paris -> { select: * }",
+            "run: by_day_paris -> { group_by: visit_day }",
+            "run: by_id -> { select: * }",
+            // The reader is joined and not read.
+            "run: joins_unread -> { group_by: id }",
+         ]) {
+            expect([kept, await codeOf(kept)]).toEqual([kept, undefined]);
+         }
+      });
+   }
+});
+
 describe("opt-outs and unsafe sources", () => {
    it("readsOptOuts: any opted-out or unsafe sourceID", () => {
       expect(readsOptOuts(compiledWith())).toBe(false);

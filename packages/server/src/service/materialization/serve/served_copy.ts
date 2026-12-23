@@ -263,6 +263,8 @@ export interface PairReroot {
     * at build (so a query that sets a timezone over them is answered live).
     */
    childStoredDimensions: readonly string[];
+   /** The child fields left out of the records: only a query reading one answers live. */
+   leftOut?: string[];
    /**
     * For a path of more than one hop (`items.options`): each join past the
     * first, in order, with its joined source's stored fields, each a record

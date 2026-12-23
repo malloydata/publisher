@@ -18,7 +18,7 @@ import {
 } from "../../governance/authorize";
 import type { FieldClassification } from "../../governance/classification";
 import { collectEntryPointGates } from "../../governance/gate_classification";
-import { hiddenAccess } from "../../model/ir/compiled_model";
+import { hiddenAccess, holdsZonedQuery } from "../../model/ir/compiled_model";
 import {
    flatPairQueryVerdict,
    pairConditionReads,
@@ -364,6 +364,7 @@ export function pairRerootOf(
    );
    if (!records) return undefined;
    const { own, others, childStoredDimensions, annotatedFields } = records;
+   const { leftOut } = records;
    const parentRowField = fresh(block.parentRowColumn);
    const levelRows: { column: ServedColumn; field: string }[] = [];
    for (const hop of block.hops ?? []) {
@@ -437,6 +438,7 @@ export function pairRerootOf(
       childColumns: own.childColumns,
       annotatedFields,
       parentMeasures,
+      ...(leftOut.length > 0 ? { leftOut } : {}),
       childStoredDimensions,
       ...(own.hops ? { hops: own.hops } : {}),
       ...(levelRows.length > 0 ? { levelRows } : {}),
@@ -476,6 +478,7 @@ function pairRecordsOf(
    const blocks = plan.pairBlocks;
    const childStoredDimensions: string[] = [];
    const annotatedFields: string[] = [];
+   const leftOut: string[] = [];
    let missing = false;
    // The stored fields of the joined source at one point of a path: `names`
    // from the source down to it, `sourceID` its declaration.
@@ -520,6 +523,17 @@ function pairRecordsOf(
             driftsFromLive(type, field)
          ) {
             missing = true;
+            continue;
+         }
+         // Cut in the joined source's own query, whose zone no read of the
+         // record knows (`inlinedJoinsOf`): left out of the record, so only
+         // a query reading it answers live.
+         if (
+            typeof field?.timeframe === "string" &&
+            type !== "date" &&
+            holdsZonedQuery(map.node(sourceID)?.def)
+         ) {
+            leftOut.push(c.dimension);
             continue;
          }
          const { notes, annotated } = joinedColumnNotes(
@@ -591,7 +605,7 @@ function pairRecordsOf(
       .filter((b) => b !== block)
       .map((b) => recordOf(b, false));
    if (missing) return undefined;
-   return { own, others, childStoredDimensions, annotatedFields };
+   return { own, others, childStoredDimensions, annotatedFields, leftOut };
 }
 
 /**

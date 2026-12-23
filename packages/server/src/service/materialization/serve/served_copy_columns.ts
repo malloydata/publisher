@@ -17,7 +17,11 @@ import {
    type FieldClassification,
    type IrField,
 } from "../../governance/classification";
-import { hiddenAccess, queryTimezoneOf } from "../../model/ir/compiled_model";
+import {
+   hiddenAccess,
+   holdsZonedQuery,
+   queryTimezoneOf,
+} from "../../model/ir/compiled_model";
 import { annotationValue } from "../../core/malloy_text";
 import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
@@ -940,6 +944,7 @@ function inlinedJoinsOf(
       const def = joinDefs.get(join);
       if (!def || givenReadingFilterTerms(def).length > 0) continue;
       const access = hiddenAccess(def);
+      const zonedQuery = holdsZonedQuery(def);
       const joinedFields = new Map(
          (
             (Array.isArray(def.fields) ? def.fields : []) as {
@@ -975,6 +980,15 @@ function inlinedJoinsOf(
             continue;
          }
          const timeframe = field?.timeframe;
+         // Cut in the joined source's own query, whose zone no read of the
+         // record knows: only a query reading it answers live.
+         if (typeof timeframe === "string" && type !== "date" && zonedQuery) {
+            leftOut.push({
+               name: c.dimension,
+               why: `${ref()} holds a time truncation its source computed in a time zone of its own`,
+            });
+            continue;
+         }
          const { notes, annotated } = joinedColumnNotes(
             field,
             lineage.get(`${join}.${c.dimension}`),

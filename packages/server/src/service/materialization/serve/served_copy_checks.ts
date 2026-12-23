@@ -12,15 +12,18 @@
  * (served_copy_serve.ts).
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import { compileFacts, type CompileFacts } from "../../model/compile_facts";
 import { queryTimezoneOf, sameZone } from "../../model/ir/compiled_model";
 import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
+   queriesRun,
    queryFieldUsagePaths,
    queryTimezones,
    structRefName,
    type PreparedQueryView,
+   type QueryStages,
    type readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
@@ -291,6 +294,46 @@ export function readZonesOf(
    }
 }
 
+/** One query the answer runs ({@link queriesRun}), with the zones it reads in. */
+interface StageRead extends QueryStages {
+   zones: ReadZones | undefined;
+}
+
+/**
+ * Every query the answer runs, each with its own zones: the caller's, and
+ * the query of each query-shaped source it reads. `by_day is visits ->
+ * { group_by: visit_day }` reads `visits`' table in its own stage, whose zone
+ * the caller's query neither sets nor shows.
+ */
+export async function stageReadsOf(
+   attempt: Pick<AnswerAttempt, "compiled" | "prepared">,
+): Promise<StageRead[]> {
+   const { compiled, prepared } = attempt;
+   const view = await prepared();
+   return queriesRun(
+      view,
+      compiled.modelDef as ModelDef,
+      gateNamesOf(compiled, view),
+   ).map((q) => ({ ...q, zones: readZonesOf(compiled, q.view) }));
+}
+
+/**
+ * The queries among `stages` whose own stages read `table`: those that
+ * decide the zone it is read in. All of them when none is found to, so a
+ * read this cannot place is checked against every one.
+ */
+export function readersOf(
+   stages: readonly StageRead[],
+   table: Binding,
+): readonly StageRead[] {
+   const readers = stages.filter((s) =>
+      s.relations.some(
+         (r) => r.type === "virtual" && r.name === table.virtualHandle,
+      ),
+   );
+   return readers.length > 0 ? readers : stages;
+}
+
 /**
  * The zone a source computes in: its own, or the one it inherits from
  * anything on its chain (`ny is orders extend { timezone: … }`).
@@ -490,8 +533,10 @@ function readsJoinStar(
  * dimension, a restated timestamp truncation) in another zone than the table
  * was built in ({@link readsInAnotherZone}) is answered live. Decided per
  * column: a query that reads none of them stays on the table, whatever zone it
- * reads in. A column of the table the query runs on is read by a field path of
- * one name; a joined table's, by a longer path ending in its name (an
+ * reads in, and per query the answer runs ({@link stageReadsOf}): a source
+ * that reads the column in a query of its own cuts it in that query's zone,
+ * not the caller's. A column of the table a query runs on is read by a field
+ * path of one name; a joined table's, by a longer path ending in its name (an
  * unrelated field of the same name is declined too, never served wrong).
  *
  * The entry point's row-level gate reads columns too, and is grafted on this
@@ -507,7 +552,7 @@ export async function checkZonedColumns(
    attempt: AnswerAttempt,
    tablesRead: readonly Binding[],
 ): Promise<void> {
-   const { compiled, prepared } = attempt;
+   const { compiled } = attempt;
    const zonedOf = (b: Binding) =>
       compiled.zonedColumns?.get(b.sourceIDs?.[0] ?? "");
    const stagedOf = (b: Binding) =>
@@ -515,27 +560,30 @@ export async function checkZonedColumns(
    const zoned = tablesRead.filter((b) => zonedOf(b) !== undefined);
    const staged = tablesRead.filter((b) => stagedOf(b) !== undefined);
    if (zoned.length === 0 && staged.length === 0) return;
-   const view = await prepared();
-   const zones = readZonesOf(compiled, view);
-   // A query-shaped re-root's zoned truncation is truncated again in the
-   // zone the query's first stage computes in: the identity only in the one
-   // its query truncated it in, and only when every zone the query sets is
-   // that one too.
-   const stagedElsewhere = staged.flatMap((b) => {
-      const { zone, names } = stagedOf(b)!;
-      return zones?.stage === undefined ||
-         !sameZone(zones.stage.zone, zone) ||
-         zones.set.some((z) => !sameZone(z, zone))
-         ? [{ binding: b, names }]
-         : [];
-   });
-   const elsewhere = zoned
-      .filter((b) => readsInAnotherZone(compiled, zones, b))
-      .map((b) => ({ binding: b, names: zonedOf(b) ?? new Set<string>() }));
-   await declineZonedReads(attempt, view, zones, [
-      ...elsewhere,
-      ...stagedElsewhere,
-   ]);
+   const stages = await stageReadsOf(attempt);
+   for (const stage of stages) {
+      const { view, zones } = stage;
+      const reads = (b: Binding) => readersOf(stages, b).includes(stage);
+      // A query-shaped re-root's zoned truncation is truncated again in the
+      // zone the query's first stage computes in: the identity only in the
+      // one its query truncated it in, and only when every zone the query
+      // sets is that one too.
+      const stagedElsewhere = staged.filter(reads).flatMap((b) => {
+         const { zone, names } = stagedOf(b)!;
+         return zones?.stage === undefined ||
+            !sameZone(zones.stage.zone, zone) ||
+            zones.set.some((z) => !sameZone(z, zone))
+            ? [{ binding: b, names }]
+            : [];
+      });
+      const elsewhere = zoned
+         .filter((b) => reads(b) && readsInAnotherZone(compiled, zones, b))
+         .map((b) => ({ binding: b, names: zonedOf(b) ?? new Set<string>() }));
+      declineZonedReads(attempt, view, zones, [
+         ...elsewhere,
+         ...stagedElsewhere,
+      ]);
+   }
 }
 
 /**
@@ -543,15 +591,15 @@ export async function checkZonedColumns(
  * columns: each a table's zone-dependent columns read in another zone than
  * it was built in ({@link checkZonedColumns}).
  */
-async function declineZonedReads(
+function declineZonedReads(
    attempt: AnswerAttempt,
-   view: Awaited<ReturnType<AnswerAttempt["prepared"]>>,
+   view: PreparedQueryView,
    zones: ReadZones | undefined,
    elsewhere: readonly {
       binding: Binding;
       names: ReadonlySet<string>;
    }[],
-): Promise<void> {
+): void {
    const { compiled, decline } = attempt;
    if (elsewhere.length === 0) return;
    const usage = queryFieldUsagePaths(view);

@@ -1,0 +1,364 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * R4 for a stored timestamp truncation read by a stage that belongs to
+ * another source (issue #3103). A `#(materialize)` query cuts `ts` to a day
+ * in Paris; the served copy restates the stored day as a truncation, which is
+ * the same value only in Paris. A source that reads the day in its own query
+ * (`by_day is visits -> { group_by: visit_day }`) cuts it in its own stage's
+ * zone, whatever zone the caller's query runs in, so that stage decides:
+ *
+ * - a stage in another zone than the day was cut in: live, declined with the
+ *   served copy's time-zone code, however the stage is reached (the queried
+ *   source's query, one below it, a join's, a named query's, a query inside a
+ *   `.sql()` source);
+ * - a stage in the same zone, or one that reads no truncation: the table;
+ * - no zone anywhere: the table.
+ *
+ * A reader that is itself `#(materialize)` holds live's values: its build
+ * does not cut the stored day again either.
+ */
+
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../../src/logger";
+import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
+import {
+   buildScenario,
+   disposeScenarios,
+   rowDifference,
+   type R4Fixture,
+} from "./harness";
+
+const seedSql = [
+   `CREATE TABLE ev AS SELECT * FROM (VALUES
+      (1, 10.5, TIMESTAMP '2025-12-31 23:30:00'),
+      (2, 20.0, TIMESTAMP '2025-12-31 12:00:00'),
+      (3, 5.5, TIMESTAMP '2025-07-31 22:10:00'),
+      (4, 1.0, TIMESTAMP '2025-08-01 05:30:00'),
+      (5, 3.0, TIMESTAMP '2025-12-31 02:00:00')
+    ) AS t(id, amt, ts)`,
+];
+
+const model = `source: raw is duckdb.sql("SELECT * FROM ev")
+
+#(materialize) name="visits_t"
+source: visits is raw -> {
+  timezone: 'Europe/Paris'
+  group_by: id, visit_day is ts.day, visit_week is ts.week, visit_month is ts.month
+} extend { primary_key: id }
+
+#(materialize) name="visits_utc_t"
+source: visits_utc is raw -> {
+  group_by: id, visit_day is ts.day
+} extend { primary_key: id }
+
+source: by_day is visits -> { group_by: visit_day }
+source: by_day_selected is visits -> { select: visit_day }
+source: by_day_expression is visits -> { select: d is visit_day + 0 seconds }
+source: by_day_filtered is visits -> { where: visit_day >= @2025-12-31; group_by: id }
+source: by_week is visits -> { group_by: visit_week }
+source: by_month is visits -> { group_by: visit_month }
+source: by_day_nested is visits -> { group_by: id; nest: day_nest is { group_by: visit_day } }
+source: by_day_twice is by_day -> { group_by: visit_day }
+source: by_day_paris is visits -> { timezone: 'Europe/Paris'; group_by: visit_day }
+source: by_day_extended is visits extend { timezone: 'Europe/Paris' } -> { group_by: visit_day }
+source: by_day_paris_twice is by_day_paris -> { group_by: visit_day }
+source: by_id is visits -> { group_by: id }
+
+#(materialize) name="visits_la_t"
+source: visits_la is raw -> {
+  timezone: 'America/Los_Angeles'
+  group_by: id, visit_day is ts.day, visit_week is ts.week, visit_month is ts.month
+}
+source: la_by_day is visits_la -> { group_by: visit_day }
+source: la_by_week is visits_la -> { group_by: visit_week }
+source: la_by_month is visits_la -> { group_by: visit_month }
+source: la_by_day_la is visits_la -> { timezone: 'America/Los_Angeles'; group_by: visit_day }
+
+source: utc_by_day is visits_utc -> { group_by: visit_day }
+source: utc_by_day_paris is visits_utc -> { timezone: 'Europe/Paris'; group_by: visit_day }
+
+query: day_list is visits -> { group_by: visit_day }
+query: day_list_paris is visits -> { timezone: 'Europe/Paris'; group_by: visit_day }
+source: from_named is day_list
+
+source: ev_joined is raw extend {
+  join_one: visits on id = visits.id
+}
+source: joined_days is ev_joined -> { group_by: visit_day is visits.visit_day }
+source: joined_days_paris is ev_joined -> {
+  timezone: 'Europe/Paris'
+  group_by: visit_day is visits.visit_day
+}
+source: keyed_days is visits -> { group_by: id, visit_day } extend { primary_key: id }
+source: joins_a_reader is raw extend { join_one: keyed_days on id = keyed_days.id }
+
+source: embedded is duckdb.sql("""
+  SELECT * FROM %{ visits -> { group_by: visit_day } }
+""")
+
+#(materialize) name="day_table_t"
+source: day_table is visits -> { group_by: visit_day; aggregate: n is count() }
+
+#(materialize) name="day_table_la_t"
+source: day_table_la is visits_la -> { group_by: visit_day; aggregate: n is count() }
+
+#(materialize) name="day_table_paris_t"
+source: day_table_paris is visits -> {
+  timezone: 'Europe/Paris'
+  group_by: visit_day
+  aggregate: n is count()
+}
+
+#(materialize) name="joined_day_table_t"
+source: joined_day_table is ev_joined -> {
+  group_by: visit_day is visits.visit_day
+  aggregate: n is count()
+}
+#(materialize) name="joined_day_field_t"
+source: joined_day_field is raw extend {
+  join_one: visits on id = visits.id
+  dimension: joined_day is visits.visit_day
+}
+#(materialize) name="inlined_t" inline=["visits"]
+source: inlined is raw extend { join_one: visits on id = visits.id }
+
+#(materialize) name="paired_t" inline=["visits"]
+source: paired is raw extend {
+  primary_key: id
+  join_many: visits on id = visits.id
+}
+#(materialize) name="own_day_t"
+source: own_day is ev_joined -> { group_by: own_day is ts.day; aggregate: n is count() }
+
+source: ny_base is duckdb.sql("SELECT * FROM ev") extend {
+  timezone: 'America/New_York'
+  dimension: ts_hr is hour(ts), ts_day is ts.day
+}
+#(materialize) name="ny_t"
+source: ny is ny_base extend { measure: total is amt.sum() }
+#(materialize) name="ny_late_t"
+source: ny_late is duckdb.sql("SELECT * FROM ev") extend {
+  timezone: 'America/New_York'
+  where: ts >= @2025-12-31
+}
+source: ny_late_count is ny_late -> { aggregate: n is count() }
+source: ny_late_count_utc is ny_late -> { timezone: 'UTC'; aggregate: n is count() }
+source: ny_by_hour is ny -> { group_by: ts_hr }
+source: ny_by_hour_utc is ny -> { timezone: 'UTC'; group_by: ts_hr }
+source: ny_by_day_utc is ny -> { timezone: 'UTC'; group_by: ts_day }
+`;
+
+type Outcome = "table" | "live";
+
+const ALL = "-> { select: * }";
+const CASES: [string, string, Outcome][] = [
+   ["the issue's reader", `run: by_day ${ALL}`, "live"],
+   ["a reader's select", `run: by_day_selected ${ALL}`, "live"],
+   ["an expression over the day", `run: by_day_expression ${ALL}`, "live"],
+   ["a filter on the day", `run: by_day_filtered ${ALL}`, "live"],
+   ["a week", `run: by_week ${ALL}`, "live"],
+   ["a month", `run: by_month ${ALL}`, "live"],
+   [
+      "a nest in the reader",
+      "run: by_day_nested -> { select: id, day_nest }",
+      "live",
+   ],
+   ["a reader of a reader", `run: by_day_twice ${ALL}`, "live"],
+   ["a named query", "run: day_list", "live"],
+   ["a source over a named query", `run: from_named ${ALL}`, "live"],
+   ["a reader through a join", `run: joined_days ${ALL}`, "live"],
+   [
+      "a query's own read through a join",
+      "run: ev_joined -> { group_by: visits.visit_day }",
+      "live",
+   ],
+   [
+      "a joined reader's day",
+      "run: joins_a_reader -> { group_by: keyed_days.visit_day }",
+      "live",
+   ],
+   ["a query inside a .sql() source", `run: embedded ${ALL}`, "live"],
+   [
+      "a reader in UTC under a query in Paris",
+      "run: by_day -> { timezone: 'Europe/Paris'; select: * }",
+      "live",
+   ],
+   [
+      "a reader written inline",
+      "run: visits -> { group_by: visit_day } -> { select: * }",
+      "live",
+   ],
+   ["a Los Angeles day", `run: la_by_day ${ALL}`, "live"],
+   ["a Los Angeles week", `run: la_by_week ${ALL}`, "live"],
+   ["a Los Angeles month", `run: la_by_month ${ALL}`, "live"],
+   ["a Los Angeles day read in its zone", `run: la_by_day_la ${ALL}`, "table"],
+   ["a day cut in UTC, read in Paris", `run: utc_by_day_paris ${ALL}`, "live"],
+   ["a stored hour read in UTC", `run: ny_by_hour_utc ${ALL}`, "live"],
+   [
+      "a stored day of a zoned base, read in UTC",
+      `run: ny_by_day_utc ${ALL}`,
+      "live",
+   ],
+
+   [
+      "rows filtered in New York, read in UTC under a New York query",
+      "run: ny_late_count_utc -> { timezone: 'America/New_York'; select: * }",
+      "live",
+   ],
+   [
+      "rows filtered in New York, read there",
+      `run: ny_late_count ${ALL}`,
+      "table",
+   ],
+   ["a reader in the same zone", `run: by_day_paris ${ALL}`, "table"],
+   [
+      "a reader over a source given the zone",
+      `run: by_day_extended ${ALL}`,
+      "table",
+   ],
+   [
+      "a reader of a reader in the same zone",
+      `run: by_day_paris_twice ${ALL}`,
+      "table",
+   ],
+   ["a named query in the same zone", "run: day_list_paris", "table"],
+   ["a join in the same zone", `run: joined_days_paris ${ALL}`, "table"],
+   ["a reader of no truncation", `run: by_id ${ALL}`, "table"],
+   ["no zone anywhere", `run: utc_by_day ${ALL}`, "table"],
+   [
+      "no zone anywhere, read directly",
+      "run: visits_utc -> { group_by: visit_day }",
+      "table",
+   ],
+   ["a stored hour read in its base's zone", `run: ny_by_hour ${ALL}`, "table"],
+   [
+      "a materialized reader's count",
+      "run: day_table -> { aggregate: t is n.sum() }",
+      "table",
+   ],
+   [
+      "a materialized reader's own day, cut in a join",
+      "run: joined_day_table -> { group_by: visit_day, n }",
+      "live",
+   ],
+   [
+      "a materialized reader's own day, cut in a join, read by another source",
+      "run: joined_day_table -> { group_by: visit_day } -> { select: * }",
+      "live",
+   ],
+   [
+      "a dimension over a joined day",
+      "run: joined_day_field -> { group_by: joined_day }",
+      "live",
+   ],
+   [
+      "an inlined join's day",
+      "run: inlined -> { group_by: visits.visit_day }",
+      "live",
+   ],
+   [
+      "a pair table's joined day",
+      "run: paired -> { group_by: id, visits.visit_day }",
+      "live",
+   ],
+   [
+      "a pair table's joined key",
+      "run: paired -> { group_by: id, k is visits.id }",
+      "table",
+   ],
+   [
+      "an inlined join's other field",
+      "run: inlined -> { group_by: k is visits.id }",
+      "table",
+   ],
+   [
+      "a reader's other field beside a joined day",
+      "run: joined_day_table -> { aggregate: t is n.sum() }",
+      "table",
+   ],
+   [
+      "a day of its own, beside a join to a zoned source it does not read",
+      "run: own_day -> { group_by: own_day, n }",
+      "table",
+   ],
+   [
+      "a materialized reader's own day",
+      "run: day_table -> { group_by: visit_day, n }",
+      "live",
+   ],
+   [
+      "a materialized reader in the same zone, read in it",
+      "run: day_table_paris -> { timezone: 'Europe/Paris'; group_by: visit_day, n }",
+      "live",
+   ],
+];
+
+describe("R4: a stored day read by another source's stage", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: { "m.malloy": model },
+         seedSql,
+         materialize: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   /** The code the served copy declined `malloy` with, from its debug line. */
+   async function declineCode(malloy: string): Promise<string | undefined> {
+      const enabled = spyOn(logger, "isDebugEnabled").mockReturnValue(true);
+      const debug = spyOn(logger, "debug");
+      try {
+         await fixture.runAsIs(malloy);
+         return debug.mock.calls
+            .filter(
+               (c) => String(c[0]) === "served copy cannot answer this query",
+            )
+            .map((c) =>
+               String(
+                  ((c as unknown[])[1] as { code?: string } | undefined)?.code,
+               ),
+            )[0];
+      } finally {
+         debug.mockRestore();
+         enabled.mockRestore();
+      }
+   }
+
+   for (const [name, malloy, outcome] of CASES) {
+      it(`${name}: equal to live, from ${outcome === "table" ? "the table" : "live"}`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect(strictRowDifference(run.live, run.served)).toBeUndefined();
+         if (outcome === "table") {
+            expect(run.servedVia).toBe("served_copy");
+         } else {
+            expect(run.servedVia).toBeUndefined();
+            expect(await declineCode(malloy)).toBe("served_copy_time_zone");
+         }
+      });
+   }
+
+   it("a materialized reader's build stores live's days", async () => {
+      const daysIn = async (source: string) => {
+         const { rows } = await fixture.duckdb.runSQL(
+            `SELECT visit_day::VARCHAR AS d FROM ${fixture.physicalTables[source]} ORDER BY 1`,
+         );
+         return rows.map((r) => r.d);
+      };
+      expect(await daysIn("day_table")).toEqual([
+         "2025-07-31 22:00:00",
+         "2025-12-30 23:00:00",
+         "2025-12-31 23:00:00",
+      ]);
+      expect(await daysIn("day_table_la")).toEqual([
+         "2025-07-31 07:00:00",
+         "2025-12-30 08:00:00",
+         "2025-12-31 08:00:00",
+      ]);
+   });
+});
