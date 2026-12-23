@@ -9920,15 +9920,16 @@ components:
             `#(carries)`), or the annotation is a word that sounds like
             one and Publisher reads nothing on it (`#(private)`,
             `#(mask)`, `#(row_filter)`), or that route is spelled right and
-            written inside a query, where it is not read (`#(secure)` in a
-            view's stage): 0.31.0 fails the load on it, versions already
+            written inside a query, where annotations of its kind do not go
+            (`#(secure)` in a view's stage; the message names the place to
+            put it): 0.31.0 fails the load on it, versions already
             published included. Any other
             `annotation-near-miss` is refused on a new publish by 0.31.0,
             and a version already published keeps loading.
             `annotation-rule-in-text`: one of those five routes, with a
             payload that would work, inside the text of another
-            annotation (`#(doc) Orders. #(authorize) false`), where it
-            is not read (`warn`).
+            annotation (`#(doc) Orders. #(authorize) false`); the
+            message says to put it on a line of its own (`warn`).
             `annotation-gate-near-miss`: a
             misspelled gate annotation (`#(authorise)`), which
             `compile_model` refuses.

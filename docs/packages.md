@@ -418,11 +418,10 @@ with the line and the spelling it meant:
   load on them, versions already published included. An annotation another tool reads keeps its word
   with the tool's name in it, as `#(acme/private)`, which never warns. These warn on what a
   model declares, on a query's output, and on a `run:` statement, a notebook cell's included. One of
-  those five routes spelled right has these codes too when it is written inside a query, where it is
-  not read (`#(secure)` in a view's stage): the warning says where to write it.
+  those five routes spelled right has these codes too when it is written inside a query, where
+  annotations of its kind do not go (`#(secure)` in a view's stage): the warning names the place to put it.
 - `annotation-rule-in-text` (a `warn`): one of those five routes, with a payload that would work, inside
-  the text of another annotation (`#(doc) Orders. #(authorize) false`), where it is not read. Put it on
-  a line of its own. Text that only names a rule keeps it in backticks and does not warn.
+  the text of another annotation (`#(doc) Orders. #(authorize) false`). Put it on a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(rollups)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
@@ -474,7 +473,7 @@ leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
 edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
-or a named query outputs, where no gate is read, it warns. A longer
+or a named query outputs, where no gate goes, it warns. A longer
 word is not refused: `#(authorized)` is one of the words that sound like an access rule, so it warns,
 and 0.31.0 fails the load on it, and `#(reauthorize)` reads as another application's route. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
