@@ -7,6 +7,7 @@ import base64
 import csv
 import datetime
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -275,35 +276,49 @@ def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     load (`load/opt_<table>__<batch>.parquet`). A kind (ROW_KINDS) is read from
     the table it is stored in, as its kind holds it."""
     if table in ROW_KINDS:
-        return [as_kind(table, r) for r in stored_rows_of(rows_dir, MERGED_INTO[table], from_table=table)
-                if all(as_kind(table, r).get(c) == v for c, v in where.items())]
+        rows = (as_kind(table, r) for r in stored_rows_of(rows_dir, MERGED_INTO[table], from_table=table))
+        return [r for r in rows if all(r.get(c) == v for c, v in where.items())]
     return stored_rows_of(rows_dir, table, **where)
 
 
-def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
-    """read_rows of a stored table, as the table holds them (a shared table's rows of every kind)."""
-    keys = SCHEMA[table][0]
-    out: dict[tuple, dict] = {}
-    files = sorted((f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json", ".parquet")
-                    and table_of(f) == table and not f.name.startswith(".")),
-                   # A stored table first; then a nested folder's files (a fetched snapshot, a flush's merge)
-                   # before the folder's own batches, which are newer; name order within each.
-                   key=lambda f: (f.stem != table, f.parent == rows_dir, name_order(f)))
-    for f in files:
-        if f.suffix == ".parquet":
-            rows = parquet_rows(f)
-        elif f.suffix == ".csv":
-            with f.open(newline="") as fh:
-                rows = list(csv.DictReader(fh))
+# Rows already parsed, by path: the digest of the bytes they were parsed from, and the rows. A verb reads the same
+# batches hundreds of times. The rule that keeps a row from being stale: every read reads the file's bytes, and only
+# the parse of identical bytes is reused. A change time and a size cannot say that: two writes in one tick of the
+# file system's clock can share both, and this process is not the only writer. The rows here are never handed out;
+# a caller gets copies.
+_PARSED: dict[str, tuple[bytes, list[dict]]] = {}
+
+# The stored table each file name holds (table_of): it depends on the name alone.
+_TABLE_OF_NAME: dict[str, str | None] = {}
+
+
+def file_rows(f: pathlib.Path, table: str) -> list[dict]:
+    """A file's rows, every value text. Shared between calls: copy a row before handing it out."""
+    data = f.read_bytes()
+    digest = hashlib.sha256(data).digest()
+    got = _PARSED.get(str(f))
+    if got and got[0] == digest:
+        return got[1]
+    if f.suffix == ".parquet":
+        rows = parquet_rows(f)
+        # DuckDB opened the file itself. Written again since, the rows may not be those of `data`: keep nothing.
+        if hashlib.sha256(f.read_bytes()).digest() != digest:
+            return rows
+    else:
+        # As a file opened for text reads it: a CSV keeps the line ends inside its values.
+        text = io.TextIOWrapper(io.BytesIO(data), newline="" if f.suffix == ".csv" else None)
+        if f.suffix == ".csv":
+            rows = list(csv.DictReader(text))
         elif f.suffix == ".jsonl":
-            rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
+            rows = [json.loads(l) for l in text.read().splitlines() if l.strip()]
         else:
-            data = json.loads(f.read_text())
-            rows = data if isinstance(data, list) else data.get("rows") or []
-        stamps = {c for c, t, _ in SCHEMA[table][1] if t == "timestamp"} if f.suffix in (".jsonl", ".json") else ()
+            held = json.loads(text.read())
+            rows = held if isinstance(held, list) else held.get("rows") or []
+    rows = [{k: ("" if v is None else ("true" if v is True else "false" if v is False else str(v)))
+             for k, v in r.items()} for r in rows]
+    if f.suffix in (".jsonl", ".json"):
+        stamps = [c for c, t, _ in SCHEMA[table][1] if t == "timestamp"]
         for r in rows:
-            r = {k: ("" if v is None else ("true" if v is True else "false" if v is False else str(v)))
-                 for k, v in r.items()}
             for c in stamps:
                 # A row fetched through the history model says a timestamp as "2026-12-14T15:07:23.000Z"; the
                 # store says the same instant as "2026-12-14T15:07:23+00:00" (parquet_rows). One form.
@@ -313,11 +328,39 @@ def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dic
                             datetime.timezone.utc).isoformat()
                     except ValueError:
                         pass
+    _PARSED[str(f)] = (digest, rows)
+    return rows
+
+
+def table_files(rows_dir: pathlib.Path, table: str) -> list[pathlib.Path]:
+    """The files under a folder of rows that hold `table`, the last to win last. The folder is listed on every
+    call: another process may have added a batch."""
+    files = []
+    for folder, _, names in os.walk(rows_dir):
+        for name in names:
+            if name.startswith(".") or not name.endswith((".csv", ".jsonl", ".json", ".parquet")):
+                continue
+            if name not in _TABLE_OF_NAME:
+                _TABLE_OF_NAME[name] = table_of(pathlib.Path(folder, name))  # raises, every time, on an older record
+            if _TABLE_OF_NAME[name] == table:
+                files.append(pathlib.Path(folder, name))
+    # A stored table first; then a nested folder's files (a fetched snapshot, a flush's merge) before the folder's
+    # own batches, which are newer; name order within each.
+    return sorted((f for f in files if f.is_file()),
+                  key=lambda f: (f.stem != table, f.parent == rows_dir, name_order(f)))
+
+
+def stored_rows_of(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
+    """read_rows of a stored table, as the table holds them (a shared table's rows of every kind)."""
+    keys = SCHEMA[table][0]
+    out: dict[tuple, dict] = {}
+    for f in table_files(rows_dir, table):
+        for r in file_rows(f, table):
             if all(r.get(c) == v for c, v in where.items()):
                 k = tuple(r.get(c) for c in keys) + ((r.get("revision"),) if "revision" in r else ())
                 out.pop(k, None)
                 out[k] = r
-    return list(out.values())
+    return [dict(r) for r in out.values()]
 
 
 def duckdb_command() -> list[str]:
@@ -347,18 +390,9 @@ def sql_text(s: str) -> str:
     return "'" + str(s).replace("'", "''") + "'"
 
 
-# Rows read back from a Parquet file, by (path, its change time and size): R
-# reads the same stored table many times in one verb.
-_PARQUET_ROWS: dict[tuple, list[dict]] = {}
-
-
 def parquet_rows(path: pathlib.Path) -> list[dict]:
     """A stored Parquet file's rows as record.py's CSVs hold them: every value
     text, null as "", a boolean as true or false, a timestamp in ISO form, UTC."""
-    st = path.stat()
-    got = _PARQUET_ROWS.get((str(path), st.st_mtime_ns, st.st_size))
-    if got is not None:
-        return [dict(r) for r in got]
     import tempfile
     table = path.stem
     types = {c: t for c, t, _ in SCHEMA[table][1]} if table in SCHEMA else {}
@@ -380,5 +414,4 @@ def parquet_rows(path: pathlib.Path) -> list[dict]:
             else:
                 row[k] = str(v)
         rows.append(row)
-    _PARQUET_ROWS[(str(path), st.st_mtime_ns, st.st_size)] = rows
-    return [dict(r) for r in rows]
+    return rows

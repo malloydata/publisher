@@ -380,7 +380,7 @@ def stored_table_rows(d: pathlib.Path, t: str) -> list[dict]:
     CSV batches."""
     rows: list[dict] = []
     if (d / f"{t}.parquet").is_file():
-        rows += record_io.parquet_rows(d / f"{t}.parquet")
+        rows += [dict(r) for r in record_io.file_rows(d / f"{t}.parquet", t)]
     for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
         with f.open(newline="") as fh:
             rows += list(csv.DictReader(fh))
