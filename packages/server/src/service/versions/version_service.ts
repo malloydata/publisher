@@ -950,10 +950,46 @@ export class VersionService<P = unknown> {
    }
 
    /**
+    * Whether `versionId` was deleted or archived while a load of it ran, so
+    * the load's failure (its files went as it read them) is not the answer.
+    * Read from the registry: a delete forgets the records requests share only
+    * once the folder is gone. `createdAt` tells it from another published
+    * under its id since. False when the registry cannot say, so the load's own
+    * error stands.
+    */
+   private async removedDuringLoad(
+      packageName: string,
+      versionId: string,
+      createdAt?: Date,
+   ): Promise<boolean> {
+      try {
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         return (
+            !row ||
+            row.archived ||
+            (createdAt !== undefined &&
+               row.createdAt.getTime() !== createdAt.getTime())
+         );
+      } catch (error) {
+         logger.warn("Could not read a version whose load failed", {
+            packageName,
+            versionId,
+            error,
+         });
+         return false;
+      }
+   }
+
+   /**
     * The version a request names (or `latest`) as a loaded package, or null
     * for a package with no versions. Loads it on first use. A load overtaken
-    * by an archive or a delete resolves again, so the caller gets what that
-    * change means (410, 404) rather than a version no longer served.
+    * by an archive or a delete, whether it finished or failed, resolves
+    * again, so the caller gets what that change means (410, 404) rather than
+    * a version no longer served or the error its missing files caused.
     */
    async getLoaded(
       packageName: string,
@@ -968,10 +1004,18 @@ export class VersionService<P = unknown> {
                version,
             };
          } catch (err) {
-            if (err instanceof VersionEvictedDuringLoadError && attempt < 2) {
-               continue;
+            if (attempt >= 2) throw err;
+            if (err instanceof VersionEvictedDuringLoadError) continue;
+            if (
+               !(await this.removedDuringLoad(
+                  packageName,
+                  version.versionId,
+                  version.createdAt,
+               ))
+            ) {
+               throw err;
             }
-            throw err;
+            this.forgetRecords(packageName);
          }
       }
    }
@@ -3228,7 +3272,8 @@ export class VersionService<P = unknown> {
 
    /**
     * Load a version for a lifecycle change. A load an archive or a delete
-    * overtook answers what that change means (410, 404) rather than a 500.
+    * overtook, whether it finished or failed, answers what that change means
+    * (410, 404) rather than a 500.
     */
    private async loadOrRefuse(
       packageName: string,
@@ -3238,7 +3283,12 @@ export class VersionService<P = unknown> {
          try {
             return await this.cache.get(packageName, versionId);
          } catch (error) {
-            if (!(error instanceof VersionEvictedDuringLoadError)) throw error;
+            if (
+               !(error instanceof VersionEvictedDuringLoadError) &&
+               !(await this.removedDuringLoad(packageName, versionId))
+            ) {
+               throw error;
+            }
             const row = await this.getVersion(packageName, versionId);
             if (row.archived) {
                throw versionArchived(packageName, versionId);
