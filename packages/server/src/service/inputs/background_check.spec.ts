@@ -224,7 +224,7 @@ describe("a published version loaded after a restart", () => {
       ).toBe(true);
    }, 60_000);
 
-   it("retries a check that never finished though nothing is refused", async () => {
+   it("retries a check that never finished though nothing is refused, and refuses the drift it then reads", async () => {
       await published();
       const env = await server();
       Object.assign(env as unknown as Record<string, number>, {
@@ -235,10 +235,17 @@ describe("a published version loaded after a restart", () => {
       const loaded = await load(env);
       await inputChecksSettled(env, PKG, V);
       expect(loaded.inputCheckUnfinished()).toBe(true);
+      expect(loaded.refusedInputCount()).toBe(0);
+      // Retyped while the database was down; no reload, edit or query follows.
+      table("id,label,extra\nnone,a,x\n");
       unfinished.mockRestore();
       expect(
          await pollUntil(() => !loaded.inputCheckUnfinished(), 20_000),
       ).toBe(true);
+      expect(loaded.refusedInputCount()).toBe(1);
+      expect(loaded.getInputFindings().map((f) => f.code)).toContain(
+         "load-type-field-mismatch",
+      );
    }, 60_000);
 
    it("starts from no check of other content, and none it cannot read", async () => {
