@@ -904,7 +904,7 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
     ).toBe(true);
   });
 
-  // The branch: each commit's push run of the platform workflow, newest first.
+  // The branch: the platform workflow's runs, newest first; two may share a commit.
   type Tip = {
     sha: string;
     run: number;
@@ -925,7 +925,7 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
     };
     const gh = (args: string[]) => {
       const url = args.find((a) => a.startsWith("repos/"))!;
-      const of = commits.find((c) => url.includes(c.sha));
+      const of = commits.filter((c) => url.includes(c.sha));
       const run = commits.find((c) => url.includes(`/actions/runs/${c.run}/`));
       // As GitHub answers: one page (5 jobs here) without --paginate, and the
       // newest attempt alone without filter=all.
@@ -946,27 +946,36 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
           commits.find((c) => c.run === Number(noted[1]))!.notes ?? [],
         );
       if (url.includes("/check-runs")) {
-        const at = "2026-12-20T10:00:00Z";
-        const jobs = Array.isArray(of!.jobs) ? of!.jobs : RUN_51227044613;
-        const last = Math.max(...jobs.map((j) => j.run_attempt));
         return out(
-          [
-            ran("npx test", "success", last),
-            ...jobs.filter((j) => j.run_attempt === last),
-          ].map((j) => ({
-            name: j.name,
-            status: "completed",
-            conclusion: j.conclusion,
-            started_at: at,
-            completed_at: at,
-            check_suite: { id: of!.run },
-            html_url: `https://github.com/o/r/actions/runs/${of!.run}/job/1`,
-          })),
+          of.flatMap((c) => {
+            // A run's checks start in the order of the runs.
+            const at = new Date(NOW - 3.6e7 + c.run * 1000).toISOString();
+            const jobs = Array.isArray(c.jobs) ? c.jobs : RUN_51227044613;
+            const last = Math.max(...jobs.map((j) => j.run_attempt));
+            return [
+              ran("npx test", "success", last),
+              ...jobs.filter((j) => j.run_attempt === last),
+            ].map((j) => ({
+              name: j.name,
+              status: "completed",
+              conclusion: j.conclusion,
+              started_at: at,
+              completed_at: at,
+              check_suite: { id: c.run },
+              html_url: `https://github.com/o/r/actions/runs/${c.run}/job/1`,
+            }));
+          }),
         );
       }
       if (url.includes("/statuses")) return "";
       if (url.includes("/actions/runs?head_sha="))
-        return out([{ suite: of!.run, event: "push", branch: "release/0.30" }]);
+        return out(
+          of.map((c) => ({
+            suite: c.run,
+            event: "push",
+            branch: "release/0.30",
+          })),
+        );
       if (url.includes("/workflows/cross-platform-nightly.yml/runs"))
         return out(
           commits.map((c) => ({
@@ -979,12 +988,13 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
           })),
         );
       if (url.includes("/workflows/")) return "";
+      const shas = [...new Set(commits.map((c) => c.sha))];
       return out(
-        commits.map((c, i) => ({
-          sha: c.sha,
+        shas.map((sha, i) => ({
+          sha,
           title: `feat: x (#${i + 1})`,
           date: "2026-12-20T09:00:00Z",
-          parents: commits[i + 1] ? [commits[i + 1].sha] : [],
+          parents: shas[i + 1] ? [shas[i + 1]] : [],
         })),
       );
     };
@@ -1060,17 +1070,36 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
     );
     expect(stateOf([C, ...between, A])).toMatchObject(RED_FROM_A);
   });
+  // As job 157122164730 was annotated.
+  const TIMED_OUT = [
+    "The operation was canceled.",
+    "The job has exceeded the maximum execution time of 45m0s",
+  ];
+  it("counts a Mac failure over an older run's pass on the same commit", () => {
+    const push = at("mergeA", 1, suite(), "success");
+    // A dispatch there hangs, or fails and its re-run gets no machine.
+    const hung = {
+      ...at("mergeA", 2, suite(ran(mac(1), "cancelled"))),
+      notes: TIMED_OUT,
+    };
+    const rerun = at("mergeA", 2, [
+      ...suite(lost(mac(1), 2, null)).map((j) => ({ ...j, run_attempt: 2 })),
+      ran(mac(1), "failure"),
+    ]);
+    for (const dispatch of [hung, rerun])
+      expect(stateOf([C, dispatch, push])).toMatchObject({
+        state: "red",
+        failingAt: "mergeC",
+        checks: [mac(1)],
+      });
+    // The other way round, the newer run's pass stands.
+    const failed = at("mergeA", 1, suite(ran(mac(1), "failure")));
+    const passed = at("mergeA", 2, suite(), "success");
+    expect(stateOf([C, passed, failed]).state).toBe("green");
+  });
   it("counts a Mac job stopped at its time limit as failed, and one cancelled while running as no result", () => {
     const b = at("mergeB", 2, suite(ran(mac(1), "cancelled")));
-    // Its annotations as job 157122164730's.
-    const hung = {
-      ...b,
-      notes: [
-        "The operation was canceled.",
-        "The job has exceeded the maximum execution time of 45m0s",
-      ],
-    };
-    expect(stateOf([C, hung])).toMatchObject({
+    expect(stateOf([C, { ...b, notes: TIMED_OUT }])).toMatchObject({
       state: "red",
       failingAt: "mergeC",
       checks: [mac(1)],

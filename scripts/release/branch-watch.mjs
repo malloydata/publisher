@@ -768,14 +768,21 @@ export function stickyFailures(history, sticky) {
 /**
  * A commit's checks with the failed jobs of its suite runs (failedRuns), which
  * its check runs may not show: a re-run that got no machine replaces them. A
- * check of the same name still going gives way; a finished one stands.
+ * check of the same name gives way, still going or from an older run on the
+ * commit; only a finished one of the same run stands.
  */
 function withFailedJobs(checks, { sha }, sticky) {
   const failed = sticky
     .filter((r) => r.sha === sha)
     .flatMap((r) => r.failed ?? [])
     .filter(
-      (f) => !checks.some((c) => c.name === f.name && c.state !== "pending"),
+      (f) =>
+        !checks.some(
+          (c) =>
+            c.name === f.name &&
+            c.state !== "pending" &&
+            runOf(c.url) === runOf(f.url),
+        ),
     );
   const names = new Set(failed.map((f) => f.name));
   return [...checks.filter((c) => !names.has(c.name)), ...failed];
