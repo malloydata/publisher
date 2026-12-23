@@ -33,9 +33,9 @@ export interface OptionSearchState {
  * query client, so typing back to an earlier text reuses its answer. An answer
  * is shown only for the text it was asked for.
  *
- * Typing on cancels the search in flight, so one picker has at most one query
- * running on the reader's database. A search another picker is also waiting on
- * keeps running until neither is.
+ * Typing on cancels the search in flight, so one picker has at most one
+ * request open. A search another picker is also waiting on keeps running until
+ * neither is.
  *
  * Reads the query client from context rather than requiring one: a picker
  * rendered outside a provider (a test, a host without react-query) has no
