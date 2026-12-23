@@ -76,6 +76,7 @@ import {
    WRITES_TABLES_KEY,
 } from "../domain/serving_line";
 import type {
+   ConnectionsAt,
    MaterializationEnvironment,
    MaterializationHost,
    MaterializationPackage,
@@ -563,8 +564,8 @@ interface RunTarget {
    environmentId: string;
    environment: Awaited<ReturnType<MaterializationHost["getEnvironment"]>>;
    versionId: string | undefined;
-   /** The connections' generation before the run compiled or read anything. */
-   connectionsAtStart: number | undefined;
+   /** The connections before the run compiled or read anything. */
+   connectionsAtStart: ConnectionsAt | undefined;
    pkg: Awaited<ReturnType<RunTarget["environment"]["getPackage"]>>;
    owned: string | undefined;
    reader: ServingReader;
@@ -2871,7 +2872,7 @@ export class MaterializationService {
          environment.connectionsMovedSince?.(connectionsAtStart, pkg)
       ) {
          throw new Error(
-            "A connection this run builds from was edited to point elsewhere while it ran, so its tables were not recorded. Run it again.",
+            "A connection this run builds from was edited to point elsewhere while it ran, so its tables were not recorded. Run it again, from the build plan as it is now.",
          );
       }
       const { carried, renamed } = derived;

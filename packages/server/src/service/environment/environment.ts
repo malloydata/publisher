@@ -178,7 +178,7 @@ import type { RunManifestLoad } from "../materialization/domain/types";
 import { BindingCoordinator } from "./binding/binding_coordinator";
 import { BindingSources } from "./binding/binding_sources";
 import type { KeptTable } from "../materialization/domain/types";
-import type { RegisteredManifest } from "../materialization";
+import type { ConnectionsAt, RegisteredManifest } from "../materialization";
 import { ApiConnection } from "../package/model";
 import {
    destinationOverlaps,
@@ -1112,6 +1112,12 @@ export class Environment {
       /** Those whose stored tables' addresses it moved. */
       moved: string[];
    }[] = [];
+   /**
+    * The generation of each configured connection's last move, its creation
+    * included, by name; none for one never moved since the start. A deleted
+    * connection's goes with it.
+    */
+   private readonly lastMoves = new Map<string, number>();
    /** The names of the environment's syncs as the store last read them: none before it has. */
    private syncNames: readonly string[] = [];
    /** The schemas landed in each storage destination, under the destination's configuration at the time: a changed destination may be another catalog, so its schemas are landed again. */
@@ -2173,6 +2179,14 @@ export class Environment {
       if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
          this.connectionChanges.shift();
       }
+      const configured = this.connectionNames();
+      for (const name of moved) {
+         if (configured.has(name)) {
+            this.lastMoves.set(name, this.connectionGeneration);
+         } else {
+            this.lastMoves.delete(name);
+         }
+      }
       this.connectionsChanged(this.connectionGeneration, changed, moved);
    }
 
@@ -2262,26 +2276,40 @@ export class Environment {
       this.schedulePlanRefresh(_package, changed ?? all, moved ?? all);
    }
 
-   /** The connections' generation, for {@link connectionsMovedSince}. */
-   public connectionsNow(): number {
-      return this.connectionGeneration;
+   /** The connections as they are now, for {@link connectionsMovedSince}. */
+   public connectionsNow(): ConnectionsAt {
+      return {
+         generation: this.connectionGeneration,
+         names: this.connectionNames(),
+      };
+   }
+
+   private connectionNames(): Set<string> {
+      return new Set(this.apiConnections.flatMap((c) => c.name ?? []));
    }
 
    /**
-    * Whether an edit after `generation` pointed a connection `pkg` builds
-    * from elsewhere.
+    * Whether an edit after `start` pointed a connection `pkg` builds from
+    * elsewhere, or deleted it (created again since or not). Exact however
+    * many edits landed, unlike {@link connectionsChangedSince}.
     */
-   public connectionsMovedSince(generation: number, pkg: Package): boolean {
-      const moved = this.connectionsChangedSince(generation, "moved");
-      if (moved?.size === 0) return false;
+   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+      const now = this.connectionNames();
+      const moved = new Set([
+         ...[...start.names].filter((name) => !now.has(name)),
+         ...[...this.lastMoves]
+            .filter(([, at]) => at > start.generation)
+            .map(([name]) => name),
+      ]);
+      if (moved.size === 0) return false;
       return (
          Environment.planUsesAny(pkg, moved) ||
          pkg
             .getExtractPlan()
             .some(
                (extract) =>
-                  moved?.has(extract.originConnection) ||
-                  moved?.has(extract.connection),
+                  moved.has(extract.originConnection) ||
+                  moved.has(extract.connection),
             )
       );
    }
@@ -3024,7 +3052,12 @@ export class Environment {
             ];
             for (const _package of new Set(loaded)) {
                if (_package) {
-                  this.applyConnectionEditsSince(generation, _package);
+                  // Those before it became findable were applied then.
+                  const known = this.connectionsKnownTo.get(_package) ?? 0;
+                  this.applyConnectionEditsSince(
+                     Math.max(generation, known),
+                     _package,
+                  );
                }
             }
          }

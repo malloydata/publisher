@@ -452,48 +452,94 @@ describe("a connection edit that moves stored-table addresses", () => {
       });
    }, 120_000);
 
+   /** A run that `edits` overtook, once settled. */
+   async function overtaken(
+      f: Awaited<ReturnType<typeof fixture>>,
+      edits: () => Promise<void>,
+   ) {
+      f.letGo();
+      const runSQL = f.first.runSQL.bind(f.first);
+      let edited = false;
+      f.first.runSQL = async (sql, ...rest) => {
+         if (!edited && /create.*table/i.test(sql)) {
+            edited = true;
+            await apart(edits);
+         }
+         return runSQL(sql, ...rest);
+      };
+      const run = await f.settled(
+         await f.service.createMaterialization("e1", "pkg", {
+            forceRefresh: true,
+         }),
+      );
+      expect(edited).toBe(true);
+      return run;
+   }
+   /** Set the environment's connections, as one edit. */
+   const connections = (
+      f: Awaited<ReturnType<typeof fixture>>,
+      list: never[],
+   ) => f.env.update({ name: "e1", connections: list } as never);
+
    it("fails a run that an edit overtook, and records none of its tables", async () => {
       await withFixture(SOURCE, {}, async (f) => {
-         f.letGo();
-         const runSQL = f.first.runSQL.bind(f.first);
-         let edited = false;
-         f.first.runSQL = async (sql, ...rest) => {
-            if (!edited && /create.*table/i.test(sql)) {
-               edited = true;
-               await apart(() => f.edit(connection("b"), false));
-            }
-            return runSQL(sql, ...rest);
-         };
-         const run = await f.settled(
-            await f.service.createMaterialization("e1", "pkg", {
-               forceRefresh: true,
-            }),
-         );
-         expect(edited).toBe(true);
+         const run = await overtaken(f, () => f.edit(connection("b"), false));
          expect(run?.status).toBe("FAILED");
          expect(run?.error).toContain("edited to point elsewhere");
          expect((await f.ask()).total).toBe(LIVE);
       });
    }, 120_000);
 
-   it("finishes a run that only a rotated credential overtook", async () => {
+   it("fails a run whose connection was deleted and created again", async () => {
       await withFixture(SOURCE, {}, async (f) => {
-         f.letGo();
-         const runSQL = f.first.runSQL.bind(f.first);
-         let edited = false;
-         f.first.runSQL = async (sql, ...rest) => {
-            if (!edited && /create.*table/i.test(sql)) {
-               edited = true;
-               await apart(() => f.edit(connection("a", "rotated"), false));
+         const run = await overtaken(f, async () => {
+            await connections(f, []);
+            await connections(f, [connection("a")]);
+         });
+         expect(run?.status).toBe("FAILED");
+         expect(run?.error).toContain("edited to point elsewhere");
+      });
+   }, 120_000);
+
+   it("fails a run that a move and then many credential edits overtook", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         const run = await overtaken(f, async () => {
+            await connections(f, [connection("b")]);
+            for (let i = 0; i < 70; i++) {
+               await connections(f, [connection("b", `key${i}`)]);
             }
-            return runSQL(sql, ...rest);
-         };
-         const run = await f.settled(
-            await f.service.createMaterialization("e1", "pkg", {
-               forceRefresh: true,
-            }),
-         );
-         expect(edited).toBe(true);
+         });
+         expect(run?.status).toBe("FAILED");
+         expect(run?.error).toContain("edited to point elsewhere");
+      });
+   }, 120_000);
+
+   // More edits than an environment keeps a record of, one by one.
+   it("finishes a run that 70 credential edits overtook", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         const run = await overtaken(f, async () => {
+            for (let i = 0; i < 70; i++) {
+               await connections(f, [connection("a", `key${i}`)]);
+            }
+         });
+         expect(run?.error ?? null).toBeNull();
+         expect(run?.status).toBe("MANIFEST_FILE_READY");
+      });
+   }, 120_000);
+
+   it("finishes a run that edits to a connection it does not use overtook", async () => {
+      await withFixture(SOURCE, {}, async (f) => {
+         const other = (attached: string) =>
+            ({
+               ...(connection(attached) as object),
+               name: "elsewhere",
+            }) as never;
+         const run = await overtaken(f, async () => {
+            for (let i = 0; i < 70; i++) {
+               await connections(f, [connection("a"), other(`o${i}`)]);
+            }
+            await connections(f, [connection("a")]);
+         });
          expect(run?.error ?? null).toBeNull();
          expect(run?.status).toBe("MANIFEST_FILE_READY");
       });
