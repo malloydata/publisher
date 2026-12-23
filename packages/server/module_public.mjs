@@ -82,6 +82,7 @@ export const MODULE_PUBLIC = {
       "DatabaseInterface",
       "StorageManager",
       "catalog_driver",
+      "root_disk_metrics",
       "mappers/",
    ],
    settings: [
