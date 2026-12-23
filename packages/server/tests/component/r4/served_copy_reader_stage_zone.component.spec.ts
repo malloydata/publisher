@@ -124,6 +124,41 @@ source: joined_day_field is raw extend {
 #(materialize) name="inlined_t" inline=["visits"]
 source: inlined is raw extend { join_one: visits on id = visits.id }
 
+#(materialize) name="inlined_dims_t" inline=["visits"]
+source: inlined_dims is raw extend {
+  join_one: visits on id = visits.id
+  dimension:
+    joined_day is visits.visit_day
+    joined_again is joined_day
+    joined_pick is pick visits.visit_day when id > 2 else visits.visit_day
+    own_day is ts.day
+}
+#(materialize) name="inlined_utc_dims_t" inline=["visits_utc"]
+source: inlined_utc_dims is raw extend {
+  join_one: visits_utc on id = visits_utc.id
+  dimension: joined_day is visits_utc.visit_day
+}
+#(materialize) name="stage_dims_t" inline=["visits"]
+source: stage_dims is raw -> {
+  timezone: 'America/Los_Angeles'
+  group_by: id, la_day is ts.day
+} extend {
+  join_one: visits on id = visits.id
+  dimension: joined_day is visits.visit_day
+}
+#(materialize) name="paired_dims_t" inline=["visits"]
+source: paired_dims is raw extend {
+  primary_key: id
+  join_many: visits on id = visits.id
+  dimension: joined_day is visits.visit_day
+}
+source: rolled_join is raw extend {
+  join_one: visits on id = visits.id
+  dimension: joined_day is visits.visit_day
+  #(rollup) grain=["joined_day"]
+  measure: n is count()
+}
+
 #(materialize) name="paired_t" inline=["visits"]
 source: paired is raw extend {
   primary_key: id
@@ -256,6 +291,56 @@ const CASES: [string, string, Outcome][] = [
    [
       "an inlined join's day",
       "run: inlined -> { group_by: visits.visit_day }",
+      "live",
+   ],
+   [
+      "a dimension over an inlined join's day",
+      "run: inlined_dims -> { group_by: id, joined_day }",
+      "live",
+   ],
+   [
+      "a dimension over that dimension",
+      "run: inlined_dims -> { group_by: id, joined_again }",
+      "live",
+   ],
+   [
+      "a pick over an inlined join's day",
+      "run: inlined_dims -> { group_by: id, joined_pick }",
+      "live",
+   ],
+   [
+      "a filter on a dimension over an inlined join's day",
+      "run: inlined_dims -> { where: joined_day = @2025-12-31 00:00; group_by: id }",
+      "live",
+   ],
+   [
+      "the source's own day beside one",
+      "run: inlined_dims -> { group_by: id, own_day }",
+      "table",
+   ],
+   [
+      "a dimension over an inlined join's day, cut in no zone",
+      "run: inlined_utc_dims -> { group_by: id, joined_day }",
+      "table",
+   ],
+   [
+      "a dimension over an inlined join's day, on a zoned query source",
+      "run: stage_dims -> { group_by: id, joined_day }",
+      "live",
+   ],
+   [
+      "the same, read in the source's zone",
+      "run: stage_dims -> { timezone: 'America/Los_Angeles'; group_by: id, joined_day }",
+      "live",
+   ],
+   [
+      "a dimension over a pair table's joined day",
+      "run: paired_dims -> { group_by: id, joined_day }",
+      "live",
+   ],
+   [
+      "a rollup at a joined day",
+      "run: rolled_join -> { group_by: joined_day; aggregate: n }",
       "live",
    ],
    [

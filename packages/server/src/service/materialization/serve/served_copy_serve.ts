@@ -28,6 +28,7 @@ import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
    primaryKeyOf,
+   holdsZonedQuery,
    joinsZonedQuery,
    queryStageZone,
    queryTimezoneOf,
@@ -65,6 +66,7 @@ import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { type ModelConnectionInput } from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
+import { fieldPathsIn } from "../reads/gate_paths";
 import { detachedNode, SourceMap } from "../text/source_map";
 import type { MaterializePlan } from "../domain/table_plans";
 import { rollingWindowsOf } from "../domain/read_time_terms";
@@ -1373,7 +1375,15 @@ export class ServedCopyServe {
             : {}),
          columns,
          reservedNames,
-         ...(plan && !asWritten ? planDimensionsOf(plan, columnsLeftOut) : {}),
+         // A dimension over a joined source's day reads a field the inlined
+         // join leaves out too: its definition is dropped, like a stored
+         // one's, so the source's other fields still compile.
+         ...(plan && !asWritten
+            ? planDimensionsOf(
+                 plan,
+                 columnsLeftOut.filter((c) => !zoned.joined?.has(c)),
+              )
+            : {}),
          ...(zoned.restated.length > 0
             ? { restatedTruncations: zoned.restated }
             : {}),
@@ -2991,6 +3001,8 @@ function zonedTruncations(
    leftOut: string[];
    restated: string[];
    stageZoned?: { zone: string | undefined; names: string[] };
+   /** Those of `leftOut` cut in a joined source's query. */
+   joined?: ReadonlySet<string>;
 } {
    const truncation = (c: ServedColumn) => {
       const type = (fieldsByName.get(c.name) as { type?: unknown } | undefined)
@@ -3002,6 +3014,23 @@ function zonedTruncations(
          (type === "timestamp" || type === "timestamptz")
       );
    };
+   // Cut in the query of a source it joins, whose zone nothing here records.
+   const joined = new Set(
+      columns
+         .filter(truncation)
+         .filter((c) => readsZonedJoin(c.name, fieldsByName))
+         .map((c) => c.name),
+   );
+   if (joined.size > 0) {
+      const rest = zonedTruncations(
+         columns.filter((c) => !joined.has(c.name)),
+         def,
+         fieldsByName,
+         chainZone,
+         restatesStageZoned,
+      );
+      return { ...rest, leftOut: [...rest.leftOut, ...joined], joined };
+   }
    const truncated = columns.filter(truncation).map((c) => c.name);
    const queryShaped = (def as { query?: unknown } | undefined)?.query;
    if (
@@ -3026,6 +3055,31 @@ function zonedTruncations(
       leftOut: truncated,
       restated: [],
    };
+}
+
+/**
+ * Whether the field `name` reads, itself or through the source's other
+ * fields, a join to a source whose own query sets a zone
+ * ({@link holdsZonedQuery}).
+ */
+function readsZonedJoin(
+   name: string,
+   fieldsByName: ReadonlyMap<string, unknown>,
+   seen = new Set<string>(),
+): boolean {
+   if (seen.has(name)) return false;
+   seen.add(name);
+   const field = fieldsByName.get(name) as
+      | { e?: unknown; join?: unknown }
+      | undefined;
+   if (field?.join !== undefined) return holdsZonedQuery(field);
+   return (
+      field?.e !== undefined &&
+      fieldPathsIn(field.e).some(
+         ([first]) =>
+            first !== undefined && readsZonedJoin(first, fieldsByName, seen),
+      )
+   );
 }
 
 /** Per compile, as caller text sees it under the rule in force. */

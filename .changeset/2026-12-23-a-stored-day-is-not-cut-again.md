@@ -4,7 +4,7 @@
 
 A day stored in one time zone is no longer cut again in another when a different source reads it
 
-A `#(materialize)` source that cuts a timestamp to a day, week or month in a time zone, read by a second source whose own query sets no zone or another one, answered the right value live and a wrong one once its table was built: a Paris day came back as UTC midnight, a day early, and a week or month as much as a whole period early, with no warning. So did a stored day that reached a table through a join, an `inline=` join, or a `.sql()` source. Such a query is now answered live, whatever the table's `freshness.fallback`, and its `path` says why (`TIME_ZONE` when a source reads the day in another zone). A query that reads the day in the zone it was cut in, or does not read it, is still answered from the table.
+A `#(materialize)` source that cuts a timestamp to a day, week or month in a time zone, read by a second source whose own query sets no zone or another one, answered the right value live and a wrong one once its table was built: a Paris day came back as UTC midnight, a day early, and a week or month as much as a whole period early, with no warning. So did a stored day that reached a table through a join, an `inline=` join (also through a dimension of the source that reads it), or a `.sql()` source. Such a query is now answered live, whatever the table's `freshness.fallback`, and its `path` says why (`TIME_ZONE` when a source reads the day in another zone). A query that reads the day in the zone it was cut in, or does not read it, is still answered from the table.
 
 **What to do:**
 
