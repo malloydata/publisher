@@ -1358,6 +1358,14 @@ Each query, MCP tool call, materialization build and run is also an OpenTelemetr
 a collector receives them; with `PUBLISHER_LOGS_ENABLED` on, the same records are written to the
 [logs store](local-state.md#the-logs-store). With neither, no span or record leaves the process.
 
+### OpenTelemetry's runtime metrics
+
+OpenTelemetry's Node.js runtime instrumentation adds its own series to `/metrics`: `nodejs_eventloop_*`
+and, under Node (`npx`) only, `v8js_*`. Under Bun (`npm start`, the Docker image) Publisher leaves out the
+four `v8js_memory_heap_*` series, because Bun counts every live object to answer them, and the server
+would answer nothing meanwhile: about 0.9 s at each scrape with a 1.3 GiB heap. Use `publisher_heap_used_bytes` for the heap, and
+`publisher_event_loop_lag_max_ms` to see the server stop, under Bun and Node alike.
+
 ### HTTP requests
 
 Every request is measured twice, by two different series that are easy to confuse:
