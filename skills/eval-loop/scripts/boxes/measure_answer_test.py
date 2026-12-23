@@ -579,13 +579,14 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def rebuild(self, blocks):
+    def rebuild(self, blocks, finished=True):
         d = self.tmp / "art" / "q1"
         d.mkdir(parents=True)
         events = [{"type": kind, "message": {"content": content}}
                   for kind, content in blocks]
-        events.append({"type": "result", "subtype": "success",
-                       "is_error": False, "usage": {}, "num_turns": 1})
+        if finished:
+            events.append({"type": "result", "subtype": "success",
+                           "is_error": False, "usage": {}, "num_turns": 1})
         (d / "answerer.jsonl").write_text(
             "\n".join(json.dumps(e) for e in events) + "\n")
         a = argparse.Namespace(rebuild=True, target="local",
@@ -657,6 +658,16 @@ class AnErroredGetContextIsUnmeasured(unittest.TestCase):
                 self.assertEqual([bool((c["search_targets"][0]).get("search_text")) for c in att["calls"]],
                                  [u is search for u in sent])
                 self.assertEqual(att["n_get_context"], len(att["calls"]))
+                self.assertEqual(score_answer.retrieval({"qid": "q1"}, att, routes)[0]["first_call_complete"], want)
+
+    def test_a_transcript_cut_off_before_its_end_does_not_say_there_was_no_search(self):
+        from boxes import score_answer, search_outcome_test
+        routes = search_outcome_test.routes(search_outcome_test.route("flights", ["arrives_at"]))
+        said = ("assistant", [{"type": "text", "text": "Let me look."}])
+        for finished, want in ((False, "unknown"), (True, "failed")):
+            with self.subTest(want):
+                shutil.rmtree(self.tmp / "art", ignore_errors=True)
+                att = self.rebuild([said], finished)
                 self.assertEqual(score_answer.retrieval({"qid": "q1"}, att, routes)[0]["first_call_complete"], want)
 
     def test_a_query_with_no_response_keeps_its_place_and_is_not_read_as_answered(self):

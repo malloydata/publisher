@@ -138,10 +138,10 @@ def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
 
 def trace_complete(case: dict[str, Any], att: dict[str, Any]) -> bool:
     """Is the answer's record known to hold every get_context call it made, so that none recorded means none
-    made? Its transcript is the host's own and did not end in an error, it holds each call the answerer
+    made? Its transcript is the host's own, reached its end and not in an error, it holds each call the answerer
     started, and no earlier question of the session (a follow-up's) could have done the searching."""
     held = sum(1 for c in att.get("calls") or [] if c.get("tool") == "get_context")
-    return (att.get("host_log") is True and not att.get("error") and att.get("n_get_context") == held
+    return (att.get("host_log") is True and att.get("finished") is True and not att.get("error") and att.get("n_get_context") == held
             and not (case.get("context") or {}).get("priorQuestions"))
 
 

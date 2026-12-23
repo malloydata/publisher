@@ -1064,7 +1064,7 @@ class RouteAndSearch(unittest.TestCase):
     def test_the_first_call_of_an_answer(self):
         from boxes import score_answer as sa
         [search] = self.att("dimension:order_items:customers.customer_id", "dimension:order_items:status")["calls"]
-        whole = {"host_log": True, "error": None}
+        whole = {"host_log": True, "error": None, "finished": True}
         read = lambda att, case=None: sa.retrieval({"qid": "q", **(case or {})}, att, self.ROUTES)[0]  # noqa: E731
         got = read({**whole, "calls": [search]})
         self.assertEqual(got["first_call_complete"], "passed")
@@ -1076,6 +1076,7 @@ class RouteAndSearch(unittest.TestCase):
         none = {**whole, "calls": [], "n_get_context": 0}
         self.assertEqual(read(none)["first_call_complete"], "failed")
         for att, case in (({**none, "error": "turn cap"}, None), ({**none, "host_log": False}, None),
+                          ({**none, "finished": False}, None),
                           ({**none, "n_get_context": 1}, None), (none, {"context": {"priorQuestions": ["x"]}})):
             self.assertEqual(read(att, case)["first_call_complete"], "unknown", (att, case))
 

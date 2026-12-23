@@ -1441,6 +1441,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         # no host log at all.
         "answer_captured": bool(prov.get("answer_captured", True)),
         "host_log": host_log,
+        # The transcript has its last event: one cut off before it may have made calls it does not show.
+        "finished": bool(res),
     }
 
 
