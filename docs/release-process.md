@@ -202,6 +202,12 @@ A minor starts with a one-page brief, never with its plan. In order:
    brief, with `design-drafter` and `plan-dry-run` as below. A row the brief does not list comes
    back to the maintainer as a brief edit, not a plan row.
 
+**Only ready items go into the plan.** An item goes into a release plan only when its design is settled and nothing blocks
+it. This is judged when the plan merges, after its design reviews. Waiting for another row of the same plan is an order,
+not a block; an unmade decision is a block. The rest go on a visible list, "Not ready yet" in the next minor's brief,
+each with what it waits for. The maintainer can add one that becomes ready early
+([decision of 2026-12-23](process-decisions/accepted/2026-12-23-only-ready-items-go-into-a-plan.md)).
+
 ### The design docs and the three design reviews
 
 A review needs something to review against. It is read against the design docs that exist:
