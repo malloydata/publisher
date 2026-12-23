@@ -274,6 +274,10 @@ const KEPT_PARSES: Record<string, number> = {
    "service/reports/notebook_lint.ts": 3,
    "service/reports/report.ts": 1,
    "service/reports/report_manifest.ts": 9,
+   // A query result field's own notes, as the renderer reads them: the `#`
+   // route (`motlyTag`) for label and format, and `#(malloy)`, the route
+   // decided by the registry, for `calculation` and `query_timezone`.
+   "mcp/result_columns.ts": 2,
    // The frozen `#(filter)` reader, byte-identical by decision.
    "service/governance/filter.ts": 1,
    "service/governance/filter_binding_guard.ts": 1,

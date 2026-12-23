@@ -6,6 +6,11 @@ import type * as Malloy from "@malloydata/malloy-interfaces";
 import { bigIntReplacer } from "../service/query/json_utils";
 import type { QueryRowLimitSource } from "../service/query/model_limits";
 import type { McpQueryPath, QueryProvenance } from "./query_provenance";
+import {
+   resultColumns,
+   type ColumnTimezones,
+   type ResultColumn,
+} from "./result_columns";
 
 const rowLimitHits = lazyCounter(
    "publisher_mcp_row_limit_hits_total",
@@ -15,8 +20,10 @@ const rowLimitHits = lazyCounter(
 /**
  * The agent-facing shape for a query result. Field names (leading underscores,
  * `renderLogErrors` casing) match Credible's `execute_query` on purpose, so an
- * agent and a shared skill see one shape locally and in production. As in
- * Credible, truncation fields appear only when truncation happened.
+ * agent and a shared skill see one shape locally and in production. The one
+ * exception is `_columns`, which only Publisher sends: a shared skill must read
+ * `_meta.schema` until Credible carries it too. As in Credible, truncation
+ * fields appear only when truncation happened.
  *
  * Three things can shorten a result: the query row cap pushed into the SQL
  * (silent, hence `_limit_hit`), the hard maxRows/maxBytes ceiling (a loud 413),
@@ -24,6 +31,15 @@ const rowLimitHits = lazyCounter(
  */
 interface QueryEnvelope {
    rows: unknown;
+   /**
+    * What each column is, read from the schema: type, numeric subtype, date
+    * grain, label, whether it is an aggregate, its declared display format,
+    * and the zone a timestamp reads in. Publisher only, for now: Credible's
+    * envelope carries the same facts only inside `_meta.schema`, so shared
+    * skills must not rely on this field. It is left out of an answer over
+    * the result budget, before any row is, so it never costs a row.
+    */
+   _columns?: ResultColumn[];
    /** Malloy metadata the flat rows drop: field types, render tags, timezone. */
    _meta: {
       schema: Malloy.Schema;
@@ -117,6 +133,8 @@ export function serializeEnvelope(envelope: QueryEnvelope): string {
  * @param rows      compactResult: flat row objects, straight from the driver.
  * @param rowLimit  the cap pushed into the SQL.
  * @param result    the full Malloy result, read only for its metadata.
+ * @param timezones the zone each timestamp column reads in; without it
+ *                  `_columns` names none.
  */
 export function buildQueryEnvelope(
    rows: unknown,
@@ -127,6 +145,7 @@ export function buildQueryEnvelope(
    rowLimitSource: QueryRowLimitSource = "server_default",
    queryCorrelationId: string | null = null,
    provenance?: QueryProvenance,
+   timezones?: ColumnTimezones,
 ): QueryEnvelope {
    const rowCount = Array.isArray(rows) ? rows.length : 0;
    // Equality, not >=: the cap is pushed into the SQL, so the database cannot
@@ -171,11 +190,25 @@ export function buildQueryEnvelope(
          `This is not a complete result: add an explicit limit, aggregate, or filter rather than reporting these rows as the whole set.`;
    }
 
-   return fitToBudget(envelope, limit);
+   // `_columns` restates `_meta.schema`, so it goes before any row does: an
+   // answer already at the limit without it never builds it, which also bounds
+   // the annotations read to what fits an answer.
+   if (serializeEnvelope(envelope).length > limit) {
+      return fitToBudget(envelope, limit);
+   }
+   const { rows: sent, ...rest } = envelope;
+   const withColumns: QueryEnvelope = {
+      rows: sent,
+      _columns: resultColumns(result, timezones),
+      ...rest,
+   };
+   return serializeEnvelope(withColumns).length <= limit
+      ? withColumns
+      : envelope;
 }
 
 /**
- * Drop rows until the serialized envelope fits, by binary search on the row
+ * Drop rows until an envelope over the limit fits, by binary search on the row
  * count.
  *
  * The marker fields and warning are set BEFORE the search so their size counts
@@ -190,8 +223,6 @@ export function buildQueryEnvelope(
  * schema), the result is returned over-limit rather than emptied further.
  */
 function fitToBudget(envelope: QueryEnvelope, limit: number): QueryEnvelope {
-   if (serializeEnvelope(envelope).length <= limit) return envelope;
-
    const rows = envelope.rows;
    if (!Array.isArray(rows) || rows.length === 0) return envelope;
    const total = rows.length;
