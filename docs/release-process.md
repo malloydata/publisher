@@ -1105,7 +1105,8 @@ once, labels the issue `needs-info`, and closes it after 14 days without a reply
    `gh workflow run release-gates.yml --ref main -f commit=<full sha>`. No push starts them. Once
    its three marks pass, the agent records that commit's full sha in the ledger, as the
    `outputs.commit` of its `gates-on-main` step. A patch releases when its gates are green on
-   that commit and the release is announced on #2227, with no second approval or read. Then a
+   that commit, or red only for [Mac failures that do not hold it](#mac-failures-that-do-not-hold-a-patch), and
+   the release is announced on #2227, with no second approval or read. Then a
    repository admin lifts `hold-release` and dispatches `release.yml` with `task=release` and
    `commit=<that sha>`, with no waiting window; the hold goes back on as soon as the release is
    confirmed. `release.yml` has no schedule, so nothing releases without that dispatch. The plan
@@ -1148,6 +1149,35 @@ merge main (<patch version>) into release/<minor>`. The body says what the gates
    resolution.
 7. **Review the process.** If the patch hit friction, the agent runs the
    [process review](#process-review) before the next patch starts.
+
+### Mac failures that do not hold a patch
+
+A patch may be published on its one approval when the Windows tests, the upgrade test and the main-thread check pass on
+the candidate commit, and each Mac job that did not pass is one of these two:
+
+- **The Mac never became available:** the job was not acquired by a runner, so no test ran.
+- **Every test that failed was already on record as unreliable.** That means the test failed and passed on macOS, on the
+  same commit, and an open `ci:flake` issue names that one test, not a shard. The issue and both runs are older than
+  this candidate's gate run. A test that fails on macOS and passes only on Linux is a real break. A job that crashes or
+  times out without naming a test does not count. A security test, as `scripts/ci/flake-security.mjs` defines it, never
+  counts.
+
+Anything else goes back to the maintainer
+([decision of 2026-12-23](process-decisions/accepted/2026-12-23-known-mac-failures-do-not-hold-a-patch.md)). How it is
+applied with today's tools:
+
+1. **Read each job of the gate run, not only the marks.** `publisher/cross-platform` is one mark for macOS and Windows, so
+   a Mac failure also hides a Windows pass. With only Macs missing, the run leaves no such mark.
+2. **Check Windows, upgrade and the main thread by hand, and record it first,** in the ledger's `gates-on-main` step: the
+   gate run, each Windows job, the upgrade test and the main-thread check as passed, and for each Mac failure its issue
+   with the older failing and passing macOS runs of one commit. `flake.mjs` does not check that pass; the agent does.
+3. **Only then a repository admin dispatches `release.yml` with `skip_gates` and `commit=<that sha>`,** on the patch's one
+   approval. That is how the rule is applied today. `skip_gates` drops the other two marks too, not only the one with the
+   Mac part, so nothing after step 2 checks Windows, upgrade or the main thread. In this case only, the landing's
+   approval is the yes that `skip_gates` needs. The failing tests are still fixed right after the release.
+
+This covers publishing. The landing on `main` is unchanged: `merge-when-green.mjs` still needs the macOS and Windows check
+to pass on the branch's tip.
 
 ### Limits
 

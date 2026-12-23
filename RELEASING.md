@@ -714,7 +714,8 @@ Re-run the gate run; the newest mark on a commit wins. A run takes twelve hosted
 seven macOS and Windows jobs, the main-thread check and the upgrade test; and three small Linux
 jobs), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
-holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates, on the
+holds releases until it ends, except for a patch whose only failures are
+[Mac failures that do not hold it](docs/release-process.md#mac-failures-that-do-not-hold-a-patch). If a fix cannot wait, a repository admin can release past the gates, on the
 maintainer's explicit yes for that one release, with the failing tests fixed right after it: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
 commit without its gate marks, and the release notes say so and name who started it. Everything
