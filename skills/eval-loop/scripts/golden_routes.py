@@ -90,6 +90,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import config  # noqa: E402
+import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
 from boxes import golden_rules, measure_rules, values  # noqa: E402
@@ -243,7 +244,13 @@ def routes_for(set_dir: pathlib.Path, model: str, older_goldens: bool = False) -
     if older_goldens or not lines:
         return lines
     cases = cases_by_qid(set_dir)
-    return {q: x for q, x in lines.items() if not (q in cases and of_older_golden(x, golden_sha(cases[q])))}
+
+    def of_this_golden(q: str, x: dict[str, Any]) -> bool:
+        try:
+            return q not in cases or not of_older_golden(x, golden_sha(set_dir, cases[q]))
+        except golden_rows.GoldenRowsError:
+            return False    # its rows are gone, so nothing says what the line was checked against
+    return {q: x for q, x in lines.items() if of_this_golden(q, x)}
 
 
 def latest_routes(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
@@ -270,10 +277,22 @@ def write_line(set_dir: pathlib.Path, case: dict[str, Any], line: dict[str, Any]
     f.write_text("".join(json.dumps(x, ensure_ascii=False, sort_keys=True) + "\n" for x in [*kept, line]))
 
 
-def golden_sha(case: dict[str, Any]) -> str:
-    """The hash of the golden's fixed part (golden_rules.fixed_part), as Pin takes it."""
-    part = golden_rules.fixed_part(case)
+def golden_sha(set_dir: pathlib.Path, case: dict[str, Any]) -> str:
+    """The hash of the golden's fixed part, as Pin takes it (pin.fixed_part_of). Raises
+    golden_rows.GoldenRowsError when the golden keeps its rows in a file that cannot be read."""
+    from boxes import pin
+    part = pin.fixed_part_of(set_dir, case)
     return values.sha(part) if part else ""
+
+
+def sha_or_refuse(set_dir: pathlib.Path, case: dict[str, Any]) -> str:
+    """golden_sha for a line about to be written, or a call about to be paid for."""
+    try:
+        return golden_sha(set_dir, case)
+    except golden_rows.GoldenRowsError as exc:
+        what = "a held-out question's rows file cannot be read" if ledger.is_held_out(case) else str(exc)
+        raise SystemExit(f"Refused: {what}, so nothing says which golden a route was checked against.\n"
+                         f"Fix: put the file at the golden's `path`, or give the golden a `value`.") from None
 
 
 def of_older_golden(line: dict[str, Any], sha: str) -> bool:
@@ -768,7 +787,7 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
                    for r in q.get(golden_rules.DERIVATION) or [] if isinstance(r, dict)] if missing else []
         # The question's state is the golden agent's routes': a copy or an answer's route says nothing of them.
         best = golden_rules.best_route_state([r["state"] for r in agent])
-        line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(), "by": by,
+        line = {"qid": qid, "model": model, "goldenSha": sha_or_refuse(set_dir, case), "checkedAt": now(), "by": by,
                 "routes": ran, "missing": missing, "state": best or ("nothing_to_find" if missing else "none"),
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
                 **({golden_rules.DERIVATION: derived} if derived else {})}
@@ -875,7 +894,7 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
     out: dict[str, Any] = {"model": model, "carried": [], "settled": [], "ask": [], "actions": {}, "flagged": []}
     for qid, old in stored.items():
         case = cases.get(qid)
-        sha = golden_sha(case) if case else ""
+        sha = sha_or_refuse(set_dir, case) if case else ""
         # A golden repaired since: its routes are run again on the same model version too.
         repaired = of_older_golden(old, sha)
         if case is None or (old.get("model") == model and not repaired):
@@ -906,7 +925,7 @@ def rerun(set_dir: pathlib.Path, server: Server, *, aims: list[str] | None = Non
             # After a repair the golden moved, not the model: routes that miss its new value are written again.
             action = waits
         best = golden_rules.best_route_state([r["state"] for r in agent])
-        line = {"qid": qid, "model": model, "goldenSha": golden_sha(case), "checkedAt": now(),
+        line = {"qid": qid, "model": model, "goldenSha": sha_or_refuse(set_dir, case), "checkedAt": now(),
                 "by": f"rerun from {old.get('model')}", "routes": ran, "missing": missing,
                 "state": best or ("nothing_to_find" if missing else "none"), "action": action,
                 **({golden_rules.DATA_HOLDS: holds} if holds else {}),
@@ -1012,6 +1031,8 @@ def request(set_dir: pathlib.Path, server: Server, qids: list[str] | None, out_d
     cases = cases_by_qid(set_dir)
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
     chosen = [cases[q] for q in (qids or list(cases)) if q in cases]
+    for c in chosen:
+        sha_or_refuse(set_dir, c)    # now, not once the reply is paid for
     (out_dir / "questions.json").write_text(json.dumps({
         "conventions": meta.get("conventions") or [],
         "unclearPolicy": meta.get("unclearPolicy") or golden_rules.DEFAULT_UNCLEAR_POLICY,

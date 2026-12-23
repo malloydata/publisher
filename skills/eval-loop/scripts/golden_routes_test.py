@@ -127,7 +127,7 @@ class Check(Base):
             [held] = asked[0]
             case = gr.cases_by_qid(self.set)[held]
             gr.write_line(self.set, case, {"qid": held, "model": gr.Server(self.set, "http://model").content_hash(),
-                                           "goldenSha": gr.golden_sha(case), "state": "reproduces", "missing": [],
+                                           "goldenSha": gr.golden_sha(self.set, case), "state": "reproduces", "missing": [],
                                            "routes": [{"query": "run: x", "state": "reproduces"}]})
             self.assertEqual(gr.main(words), 0)
         self.assertTrue(gr.ledger.is_held_out(case))

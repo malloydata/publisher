@@ -733,8 +733,13 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         # A verification note alone is no derivation: the two must have run.
         self.assertEqual(r["promoted"], [])
         (self.tmp / "gold").mkdir()
-        (self.tmp / "gold" / "q1.json").write_text(json.dumps(
-            {"truthRows": [{"v": 1}], "verifyRows": [{"v": 1.0}]}))
+        # Nor are two derivations of a value the golden no longer holds.
+        for v in (2, 1):
+            (self.tmp / "gold" / "q1.json").write_text(json.dumps(
+                {"truthRows": [{"v": v}], "verifyRows": [{"v": float(v)}]}))
+            if v == 2:
+                self.assertEqual(verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
+                                        promote=True)["promoted"], [])
         r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
                    promote=True)
         self.assertEqual(r["promoted"], ["q1"])
@@ -783,7 +788,7 @@ class Promotion(unittest.TestCase):
     def case(self, **golden):
         # The data is the authority unless a test says otherwise: two raw
         # derivations that agree verify it (golden_rules.verified_blocker).
-        g = {"status": "provisional", "kind": "scalar", "value": 42, "authority": "data"}
+        g = {"status": "provisional", "kind": "scalar", "value": {"x": 42}, "authority": "data"}
         g.update(golden)
         return {"qid": "q1", "question": "x", "golden": g}
 
@@ -899,7 +904,20 @@ class Promotion(unittest.TestCase):
         self.assertIn("no second derivation", promotion_blocker(self.case(**self.SECOND), s))
         self.write_record([{"x": 42}], [{"x": 42}])
         self.assertIsNone(promotion_blocker(self.case(**self.SECOND), s))
+        # Both derivations are of the value the golden held before it was refreshed.
+        self.assertIn("another value than the golden's", promotion_blocker(self.case(value={"x": 43}, **self.SECOND), s))
 
+    def test_derivations_of_the_value_before_a_refresh_do_not_promote(self):
+        case = self.case(status="verified", canonicalQuery="run: t -> a")
+        self.write(case)
+        self.write_record([{"x": 42}], [{"x": 42}])
+        with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"x": 43}], None)):
+            verify(self.tmp, "http://truth", "samples", refresh=True, quiet=True)
+            r = verify(self.tmp, "http://truth", "samples", promote=True, quiet=True)
+        self.assertEqual(json.loads((self.tmp / "cases.jsonl").read_text())["golden"]["value"], {"x": 43})
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("another value than the golden's", r["promotionNotes"][0])
+        self.assertNotIn("43", r["promotionNotes"][0])
 
     def test_a_verify_query_is_run_and_recorded_and_promotes_when_it_agrees(self):
         case = self.case(verification={"primaryAxis": "a", "variesAxis": "b",

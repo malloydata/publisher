@@ -272,11 +272,19 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                     f"Re-derive the golden through the truth package", None)
         return "error", err[:160], None
 
+    return value_against(case, rows, getattr(a, "set_dir", None))
+
+
+def value_against(case: dict[str, Any], rows: list[dict[str, Any]], set_dir: pathlib.Path | None
+                  ) -> tuple[str, str, list[dict[str, Any]]]:
+    """(ok | diff | error, detail, rows): whether rows its canonicalQuery returned, now or when a derivation
+    was stored, give the value the golden holds now."""
+    g = case.get("golden") or {}
     want = g.get("value")
     if g.get("kind") == "rows" and want is None and g.get("path"):
         # Rows kept in a file beside the set, as the judge reads them.
         try:
-            want = golden_rows.load_rows(g, getattr(a, "set_dir", None),
+            want = golden_rows.load_rows(g, set_dir,
                                          case.get("qid", "?"))
         except golden_rows.GoldenRowsError as exc:
             return "error", str(exc)[:240], rows
@@ -704,8 +712,11 @@ PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 def model_evidence(line: dict[str, Any] | None) -> dict[str, Any]:
     """What a routes line says of a golden, for golden_rules.verified_blocker:
-    the best state of its routes, None with no line."""
-    return {"route": golden_rules.best_route_state([r.get("state") for r in (line or {}).get("routes") or []])}
+    the best state of its routes, None with no line. Only of those checked
+    against the golden's own value: a route of another reading of the rubric
+    (`reading` 1 and up) gives that reading's value."""
+    return {"route": golden_rules.best_route_state(
+        [r.get("state") for r in (line or {}).get("routes") or [] if not r.get("reading")])}
 
 
 def served_lines(set_dir: pathlib.Path) -> tuple[dict[str, dict[str, Any]], str | None]:
@@ -761,7 +772,8 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     - The value check must have re-derived it from the TRUTH package this run,
       cleanly. Caller's job; this function is told.
     - A second, differently shaped derivation must have been run and agree:
-      gold/<qid>.json holds both derivations' rows (`has_second_derivation`).
+      gold/<qid>.json holds both derivations' rows (`has_second_derivation`),
+      and they give the value the golden holds now.
       One query agreeing with itself is not agreement, and `verifiedBy:
       authored_query` is the author's own query, which is why
       `skill:eval-import` keeps that case provisional even when the number
@@ -802,6 +814,10 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
                           required=value_columns(key, truth))
     if not ok:
         return f"gold/{case['qid']}.json does not show agreement: {note}"
+    # Of each other is not enough: both may be of a value the golden held before a refresh or a repair.
+    if value_against(case, truth, set_dir)[0] != "ok":
+        return (f"gold/{case['qid']}.json holds two derivations of another value than the golden's. Fix: derive it "
+                f"again (a golden.verification.verifyQuery runs both this time)")
     return None
 
 

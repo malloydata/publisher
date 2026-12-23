@@ -14,6 +14,7 @@ case and the path.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import pathlib
 import re
@@ -137,6 +138,16 @@ def _read_csv(target: pathlib.Path, rel: str, qid: str
                     f"({len(header)}); fix the row")
             out.append({k: _cell(v) for k, v in zip(header, row)})
         return out
+
+
+def rows_sha(golden: dict[str, Any] | None, set_dir: pathlib.Path | None, qid: str) -> str | None:
+    """A hash of the rows a golden keeps in its `path`, or None when it keeps none there. A hash of the golden
+    takes it in: the path alone stays the same when the file's rows change. Raises `GoldenRowsError`."""
+    g = golden or {}
+    if g.get("value") is not None or not g.get("path"):
+        return None
+    text = json.dumps(load_rows(g, set_dir, qid), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def key_value(golden: dict[str, Any] | None, set_dir: pathlib.Path | None,

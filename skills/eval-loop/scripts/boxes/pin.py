@@ -21,6 +21,7 @@ from boxes import golden_rules, measure_rules, pin_rules, values
 
 import check_findable  # noqa: E402
 import config  # noqa: E402
+import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
 import run_baseline as rb  # noqa: E402
@@ -53,11 +54,14 @@ def fixed_part_of(set_dir: pathlib.Path, case: dict[str, Any]) -> dict[str, Any]
     """What a case's golden_sha covers: its golden's fixed part
     (golden_rules.fixed_part). A held-out golden is sealed in the working
     file; it is read back for the hash alone (ledger.read_cases), which says
-    nothing of it."""
+    nothing of it. Rows it keeps in a file are part of it, by their hash.
+    Raises golden_rows.GoldenRowsError when that file cannot be read."""
     if case.get("keySealed"):
         sealed = ledger.sealed_keys(set_dir)
         case = ledger.unseal(case, sealed)
-    return golden_rules.fixed_part(case)
+    part = golden_rules.fixed_part(case)
+    rows = golden_rows.rows_sha(case.get("golden"), set_dir, str(case.get("qid"))) if part else None
+    return {**part, "rowsSha": rows} if rows else part
 
 
 def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -138,7 +142,19 @@ def workload(set_dir: pathlib.Path) -> values.Workload:
                          "correct the cases, then pin again.")
     version = ledger.dataset_sha(set_dir)
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
-    shas = shas_of(items, [fixed_part_of(set_dir, c) for c in cases])
+    parts, unread, held = [], [], 0
+    for c in cases:
+        try:
+            parts.append(fixed_part_of(set_dir, c))
+        except golden_rows.GoldenRowsError as exc:
+            held += ledger.is_held_out(c)
+            unread += [] if ledger.is_held_out(c) else [str(exc)]
+    if unread or held:
+        raise PinRefused("a golden keeps its rows in a file that cannot be read, so nothing can score its question: "
+                         + "; ".join([*unread[:3], *([f"{held} held-out question(s)"] if held else [])]),
+                         "put the file at the golden's `path` (pull_set.py --base <a folder that has it>), or give "
+                         "the golden a `value`.")
+    shas = shas_of(items, parts)
     items_version, goldens_version = values.versions(shas)
     return values.Workload(set_name=meta.get("name") or set_dir.name, version=version, items=items,
                            set_dir=str(set_dir), items_version=items_version, goldens_version=goldens_version,

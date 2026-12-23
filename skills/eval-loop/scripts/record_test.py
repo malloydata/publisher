@@ -3301,7 +3301,7 @@ def search_response(ids: list[str], args: dict) -> dict:
 
 def sha_of(set_dir, qid: str) -> str:
     """The golden a routes line written now says it was checked against."""
-    return golden_routes.golden_sha(golden_routes.cases_by_qid(set_dir).get(qid) or {})
+    return golden_routes.golden_sha(set_dir, golden_routes.cases_by_qid(set_dir).get(qid) or {})
 
 
 def write_routes(set_dir, needs: dict, models: list) -> None:
@@ -6444,7 +6444,7 @@ class RoutesForKeysTest(Base):
                 (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
                 (self.set / "routes.jsonl").write_text("")
                 golden_routes.write_line(self.set, golden, {
-                    "qid": "q-dev", "model": model, "goldenSha": golden_routes.golden_sha(golden),
+                    "qid": "q-dev", "model": model, "goldenSha": golden_routes.golden_sha(self.set, golden),
                     "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
                     "routes": [{"state": "reproduces", "query": self.QUERY}]})
                 self.served = served
@@ -6454,12 +6454,50 @@ class RoutesForKeysTest(Base):
                 status = json.loads((self.set / "cases.jsonl").read_text())["golden"]["status"]
                 self.assertEqual(status, "verified" if want else "provisional")
 
+    def test_a_route_says_nothing_of_rows_changed_since_or_of_another_reading(self):
+        import golden_rows
+        import ledger
+        import verify_goldens
+        case = copy.deepcopy(self.cases[0])
+        golden = case["golden"]
+
+        def promoted(line: dict) -> list:
+            golden["status"] = "provisional"
+            (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+            (self.set / "routes.jsonl").write_text(json.dumps(line) + "\n")
+            return verify_goldens.verify(self.set, "http://truth", "e", promote=True, quiet=True)["promoted"]
+        line = lambda **r: {"qid": "q-dev", "model": "hash-1", "goldenSha": sha_of(self.set, "q-dev"),  # noqa: E731
+                            "checkedAt": "2026-12-01T00:00:00Z", "state": "reproduces", "missing": [],
+                            "routes": [{"state": "reproduces", "query": self.QUERY, **r}]}
+        # A route of the rubric's second reading gives that reading's value, not the golden's.
+        self.assertEqual([promoted(line(reading=n)) for n in (1, 0)], [[], ["q-dev"]])
+        # Rows kept in a file: the path is the same, and the golden is another once they change.
+        golden.update(kind="rows", path="key.csv")
+        del golden["value"]
+        rows = self.set / "key.csv"
+        rows.write_text("n\n41906\n")
+        (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+        old, version = line(), ledger.dataset_sha(self.set)
+        rows.write_text("n\n41907\n")
+        self.assertNotEqual(ledger.dataset_sha(self.set), version)
+        self.assertEqual(promoted(old), [])
+        self.assertEqual(promoted(line()), ["q-dev"])
+        # With the file gone no line counts, nothing is written or asked for, and the refusals say what to do.
+        rows.unlink()
+        self.assertEqual(golden_routes.routes_for(self.set, "hash-1"), {})
+        with self.assertRaises(golden_rows.GoldenRowsError):
+            golden_routes.golden_sha(self.set, case)
+        from boxes import pin
+        for refused in (lambda: pin.workload(self.set), lambda: golden_routes.sha_or_refuse(self.set, case)):
+            with self.assertRaisesRegex(SystemExit, r"(?s)Refused: .*key\.csv.*Fix: put the file"):
+                refused()
+
     def test_goldens_with_an_old_route_and_no_server_stay_in_review(self):
         # The whole step, as `R sample-logs keys` runs it.
         was = copy.deepcopy(self.cases[0])
         was["golden"]["value"]["n"] = 41906
         golden_routes.write_line(self.set, was, {
-            "qid": "q-dev", "model": "hash-0", "goldenSha": golden_routes.golden_sha(was), "state": "reproduces",
+            "qid": "q-dev", "model": "hash-0", "goldenSha": golden_routes.golden_sha(self.set, was), "state": "reproduces",
             "checkedAt": "2026-12-01T00:00:00Z", "routes": [{"state": "reproduces", "query": self.QUERY}]})
         self.served = None
         self.assertEqual(self.keys(), 0)
@@ -6584,7 +6622,7 @@ class FirstRoutesTest(Base):
         for q in self.want:
             golden_routes.write_line(self.set, by[q], {
                 "qid": q, "model": "c0ffee", "state": "reproduces", "missing": [],
-                "goldenSha": "the-old-golden" if q == "q1" else golden_routes.golden_sha(by[q]),
+                "goldenSha": "the-old-golden" if q == "q1" else golden_routes.golden_sha(self.set, by[q]),
                 "routes": [{"query": "run: s -> { aggregate: n is total } // old", "state": "reproduces"}]})
         self.modelled["old"] = 1
         self.begin()

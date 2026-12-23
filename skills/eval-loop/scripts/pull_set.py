@@ -61,6 +61,7 @@ only; no golden value is printed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime
 import json
@@ -76,6 +77,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
+import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import set_store  # noqa: E402
 import record  # noqa: E402
@@ -260,7 +262,10 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
     import golden_routes
     from boxes import golden_rules, store
     cases = golden_routes.cases_by_qid(set_dir)
-    sha = {q: golden_routes.golden_sha(c) for q, c in cases.items()}
+    sha = {}
+    for q, c in cases.items():
+        with contextlib.suppress(golden_rows.GoldenRowsError):   # counted by carry_rows_files; no line is of it
+            sha[q] = golden_routes.golden_sha(set_dir, c)
     # Per question and model version: (when it was checked, when it was stored, where it is from, its line).
     found: dict[tuple, list[tuple[str, str, str, dict]]] = {}
     for where, d in ((str(set_dir), set_dir), (str(base), base)):

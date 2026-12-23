@@ -177,7 +177,7 @@ class PullTest(unittest.TestCase):
         rows["case"].append({**rows["case"][0], "qid": "q-new", "key": "t|q-new", "question": "new?"})
         case = next(c for c in set_store.read_cases(base) if c["qid"] == "t-scalar")
         case["golden"]["value"] = {"n": 4}
-        sha = golden_routes.golden_sha(case)
+        sha = golden_routes.golden_sha(self.tmp, case)
         route = {"query": "run: s -> v", "reading": 0, "source": "s", "view": "v", "joins": [], "fields": [],
                  "needs": ["s"], "state": "reproduces", "note": ""}
         from boxes import store
@@ -256,7 +256,7 @@ class PullTest(unittest.TestCase):
         for q, sha, query in (("t-scalar", None, "run: s -> base"), ("t-gap", None, "run: s -> sealed"),
                               ("t-rows", "another golden", "run: s -> stale")):
             golden_routes.write_line(base, cases[q], {
-                "qid": q, "model": "m1", "goldenSha": sha or golden_routes.golden_sha(cases[q]),
+                "qid": q, "model": "m1", "goldenSha": sha or golden_routes.golden_sha(self.tmp, cases[q]),
                 "dataHolds": "seasons from 2020", "state": "reproduces", "missing": [], "routes": [{"query": query, "state": "reproduces"}]})
         (base / "slices.json").write_text('{"mine": {"qids": ["t-scalar"]}}')
         _, counts = self.pull_on(self.stored, base)
@@ -277,7 +277,7 @@ class PullTest(unittest.TestCase):
     def route_rows(self, routes_id, case, *queries):
         import golden_routes
         from boxes import store
-        return store.route_rows([{"qid": case["qid"], "golden_sha": golden_routes.golden_sha(case), "state": "reproduces",
+        return store.route_rows([{"qid": case["qid"], "golden_sha": golden_routes.golden_sha(self.tmp, case), "state": "reproduces",
                                   "routes": [{"query": q, "reading": 1, "state": "reproduces"} for q in queries]}],
                                 {"routes_id": routes_id, "target": "t"})
 
@@ -301,7 +301,7 @@ class PullTest(unittest.TestCase):
         import golden_routes
         base, case = self.tmp / "src", self.cases("src")["t-scalar"]
         line = lambda query, at: golden_routes.write_line(base, case, {  # noqa: E731
-            "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(case), "checkedAt": at,
+            "qid": "t-scalar", "model": "m1", "goldenSha": golden_routes.golden_sha(self.tmp, case), "checkedAt": at,
             "state": "reproduces", "missing": [], "routes": [{"query": query, "reading": 1, "state": "reproduces"}]})
         head = {"routes_id": "r1", "target": "t", "content_hash": "m1"}
         for folder_at, stored_at, checked_at, wins in (

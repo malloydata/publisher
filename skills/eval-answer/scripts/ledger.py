@@ -424,6 +424,10 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     another machine is the same set, and a run resumed there must not record a
     second version of it.
 
+    Rows a golden keeps in a file (`path`) are part of it, so a changed file is
+    a changed set. One that cannot be read is said so here and refused where
+    the set is pinned (boxes/pin.workload).
+
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
     edit to the model -- which is exactly the distinction an A/B rests on.
@@ -433,6 +437,7 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
     score event has to be able to say WHICH key it compared against in a form a
     person can talk about.
     """
+    import golden_rows  # it imports this module
     f = set_dir / "set.json"
     meta = json.loads(f.read_text()) if f.exists() else None
     cases = []
@@ -444,6 +449,12 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
                 g["verification"] = filled(g["verification"])
             if g.get("status") == "provisional":
                 del g["status"]
+            try:
+                rows = golden_rows.rows_sha(g, set_dir, str(c.get("qid")))
+            except golden_rows.GoldenRowsError:
+                rows = "unreadable"
+            if rows:
+                g["rowsSha"] = rows
             case["golden"] = {**filled(g), **({"value": g["value"]} if g.get("value") is not None else {})}
         cases.append(case)
     cases.sort(key=lambda c: str(c.get("qid")))
