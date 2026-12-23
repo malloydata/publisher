@@ -65,6 +65,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
+import hashlib
 import json
 import pathlib
 import shutil
@@ -549,6 +550,11 @@ REPLAY_FIELDS = ("qid", "source", "query", "givens", "modelPath", "count",
                  "median_ms", "error", "served_by", "skipped", "shape")
 
 
+# What the improver is told of a cluster.
+CLUSTER_KEYS = ("issue_id", "component", "primary_code", "contributing_codes", "owner", "severity",
+                "sufficiency", "diagnosis", "evidence")
+
+
 def cluster_members(issue: dict[str, Any], cases: dict[str, Any],
                     set_dir: pathlib.Path | None,
                     run: pathlib.Path | None = None) -> list[dict[str, Any]]:
@@ -598,13 +604,49 @@ def improver_cases(set_dir: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     return out
 
 
+def model_sha(model_dir: pathlib.Path) -> str:
+    """A hash of the package's files as they are now: every file git keeps or would, a new one included, but
+    those that test the model (config.is_model_file) and our own helper. "" when git lists none: not known."""
+    h = hashlib.sha256()
+    listed = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."], model_dir)
+    if not listed:
+        return ""
+    for name in sorted({f for f in listed.split("\0") if f and f != SYNC_HELPER}):
+        f = model_dir / name
+        if config.is_model_file(model_dir, name) and f.is_file():
+            h.update(f"{name}\0{hashlib.sha256(f.read_bytes()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+def of_this_model(r: dict[str, Any], now: str, art: pathlib.Path) -> bool:
+    """Whether the model as it is (`now`) is the one a stored result's edit was made on, or that model with the
+    edit in it and those the later clusters of this run added (--no-isolate)."""
+    if not r.get("modelBefore") or not r.get("modelAfter"):
+        return False
+    seen = {r["modelBefore"], r["modelAfter"]}
+    later = [json.loads(f.read_text()) for f in (art / "clusters").glob("*/result.json")]
+    while more := {x["modelAfter"] for x in later if x.get("modelBefore") in seen and x.get("modelAfter")} - seen:
+        seen |= more
+    return now in seen
+
+
 def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
                     a: argparse.Namespace, art: pathlib.Path) -> dict[str, Any]:
     cid = issue["issue_id"]
     d = art / "clusters" / cid.replace("/", "_")
     out = d / "result.json"
+    members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
+    # What the edit answers: the diagnosis, and the questions with their goldens. An issue id stays the same
+    # when either changes, so the id alone would hand back an edit made for something else.
+    asked = hashlib.sha256(json.dumps([{k: issue.get(k) for k in CLUSTER_KEYS}, members], sort_keys=True,
+                                      default=str).encode()).hexdigest()
+    before = model_sha(a.model_dir)
     if out.exists() and not a.force:
-        return {**json.loads(out.read_text()), "_cached": True}
+        stored = json.loads(out.read_text())
+        if stored.get("asked") == asked and of_this_model(stored, before, art):
+            return {**stored, "_cached": True}
+        print("  its stored edit was made for another diagnosis, golden or model (or does not say which), so it "
+              "is made again")
     d.mkdir(parents=True, exist_ok=True)
 
     reload_cmd = RELOAD.format(rest_url=a.rest_url.rstrip("/"),
@@ -645,7 +687,6 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
     helper.write_text(SYNC_SCRIPT.format(sync=sync, reload=reload_cmd))
     helper.chmod(0o755)
 
-    members = cluster_members(issue, cases, a.set_dir, getattr(a, "run", None))
     case_file = improver_cases(a.set_dir, d / "improver-cases").resolve()
 
     r = spawn_agent(
@@ -658,11 +699,7 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             # backed by evidence. This skill already requires a probe receipt
             # for every factual claim, so the honest fix is to tell the agent
             # what it is holding rather than to silently drop the cluster.
-            cluster=json.dumps({k: issue.get(k) for k in
-                                ("issue_id", "component", "primary_code",
-                                 "contributing_codes", "owner", "severity",
-                                 "sufficiency", "diagnosis", "evidence")},
-                               indent=2),
+            cluster=json.dumps({k: issue.get(k) for k in CLUSTER_KEYS}, indent=2),
             cases=json.dumps(members, indent=2)[:8000],
             unattended=(UNATTENDED if getattr(a, "unattended", False) else "")
             + STORAGE_RULE.get(getattr(a, "table_storage", None), ""),
@@ -717,7 +754,8 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
            "cost_usd": r.cost_usd, "wall_seconds": r.wall_seconds,
            "attempts": r.attempts, "agentError": r.error,
            **(r.json or {}),
-           **({"editKind": kind, "attestedBy": source} if kind else {})}
+           **({"editKind": kind, "attestedBy": source} if kind else {}),
+           "asked": asked, "modelBefore": before, "modelAfter": model_sha(a.model_dir)}
     out.write_text(json.dumps(res, indent=2))
     return res
 
