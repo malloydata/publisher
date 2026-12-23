@@ -1630,9 +1630,73 @@ class ADifferenceAPersonHoldsIsNoDrift(unittest.TestCase):
     A = argparse.Namespace(rewrite=False, publisher="http://x", environment="e", truth_package="t",
                            truth_model="truth.malloy")
 
-    def check(self, golden):
-        with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 1}], None)):
+    G = {"kind": "scalar", "status": "provisional", "canonicalQuery": "run: t -> { aggregate: n }", "value": {"n": 2}}
+
+    def check(self, golden, *raw, err=None):
+        with unittest.mock.patch.object(verify_goldens, "try_query",
+                                        return_value=(None if err else list(raw) or [{"n": 1}], err)):
             return check_value({"qid": "q", "golden": golden}, self.A)[0]
+
+    def held(self, raw_value=({"n": 1},), cut=False, **golden):
+        """(waiting for a person, a person said the model is right)."""
+        rules = verify_goldens.golden_rules
+        waits = rules.mark_disagreed({**self.G, **golden}, "m", at="now", raw_value=list(raw_value), cut=cut)
+        return waits, rules.resolve_disagreement(waits, "model", "ann", "a sentence of twenty letters", "now")
+
+    def test_it_is_excused_only_while_both_sides_are_what_the_person_saw(self):
+        waits, settled = self.held()
+        rewritten = {"value": {"n": 99}}
+        for name, edit, raw, err, changed in (
+                ("both unchanged", {}, {"n": 1}, None, False), ("raw moved", {}, {"n": 50}, None, True),
+                ("raw now gives the golden's value", {}, {"n": 2}, None, True),
+                ("value rewritten", rewritten, {"n": 1}, None, True),
+                ("timed out", {}, None, "timed out", False), ("HTTP 403", {}, None, "HTTP 403: no", False),
+                ("rewritten and timed out", rewritten, None, "timed out", True)):
+            with self.subTest(name):
+                self.assertEqual(self.check({**settled, **edit}, raw, err=err), "changed" if changed else "skipped")
+                for status in ("needs_review", "provisional"):
+                    self.assertEqual(self.check({**waits, **edit, "status": status}, raw, err=err),
+                                     "changed_waiting" if changed else "skipped")
+
+    def test_of_a_value_that_was_cut_the_rows_kept_are_compared(self):
+        for cut, more in ((True, "skipped"), (False, "changed")):
+            _, settled = self.held([{"n": 1}, {"n": 3}], cut, kind="rows", value=[{"n": 2}])
+            self.assertEqual(self.check(settled, {"n": 1}, {"n": 3}, {"n": 4}), more)
+            self.assertEqual(self.check(settled, {"n": 1}, {"n": 5}, {"n": 4}), "changed")
+
+    def test_what_changed_is_said_a_waiting_one_stops_nothing_and_refresh_keeps_the_value(self):
+        waits, settled = self.held()
+        for golden, stops in ((waits, 0), (settled, 1)):
+            for qid, split in (("q1", "dev"), ("q-held", "holdout")):
+                with self.subTest(stops=stops, qid=qid), tempfile.TemporaryDirectory() as d:
+                    f = pathlib.Path(d) / "cases.jsonl"
+                    f.write_text(json.dumps({"qid": qid, "question": "x", "split": split, "golden": golden}) + "\n")
+                    (pathlib.Path(d) / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+                    with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 50}], None)), \
+                            unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", lambda *a, **k: []), \
+                            contextlib.redirect_stdout(io.StringIO()) as out:
+                        r = verify(pathlib.Path(d), "http://truth", "e", refresh=True)
+                    hard = [x for x in r["findings"] if not x.startswith("review ")]
+                    self.assertEqual((r["drifted"], len(hard), len(r["findings"]), r["refreshed"]), (stops, stops, 1, []))
+                    [now] = verify_goldens.ledger.read_cases(pathlib.Path(d))
+                    self.assertEqual(now["golden"], golden)
+                    self.assertIn("what the raw data gives changed", out.getvalue())
+                    self.assertIn("a person decides again", out.getvalue())
+                    self.assertNotIn("50", out.getvalue())
+                    self.assertNotIn("q-held", out.getvalue())
+
+    def test_refresh_never_writes_over_a_value_the_model_gave(self):
+        """Also one scored again with the difference still on it, which the plain check holds to the raw data."""
+        waits, _ = self.held()
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "cases.jsonl"
+            f.write_text(json.dumps({"qid": "q1", "question": "x", "golden": {**waits, "status": "verified"}}) + "\n")
+            (pathlib.Path(d) / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+            with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 50}], None)), \
+                    unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", lambda *a, **k: []):
+                r = verify(pathlib.Path(d), "http://truth", "e", refresh=True, quiet=True)
+            self.assertEqual((r["refreshed"], json.loads(f.read_text())["golden"]["value"]), ([], {"n": 2}))
+            self.assertIn("the model gave", " ".join(r["findings"]))
 
     def test_it_is_skipped_while_it_waits_and_once_the_model_is_said_right(self):
         rules = verify_goldens.golden_rules
@@ -1645,8 +1709,10 @@ class ADifferenceAPersonHoldsIsNoDrift(unittest.TestCase):
         self.assertEqual(self.check(rules.resolve_disagreement(waits, "model", "ann", why, "now")), "skipped")
         # The raw data's value is held to the raw data, on either way in.
         self.assertEqual(self.check(rules.resolve_disagreement(waits, "raw", "ann", why, "now")), "ok")
-        from_raw = rules.mark_disagreed(g, "run: m -> { aggregate: n }", at="now", model_value={"n": 3})
-        self.assertEqual(self.check(from_raw), "diff")
+        from_raw = rules.mark_disagreed(g, "run: m -> { aggregate: n }", at="now", model_value=[{"n": 3}])
+        self.assertEqual([self.check(from_raw), self.check(from_raw, {"n": 2})], ["changed_waiting", "skipped"])
+        said = rules.resolve_disagreement(from_raw, "model", "ann", why, "now")
+        self.assertEqual([self.check(said), self.check(said, {"n": 2})], ["changed", "skipped"])
 
 
 class ANotQueryableKeyNamesItsRootSource(unittest.TestCase):

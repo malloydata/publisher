@@ -198,17 +198,38 @@ def needs_value_check(case: dict[str, Any]) -> bool:
     return g.get("kind") not in ("unanswerable", "criteria")
 
 
-def raw_known_to_differ(g: dict[str, Any]) -> str | None:
-    """Why the raw data giving another value than this golden is no drift, or None: its value came from the model,
-    and a person was asked which is right, or said the model is. Counted as drift, it stopped every run of the set,
-    and `--refresh` wrote the raw value over it."""
+def value_from(g: dict[str, Any]) -> str | None:
+    """The side a golden with a known difference holds the value of, `model` or `raw`; None when it has none."""
     d = g.get("disagreement")
-    if not isinstance(d, dict):
+    return ((d.get("resolved") or {}).get("side") or d.get("goldenFrom")) if isinstance(d, dict) else None
+
+
+def raw_known_to_differ(case: dict[str, Any], a: argparse.Namespace) -> tuple[str, str] | None:
+    """(status, why) of a golden whose raw data and model are known to differ, or None when it is held to the raw data
+    as any other. It is `skipped` only while both values are what the person saw, who was asked which is right or
+    said the model is. Else it is `changed`, or `changed_waiting` while it waits: that one is not scored, so it stops
+    no run. A raw query with no usable answer shows no change."""
+    g = case["golden"]
+    side, d = value_from(g), g.get("disagreement") or {}
+    settled = bool(d.get("resolved"))
+    if side is None or (side != "model" if settled else golden_rules.scorable(golden_rules.status_of(g))):
         return None
-    if said := d.get("resolved"):
-        return "a person said the model is right, not the raw data" if said.get("side") == "model" else None
-    return ("the raw data gives another value: a person decides which is right"
-            if d.get("goldenFrom") == "model" and g.get("status") == "needs_review" else None)
+    changed, saw = [], d.get(f"{side}Value")
+    if saw not in (g.get("value"), [g.get("value")]):   # one row may be held without its list
+        changed.append("the golden's value")
+    raw, q = d.get("rawValue"), g.get("canonicalQuery")
+    rows, err = truth_rows(a, q, case.get("givens")) if q and raw is not None else ([], "nothing to compare")
+    if not err and (
+            golden_rules.rows_disagreement(raw, rows[:len(raw)] if d.get("rawValueCut") else rows)
+            if d.get("goldenFrom") == "model" else value_against({"golden": {
+                "kind": "rows" if isinstance(raw, list) else "scalar", "value": raw}}, rows, None)[0] != "ok"):
+        changed.append("what the raw data gives")
+    if changed:
+        return ("changed" if settled else "changed_waiting",
+                f"{' and '.join(changed)} changed since a person "
+                f"{'said the model is right' if settled else 'was asked which is right'}: a person decides again")
+    return "skipped", ("a person said the model is right, not the raw data" if settled else
+                       "the raw data gives another value: a person decides which is right")
 
 
 def g_in_file(case: dict[str, Any]) -> bool:
@@ -332,7 +353,8 @@ def refusal_check(g: dict[str, Any], ask: Ask | None, unasked: str = "") -> tupl
 
 def check_value(case: dict[str, Any], a: argparse.Namespace
                 ) -> tuple[str, str, list[dict[str, Any]] | None]:
-    """(status, detail, fresh rows). Status: ok / diff / error / skipped."""
+    """(status, detail, fresh rows). Status: ok / diff / error / skipped / unrederivable, or changed /
+    changed_waiting (raw_known_to_differ)."""
     g = case.get("golden") or {}
     q = g.get("canonicalQuery")
     if g.get("kind") == "unanswerable":
@@ -352,8 +374,8 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         return ("skipped",
                 f"{g['status']}: settled by a person through the golden side "
                 f"door, not re-derived", None)
-    if known := raw_known_to_differ(g):
-        return "skipped", known, None
+    if known := raw_known_to_differ(case, a):
+        return *known, None
     if not needs_value_check(case):
         return "skipped", "no raw query to compare: it was verified on the model", None
     if not q:
@@ -1590,6 +1612,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # Named only to a person who asked for the values.
     held = set() if show_values else {c["qid"] for c in chosen if ledger.is_held_out(c)}
     held_tally: dict[str, int] = {}
+    decide_again: list[str] = []
     for c in [] if skipped else chosen:
         status, detail, rows = check_value(c, a)
         tally[status] = tally.get(status, 0) + 1
@@ -1615,6 +1638,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 g["verification"] = {"attestation": attest, "attestedAt": datetime.date.today().isoformat()}
                 promoted.append(c["qid"])
                 attested.append(c["qid"])
+        if status in ("changed", "changed_waiting"):
+            findings.append(f"{'' if status == 'changed' else 'review '}{c['qid']}: {detail}")
+            decide_again.append(f"{'a held-out question' if c['qid'] in held else c['qid']}: {detail}")
         if status == "diff":
             findings.append(f"{c['qid']}: {detail}")
             # `rows is not None` was the whole guard, and an empty result is
@@ -1631,6 +1657,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     f"rather than a new value -- check that the truth package "
                     f"loaded (a package serving nothing answers every query "
                     f"this way) before refreshing")
+            elif refresh and value_from(c["golden"]) == "model":
+                findings.append(f"{c['qid']}: not refreshed: the model gave its value, and the raw data gives another. "
+                                f"A person says which is right")
             elif refresh and g_in_file(c):
                 findings.append(
                     f"{c['qid']}: not refreshed: its rows live in "
@@ -1765,7 +1794,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             if r.get("why"):
                 print(f"           {r['why']}")
 
-    drifted = tally.get("diff", 0) + tally.get("error", 0)
+    drifted = sum(tally.get(k, 0) for k in ("diff", "error", "changed"))
+    if decide_again and not quiet:
+        print("\n  " + "\n  ".join(decide_again))
     if not quiet:
         print("\n" + ("  ".join(f"{k}={v}" for k, v in sorted(tally.items()))
                       or "no golden re-derived"))

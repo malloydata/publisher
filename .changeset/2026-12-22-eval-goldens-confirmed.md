@@ -17,6 +17,7 @@ Fixes:
 
 - An unanswerable golden is promoted only when its queries ran and gave usable answers. A query that finds nothing counts only when the source it reads holds rows.
 - A timeout, a server fault, a refusal for access or a cut result no longer changes a golden or has its route written again. The route is kept as unchecked and runs again, free.
+- Once a person says the model is right and the raw data is not, `verify_goldens.py` excuses the difference only while both values are the ones they saw. When either changes, it says which, and a person decides again. `--refresh` never writes the raw value over one the model gave.
 - When a person says the model's value is right, all of its rows are kept. Rows after the 20th were lost.
 - A route that gives the golden's figures and only names a column otherwise no longer sends a verified golden to review. Wrong or swapped figures still do.
 - A question is scored only from routes stored for the same question. Two sets that both had a `q1` could share one's routes.
