@@ -6,7 +6,14 @@
 
 import type { Server, ServerKind } from "./server.ts";
 import { MemoryLimit } from "./memory-limit.ts";
-import { LIMITED, MIB, sleep, type Checks, type LoadResult } from "./drive.ts";
+import {
+   LIMITED,
+   MIB,
+   mibOf,
+   sleep,
+   type Checks,
+   type LoadResult,
+} from "./drive.ts";
 
 export interface LoadSize {
    // duckdb
@@ -226,19 +233,22 @@ export async function underCeiling(
             },
          );
          const killed = limit?.killed() ?? false;
-         const peak = limit?.peakBytes ?? 0;
+         const peak = limit?.peakBytes();
          checks.add(
             id,
             `the process stays under ${mib} MiB, ${named}`,
             killed || !alive
                ? false
-               : peak > 0
-                 ? peak < mib * MIB
-                 : "not measured",
+               : peak === undefined
+                 ? "not measured"
+                 : peak < mib * MIB,
             limit
-               ? `most memory the kernel could not take back ${(peak / MIB).toFixed(0)} MiB, ${killed ? "KILLED FOR MEMORY" : "nothing killed"}`
+               ? `most memory the kernel could not take back ${mibOf(peak)} MiB, ${killed ? "KILLED FOR MEMORY" : "nothing killed"}`
                : `no memory limit made: ${missing}`,
-            { [`${id} peak MiB, ${named}`]: peak > 0 ? peak / MIB : undefined },
+            {
+               [`${id} peak MiB, ${named}`]:
+                  peak === undefined ? undefined : peak / MIB,
+            },
          );
       } finally {
          await x.stop();

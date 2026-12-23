@@ -21,6 +21,9 @@ const LABEL = `publisher-load=${process.env.GITHUB_RUN_ID ?? process.pid}`;
 const WATCH = `cd /sys/fs/cgroup && while cat memory.stat memory.events; do
 echo @; cat /proc/1/status; echo @; cat /proc/1/stat; echo @@; sleep 1; done`;
 
+/** Readings come once a second; none for this long means that they stopped. */
+const STALE_MS = 10_000;
+
 const docker = (...args: string[]) =>
    spawnSync(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
 
@@ -35,8 +38,8 @@ export class MemoryLimit {
    private readonly name = `publisher-load-${process.pid}-${++made}`;
    private watcher?: Subprocess<"ignore", "pipe", "ignore">;
    private oomKills = 0;
-   /** The most memory that could not be dropped: not the page cache, which fills any limit. */
-   peakBytes = 0;
+   private readAt = 0;
+   private most = 0;
    /** The server's own figures, as last read. */
    last: ProcSample = {};
 
@@ -135,12 +138,23 @@ export class MemoryLimit {
       ];
       const of = (k: string): number =>
          Number(new RegExp(`^${k} (\\d+)`, "m").exec(cgroup)?.[1] ?? 0);
-      this.peakBytes = Math.max(
-         this.peakBytes,
+      this.readAt = Date.now();
+      this.most = Math.max(
+         this.most,
          of("anon") + of("kernel") + of("shmem") - of("slab_reclaimable"),
       );
       this.oomKills = of("oom_kill");
       this.last = parseProc(status, stat);
+   }
+
+   /**
+    * The most memory that could not be dropped (so not the page cache, which
+    * fills any limit) since the server was ready; undefined when the readings
+    * stopped, since a later peak would have gone unseen.
+    */
+   peakBytes(): number | undefined {
+      const reading = this.most > 0 && Date.now() - this.readAt < STALE_MS;
+      return reading ? this.most : undefined;
    }
 
    /** Whether the kernel killed anything here for want of memory, as the container says. */

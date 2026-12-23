@@ -125,12 +125,16 @@ jobs:
         run: |
           set -euo pipefail
           pg="publisher-load-pg-$GITHUB_RUN_ID"
-          docker run -d --name "$pg" --label "publisher-load=$GITHUB_RUN_ID" -p 127.0.0.1:55432:5432 \
+          docker run -d --name "$pg" --label "publisher-load=$GITHUB_RUN_ID" -p 127.0.0.1::5432 \
             -e POSTGRES_USER=pf -e POSTGRES_PASSWORD=pf postgres:16 \
             -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.max=20000 \
             -c max_connections=300
           for _ in $(seq 1 60); do
-            docker exec "$pg" pg_isready -U pf >/dev/null 2>&1 && exit 0
+            if docker exec "$pg" pg_isready -U pf >/dev/null 2>&1; then
+              # Any free port, so that one another run left cannot block this one.
+              echo "POSTGRES_URL=postgres://pf:pf@$(docker port "$pg" 5432/tcp)/postgres" >> "$GITHUB_ENV"
+              exit 0
+            fi
             sleep 1
           done
           echo "::error::Postgres did not become ready"
@@ -152,10 +156,10 @@ jobs:
           # Not in a comparison: the release has no Postgres store, and both
           # sides must read the same kind of store.
           if [ "$STORE_POSTGRES" = "true" ] && [ -z "$COMPARE" ]; then
-            args+=(--store-postgres postgres://pf:pf@127.0.0.1:55432/postgres)
+            args+=(--store-postgres "$POSTGRES_URL")
           fi
           if [[ "$SCENARIOS" == *duckdb* ]]; then
-            args+=(--extract-postgres postgres://pf:pf@127.0.0.1:55432/postgres)
+            args+=(--extract-postgres "$POSTGRES_URL")
           fi
           # EXTRA is a list of options: split it on whitespace, without
           # expanding globs.
