@@ -24,6 +24,7 @@ source: denver is raw extend {
 source: paris_days is denver extend { timezone: 'Europe/Paris' } -> {
   group_by: dy is ts.day
 }
+source: paris_rows is raw -> { timezone: 'Europe/Paris'; group_by: c, ts, dy is ts.day }
 source: tokyo_over_paris is paris_days extend { timezone: 'Asia/Tokyo' }
 `;
 
@@ -88,13 +89,22 @@ describe("the zone _columns gives a timestamp", () => {
       });
    });
 
-   it("is left out for a nest that sets UTC under a zoned query", async () => {
+   it("is UTC for a nest that sets UTC under a zoned query", async () => {
       expect(
          await timestamps(`run: denver -> { nest: a is {
             group_by: c
             nest: b is { timezone: 'UTC'; group_by: dy is ts.day }
          } }`),
-      ).toEqual({ "a.b.dy": { value: UTC_DAY } });
+      ).toEqual({ "a.b.dy": { value: UTC_DAY, timezone: "UTC" } });
+   });
+
+   it("is UTC when nothing sets one", async () => {
+      expect(
+         await timestamps("run: raw -> { group_by: ts, dy is ts.day }"),
+      ).toEqual({
+         ts: { value: INSTANT, timezone: "UTC" },
+         dy: { value: UTC_DAY, timezone: "UTC" },
+      });
    });
 
    it("is the source's, not the outer nest's, for a nest that sets none", async () => {
@@ -119,6 +129,21 @@ describe("the zone _columns gives a timestamp", () => {
          "rec.t": { value: INSTANT, timezone: "America/Denver" },
          arr: { value: INSTANT, timezone: "America/Denver" },
          m: { value: DENVER_DAY, timezone: "America/Denver" },
+      });
+   });
+
+   it.each([
+      ["a pick that cuts each value", "pick ts.day when c = 'x' else ts.day"],
+      ["a pick with a null", "pick ts.day when (c = 'x' or c = 'y') else null"],
+      ["a fallback to another cut", "ts.day ?? ts.day"],
+      ["a day already cut, cut again", "greatest(dy.day, ts.day)"],
+      ["a computed instant", "(ts + 1 hour).day"],
+   ])("is the query's for %s", async (_what, expression) => {
+      const found = await timestamps(
+         `run: paris_rows -> { timezone: 'America/Denver'; group_by: x is ${expression} }`,
+      );
+      expect(found).toEqual({
+         x: { value: DENVER_DAY, timezone: "America/Denver" },
       });
    });
 
@@ -163,6 +188,20 @@ describe("the zone _columns gives a timestamp", () => {
          "dy",
          PARIS_DAY,
       ],
+      ...[
+         "pick dy when c = 'x' else ts.day",
+         "dy ?? ts.day",
+         "greatest(dy, ts.day)",
+         "greatest(dy.max(), max(ts.day))",
+      ].map(
+         (expression) =>
+            [
+               `${expression}, where a query source cut dy in another zone`,
+               `run: paris_rows -> { timezone: 'America/Denver'; ${expression.includes("max(") ? "aggregate" : "group_by"}: x is ${expression} }`,
+               "x",
+               PARIS_DAY,
+            ] as const,
+      ),
    ] as const) {
       it(`is left out for ${what}`, async () => {
          expect(await timestamps(query)).toEqual({ [path]: { value } });

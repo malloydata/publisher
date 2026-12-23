@@ -212,7 +212,7 @@ describe("resultColumns", () => {
       ).toEqual({ name: "at", type: "timestamp", timeframe: "hour" });
    });
 
-   it("leaves out the zone when it is UTC, which absent already means", () => {
+   it("names UTC, so that an absent zone means only not known", () => {
       const [column] = resultColumns(
          {
             schema: {
@@ -227,7 +227,11 @@ describe("resultColumns", () => {
          } as unknown as Malloy.Result,
          new Map([["at", { timezone: "UTC" }]]),
       );
-      expect(column).toEqual({ name: "at", type: "timestamp" });
+      expect(column).toEqual({
+         name: "at",
+         type: "timestamp",
+         timezone: "UTC",
+      });
    });
 
    it("gives a type Malloy does not model the database's own name for it", () => {

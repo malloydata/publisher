@@ -56,8 +56,9 @@ export interface ResultColumn {
    format?: string;
    /**
     * Timestamps only: the zone the value's wall clock reads in, from the
-    * query's `timezone:` or a nest's own. Absent means UTC, or that the result
-    * does not say (service/query/result_timezones.ts). `rows` carry the
+    * query's `timezone:` or a nest's own; `UTC` when none is set. Absent
+    * means only that it is not known: the result does not say
+    * (service/query/result_timezones.ts). `rows` carry the
     * instant as UTC either way.
     */
    timezone?: string;
@@ -145,7 +146,7 @@ function typeOf(
          return {
             type,
             ...(t.timeframe ? { timeframe: t.timeframe } : {}),
-            ...(timezone && timezone !== "UTC" ? { timezone } : {}),
+            ...(timezone ? { timezone } : {}),
          };
       }
       case "record_type":

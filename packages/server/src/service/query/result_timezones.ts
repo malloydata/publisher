@@ -48,7 +48,8 @@ interface CompiledField {
  *   zone, and a later stage can set another or lose it;
  * - inside a nest an earlier stage built, which can lose its zone;
  * - a truncated value the query only passes on, from an earlier stage or a
- *   query source, which was cut in that stage's zone.
+ *   query source, which was cut in that stage's zone, or an expression that
+ *   may pass one on.
  */
 export function resultTimezones(result: Result): ColumnTimezones {
    const root = resultRoot(result) as CompiledField | undefined;
@@ -99,17 +100,55 @@ function timezoneOf(
 }
 
 /**
- * Whether the query itself cuts a truncated value, rather than passing on
- * one already cut: Malloy says so by the truncation it records, or by the
- * `.month` in the field's own expression (a field named `month` is
- * back-quoted there). A value with no grain is an instant, never cut.
+ * Whether the query itself cuts every truncated value the field can hold,
+ * rather than passing on one already cut: Malloy says so by the truncation it
+ * records, or the field's own expression does ({@link cutsEveryValue}). A
+ * value with no grain is an instant, never cut.
  */
 function cutHere({ timeframe, resultMetadata }: CompiledField): boolean {
    if (timeframe === undefined) return true;
    return (
       resultMetadata?.drillExpression?.kind === "time_truncation" ||
-      new RegExp(`\\.${timeframe}\\b`).test(
-         resultMetadata?.sourceExpression ?? "",
-      )
+      cutsEveryValue(resultMetadata?.sourceExpression ?? "", timeframe)
    );
+}
+
+/**
+ * Whether an expression's value always comes from its own `.day`: it has one,
+ * and names nothing else a value can come from. `pick dy when c = 'x' else
+ * ts.day` can give a `dy` that another query cut in another zone, so no one
+ * zone is right for it. It reads the text Malloy keeps, so it says no to
+ * what it cannot follow, and the zone is then left out.
+ */
+function cutsEveryValue(expression: string, timeframe: string): boolean {
+   const cut = new RegExp(
+      `(?:\\w+\\s*\\.\\s*)*\\w+\\s*\\.\\s*${timeframe}\\b`,
+      "g",
+   );
+   const call = new RegExp(
+      `((?:\\w+\\.)*)\\w*\\(([^()]*)\\)(\\s*\\.\\s*${timeframe}\\b)?`,
+      "g",
+   );
+   // A quoted name is a name (`day` in quotes is a field), and a string,
+   // a `where:`, a `when` condition or a literal is no value of this one.
+   let rest = expression
+      .replace(/`[^`]*`/g, "name_")
+      .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\{[^{}]*\}/g, " ");
+   let cuts = false;
+   for (let before = ""; before !== rest; ) {
+      before = rest;
+      rest = rest.replace(call, (_, path: string, inner: string, own) => {
+         cuts ||= own !== undefined;
+         return own === undefined ? ` ${path} ${inner} ` : " ";
+      });
+   }
+   rest = rest
+      .replace(/\bwhen\b[\s\S]*?(?=\bpick\b|\belse\b|$)/g, " ")
+      .replace(cut, () => {
+         cuts = true;
+         return " ";
+      })
+      .replace(/@[\w:.-]+|\b\d+(?:\.\d+)?\s*[a-z]*/g, " ")
+      .replace(/\b(?:pick|else|null)\b/g, " ");
+   return cuts && !/\w/.test(rest);
 }
