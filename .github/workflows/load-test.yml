@@ -6,6 +6,10 @@
 # comparison (compare.ts), against this ref's build. The results directory,
 # report.md and m0.json included, is uploaded as an artifact.
 #
+# `scenarios: memory` runs perf/loaded-version-memory.ts instead, in this ref's
+# Docker image under an 8 GB limit, one job per package size
+# (docs/load-test.md, "Checking the budget on Linux").
+#
 # - workflow_dispatch, to run it by hand, and workflow_call, which is how
 #   nightly.yml's `load-test` and `soak` jobs run it. Neither of those runs on
 #   the nightly schedule yet: each waits on a decision about the runner it
@@ -40,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       scenarios:
-        description: "tenants, scale, churn, a comma list, or all"
+        description: "tenants, scale, churn, a comma list, or all; or memory, on its own (size, compare and store_postgres do not apply)"
         required: false
         default: "all"
       size:
@@ -57,7 +61,7 @@ on:
         required: false
         default: true
       extra:
-        description: "Further fleet.ts options, space-separated (e.g. --steps 10,100)"
+        description: "Further fleet.ts options, space-separated (e.g. --steps 10,100); with memory, loaded-version-memory.ts options"
         required: false
         default: ""
 
@@ -79,6 +83,7 @@ concurrency:
 jobs:
   load-test:
     name: load test (${{ inputs.scenarios }}, ${{ inputs.size }})
+    if: ${{ inputs.scenarios != 'memory' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -181,4 +186,62 @@ jobs:
           path: |
             packages/server/k6-tests/results/run
             !packages/server/k6-tests/results/run/data
+          retention-days: 30
+
+  memory:
+    name: loaded-version memory (${{ matrix.preset }})
+    if: ${{ inputs.scenarios == 'memory' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [small, medium, large]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: |
+          free -m
+          df -h /
+          docker build -t malloy-publisher:memory .
+
+      - name: Run
+        env:
+          PRESET: ${{ matrix.preset }}
+          EXTRA: ${{ inputs.extra }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/memory"
+          # The image's user is uid 1000, the runner's is not.
+          mkdir -p "$out" && chmod 777 "$out"
+          # Only the check that decides the budget. A later option wins, so
+          # EXTRA can name others.
+          read -ra extra <<< "$EXTRA"
+          docker run --rm --init --memory 8g --memory-swap 8g \
+            -v "$PWD/packages/server/k6-tests:/publisher/packages/server/k6-tests:ro" \
+            -v "$out:/m0" \
+            malloy-publisher:memory \
+            bun packages/server/k6-tests/perf/loaded-version-memory.ts --out /m0 \
+            --checks replace --presets "$PRESET" "${extra[@]}" 2>&1 | tee "$out/summary.txt"
+
+      - name: Write the output to the job summary
+        if: ${{ always() }}
+        run: |
+          if [ -f "$RUNNER_TEMP/memory/summary.txt" ]; then
+            { echo '```'; cat "$RUNNER_TEMP/memory/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Not the generated packages and server roots beside them.
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: loaded-version-memory-${{ matrix.preset }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/memory/loaded-version-memory.json
+            ${{ runner.temp }}/memory/summary.txt
+            ${{ runner.temp }}/memory/*.server.log
           retention-days: 30

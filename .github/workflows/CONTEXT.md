@@ -306,7 +306,8 @@ that. It path-filters, which is only safe because it is not required (see below)
 `load-test.yml` runs the fleet load test (`docs/load-test.md`): the `tenants`, `scale` and `churn`
 scenarios, or the old-versus-new comparison, with the catalog on a throwaway Postgres so it can count
 catalog statements per request. It runs by hand (`workflow_dispatch`) or from `nightly.yml`
-(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`.
+(`workflow_call`). It holds no secret and runs on GitHub-hosted `ubuntu-latest`. Dispatched with
+`scenarios` set to `memory`, it runs `perf/loaded-version-memory.ts` in the Docker image instead.
 
 `nightly.yml` is the one nightly suite (#1897). On its schedule only `mixed-version` runs today. Its
 other jobs are hooks, each off on the schedule until its repository variable is `'true'`:

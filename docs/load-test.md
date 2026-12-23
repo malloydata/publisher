@@ -142,6 +142,13 @@ docker run --rm --init --memory 8g --memory-swap 8g \
   <image> bun packages/server/k6-tests/perf/loaded-version-memory.ts --out /m0
 ```
 
+On GitHub, the `load-test` workflow does the same with `scenarios` set to `memory`: one job per
+package size, running `replace` only unless `extra` names other checks, with the results as artifacts:
+
+```bash
+gh workflow run load-test.yml --ref <branch> -f scenarios=memory
+```
+
 On a Linux machine or a CI runner, after `bun run build`, in `packages/server`. Repeat with
 `--runtime node` for Node 24, which the image does not have:
 
