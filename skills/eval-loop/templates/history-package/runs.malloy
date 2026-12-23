@@ -183,7 +183,7 @@ source: timeline_checks is check extend {
     detail is concat(passed_a::string ?? '?', ' and ', passed_b::string ?? '?', ' of ', scorable::string ?? '?', ' right',
       pick concat(', ', flips::string, ' flipped') when (flips ?? 0) > 0 else '',
       pick concat(', ', left_out::string, pick ' question' when left_out = 1 else ' questions', ' left out') when left_out > 0 else '')
-    // why it is not a valid number, as codes (record.TEST_LABEL): the app adds them to the detail in words
+    // why it is not a valid number, as codes (record_schema.TEST_LABEL): the app adds them to the detail in words
     failed_test is pick failed_test when (failed_test ?? '') != '' else null
     verdict, first_run
 }

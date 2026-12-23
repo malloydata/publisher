@@ -1,4 +1,4 @@
-// The stored record: one source per table record.py stores (record.SCHEMA), named for the table,
+// The stored record: one source per table record.py stores (record_schema.SCHEMA), named for the table,
 // with its key. Nothing else: every other model file imports this one, and is the same local and hosted.
 // Two forms ship, record.local.malloy (each table a Parquet file in the package's rows/ folder) and
 // record.hosted.malloy (each a keyed table in the hosted record database). They differ only in each

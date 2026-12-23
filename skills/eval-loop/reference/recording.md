@@ -67,7 +67,7 @@ whole record fills them.
 
 ## What is stored
 
-The record is the stored tables below, record shape 3 (`record.RECORD_SCHEMA_VERSION`).
+The record is the stored tables below, record shape 3 (`record_schema.RECORD_SCHEMA_VERSION`).
 A value's table holds one row a value; its items table one row an item. Rows
 of several kinds that a reader lists together share one table, and
 `from_table` says which kind a row is: what a workflow run did
@@ -425,7 +425,7 @@ before its first candidate.
   `golden_audit_skipped` and the audit file says `{"skipped": true, ...}`.
 - **A script reads the code, not the words.** A refusal a script acts on
   ends with a line `Reason code: <code>`. The ones an unattended run stops
-  for as a safety stop are one list, `SAFETY_REFUSALS` in `record.py`:
+  for as a safety stop are one list, `SAFETY_REFUSALS` in `refusals.py`:
   `golden_read`, `golden_audit_failed`, `lock_held` (another conductor holds
   the lock) and `lock_unwritable`. `eval.py optimize` exits 1 on each.
 - **A sub-agent's calls are its own** and are not audited; its reply is not
