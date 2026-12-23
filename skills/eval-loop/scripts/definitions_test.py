@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -344,6 +345,42 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
                 self.git("reset", "-q")
                 (self.repo / name).unlink() if was is None else (self.repo / name).write_text(was)
         self.assertEqual(model()[0], "candidate")
+
+    def test_what_is_committed_beside_the_model_refuses_no_definition(self):
+        """The model may be a folder of its repository, with the set in it: git ran at the top, where the
+        set's path named nothing, so committing the set during a run read as a change to the model."""
+        top = pathlib.Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, top, True)
+        git = lambda *w: subprocess.run(["git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t", *w],  # noqa: E731
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        model, evals = top / "pkg", top / "pkg/evals/s"
+        evals.mkdir(parents=True)
+        (model / "m.malloy").write_text("source: s\n")
+        (evals / "cases.jsonl").write_text("{}\n")
+        (evals / "eval.toml").write_text(f'[model]\nenvironment = "e"\npackage = "p"\nrepo = "{model}"\n')
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-qm", "model")
+        a = record.argparse.Namespace(set_dir=evals, env_file=None)
+        base = {"base_commit": git("rev-parse", "HEAD"), "base_tree": git("rev-parse", "HEAD^{tree}")}
+        (model / "m.malloy").write_text("source: s\n// kept\n")
+        st = mock.Mock(cands=lambda: {"1": {"id": "c1", "kind": "quality", "last": "kept",
+                                            "cand_tree": record.snapshot_tree(a), **base}})
+        st.cands = lambda got=st.cands(): got
+        (evals / "cases.jsonl").write_text("{}\n{}\n")
+        (top / "README.md").write_text("a note\n")
+        git("add", "README.md", "pkg/evals")
+        git("commit", "-qm", "the set")
+
+        def model_now():
+            return definitions.kept_model(record, a, st, definitions.Repo(record, a), record.snapshot_tree(a),
+                                          git("rev-parse", "HEAD"))
+        with mock.patch.object(record, "confirm_due", lambda st: []):
+            self.assertEqual(model_now(), ("candidate", "c1"))
+            (model / "n.malloy").write_text("source: n\n")
+            with self.assertRaises(record.Refused) as e:
+                model_now()
+            self.assertIn("n.malloy", str(e.exception))
 
     def test_files_that_hold_another_change_are_not_put_on_the_branch(self):
         self.baseline()

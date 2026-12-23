@@ -358,8 +358,9 @@ def kept_model(R, a, st, repo: Repo, kept: str, head: str) -> tuple[str, str]:
     # The set is left out: it may sit in the model's repository, and it is not the model.
     if good:
         last = good[-1][1]
-        moved = repo.git("diff-tree", "-r", "-z", "--no-renames", "--name-only", last.get("cand_tree") or "", kept,
-                         "--", *R.model_paths(a, R.model_repo(a))) if last.get("cand_tree") else None
+        # From the model's folder, which model_paths names its paths from: Repo.git runs at the repository's top.
+        moved = R.git(repo.dir, "diff-tree", "-r", "-z", "--no-renames", "--name-only", last["cand_tree"], kept,
+                      "--", *R.model_paths(a, repo.dir)) if last.get("cand_tree") else None
         if moved is None or moved.strip("\0"):
             names = [x for x in (moved or "").split("\0") if x]
             raise R.Refused("the model's files hold a change made after the newest kept edit, which no answer check "
