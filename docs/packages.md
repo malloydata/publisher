@@ -474,9 +474,9 @@ leaves the source open. The spellings Publisher already refused (`#(AUTHORIZE)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two
 edits of `authorize` or `access_filter`, on a source, a field or a named query. On a field a view
-or a named query outputs, where no gate is read, it warns. A word that contains
-a gate's name, such as `#(authorized)` or `#(reauthorize)`, reads as another application's route and
-only warns. Each model reports only the annotations in its own file, so a file several models import
+or a named query outputs, where no gate is read, it warns. A longer
+word is not refused: `#(authorized)` is one of the words that sound like an access rule, so it warns,
+and 0.31.0 fails the load on it, and `#(reauthorize)` reads as another application's route. Each model reports only the annotations in its own file, so a file several models import
 is reported once. `compile_model` at `file` scope returns the near misses as `warn` diagnostics at
 their line, and a misspelled gate or materialization route as an `error` (code
 `annotation-gate-near-miss` or `materialization-near-miss`), so an editor sees the refusal before a

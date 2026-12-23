@@ -182,7 +182,7 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
 ### `#(doc)`
 
 - **Attaches to:** Anywhere.
-- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` warn as `description-deprecated`, with the rewrite to `#(doc)`, and are read when there is no `#(doc)` until 0.31.0 fails the load on them. A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read, and warns with the whole line to write.
+- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` warn as `description-deprecated`, with the rewrite to `#(doc)`, and are read when there is no `#(doc)` until 0.31.0 refuses a new publish with them (a version already published keeps loading). A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read, and warns with the whole line to write.
 - **Keys:** None: the payload is not a tag.
 - **Before `run:`:** `doc-invalid`, which fails the load: nothing reads it there. On a query's output field it describes the field.
 - **Before a statement that declares two or more fields:** `doc-invalid`, which fails the load.
@@ -254,8 +254,8 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 
 ### `#(markdown)`
 
-- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which warns until 0.31.0 fails the load on it. Anywhere else: `markdown-invalid`, which fails the load.
-- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and warns as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description, until 0.31.0 fails the load on it.
+- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which warns until 0.31.0 refuses a new publish with it (a version already published keeps loading). Anywhere else: `markdown-invalid`, which fails the load.
+- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and warns as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description, until 0.31.0 refuses a new publish with it (a version already published keeps loading).
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 

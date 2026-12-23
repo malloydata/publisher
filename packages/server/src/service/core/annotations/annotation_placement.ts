@@ -488,7 +488,7 @@ export function misplacedRouteFindings(
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
             `it attaches to ${listed(attaches.placements)}` +
             (warns
-               ? "; 0.31.0 fails the load on it"
+               ? `; ${newPublishRefused("0.31.0")}`
                : laterRelease(PUBLISHER_ROUTES[route])),
          rewrite:
             respelled !== undefined

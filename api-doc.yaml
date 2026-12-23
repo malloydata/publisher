@@ -12050,7 +12050,7 @@ components:
             (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
             the deprecated `# description="…"` or `#(description="…")`,
             which warn as `description-deprecated` from 0.30.0 until 0.31.0
-            fails the load on them.
+            refuses a new publish with them.
         control:
           type: string
           enum:
@@ -12554,7 +12554,7 @@ components:
             prose, so it is served even when `queryInfo` is withheld. Absent
             when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
             query or a given warns (`markdown-misplaced`, write `#(doc)`), and
-            0.31.0 fails the package's load on it.
+            0.31.0 refuses a new publish with it.
         proseLines:
           type: array
           description:

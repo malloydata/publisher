@@ -371,7 +371,7 @@ export const DEPRECATIONS = [
       replacement: "`index.malloy` curation",
       stage: "ignored",
       deprecatedIn: "0.23.0",
-      // Annotation decision D1: warns until 0.31.0 fails the load.
+      // Annotation decision D1: warns until 0.31.0 refuses a new publish.
       removeIn: "0.31.0",
       waitsOn: {
          party: "publisher",

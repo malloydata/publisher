@@ -1494,7 +1494,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: EVERY_PLACEMENT,
-      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.31.0 fails the load on them. A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
+      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.31.0 refuses a new publish with them (a version already published keeps loading). A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
    },
    // Report prose only, at the model level (a `##|(markdown) name` block).
    // On a source, a query or a given it is no description: `#(doc)` is.
@@ -1502,10 +1502,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: ["model"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.31.0 fails the load on it.`,
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.31.0 refuses a new publish with it (a version already published keeps loading).`,
       misplacedAs: "doc",
       detachedFrom: ["source", "query", "given"],
-      // 0.31.0 refuses it: remove this line.
+      // 0.31.0 refuses a new publish with it.
       detachedEnforcement: "warn",
    },
    // The report prose spelling `(markdown)` replaced, read only as a

@@ -6,7 +6,7 @@
  * names the exact `#(doc)` line to write. A given's `#(description="…")`,
  * `#(description) …` and `# description=` are in use, so they warn
  * (`description-deprecated`) and are still read when there is no `#(doc)`,
- * until 0.31.0 fails the load on them. `#(markdown)` on a source, a query or a
+ * until 0.31.0 refuses a new publish with them. `#(markdown)` on a source, a query or a
  * given, which nothing reads, warns until then too.
  */
 

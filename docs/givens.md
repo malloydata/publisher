@@ -110,14 +110,15 @@ control tags (`label`, `control`, `range_min`, `range_max`, `suggest`) stay plai
 A `#|(doc)` block keeps its lines.
 
 Since 0.30.0 the older spellings warn as `description-deprecated`, each with the exact `#(doc)` line to
-write, and are still read when the given has no `#(doc)`. 0.31.0 fails the load on them:
+write, and are still read when the given has no `#(doc)`. 0.31.0 refuses a new publish
+with them (a version already published keeps loading):
 
 | Written on a given | Outcome |
 | --- | --- |
 | `#(doc) Earliest report date to include` | read: the helper text |
 | `# description="Earliest report date to include"` | `description-deprecated`: still read; write the `#(doc)` line in its place |
 | `#(description="Earliest report date to include")`, `#(description) Earliest …` | `description-deprecated`: still read; write the `#(doc)` line in its place |
-| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; fails the load from 0.31.0): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
+| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; 0.31.0 refuses a new publish with it): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
 
 Malloy reads an annotation's route from the sigil to the first whitespace, so `#(description="…")` with
 more than one word also draws the compiler's own `malformed-route` warning.
@@ -304,7 +305,7 @@ server's 1,000-row cap, the dropdown says the list is partial and that a value
 not listed can still be typed.
 
 A given's `#(doc)` note renders as helper text beneath the input (the older `# description="…"`
-and `#(description="…")` spellings do until 0.31.0; see [Annotations](#annotations)). A
+and `#(description="…")` spellings do too, and warn; see [Annotations](#annotations)). A
 **Reset** button appears next to the "Filters" heading whenever the controls
 differ from where the document starts them: a value typed, picked, or carried in
 by the URL, or a starting value cleared. A value the document itself starts with
