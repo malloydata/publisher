@@ -21,6 +21,7 @@ from boxes import golden_rules, measure_rules, pin_rules, values
 
 import check_findable  # noqa: E402
 import config  # noqa: E402
+import golden_rows  # noqa: E402
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
 import run_baseline as rb  # noqa: E402
@@ -53,11 +54,14 @@ def fixed_part_of(set_dir: pathlib.Path, case: dict[str, Any]) -> dict[str, Any]
     """What a case's golden_sha covers: its golden's fixed part
     (golden_rules.fixed_part). A held-out golden is sealed in the working
     file; it is read back for the hash alone (ledger.read_cases), which says
-    nothing of it."""
+    nothing of it. Rows it keeps in a file are part of it, by their hash.
+    Raises golden_rows.GoldenRowsError when that file cannot be read."""
     if case.get("keySealed"):
         sealed = ledger.sealed_keys(set_dir)
         case = ledger.unseal(case, sealed)
-    return golden_rules.fixed_part(case)
+    part = golden_rules.fixed_part(case)
+    rows = golden_rows.rows_sha(case.get("golden"), set_dir, str(case.get("qid"))) if part else None
+    return {**part, "rowsSha": rows} if rows else part
 
 
 def shas_of(items: list[dict[str, Any]], keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -83,35 +87,69 @@ def routes(set_dir: pathlib.Path, w: values.Workload, s: values.Subject) -> valu
     that waits for the golden agent to write the routes again
     (golden_rules.AWAITING_REWRITE) is no entry either: until it does, nothing
     says how the question is answered on this version."""
+    return values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash,
+                         items=route_items(set_dir, w, s.content_hash))
+
+
+def route_items(set_dir: pathlib.Path, w: values.Workload, content_hash: str) -> list[dict[str, Any]]:
+    """A Routes value's items: the set's routes lines on one model version, each with its golden's hash."""
     import golden_routes  # noqa: E402
-    lines = {q: x for q, x in golden_routes.routes_for(set_dir, s.content_hash).items()
+    lines = {q: x for q, x in golden_routes.routes_for(set_dir, content_hash).items()
              if x.get("action") != golden_rules.AWAITING_REWRITE}
     shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
-    items = [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
-              "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, "origin": golden_rules.origin_of(r),
-                          **{k: r[k] for k in ROUTE_ORIGIN_KEYS if k != "origin" and r.get(k)}}
-                         for r in lines[q].get("routes") or []],
-              "missing": lines[q].get("missing") or []}
-             for q in sorted(lines) if q in shas]
-    return values.Routes(workload_id=w.id, subject_id=s.id, content_hash=s.content_hash, items=items)
+    return [{"qid": q, "golden_sha": shas.get(q, ""), "state": lines[q].get("state") or "",
+             "routes": [{**{k: r.get(k) for k in ROUTE_KEYS}, "origin": golden_rules.origin_of(r),
+                         **{k: r[k] for k in ROUTE_ORIGIN_KEYS if k != "origin" and r.get(k)}}
+                        for r in lines[q].get("routes") or []],
+             "missing": lines[q].get("missing") or [],
+             **({"checked_at": lines[q]["checkedAt"]} if lines[q].get("checkedAt") else {})}
+            for q in sorted(lines) if q in shas]
 
 
-def routes_for(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, subject_id: str) -> values.Routes | None:
-    """The Routes Score reads for a Measurement: the newest stored for its
-    subject, else built from the set's routes files (`routes`) and stored, so
-    the Scorecard's parent is in the record. None when neither the store nor
-    the set holds a route for this model version."""
-    got = (st.routes_of(w.id, subject_id) or st.routes_of(None, subject_id)) if st is not None else None
-    if got is not None or not set_dir or st is None:
+def of_these_goldens(got: values.Routes, set_dir: pathlib.Path | str | None, w: values.Workload,
+                     only_held: bool = False) -> values.Routes:
+    """`got` with only the routes checked against the goldens of `w`. A Workload keeps its id when a golden is
+    repaired, so the newest Routes stored for it may say how the golden before the repair is reached. Such a
+    question, and one `got` does not hold, is read from the set's routes files, which hold it once it was
+    checked again; with none there it has no route and cannot be judged. `only_held` adds no question `got`
+    does not hold: a Scorecard made again reads what it read, not a route written since."""
+    shas = {x["qid"]: x.get("golden_sha") or "" for x in w.shas}
+    old = {it["qid"] for it in got.items if it["qid"] in shas and (it.get("golden_sha") or "") != shas[it["qid"]]}
+    wanted = old if only_held else set(shas) - {it["qid"] for it in got.items} | old
+    again = [it for it in route_items(pathlib.Path(set_dir), w, got.content_hash) if it["qid"] in wanted] \
+        if set_dir and wanted else []
+    if not old and not again:
         return got
+    return dataclasses.replace(got, workload_id=w.id, items=sorted(
+        [it for it in got.items if it["qid"] not in old] + again, key=lambda it: it["qid"]))
+
+
+def routes_now(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, s: values.Subject) -> values.Routes:
+    """The Routes of one Subject as Score may read them, storing nothing: the newest stored for it, each still
+    of its golden (of_these_goldens), else those of the set's routes files (`routes`)."""
+    got = (st.routes_of(w.id, s.id) or st.routes_of(None, s.id)) if st is not None else None
+    return of_these_goldens(got, set_dir, w) if got is not None else routes(pathlib.Path(set_dir), w, s)
+
+
+def routes_for(st: Any, set_dir: pathlib.Path | str | None, w: values.Workload, subject_id: str,
+               named: str | None = None) -> values.Routes | None:
+    """The Routes Score reads for a Measurement: those `named`, or routes_now, stored when the record does not
+    hold them, so the Scorecard's parent is in the record. None when neither the store nor the set holds a
+    route of these goldens for this model version."""
+    if st is None:
+        return None
     try:
-        built = routes(pathlib.Path(set_dir), w, st.subject(subject_id))
-    except Exception:  # noqa: BLE001 -- a subject not in the store: no routes, said per item
+        got = of_these_goldens(st.routes(named), set_dir, w, only_held=True) if named else routes_now(
+            st, set_dir, w, st.subject(subject_id))
+    except Exception:  # noqa: BLE001 -- a subject not in the store, or no set: no routes, said per item
+        if named:
+            raise
         return None
-    if not built.items:
+    if not got.items:
         return None
-    st.write_routes(built)
-    return built
+    if not st.rows("routes", routes_id=got.id):
+        st.write_routes(got)
+    return got
 
 
 def workload(set_dir: pathlib.Path) -> values.Workload:
@@ -132,7 +170,19 @@ def workload(set_dir: pathlib.Path) -> values.Workload:
                          "correct the cases, then pin again.")
     version = ledger.dataset_sha(set_dir)
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").is_file() else {}
-    shas = shas_of(items, [fixed_part_of(set_dir, c) for c in cases])
+    parts, unread, held = [], [], 0
+    for c in cases:
+        try:
+            parts.append(fixed_part_of(set_dir, c))
+        except golden_rows.GoldenRowsError as exc:
+            held += ledger.is_held_out(c)
+            unread += [] if ledger.is_held_out(c) else [str(exc)]
+    if unread or held:
+        raise PinRefused("a golden keeps its rows in a file that cannot be read, so nothing can score its question: "
+                         + "; ".join([*unread[:3], *([f"{held} held-out question(s)"] if held else [])]),
+                         "put the file at the golden's `path` (pull_set.py --base <a folder that has it>), or give "
+                         "the golden a `value`.")
+    shas = shas_of(items, parts)
     items_version, goldens_version = values.versions(shas)
     return values.Workload(set_name=meta.get("name") or set_dir.name, version=version, items=items,
                            set_dir=str(set_dir), items_version=items_version, goldens_version=goldens_version,

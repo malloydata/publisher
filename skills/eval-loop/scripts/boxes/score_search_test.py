@@ -170,6 +170,9 @@ class EveryStoredTry(unittest.TestCase):
         # The needs are those of the try that decides the status, each with the call that delivered it.
         self.assertEqual([(r["need"], r["found"], r["delivery"]) for r in rows["search_need"]],
                          [(self.SPEND, True, "listing")])
+        # Whether each try's first call was a complete search, and on the verdict, over its tries.
+        self.assertEqual([r["first_call_complete"] for r in rows["search_try"]], ["failed", "failed"])
+        self.assertEqual(score_search.verdict_columns(sc.items[0])["first_call_complete"], "failed")
 
     def test_what_a_person_reads(self):
         _, sc = self.scored([["search", "list"], ["search"]])
@@ -180,6 +183,12 @@ class EveryStoredTry(unittest.TestCase):
             "try 2 (run-2): The first search put everything a right answer reads on one source for 0 of 1 "
             "question (0 on the first source returned). 0 more needed a second search, 0 a listing, 1 never got "
             "it. 0 questions have no field to search for. Searches were ranked by: lexical, top hits only (no model picked the fields).",
+            "try 1: The first get_context call was a search that put everything a right answer reads on one "
+            "source for 0 of 1 question (no call, or a listing made first, is a miss); 0 unknown, 0 not counted (no field to "
+            "search for, no route, or nothing sent).",
+            "try 2: The first get_context call was a search that put everything a right answer reads on one "
+            "source for 0 of 1 question (no call, or a listing made first, is a miss); 0 unknown, 0 not counted (no field to "
+            "search for, no route, or nothing sent).",
             "needed a listing (1 question):",
             '  q (try 1): the search "measure: spend" over the package returned measure:order_items:total_sales; '
             "only a listing returned measure:customers:total_spend",

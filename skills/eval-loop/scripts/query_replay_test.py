@@ -287,7 +287,7 @@ class Timing(unittest.TestCase):
 
     def test_an_older_server_falls_back_to_the_round_trip_and_says_so(self):
         trips = iter([1, 7, 9, 8])
-        calls = lambda *a, **k: {"rows": [], "error": None, "executionTimeMs": None,
+        calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": None,
                                  "servedFrom": None, "queryCostBytes": None,
                                  "roundTripMs": next(trips)}
         with unittest.mock.patch.object(qr, "timed_query", side_effect=calls):
@@ -649,6 +649,109 @@ class SameData(unittest.TestCase):
         self.assertEqual((calls["orders"]["as_of"], calls["users"]["as_of"]), ("2026-12-08T03:48:00Z", None))
 
 
+class FloorAndNoise(unittest.TestCase):
+    """What a target is read beside: the fastest the connection answers, and whether the timings can rank anything."""
+
+    ROWS = [{"qid": "a", "source": "orders", "modelPath": "m.malloy", "givens": {"ORG": "x"}, "median_ms": 900,
+             "min_ms": 850, "max_ms": 950, "served_by": {"kind": "live"}},
+            {"qid": "b", "source": "orders", "modelPath": "m.malloy", "givens": {"ORG": "x"}, "median_ms": 2000,
+             "min_ms": 1000, "max_ms": 4000, "served_by": {"kind": "live"}}]
+    ARGS = argparse.Namespace(publisher="p", environment="e", package="k", timeout=9, as_of=None, time_field=None)
+
+    def test_the_floor_is_a_query_that_reads_nothing_and_a_near_target_warns(self):
+        sent = []
+
+        def fake(*a, **kw):
+            sent.append((a[4], kw["givens"]))
+            return {"executionTimeMs": 800, "error": None}
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+            low = qr.floor(self.ARGS, self.ROWS, None)
+        self.assertEqual(sent[0], ("run: orders -> { where: false; aggregate: n__ is count() }", {"ORG": "x"}))
+        self.assertEqual(low, {"ms": 800, "by": "a query on orders that reads no rows"})
+        said = qr.fmt_floor(low, 1000)
+        self.assertEqual(said[0], "floor 800 ms (a query on orders that reads no rows)   target 1000 ms")
+        self.assertIn("80% of the target", said[1])
+        self.assertEqual(len(qr.fmt_floor(low, 5000)), 1)
+        # Refused, it is the fastest repeat.
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", lambda *a, **k: {"error": "HTTP 403"}):
+            self.assertEqual(qr.floor(self.ARGS, self.ROWS, None), {"ms": 850, "by": "the fastest repeat (a)"})
+
+    def test_wide_repeats_are_called_too_noisy_with_how_many_to_use(self):
+        got = qr.too_noisy(self.ROWS, 3, 0.2)
+        self.assertEqual((got["qids"], got["repeats"]), (["b"], 15))
+        self.assertEqual(qr.fmt_noise(got, 3), [
+            "! the timings of 1 query are too noisy to rank options by (b): b took 1000 to 4000 ms over 3 repeats, "
+            "2000 typical. Fix: replay with --repeats 15"])
+        self.assertIsNone(qr.too_noisy(self.ROWS[:1], 3, 0.2))
+        # Under min_delta_ms a wide share is the clock's noise, not the query's.
+        self.assertIsNone(qr.too_noisy([{"qid": "c", "median_ms": 8, "min_ms": 4, "max_ms": 14}], 3, 0.2))
+
+    def test_a_gated_source_is_counted_with_its_queries_givens(self):
+        sent = []
+
+        def fake(*a, **kw):
+            sent.append(kw["givens"])
+            return {"rows": [{"rows__": 3}], "error": None}
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+            self.assertEqual(qr.source_rows(self.ARGS, self.ROWS, None), {"orders": 3})
+            qr.source_rows(self.ARGS, [*self.ROWS, {**self.ROWS[0], "givens": {"ORG": "y"}}], None)
+        self.assertEqual(sent, [{"ORG": "x"}, None])
+
+
+class NoRowsHere(unittest.TestCase):
+    """A query that returns nothing here has no time worth keeping, and says why it found nothing."""
+
+    def row(self, rows, qid="q", givens=None):
+        a = argparse.Namespace(publisher="p", environment="e", package="k", repeats=2, timeout=1)
+        one = lambda *x, **k: {"rows": rows, "error": None, "executionTimeMs": 3, "servedFrom": None,  # noqa: E731
+                               "queryCostBytes": 1, "roundTripMs": 5, "path": {"servedBy": {"kind": "live"}}}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            return qr.time_one({"qid": qid, "query": "run: s -> v", "modelPath": "m", "source": "s", "givens": givens}, a, None)
+
+    def test_it_is_left_out_of_every_time_and_is_no_error(self):
+        empty, full = self.row([], "a", {"STORES": ["west"]}), {**self.row([{"n": 5}], "b"), "median_ms": 2000.0}
+        s = qr.summarize([empty, full], None)
+        self.assertEqual((s["empty"], s["errors"], s["queries"]), (["a"], 0, 2))
+        self.assertEqual((s["p50_ms"], s["total_ms"], s["share_over_slow"]), (2000.0, 2000.0, 1.0))
+        self.assertEqual((empty["median_ms"], empty["empty_ms"]), (None, 3))
+        self.assertIsNotNone(empty["rows_sha"])           # an answer that turned empty is still a changed answer
+        self.assertIsNone(qr.too_noisy([empty], 2, 0.1))
+
+    def test_one_row_of_zeros_and_nulls_is_marked_and_stays_timed(self):
+        zero, real = self.row([{"n": 0, "avg": None}], "a"), self.row([{"n": 0, "region": "north"}], "b")
+        self.assertTrue(zero["maybe_empty"])
+        self.assertNotIn("maybe_empty", real)
+        self.assertEqual((zero["median_ms"], qr.summarize([zero, real], None)["maybe_empty"]), (3, ["a"]))
+
+    def test_a_count_of_the_source_settles_the_row_of_zeros(self):
+        rows = [self.row([{"n": 0}], "a", {"STORES": ["west"]}), self.row([{"n": 0}], "b")]
+        qr.settle_empty(rows, {"s": 0})
+        self.assertEqual([(r.get("empty"), r["median_ms"], "maybe_empty" in r) for r in rows], [(True, None, False)] * 2)
+        rows = [self.row([{"n": 0}], "a")]
+        qr.settle_empty(rows, {"s": 4})
+        self.assertEqual((rows[0].get("empty"), rows[0]["median_ms"]), (None, 3))
+
+    def test_the_likely_cause_is_said(self):
+        rows = [self.row([], "a", {"STORES": ["west"]}), self.row([], "b")]
+        said = "\n".join(qr.fmt_empty(rows, {"s": None}))
+        self.assertIn('a: no rows; the given STORES=["west"] may name a value with no data here', said)
+        self.assertIn("b: no rows; a value it filters on may have no data here", said)
+        self.assertIn('s holds no rows here with STORES=["west"]', "\n".join(qr.fmt_empty(rows[:1], {"s": 0})))
+        self.assertEqual(qr.fmt_empty([self.row([{"n": 5}])], {}), [])
+
+
+class NoGivens(unittest.TestCase):
+    def test_only_an_access_refusal_that_sent_no_givens_names_the_flag(self):
+        rows = [{"qid": "a", "error": "HTTP 403: {\"reason\": \"ACCESS_DENIED\"}"},
+                {"qid": "b", "error": "HTTP 400: Given 'REGION' has no value and no default"},
+                {"qid": "c", "error": "HTTP 403: denied", "givens": {"REGION": "EU"}},
+                {"qid": "d", "error": "HTTP 400: no such field"}, {"qid": "e", "error": None}]
+        [line] = qr.fmt_no_givens(rows)
+        self.assertIn("2 queries were refused for access and sent no givens: a, b.", line)
+        self.assertIn("workload_from_logs.py --given NAME=VALUE", line)
+        self.assertEqual(qr.fmt_no_givens(rows[2:]), [])
+
+
 class StubPublisher(http.server.BaseHTTPRequestHandler):
     bodies: list = []
     rows = [{"category": "a", "n": 1}]
@@ -924,6 +1027,13 @@ class Replay(unittest.TestCase):
         {"environment": "e", "package": "other", "message": "not this one", "stale": True},
         {"environment": "e", "package": "p", "stale": True, "failedAt": "2026-12-10T01:00:00Z",
          "message": "orders.malloy:3:1: error: no such field 'x'"}]}
+
+    def test_a_replay_another_server_answered_is_not_written(self):
+        said = [{"read": True, "stale": False, "bootId": b} for b in ("one", "two")]
+        with unittest.mock.patch.object(qr, "model_status", side_effect=said), self.assertRaises(SystemExit) as cm:
+            self.replay("perf-two")
+        self.assertIn("another server answered", str(cm.exception))
+        self.assertFalse((self.root / "w" / "runs" / "perf-two" / "run.json").exists())
 
     def test_a_stale_package_is_refused_before_anything_is_timed(self):
         StubPublisher.status, StubPublisher.bodies = self.STALE, []

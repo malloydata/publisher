@@ -9,9 +9,13 @@ transcript, so a judge or a clustering agent that reached an outside oracle
 leaves nothing behind that anyone looks at.
 """
 import argparse
+import contextlib
 import inspect
+import io
 import pathlib
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -35,6 +39,57 @@ def spawn_cmd(**kw) -> list[str]:
         ah.spawn_agent("q", skills=["eval-judge"], skills_root=SKILLS_ROOT,
                        model="sonnet", **kw)
     return run.call_args.args[0]
+
+
+class CliCheck(unittest.TestCase):
+    """The CLI is checked before the first paid call, once per process."""
+
+    def cli(self, flags):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        f = d / "claude"
+        f.write_text(f"""#!/bin/sh
+echo "$1" >> {d}/calls
+case "$1" in
+  --help) echo "{' '.join(flags)}";;
+  --version) echo "1.0.0 (Claude Code)";;
+  *) echo '{{"type": "system", "subtype": "init", "model": "claude-sonnet-4-5"}}';;
+esac
+""")
+        f.chmod(0o755)
+        return d
+
+    def run_twice(self, d, model="opus"):
+        err = io.StringIO()
+        with mock.patch.dict("os.environ", {"PATH": f"{d}:/usr/bin:/bin"}), contextlib.redirect_stderr(err):
+            for _ in range(2):
+                ah.run_cli(["claude", "-p", "q", "--model", model], cwd=str(d), timeout=30)
+        return err.getvalue(), (d / "calls").read_text().split()
+
+    def test_a_cli_without_a_needed_flag_is_refused_before_any_call(self):
+        d = self.cli([f for f in ah.NEEDED_FLAGS if f != "--restricted"])
+        with self.assertRaises(SystemExit) as got:
+            self.run_twice(d)
+        said = str(got.exception)
+        for part in (str(d / "claude"), "1.0.0", "has no --restricted,", "claude update"):
+            self.assertIn(part, said)
+        self.assertNotIn("-p", (d / "calls").read_text().split())
+
+    def test_a_good_cli_is_asked_once_and_another_model_is_said_once(self):
+        ah._MODEL_WARNED.clear()
+        err, calls = self.run_twice(self.cli(ah.NEEDED_FLAGS))
+        self.assertEqual(calls, ["--help", "--version", "-p", "-p"])
+        self.assertEqual(err.count("asked claude for the model opus and it ran on claude-sonnet-4-5"), 1)
+
+    def test_what_counts_as_another_model(self):
+        for asked, used, differs in (
+                ("opus", "claude-opus-5-6", False), ("opus", "claude-sonnet-5", True),
+                ("claude-opus-5-6", "claude-opus-4-1-20250805", True),
+                ("claude-opus-5-6", "claude-opus-5-6[1m]", False),
+                ("claude-sonnet-4", "claude-sonnet-4-20250514", False),
+                ("claude-3-5-sonnet-20241022", "us.anthropic.claude-3-5-sonnet-20241022-v2:0", False),
+                ("my-gateway-model", "claude-opus-5-6", False), ("opus", None, False)):
+            self.assertEqual(ah.model_differs(asked, used), differs, (asked, used))
 
 
 def claude_cmd(**kw) -> list[str]:
@@ -809,6 +864,54 @@ class RoleFiles(unittest.TestCase):
                            files=ah.role_files("cluster"), skills_root=ah.skills_roots(), model="m")
         self.assertEqual(seen["files"], ["eval-diagnose/SKILL.md", "eval-diagnose/reference/output-contract.md"])
         self.assertIn(f"read {seen['work'] / '.claude' / 'skills'}/eval-diagnose/SKILL.md", seen["prompt"])
+
+
+class WhatACallCost(unittest.TestCase):
+    """A call's cost is in the last line of its reply. A call cut off never prints it, and one made again
+    drops the earlier reply: both were billed, and neither may read as free."""
+
+    SAY = "import json, sys, time\nsay = lambda e: print(json.dumps(e), flush=True)\n"
+    TEXT = 'say({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}})\n'
+    RESULT = 'say({"type": "result", "subtype": "success", "total_cost_usd": 0.4})\n'
+
+    def run_cli(self, code, **kw):
+        bill, err = [], io.StringIO()
+        with contextlib.redirect_stderr(err):
+            events, text, stderr, attempts, _ = ah.run_cli(
+                [sys.executable, "-c", self.SAY + code], cwd=str(HERE), backoff=0, bill=bill,
+                **{"timeout": 30, "retries": 0, **kw})
+        usd, estimated = ah.cost_of([*events, *bill])
+        return {"events": len(events), "text": text, "attempts": attempts, "stderr": stderr,
+                "usd": usd, "estimated": estimated, "said": err.getvalue()}
+
+    def test_a_call_cut_off_is_counted_as_an_estimate_and_said(self):
+        got = self.run_cli(self.TEXT + "time.sleep(60)", timeout=2, estimate_usd=0.3)
+        self.assertEqual((got["events"], got["text"], got["usd"], got["estimated"]), (0, "", 0.3, 0.3))
+        self.assertIn("cut off (timeout after 2s)", got["said"])
+        self.assertIn("may have been billed, so $0.30 is counted for it, as an estimate", got["said"])
+
+    def test_a_call_that_finished_before_the_time_ran_out_is_a_finished_call(self):
+        got = self.run_cli(self.TEXT + self.RESULT + "time.sleep(60)", timeout=2)
+        self.assertEqual((got["text"], got["usd"], got["estimated"], got["said"]), ("hi", 0.4, 0.0, ""))
+
+    def test_a_call_killed_partway_is_an_estimate_and_one_that_never_ran_is_nothing(self):
+        got = self.run_cli(self.TEXT + "sys.exit(1)")
+        self.assertEqual((got["usd"], got["estimated"]), (ah.CUT_OFF_USD, ah.CUT_OFF_USD))
+        self.assertEqual((self.run_cli("sys.exit(1)")["usd"], self.run_cli("sys.exit(1)")["said"]), (None, ""))
+
+    def test_every_attempt_of_a_call_made_again_is_counted(self):
+        got = self.run_cli(self.RESULT, retry_when=ah.no_text, retries=2)
+        self.assertEqual((got["attempts"], round(got["usd"], 4), got["estimated"]), (3, 1.2, 0.0))
+
+    def test_both_spawners_return_it(self):
+        def fake(cmd, *, bill, estimate_usd=ah.CUT_OFF_USD, **kw):
+            bill.append({"type": ah.OTHER_COST, "usd": estimate_usd, "estimated": True, "why": "cut"})
+            return [], "", "timeout after 5s", 1, 5.0
+        with mock.patch.object(ah, "run_cli", fake):
+            r = ah.spawn_agent("p", skills=[], files=(), skills_root=ah.skills_roots(), model="m", estimate_usd=0.5)
+            events = ah.claude("q", str(HERE), "sonnet", mcp=None)
+        self.assertEqual((r.cost_usd, r.cost_estimated_usd, r.error), (0.5, 0.5, "timeout after 5s"))
+        self.assertEqual((ah.result_of(events)["subtype"], ah.cost_of(events)), ("timeout", (0.25, 0.25)))
 
 
 class Subagents(unittest.TestCase):

@@ -8,7 +8,8 @@
  * package-loaded hook) and, failing that, by the first request. A request
  * that finds the build running answers `retrieval: "indexing"` and never
  * waits on it. A failed build is retried
- * by a request that arrives after PROVIDER_FAILURE_COOLDOWN_MS. A reload is a
+ * by a request that arrives after PROVIDER_FAILURE_COOLDOWN_MS, or at once
+ * when a credential file changed since that build started. A reload is a
  * new Package, so it gets a new build; the content caches make that cheap.
  *
  * A build whose value reads were refused for a reason that clears on its own
@@ -27,10 +28,11 @@
  * file each time rather than waiting to be told of a change, so a key that
  * arrives while a build runs is still seen once it lands. A key the provider
  * refuses (401, 403) is a provider failure, not a missing key: the build
- * fails, as it does for any other provider error.
+ * fails, as it does for any other provider error, and a replaced key is
+ * built with at the next request ({@link credentialsNow}).
  */
 
-import { noCredentialIn } from "../llm/credential_file";
+import { credentialDigest, noCredentialIn } from "../llm/credential_file";
 import type {
    ChatModel,
    ChatRequest,
@@ -89,7 +91,8 @@ function fcjChat(registry: RetrievalRegistry): ChatModel | null {
 
 /**
  * Queue a build of `pkg`'s index unless one is running, done, or failed
- * inside the cool-down. Never throws; the outcome lands in the state.
+ * inside the cool-down under the credentials in force now. Never throws; the
+ * outcome lands in the state.
  */
 export function kickFcjBuild(args: {
    /** Holds the build state, the sync queue and what the build reads with. */
@@ -111,7 +114,8 @@ export function kickFcjBuild(args: {
    }
    if (
       state?.status === "error" &&
-      Date.now() - state.failedAt < PROVIDER_FAILURE_COOLDOWN_MS
+      Date.now() - state.failedAt < PROVIDER_FAILURE_COOLDOWN_MS &&
+      state.failedWith === credentialsNow(registry)
    ) {
       return;
    }
@@ -130,6 +134,7 @@ export function kickFcjBuild(args: {
       // Shared by both attempts below, so a build that runs twice still
       // makes at most one retrieval.llm.maxCallsPerSync of LLM calls.
       const spend: LlmSpend = {};
+      let startedWith = credentialsNow(registry);
       try {
          let built: Awaited<ReturnType<typeof buildFor>>;
          try {
@@ -145,6 +150,7 @@ export function kickFcjBuild(args: {
                { environmentName, packageName },
             );
             delete building.progress;
+            startedWith = credentialsNow(registry);
             built = await buildFor(args, onProgress, undefined, spend);
          }
          if (await droppedDuringBuild(args, states)) return;
@@ -167,7 +173,12 @@ export function kickFcjBuild(args: {
             packageName,
             error: message,
          });
-         states.set(pkg, { status: "error", message, failedAt: Date.now() });
+         states.set(pkg, {
+            status: "error",
+            message,
+            failedAt: Date.now(),
+            failedWith: startedWith,
+         });
       }
    });
 }
@@ -432,13 +443,14 @@ function rebuildBehind(
             delete restored.rebuildAt;
          }
          delete restored.rebuildError;
-         delete restored.failedWithout;
+         delete restored.failedWith;
          delete restored.rebuildFailures;
          states.set(pkg, restored);
       };
       // What this rebuild runs without, read once and handed to the build,
-      // so the check below and the build agree. A failure is then not held
-      // against a key that arrives after it (rebuildDue).
+      // so the check below and the build agree. A failure is not held against
+      // a credential that changes after this (rebuildDue).
+      const startedWith = credentialsNow(registry);
       const lackedAtStart = credentialLack(registry);
       // The key may have left the file since this was queued, possibly
       // minutes ago behind other packages' builds. An index with vectors is
@@ -497,9 +509,7 @@ function rebuildBehind(
                : {}),
             rebuildFailures,
             rebuildError: message,
-            ...(lackedAtStart.embedding || lackedAtStart.llm
-               ? { failedWithout: lackedAtStart }
-               : {}),
+            failedWith: startedWith,
          });
       }
    });
@@ -759,6 +769,18 @@ function credentialLack(registry: RetrievalRegistry): CredentialLack {
 }
 
 /**
+ * The credentials a build started now would use, as a digest
+ * ({@link credentialDigest}): equal while neither file's key, base URL or
+ * headers changed. A cool-down after a failed build holds only while this is
+ * what that build started with.
+ */
+export function credentialsNow(registry: RetrievalRegistry): string {
+   return [embeddingCredential(), registry.chat.credential()]
+      .map(credentialDigest)
+      .join(":");
+}
+
+/**
  * Whether a key `state`'s index was built without is in its credential file
  * now. Reads the file (a stat, and a parse only when it changed), and only
  * when the index lacked something.
@@ -786,9 +808,10 @@ function arrivedSince(
  * Whether a ready index is due to be built again behind itself: its
  * cool-down for unread values or a failed rebuild is over, or a key it was
  * built without has arrived. A key that arrives does not wait out a
- * cool-down for unread values. It waits out one after a failed rebuild that
- * had that key, so a provider that keeps failing is not asked once a
- * request, but not one after a rebuild that ran without it.
+ * cool-down for unread values. The cool-down after a failed rebuild holds
+ * while the credentials are the ones that rebuild started with, so a provider
+ * that keeps failing is not asked once a request; once they change, the
+ * rebuild is due.
  *
  * An index with vectors is never rebuilt while the embedding file holds no
  * key: that build would have none, and answer lexically once the key is back
@@ -808,11 +831,11 @@ function rebuildDue(
       (state.valuesDueAt !== undefined &&
          Date.now() >= state.valuesDueAt &&
          (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
-   const arrived =
-      arrivedSince(state.lacked, current) &&
-      (state.rebuildError === undefined ||
-         arrivedSince(state.failedWithout, current));
-   if (!cooledDown && !arrived) return false;
+   const credentialChanged =
+      state.rebuildError === undefined
+         ? arrivedSince(state.lacked, current)
+         : state.failedWith !== credentialsNow(registry);
+   if (!cooledDown && !credentialChanged) return false;
    if (state.index.vectors.size > 0 && current().embedding) return false;
    return true;
 }

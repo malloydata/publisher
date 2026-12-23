@@ -475,8 +475,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # No "explores" and no index.malloy: the package has one model file, so
     # there is nothing to curate, and goldens address truth.malloy directly
-    # (set.json truthModel defaults to it). An index.malloy would make
-    # truth.malloy an invalid query entry point.
+    # (set.json truthModel defaults to it). When history_model.py builds the
+    # history package here, it writes an index.malloy and keeps truth.malloy
+    # queryable by its path (keep_hidden_queryable).
     (a.out / "publisher.json").write_text(json.dumps({
         "name": a.name, "version": "0.0.1",
         "description": (f"Truth package for the {a.name} eval set: the raw tables the "

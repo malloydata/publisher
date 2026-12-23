@@ -89,7 +89,8 @@ ANSWER_OWNER = {"never_asked": "agent-skill", "no_coverage": "model", "not_decli
 #   fix           the generic fix (malloy-modeling's reference/same-answer-every-time.md has each as a habit)
 #   search_check  whether the search check can see the fix: it sends the searches the stored tries
 #                 sent, so it sees a fix that changes what those searches return, and not one that
-#                 changes what an agent asks for
+#                 changes what an agent asks for; nor one that changes only which stored values come
+#                 back, which its keep rule does not read
 #   judge         what the script cannot tell, "" when the evidence is whole
 SEARCH_CAUSES: dict[str, dict[str, Any]] = {
     "server_cut": {
@@ -179,7 +180,22 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
         "fix": "take that source out of what the package publishes (index.malloy), or say on it which rows "
                "it holds",
         "search_check": True, "judge": ""},
+    "value_not_returned": {
+        "words": "the field came back, and the stored value a right answer filters on did not",
+        "when": "the route's query filters the field on a stored value, the field came back for a search that "
+                "carried a value to look for, and no call of the try returned that stored value on it "
+                "(score_rules.value_reading). It is read beside the field causes, on a try whose first search "
+                "found every field too",
+        "code": "FILTER-LITERAL", "owner": "model", "edits": ("index",),
+        "fix": "index the readable name people say, when the model has one, beside the code. Then check that the "
+               "name selects the same rows as the code, that a search by the code still works, and that a name "
+               "two things share does not silently pick one",
+        "search_check": False,
+        "judge": "whether the words the search carried mean this value, whether the model has a readable name for "
+                 "it, and whether that name means one thing: the script compares no meanings"},
 }
+# The cause read from the stored values, not from the fields: the search check's keep rule reads fields only.
+SEARCH_VALUE_CAUSE = "value_not_returned"
 # The cause of a field that came back only on a copy where the route's own query gives another value
 # (score_search.hazards): read from the try's reading, not from the trace.
 SEARCH_HAZARD_CAUSE = "copy_gives_another_answer"
@@ -475,6 +491,8 @@ SEARCH_UNFIXABLE_WORDS = {
     "unseen": ("the search check cannot see its fix: it sends the searches the stored tries sent, and the fix "
                "changes what an agent asks for, not what those searches return. What would: {fix}, held for "
                "the answer phase, or measured with fresh searches (R measure --search --probe)"),
+    "value": ("the search check cannot keep its fix: its rule reads which fields came back, not which stored "
+              "values, so it would drop the edit as no better. What would: {fix}. Hold it for the answer phase"),
 }
 
 
@@ -493,7 +511,7 @@ def search_fixable(cause: str | None, owner: str | None = None) -> str:
     if not c["edits"]:
         return SEARCH_UNFIXABLE_WORDS["no_edit"].format(fix=c["fix"])
     if not c["search_check"]:
-        return SEARCH_UNFIXABLE_WORDS["unseen"].format(fix=c["fix"])
+        return SEARCH_UNFIXABLE_WORDS["value" if cause == SEARCH_VALUE_CAUSE else "unseen"].format(fix=c["fix"])
     return ""
 
 
@@ -940,6 +958,46 @@ def check_groups(clusters: list[dict[str, Any]], diagnoses: list[dict[str, Any]]
 
 
 # ------------------------------------------------------------------ a finding's key
+
+def names_in(subject: str | None) -> set[str]:
+    """The field, term and source a subject names: `orders:net_revenue` and "net revenue, on orders" both
+    name {orders, net revenue}."""
+    parts = re.split(r",?\s+on\s+|[:.,;]", str(subject or "").lower())
+    return {n for n in (re.sub(r"[^a-z0-9]+", " ", x).strip() for x in parts) if n}
+
+
+def fold_issues(issues: list[dict[str, Any]]) -> None:
+    """Mark each issue another one covers (`sameAs`): one owner, a field or source both name, and no
+    question the other does not have. The covering issue's evidence says what the folded one said, so one
+    agent sees both. The issue stays in the run: its term still needs a definition."""
+    kept: list[dict[str, Any]] = []
+    for e in sorted((e for e in issues if standing(e) not in NOT_ROOT_CAUSE),
+                    key=lambda e: (-len(e.get("qids") or []), e.get("primary_code") == "UNDEFINED-TERM")):
+        by = next((k for k in kept if k.get("owner") == e.get("owner") and set(e["qids"]) <= set(k["qids"])
+                   and names_in(subject_of(k)) & names_in(subject_of(e))), None)
+        if not by:
+            kept.append(e)
+            continue
+        e["sameAs"] = by["issue_id"]
+        was = by.get("evidence")
+        by["evidence"] = [*(was if isinstance(was, list) else [was] if was else []),
+                          f"also about this ({e['issue_id']}): {e.get('diagnosis')}"]
+
+
+def to_improve(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of the open findings an edit may act on (propose_rules.open_findings), the ones an improve agent is
+    paid for unasked: not a term the judge alone called undefined on questions all answered right, and one
+    issue where several cover the same cause. A right answer whose first search missed a field, or that took
+    far more effort, is work: the first_search objective is about it. The count diagnose prints and the issues eval-improve takes both come from here."""
+    left = [e for e in found if not (e.get("passing") and e.get("primary_code") == "UNDEFINED-TERM")]
+    ids = {e.get("issue_id") for e in left}
+    return [e for e in left if e.get("sameAs") not in ids]
+
+
+def left_out_line(n: int) -> str:
+    return (f"{n} more open issue(s) left out: a term the judge called undefined on right answers only, or "
+            f"another issue covers them. To work on one anyway: eval.py improve --only <issue_id>")
+
 
 def finding_key(target: str, code: str | None, component: str | None, subject: str | None) -> str:
     """The same finding's name from run to run: its target, its cause (code

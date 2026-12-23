@@ -101,7 +101,10 @@ import {
    type CallerRunnable,
    type CheckedRunnable,
 } from "./governed_runnable";
-import { derivedStructsReachable } from "../model/ir/source_graph";
+import {
+   resolveCompositeResolvedBase,
+   resolveQuerySourceBase,
+} from "../model/ir/source_graph";
 import { givenWhereCodes } from "../model/ir/compiled_model";
 import {
    arrayQueryJoinRefusal,
@@ -2014,8 +2017,9 @@ export class QueryGovernor {
             callerRegion,
          );
          if (!callerJoins) return "unproven";
+         // Compiled names, so the whole map: see `probeCallerJoinGates`.
          const gated = (name: string) =>
-            (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0;
+            (this.allEntryPointGatesBySource.get(name)?.length ?? 0) > 0;
          const joinGated = callerJoins.some(
             ({ resolution, compiledModelDef }) =>
                resolution.kind === "unproven" ||
@@ -2628,6 +2632,20 @@ export class QueryGovernor {
          // compiled struct is the model's whatever caller text can name.
          isModelSource: (name: string) =>
             this.allEntryPointGatesBySource.has(name),
+         modelSourceNameOf: (sourceID: string, name: string) => {
+            for (const entry of Object.values(this.modelDef?.contents ?? {})) {
+               if (!isSourceDef(entry) || entry.sourceID !== sourceID) continue;
+               // As `computeEntryPointGatesBySource` keys it.
+               return (entry as { as?: string }).as ?? entry.name;
+            }
+            // With no gate to misplace, another file's source of the same
+            // name stands in for it.
+            return !this.declaresAnyGate() &&
+               !this.hasAnyAuthorizeNote() &&
+               this.allEntryPointGatesBySource.has(name)
+               ? name
+               : undefined;
+         },
          isCallerVisibleSource: (name: string) =>
             this.entryPointGatesBySource.has(name),
          isModelQuery: (name: string) =>
@@ -2749,7 +2767,9 @@ export class QueryGovernor {
     * that join, attached and proven alongside the run target's. A composite
     * join's row filter is refused, since which member reaches SQL is not known
     * here. A join whose chain cannot be proven, and a walk that cannot be
-    * completed, deny. A no-op in a model that declares no gate.
+    * completed, deny. In a model that declares no gate itself, a join that
+    * reads a gated source of a file it imports denies, as running it does, and
+    * any other join is admitted.
     */
    private async probeCallerJoinGates(
       runnable: QueryMaterializer,
@@ -2757,7 +2777,7 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       graftScope: GraftScope | undefined,
    ): Promise<RowLevelGraftEntry[]> {
-      if (!this.declaresAnyGate()) return [];
+      if (!this.declaresAnyGate() && !this.hasAnyAuthorizeNote()) return [];
       let resolved:
          | Awaited<ReturnType<QueryGovernor["resolvedCallerJoins"]>>
          | undefined;
@@ -2772,6 +2792,19 @@ export class QueryGovernor {
          );
       }
       if (!resolved) return [];
+      if (!this.declaresAnyGate()) {
+         for (const { callerJoin, compiledModelDef } of resolved) {
+            const joined = callerJoin.join as unknown as SourceDef;
+            if (carriesGateNote([joined], compiledModelDef)) {
+               this.denyCallerJoin(
+                  callerJoin.alias,
+                  "gate_in_imported_file",
+                  callerJoin.alias,
+               );
+            }
+         }
+         return [];
+      }
       const grafts: RowLevelGraftEntry[] = [];
       for (const { callerJoin, compiledModelDef, resolution } of resolved) {
          const alias = callerJoin.alias;
@@ -2782,8 +2815,12 @@ export class QueryGovernor {
             at: string;
             shape: Awaited<ReturnType<QueryGovernor["resolveGateShape"]>>;
          }[] = [];
+         // The names come from the compiled join, so they are the model's own
+         // sources whether or not caller text can name them: a composite's
+         // members and a named query's base may be off the surface.
          for (const name of resolution.names) {
-            for (const entry of this.entryPointGatesBySource.get(name) ?? []) {
+            for (const entry of this.allEntryPointGatesBySource.get(name) ??
+               []) {
                shapes.push({
                   at: name,
                   shape: this.modelDef
@@ -4296,11 +4333,13 @@ export class QueryGovernor {
  * Whether `modelDef` carries a gate annotation (`#(authorize)` or
  * `#(access_filter)`) anywhere: sources, fields and `annotations.inherits`
  * chains across `contents` and `sourceRegistry`, plus what a derivation hop
- * reaches outside both collections ({@link derivedStructsReachable}):
+ * reaches outside both collections:
  *  - a `query_source`'s base imported from another file is an INLINE
  *    `SourceDef` on `query.structRef`, not a name in `contents`;
  *  - a composite's resolved member (`query.compositeResolvedSourceDef`) is
- *    synthesized and in neither collection.
+ *    synthesized and in neither collection;
+ *  - an imported composite's members, and the source an imported named query
+ *    runs on, are inline too.
  *
  * It must answer `true` whenever `gatePlan` finds a gate on any entry point;
  * `gate_walk_differential.spec.ts` checks that over the gate corpora.
@@ -4311,26 +4350,56 @@ export function anyAuthorizeNoteIn(modelDef: ModelDef): boolean {
       const structs: SourceDef[] = [];
       for (const obj of Object.values(modelDef.contents)) {
          if (isSourceDef(obj)) structs.push(obj);
+         else if (obj.type === "query" && typeof obj.structRef !== "string") {
+            structs.push(obj.structRef);
+         }
       }
       for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
          const entry = value.entry;
          if (entry.type === "source_registry_reference") continue;
          if (isSourceDef(entry)) structs.push(entry);
       }
-      structs.push(...derivedStructsReachable(structs, modelDef));
-      // `annotationTexts` (whole chain), not `ownLevelNoteTexts`: a stray
-      // annotation on the deriving statement demotes the gate to
-      // `annotations.inherits`.
-      const gated = (annotations: Parameters<typeof annotationTexts>[0]) =>
-         containsAuthorizeAnnotationTag(annotationTexts(annotations) ?? []);
-      return structs.some(
-         (struct) =>
-            gated(struct.annotations) ||
-            struct.fields.some((field) => gated(field.annotations)),
-      );
+      return carriesGateNote(structs, modelDef);
    } catch {
       return true;
    }
+}
+
+/**
+ * Whether any of `roots`, or a source one is built on (a derivation's base, a
+ * composite's members), carries a gate annotation. A source one joins is not
+ * followed: an author's join is not gated.
+ */
+function carriesGateNote(
+   roots: readonly SourceDef[],
+   modelDef: ModelDef,
+): boolean {
+   const structs = new Set(roots);
+   // A `Set` iterates what is added while it runs.
+   for (const struct of structs) {
+      for (const next of [
+         resolveQuerySourceBase(struct, modelDef),
+         resolveCompositeResolvedBase(struct),
+      ]) {
+         if (next) structs.add(next);
+      }
+      if (struct.type === "composite") {
+         for (const member of struct.sources) structs.add(member);
+      }
+   }
+   // `annotationTexts` (whole chain), not `ownLevelNoteTexts`: a stray
+   // annotation on the deriving statement demotes the gate to
+   // `annotations.inherits`.
+   const gated = (annotations: Parameters<typeof annotationTexts>[0]) =>
+      containsAuthorizeAnnotationTag(annotationTexts(annotations) ?? []);
+   return [...structs].some(
+      (struct) =>
+         gated(struct.annotations) ||
+         // A join field carries the joined source's own notes.
+         struct.fields.some(
+            (field) => !("join" in field) && gated(field.annotations),
+         ),
+   );
 }
 
 /**

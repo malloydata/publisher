@@ -225,8 +225,8 @@ The build runs up to execution and emits every artifact but the data:
 - the column contract, from column metadata through the contract writer (`compareFrom` in
   `mat/domain/column_contract.ts`, from #2077);
 - the manifest entry `ManifestCommitter` would commit, with `mode: "simulated"`, real address and real
-  name (the dry run's `preview_` name never reaches an entry), and `builtAt` set to the simulated
-  build's time.
+  name (the dry run's `preview_` name never reaches an entry), and `builtAt` and `dataAsOf` set
+  to the simulated build's time.
 
 **What "will it build?" cannot settle locally.** Build SQL is compiled and planned, never run, so it is
 `unvalidated` until a real build, and a warehouse-side failure (permission, dialect gap, statement
@@ -298,7 +298,7 @@ names, else (direct connections) the local `storageDestinations` config.
 | Collation                  | Source side from column metadata (`include=collations`); destination side from the destination (DuckLake binary, database tier the warehouse's own); judged by `mat/domain/collation.ts`                                                | `exact` given the destination |
 | Row counts                 | Table stats for base tables; the skill's counts at a grain                                                                                                                                                                              | per method, banded            |
 | Key uniqueness             | One aggregate query per key, below                                                                                                                                                                                                      | `predicted`                   |
-| Freshness                  | A simulated entry's `builtAt` is its simulated build, so locally it is fresh; whether the host serves it `stale_ok` or live past its window depends on host build times                                                                 | `not_knowable_locally`        |
+| Freshness                  | A simulated table never ages, so locally it is fresh; whether the host serves it stale or live past its window depends on host build times                                                                                              | `not_knowable_locally`        |
 | Limits                     | Not a connection property (the worker's DuckDB bound and the like) ([Later](#later-out-of-scope))                                                                                                                                       | `not_knowable_locally`        |
 | Build time and cost        | Bytes the build reads, from table stats, as an upper bound; calibrating throughput needs the host's build records ([Later](#later-out-of-scope))                                                                                        | `predicted`, wide band        |
 | Tables already on the host | Which tables exist, their columns and row counts, from the lake proxy's `getTable` with `include=collations`, and `stats`                                                                                                               | `exact` as of `asOf`          |

@@ -3,7 +3,7 @@
 
   python3 verify_goldens.py --set <set-dir>   # truth server from the set's eval.toml
   python3 verify_goldens.py --set ... --qid ecom_profit          # one case
-  python3 verify_goldens.py --set ... --refresh                  # rewrite drifted values
+  python3 verify_goldens.py --set ... --refresh                  # rewrite drifted values (provisional again)
   python3 verify_goldens.py --set ... --promote                  # provisional -> verified
 
 A golden that cannot be re-derived is not a golden, it is a number somebody
@@ -90,6 +90,18 @@ golden_rules.rows_agree -- the standard `ledger-schema.md` already states. A
 neither is a verifyQuery that is the canonical query again once comments and
 whitespace are set aside. Whether two different queries are shaped differently
 enough is not checked here: that stays a person's call.
+A golden that rests on the model's own definition needs no second raw
+derivation: a stored route (routes.jsonl) gives its value, and so does the raw
+data. Both must return every column the golden states, with its value.
+A route counts only when it was run against this golden, on the model
+version served now (`served_lines`). With no answer from the model server, no
+route counts and the golden stays as it was. This holds with `--definitions`
+too, which also needs its two stored derivations.
+With no truth package it is promoted from the model alone, when the model is
+merged (golden_routes.unmerged) and the golden agent says its words are
+settled, and `verifiedBy` says no raw data check was made.
+An `unanswerable` golden is settled by its rubric, after the queries it
+carries are run on the truth server (`refusal_check`).
 The one other route is `--attest`, which a person gives and the golden records
 as `verifiedBy: attested: ...`. `invalid` and `ambiguous` never promote;
 those are judgements a re-derivation cannot make, and they go through the
@@ -120,7 +132,8 @@ EXIT CODES
      With --definitions, a set whose every value-bearing case rests on
      validated definitions exits 0 instead: the values were not re-derived,
      but the definitions they rest on were checked, which is the other half
-     of the same rule.
+     of the same rule. So does --promote when every golden with a value rests
+     on the model alone.
 
 3 is load-bearing and it is why the codes are enumerated here. `improve.py`'s
 acceptance gate has to tell "your edit may have invalidated a golden" from "the
@@ -155,14 +168,14 @@ import sys
 import tempfile
 import traceback
 import urllib.parse
-from typing import Any, NamedTuple
+from typing import Any, Iterable, NamedTuple
 
 import config
 from check_must_not_use import candidate as must_not_use_candidate
 from json_scan import json_objects  # noqa: E402
 import golden_rows
 import ledger
-from publisher_rest import get_json, try_query  # the direct paths to a Publisher
+from publisher_rest import access_refusal, get_json, givens_taken, try_query  # the direct paths to a Publisher
 
 # Golden's rules (eval-loop's boxes/golden_rules.py) own the number and row
 # comparisons, the value columns and the statuses: this file asks them.
@@ -187,8 +200,10 @@ def needs_value_check(case: dict[str, Any]) -> bool:
     `skipped` for both before it reaches a server, so a set made only of them
     asks nothing of one.
     """
-    return (case.get("golden") or {}).get("kind") not in (
-        "unanswerable", "criteria")
+    g = case.get("golden") or {}
+    if golden_rules.rests_on_model_alone(g) and not g.get("canonicalQuery"):
+        return False  # verified from the model, and no raw query exists to run
+    return g.get("kind") not in ("unanswerable", "criteria")
 
 
 def g_in_file(case: dict[str, Any]) -> bool:
@@ -196,6 +211,75 @@ def g_in_file(case: dict[str, Any]) -> bool:
     g = case.get("golden") or {}
     return (g.get("kind") == "rows" and g.get("value") is None
             and bool(g.get("path")))
+
+
+def truth_rows(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[dict[str, Any]], str | None]:
+    """One query on the truth package, with those of the question's `givens` the truth model declares:
+    (rows, error). Never raises, so one bad golden reports and the sweep continues. A hosted truth package
+    is sent none (hosted_query has no such argument)."""
+    return ask_truth(a, rewrite_table_refs(q) if a.rewrite else q, givens)
+
+
+def ask_truth(a: argparse.Namespace, q: str, givens: Any = None) -> tuple[list[dict[str, Any]], str | None]:
+    """truth_rows, with the query sent exactly as it is written."""
+    if getattr(a, "hosted", None):
+        return hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
+    where = (a.publisher, a.environment, a.truth_package, a.truth_model)
+    version = getattr(a, "truth_version", None)
+    sent = givens_taken(*where, givens, version)
+    rows, err = try_query(*where, q, version=version, **({"givens": sent} if sent else {}))
+    return rows, access_refusal(err, sent, *where, version) or err
+
+
+SAID_EMPTY = re.compile(r"\b(?:no|0|zero) (?:\w+ )?(?:rows?|results?|records?|matches)\b|"
+                        r"^\W*(?:no|0|zero|null|none|empty|nothing)?\W*$", re.I)
+
+
+def found_nothing(value: Any) -> bool:
+    """No rows, or rows whose every value is null, zero or blank."""
+    if isinstance(value, dict):
+        return all(found_nothing(v) for v in value.values())
+    if isinstance(value, list):
+        return all(found_nothing(v) for v in value)
+    return value is None or value == "" or (golden_rules.as_number(value) == 0)
+
+
+def expects_nothing(result: Any) -> bool:
+    """Whether an evidence query's recorded result says it found nothing."""
+    text = str(result if result is not None else "").strip()
+    if not text:
+        return False            # nobody wrote what it returned
+    try:
+        return found_nothing(json.loads(text))
+    except ValueError:
+        return bool(SAID_EMPTY.search(text))
+
+
+def refusal_check(g: dict[str, Any], a: argparse.Namespace | None, givens: Any = None) -> tuple[str | None, str]:
+    """Run the queries an `unanswerable` golden carries: (why it may not be verified or None, what was run).
+    `a` is None with no truth server.
+
+    The one rule for a contradiction: a query meant to find nothing found something. A `canonicalQuery`
+    looks for what the golden says is missing, so it is meant to find nothing; an evidence query is when its
+    recorded `result` says so. Any other evidence query (the range the data covers) only has to run.
+    """
+    queries = [("canonicalQuery", str(g["canonicalQuery"]), True)] if str(g.get("canonicalQuery") or "").strip() else []
+    queries += [(f"evidence query {i}", str(e["query"]), expects_nothing(e.get("result")))
+                for i, e in enumerate(g.get("evidence") or [], 1)
+                if isinstance(e, dict) and str(e.get("query") or "").strip()]
+    if not queries:
+        return None, "nothing was run: it carries no query"
+    if a is None:
+        return None, f"nothing was run: it carries {len(queries)} query(s) and no truth server is given"
+    for name, q, empty in queries:
+        rows, err = truth_rows(a, q, givens)
+        if err:
+            return f"its {name} failed on the truth package, so the gap is not confirmed: {err[:160]}", ""
+        if empty and not found_nothing(rows):
+            return (f"its {name} should find nothing and returned {len(rows)} row(s) with a value, which "
+                    f"contradicts that the data cannot answer it. Fix: derive a golden with a value, or correct "
+                    f"the query"), ""
+    return None, f"its {len(queries)} query(s) ran on the truth package and none contradicts it"
 
 
 def check_value(case: dict[str, Any], a: argparse.Namespace
@@ -220,6 +304,8 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         return ("skipped",
                 f"{g['status']}: settled by a person through the golden side "
                 f"door, not re-derived", None)
+    if not needs_value_check(case):
+        return "skipped", "it rests on the model's own field, and no raw query exists to run", None
     if not q:
         # A PROVISIONAL golden with no query is young, not wrong, and it is
         # exactly what `eval-import` produces from a set that arrived as
@@ -239,16 +325,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                     "re-derivable, so not verifiable. `--promote` after you "
                     "add one", None)
         return "error", "no canonicalQuery: this golden cannot be re-derived", None
-    if a.rewrite:
-        q = rewrite_table_refs(q)
-    # try_query, not query: one bad golden reports and the sweep continues.
-    if getattr(a, "hosted", None):
-        rows, err = hosted_truth_query(a.hosted, a.truth_package,
-                                       a.truth_model, q)
-    else:
-        rows, err = try_query(a.publisher, a.environment, a.truth_package,
-                              a.truth_model, q,
-                              version=getattr(a, "truth_version", None))
+    rows, err = truth_rows(a, q, case.get("givens"))
     if err:
         if "not queryable" in err:
             # The single most likely state of a set authored before its truth
@@ -267,11 +344,21 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                     f"Re-derive the golden through the truth package", None)
         return "error", err[:160], None
 
+    return value_against(case, rows, getattr(a, "set_dir", None))
+
+
+def value_against(case: dict[str, Any], rows: list[dict[str, Any]], set_dir: pathlib.Path | None,
+                  every_column: bool = False) -> tuple[str, str, list[dict[str, Any]]]:
+    """(ok | diff | error, detail, rows): whether rows its canonicalQuery returned, now or when a derivation
+    was stored, give the value the golden holds now. A column of a rows golden that the rows lack is passed over,
+    as a rank or a label written by hand is, unless they lack them all. With `every_column` it is a difference:
+    rows that say nothing of a column are no evidence of it."""
+    g = case.get("golden") or {}
     want = g.get("value")
     if g.get("kind") == "rows" and want is None and g.get("path"):
         # Rows kept in a file beside the set, as the judge reads them.
         try:
-            want = golden_rows.load_rows(g, getattr(a, "set_dir", None),
+            want = golden_rows.load_rows(g, set_dir,
                                          case.get("qid", "?"))
         except golden_rows.GoldenRowsError as exc:
             return "error", str(exc)[:240], rows
@@ -290,6 +377,8 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         for i, wrow in enumerate(want):
             for k, v in wrow.items():
                 if k not in rows[i]:
+                    if every_column or not wrow.keys() & rows[i].keys():
+                        return "diff", f"golden names {k!r}, row {i} of the query has no such column", rows
                     continue  # presentation-only key (rank, label)
                 if not close_enough(v, rows[i][k], places):
                     return "diff", f"row {i} {k}: golden {v!r}, query {rows[i][k]!r}", rows
@@ -666,11 +755,7 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
         return None
     if same_query((case.get("golden") or {}).get("canonicalQuery"), q):
         return SAME_QUERY
-    if getattr(a, "hosted", None):
-        rows, err = hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
-    else:
-        rows, err = try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q,
-                              version=getattr(a, "truth_version", None))
+    rows, err = ask_truth(a, q, case.get("givens"))
     if err:
         return f"the second derivation (verifyQuery) failed: {err[:160]}"
     try:
@@ -697,24 +782,54 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
 PROMOTED_BY = golden_rules.VERIFIED_BY_PROMOTE
 
 
-def route_state_of(set_dir: pathlib.Path, qid: str) -> str | None:
-    """The best state of the routes last checked for a question on the model
-    (golden_routes.py, routes.jsonl), or None when none were checked."""
+def model_evidence(line: dict[str, Any] | None) -> dict[str, Any]:
+    """What a routes line says of a golden, for golden_rules.verified_blocker:
+    the best state of its routes, None with no line, what the golden agent said
+    its words mean, and its derivation's state. Only of the queries checked
+    against the golden's own value: one of another reading of the rubric
+    (`reading` 1 and up) gives that reading's value, and one taken from a
+    right answer is never held to the golden's column names."""
+    line = line or {}
+    best = lambda k: golden_rules.best_route_state(  # noqa: E731
+        [r.get("state") for r in golden_rules.own_routes(line.get(k)) if not r.get("reading")])
+    return {"route": best("routes"), "settled": line.get(golden_rules.SETTLED),
+            "derivation": best(golden_rules.DERIVATION)}
+
+
+def served_lines(set_dir: pathlib.Path, merged: bool = False) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """(each question's routes line on the model served now, None), or ({},
+    why no line can be read as evidence). A route run on another model
+    version, or against another golden, says nothing of this golden on this
+    model, so golden_routes.routes_for leaves it out. With no answer from the
+    server nothing says which version is current, and no line counts.
+    `merged` is for a golden with no raw data check, which rests on its line
+    alone: the model served must be one a person let in (golden_routes.unmerged)."""
     import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
-    line = golden_routes.latest_routes(set_dir).get(qid) or {}
-    return golden_rules.best_route_state([r.get("state") for r in line.get("routes") or []])
+    try:
+        server = golden_routes.Server(set_dir)
+        model = server.content_hash()
+        why = golden_routes.unmerged(set_dir, server) if model and merged else None
+    except (SystemExit, OSError, ValueError) as exc:
+        return {}, f"the model server cannot be asked what it serves ({(str(exc).splitlines() or [type(exc).__name__])[0]})"
+    if not model:
+        return {}, "the model server does not say what it serves. Fix: start the server eval.toml's [model] names"
+    if why:
+        return {}, why
+    lines = golden_routes.routes_for(set_dir, model)
+    return {q: x for q, x in lines.items() if x.get("action") != golden_rules.AWAITING_REWRITE}, None
 
 
 def definition_problems(golden: dict[str, Any], conventions: Any) -> list[str]:
     """What keeps a golden's definitions from being settled: its own
     definition findings, and a convention it rests on that names nobody who
-    attested it."""
+    attested it. Whether a convention's `questions` agree with the goldens is
+    not one golden's to settle: import_cases.py checks it over the set."""
     out = golden_rules.definition_findings(golden, conventions)
     named = {str(d.get("convention")) for d in golden.get("definitions") or []
              if isinstance(d, dict) and d.get("source") == "attested"}
-    for c in conventions if isinstance(conventions, list) else []:
+    for i, c in enumerate(conventions if isinstance(conventions, list) else []):
         if isinstance(c, dict) and str(c.get("id")) in named:
-            out += golden_rules.convention_findings([c], [])
+            out += [f"set.json conventions[{i}]{why}" for why in golden_rules.convention_entry_findings(c)]
     return out
 
 
@@ -741,7 +856,9 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     - The value check must have re-derived it from the TRUTH package this run,
       cleanly. Caller's job; this function is told.
     - A second, differently shaped derivation must have been run and agree:
-      gold/<qid>.json holds both derivations' rows (`has_second_derivation`).
+      gold/<qid>.json holds both derivations' rows (`has_second_derivation`),
+      its truthQuery is the golden's canonicalQuery as it reads now, and its
+      rows give every column the golden states, with the golden's value.
       One query agreeing with itself is not agreement, and `verifiedBy:
       authored_query` is the author's own query, which is why
       `skill:eval-import` keeps that case provisional even when the number
@@ -761,6 +878,14 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
         return f"kind {g.get('kind')!r} holds no value to re-derive"
     if g.get("value") is None and not g.get("path"):
         return "holds no value to re-derive"
+    return evidence_blocker(case, set_dir)
+
+
+def evidence_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None:
+    """Why gold/<qid>.json is no evidence of the value the golden holds now, or None when it is: two different
+    queries' rows that agree, the first of them the golden's current canonicalQuery, giving every column the golden
+    states. Read by promotion and by a run's account of what its goldens rest on (verify_definitions.case_basis)."""
+    g = case.get("golden") or {}
     if not has_second_derivation(case, set_dir):
         return ("no second derivation: a golden is verified only after two "
                 "differently shaped derivations have been run and agree "
@@ -782,6 +907,14 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
                           required=value_columns(key, truth))
     if not ok:
         return f"gold/{case['qid']}.json does not show agreement: {note}"
+    # Of each other is not enough: both may be of a value the golden held before a refresh or a repair.
+    again = "Fix: derive it again (a golden.verification.verifyQuery runs both this time)"
+    ran = str(rec.get("truthQuery") or "").strip()
+    if not ran or ran != str(g.get("canonicalQuery") or "").strip():
+        return f"gold/{case['qid']}.json is not from the golden's current canonicalQuery (its truthQuery). {again}"
+    if value_against(case, truth, set_dir, every_column=True)[0] != "ok":
+        return (f"gold/{case['qid']}.json holds two derivations of another value than the golden's, or lacks a "
+                f"column the golden states. {again}")
     return None
 
 
@@ -1425,14 +1558,25 @@ def where_only(item: str) -> str:
     return item.split(": ", 1)[0][:80]
 
 
-def print_places(items: list[str], show_values: bool, indent: str = "  ") -> None:
-    """Each item in full for a person (`show_values`); else each place once."""
+def names(qids: Iterable[str], held: set[str]) -> str:
+    """The questions a line may name, then how many held-out ones there are (golden_routes.named)."""
+    import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+    return golden_routes.named(qids, held)
+
+
+def print_places(items: list[str], show_values: bool, indent: str = "  ",
+                 held: Iterable[str] = ()) -> None:
+    """Each item in full for a person (`show_values`); else each place once, and
+    the ones that name a held-out question (`held`) as a count."""
     if show_values:
         for item in items:
             print(f"{indent}{item}")
         return
+    held = set(held)
     places = list(dict.fromkeys(where_only(i) for i in items))
-    print(f"{indent}{', '.join(places[:40])}{' ...' if len(places) > 40 else ''}")
+    sealed = {p for p in places if held & set(re.findall(r"[^\s,;:()'\"]+", p))}
+    may = [p for p in places if p not in sealed]
+    print(f"{indent}{names([*may[:40], *sealed], sealed)}{' ...' if len(may) > 40 else ''}")
     print(f"{indent}(what each says can quote a golden, so it is not printed here: "
           f"a person reads it with --show-values)")
 
@@ -1545,7 +1689,28 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     refreshed: list[str] = []
     promoted: list[str] = []
     attested: list[str] = []
+    unverified: list[str] = []  # refreshed, so no longer verified
     promotion_notes: list[str] = []
+    on_served: dict[bool, tuple[dict[str, dict[str, Any]], str | None]] = {}
+
+    def served(merged: bool) -> tuple[dict[str, dict[str, Any]], str | None]:
+        """served_lines, read once each way."""
+        if merged not in on_served:
+            on_served[merged] = served_lines(set_dir, merged)
+        return on_served[merged]
+
+    def model_blocker(c: dict[str, Any], **evidence: Any) -> str | None:
+        """golden_rules.verified_blocker for a golden whose value was checked on the raw data (promote_on_model is
+        for one with no such check). The model server is asked only when the golden rests on the model's
+        definition, the one that needs a route."""
+        g = c["golden"]
+        needs = golden_rules.authority_of(g) == "model_definition"
+        lines_, unread = served(merged=False) if needs else ({}, None)
+        why = golden_rules.verified_blocker(
+            g, rederived=True, attestation=attest,
+            definition_problems=definition_problems(g, meta.get("conventions")),
+            **model_evidence(lines_.get(c["qid"])), **evidence)
+        return f"{why} ({unread})" if why and unread else why
     # Everything down to the value loop reads the cases, the golden artifacts and
     # the model text. No server is involved, so none of it is gated.
     for c in chosen:
@@ -1602,13 +1767,20 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 if not golden_rules.rubric_text(g).strip():
                     no_rubric.append(c["qid"])
                     continue
+                ran = ""
+                if g["kind"] == "unanswerable":
+                    why, ran = refusal_check(g, None if server_absent else a, c.get("givens"))
+                    if why:
+                        promotion_notes.append(f"{c['qid']}: not promoted, {why}")
+                        continue
                 had_status = g.get("status") is not None
                 g["status"] = "verified"
                 g["verifiedBy"] = golden_rules.VERIFIED_BY_CRITERIA
                 promoted.append(c["qid"])
                 value_free_reasons.append(
                     f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)"
-                    + ("" if had_status else "; it had no status, read as provisional"))
+                    + ("" if had_status else "; it had no status, read as provisional")
+                    + (f"; {ran}" if ran else ""))
 
     # Promotion through the ledger. `verified` here means two derivations of
     # the value agree (the second derivation, as always) AND every definition
@@ -1621,7 +1793,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             g = c["golden"]
             if not needs_value_check(c) or golden_rules.status_of(g) != "provisional":
                 continue
-            why = promotion_blocker(c, set_dir)
+            # The stored rows of both derivations stand in for a value checked this run. The authority's own
+            # rule still holds: a golden that rests on the model's definition needs its route here too.
+            why = promotion_blocker(c, set_dir) or model_blocker(c, derivations_agree=True)
             if why:
                 promotion_notes.append(f"{c['qid']}: not promoted, {why}")
                 continue
@@ -1630,13 +1804,39 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                                f"ledger {definitions.name}")
             promoted.append(c["qid"])
 
+    def promote_on_model(c: dict[str, Any]) -> None:
+        """A golden nothing can re-derive on the raw data, verified from the model where its authority allows."""
+        g = c["golden"]
+        lines_, not_merged = served(merged=True)
+        why = not_merged or golden_rules.verified_blocker(
+            g, rederived=None, derivations_agree=False, attestation=attest,
+            definition_problems=definition_problems(g, meta.get("conventions")), **model_evidence(lines_.get(c["qid"])))
+        if why:
+            promotion_notes.append(f"{c['qid']}: not promoted, {why}")
+            return
+        g["status"], g["verifiedBy"] = "verified", golden_rules.VERIFIED_BY_MODEL
+        promoted.append(c["qid"])
+
+    if promote and skipped:
+        noted = {n.split(":", 1)[0] for n in promotion_notes}
+        for c in keyed:
+            # An attested value waits for the run that has a truth server, as before.
+            if needs_value_check(c) and golden_rules.status_of(c["golden"]) == "provisional" \
+                    and golden_rules.authority_of(c["golden"]) != "attested_value" and c["qid"] not in noted:
+                promote_on_model(c)
+
     # `[] if skipped else chosen` rather than an `if` block: the guard belongs
     # next to the one call that needs it, and wrapping would reindent the
     # --refresh write for nothing.
+    # Named only to a person who asked for the values.
+    held = set() if show_values else {c["qid"] for c in chosen if ledger.is_held_out(c)}
+    held_tally: dict[str, int] = {}
     for c in [] if skipped else chosen:
         status, detail, rows = check_value(c, a)
         tally[status] = tally.get(status, 0) + 1
-        if not quiet:
+        if c["qid"] in held:
+            held_tally[status] = held_tally.get(status, 0) + 1
+        elif not quiet:
             # The detail can hold the golden's value beside what the truth
             # model returned: for a person only.
             print(f"  {status.upper():7s} {c['qid']:34s} {detail}" if show_values
@@ -1651,7 +1851,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         # its evidence.
         if promote and c.get("golden") and needs_value_check(c):
             g = c["golden"]
-            if status != "ok":
+            if status == "unrederivable" and golden_rules.authority_of(g) == "model_definition":
+                promote_on_model(c)
+            elif status != "ok":
                 promotion_notes.append(
                     f"{c['qid']}: not promoted, value check says {status}")
             else:
@@ -1661,15 +1863,19 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 # the model's definition, attested definitions and two
                 # derivations for a business definition, a person for an
                 # attested value.
+                if golden_rules.authority_of(g) == "model_definition" \
+                        and value_against(c, rows, set_dir, every_column=True)[0] != "ok":
+                    # No stored record is read for this one (evidence_blocker), so its live rows are held to the
+                    # same rule: rows that say nothing of a column are no evidence of it.
+                    promotion_notes.append(f"{c['qid']}: not promoted, its canonicalQuery does not return every column "
+                                           f"the golden states. Fix: name each column in the query as the golden does")
+                    continue
                 second = second_derivation(c, a, rows, set_dir)
                 base = promotion_blocker(c, set_dir)
                 if base and not base.startswith(("no second derivation", "gold/")):
                     promotion_notes.append(f"{c['qid']}: not promoted, {base}")
                     continue
-                why = golden_rules.verified_blocker(
-                    g, rederived=True, derivations_agree=not second and not base,
-                    route=route_state_of(set_dir, c["qid"]), attestation=attest,
-                    definition_problems=definition_problems(g, meta.get("conventions")))
+                why = model_blocker(c, derivations_agree=not second and not base)
                 if why and why.startswith("no second derivation on the raw data") and (second or base):
                     why = second or base   # the specific reason the two did not agree
                 if why:
@@ -1723,10 +1929,17 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                     g["value"] = {**want, **{k: rows[0].get(k) for k in want
                                              if k not in ("currency", "round")
                                              and k in rows[0]}}
-                g["verifiedBy"] = "verify_goldens.py --refresh"
+                # One query gave the new value, and nothing has checked it: what verified the old value does
+                # not verify this one. --promote does.
+                if golden_rules.status_of(g) in golden_rules.SCORED:
+                    g["status"] = "provisional"
+                    g.pop("verifiedBy", None)
+                    unverified.append(c["qid"])
                 c["goldenRevision"] = int(c.get("goldenRevision") or 1) + 1
                 refreshed.append(c["qid"])
 
+    if held_tally and not quiet:
+        print("  held out: " + ", ".join(f"{k} {v}" for k, v in sorted(held_tally.items())))
     rewritten = set(refreshed) | set(promoted)
     if rewritten:
         by_qid = {c["qid"]: c for c in cases}
@@ -1740,26 +1953,39 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if cases_file == "cases.jsonl":
         ledger.seal_set(set_dir)  # a new record in gold/ for a held-out golden moves too
     if refreshed and not quiet:
-        print(f"\n  refreshed {len(refreshed)} golden(s): {', '.join(refreshed)} "
+        print(f"\n  refreshed {len(refreshed)} golden(s): {names(refreshed, held)} "
               f"-- goldenRevision bumped; bump set.json datasetVersion and note "
-              f"that runs before it are not comparable")
+              f"that runs before it are not comparable"
+              + (f". {len(unverified)} of them now read provisional and are not scored: one query gave the new "
+                 f"value. Run --promote to check each" if unverified else ""))
+    on_model = [c["qid"] for c in chosen if c["qid"] in promoted and golden_rules.rests_on_model_alone(c["golden"])]
     if promoted and not quiet:
         # No goldenRevision bump: the VALUE did not move, so scores taken
         # against it are still comparable. Only its standing changed, from a
         # number nobody had re-derived to one two derivations agree on.
         print(f"\n  promoted {len(promoted)} golden(s) to verified: "
-              f"{', '.join(promoted)} -- value unchanged, so goldenRevision is "
+              f"{names(promoted, held)} -- value unchanged, so goldenRevision is "
               f"not bumped and earlier scores stay comparable"
               + (f"\n  {len(attested)} of those by attestation, not by a second "
                  f"derivation; the record says so on each" if attested else "")
-              + "".join(f"\n    {r}" for r in value_free_reasons))
+              + (f"\n  {len(on_model)} of those rest on the model alone: no raw data check was made, "
+                 f"and the record says so on each" if on_model else "")
+              + "".join(f"\n    {r}" for r in value_free_reasons if r.split(": ")[0] not in held))
     if no_rubric and not quiet:
         print(f"\n  {len(no_rubric)} unanswerable or criteria key(s) not promoted, because they have "
-              f"no golden.rubric: {', '.join(no_rubric)}. Fix: write each one's rubric (what a "
+              f"no golden.rubric: {names(no_rubric, held)}. Fix: write each one's rubric (what a "
               f"passing answer says), then --promote again")
     if promotion_notes and not quiet:
         print(f"\n  {len(promotion_notes)} golden(s) not promoted:")
-        print_places(promotion_notes, show_values, indent="    ")
+        print_places(promotion_notes, show_values, indent="    ", held=held)
+        # A person says which of two derivations is wrong. A workflow reads this output, so the queries
+        # themselves are printed only by the command it names, or with --show-values.
+        import golden_routes  # noqa: E402  (eval-loop's scripts are on the path)
+        apart = golden_routes.disagreements(set_dir, [where_only(n) for n in promotion_notes], show_values)
+        for line in (apart if show_values else apart and [
+                f"two derivations disagree for some of these. To show a person both queries and what shape each "
+                f"gave, and ask which is wrong: golden_routes.py disagreements --set {set_dir}"]):
+            print(f"    {line}")
 
     # The receipt is the deliverable. A verdict with no query behind it swaps
     # an unchecked figure for an asserted one, and the mistake this exists to
@@ -1772,7 +1998,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             mark = {"confirmed": "ok", "contradicted": "WRONG"}.get(
                 r.get("verdict"), "?")
             if not show_values:
-                print(f"    [{mark}] {r['qid']} {r['field']}")
+                print(f"    [{mark}] {'a held-out question' if r['qid'] in held else r['qid']} {r['field']}")
                 continue
             print(f"    [{mark}] {r['qid']} {r['field']}: {r['figure']}"
                   f" -- computed {r.get('computed')!r}")
@@ -1791,7 +2017,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         soft = [f for f in other if f.startswith("review ")]
         if hard:
             print(f"\n{len(hard)} finding(s) besides value drift:")
-            print_places(hard, show_values)
+            print_places(hard, show_values, held=held)
         figs = [f for f in soft if "rubric asserts" in f]
         rest = [f for f in soft if "rubric asserts" not in f]
         for group, head in ((figs, "rubric figure(s) to review (not failures; a "
@@ -1801,7 +2027,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 continue
             shown = group if verbose else group[:5]
             print(f"\n{len(group)} {head}:")
-            print_places([f[len('review '):] for f in shown], show_values)
+            print_places([f[len('review '):] for f in shown], show_values, held=held)
             if len(group) > len(shown):
                 print(f"  ... and {len(group) - len(shown)} more (--verbose prints all)")
     # ONE shape, both paths. Two shapes is what produced the bug: a caller had
@@ -1813,7 +2039,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     return {"skipped": skipped, "ledgerValidated": ledger_validated,
             "unvalidated": unvalidated, "tally": tally, "drifted": drifted,
             "findings": findings, "refreshed": refreshed,
-            "promoted": promoted, "attested": attested,
+            "promoted": promoted, "attested": attested, "onModelAlone": on_model,
+            # Whether every golden with a value now rests on the model alone, so a truth server has none to run.
+            "allOnModel": all(golden_rules.rests_on_model_alone(c.get("golden")) for c in chosen
+                              if needs_value_check(c)),
             "promotionNotes": promotion_notes,
             "figureReceipts": figure_receipts}
 
@@ -1976,6 +2205,8 @@ def main(argv: list[str] | None = None) -> int:
               f"missing (usually the second derivation: `golden.verification` "
               f"or gold/<qid>.json with verifyRows).", file=sys.stderr)
         return CANNOT_RUN
+    if r.get("skipped") and args.promote and r["onModelAlone"] and r["allOnModel"]:
+        return 0  # what was asked is done: no golden here waits for a truth server
     if r.get("skipped"):
         if r.get("ledgerValidated"):
             print("No truth server, and none needed here: every value-bearing "

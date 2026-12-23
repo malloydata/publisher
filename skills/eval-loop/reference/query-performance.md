@@ -100,6 +100,27 @@ them. `count` is the window's runs over its days, from the timestamps or
 `--days`; with neither the file is refused. A package logged in more than one
 environment is refused until `--environment` names one.
 
+Every run counts, however many sessions a question came in: popular is not the
+same as scheduled. When the rows name a `session`, a line is marked
+`likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
+one `--test-caller` names, or the same `question` (or query, with none given)
+came in 5 sessions or more (`--repeated-sessions`), either all from one caller
+in a log that names others, or from one caller at near-even times. It still
+counts every run, beside what one session of it would count (`count_once`);
+`--likely-tests once` ranks it by that. A `dashboard` or `report` line is
+marked only by `--test-caller`. `--environment` also filters rows that
+name theirs, so a test environment can be left out.
+
+A query that finds no data here has no time: the replay lists it under the
+times, leaves it out of all of them, and says the likely cause, most often a
+given whose value has no rows on this server. It sees two cases. A query that
+returns no rows is always seen. An aggregate over nothing returns one row of
+zeros and nulls, which a true answer can be too: it is left out only when the
+count of its source, sent with the same givens, is 0; otherwise it is listed
+and stays timed. A filter written in the query that matches nothing is that
+second case. An aggregate that returns a constant or a label beside its zeros,
+and a nest that is empty, are not seen.
+
 Every replay reports `weighted_ms` beside `total_ms`: each query's time by its
 count. Rank on it. `eval.py routine --kind speed --queries <file>` runs the
 whole speed routine over the file.

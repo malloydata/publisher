@@ -90,7 +90,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from mcp_payload import entity_id                                  # noqa: E402
 from publisher_rest import try_query                               # noqa: E402
-from verify_goldens import has_second_derivation, golden_rules, parse_definitions  # noqa: E402
+from verify_goldens import evidence_blocker, golden_rules, parse_definitions  # noqa: E402
 
 CANNOT_RUN = 3
 
@@ -604,8 +604,8 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
     the answer, and never to be read as a failing case.
 
     Independence is read from `gold/<qid>.json` via
-    `verify_goldens.has_second_derivation`, the stored rows of two differently
-    shaped derivations; a `golden.verification` note alone names a second
+    `verify_goldens.evidence_blocker`, the stored rows of two differently
+    shaped derivations of the value the golden holds now; a `golden.verification` note alone names a second
     route nobody ran, and is not read as one. NOT from `verifiedBy`: that is
     free text, and a first pass matched it by prefix and classified 34 goldens
     of the ecommerce set as unchecked when every one of them says "authored and
@@ -616,7 +616,7 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
     g = case.get("golden") or {}
     if g.get("kind") in VALUE_FREE_KINDS:
         return "independent"
-    if set_dir is not None and has_second_derivation(case, set_dir):
+    if set_dir is not None and evidence_blocker(case, set_dir) is None:
         return "independent"
     groups = tested_groups(case)
     if not groups:

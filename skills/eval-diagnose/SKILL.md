@@ -270,6 +270,7 @@ trace row. The first row that holds decides.
 | `asked_other_kind` | no target of its kind asked for it, and a target of the other kind (a measure, for a dimension) whose words share its name returned nothing the route reads | model |
 | `never_asked` | no target asked for it. When a field of its source was served for the target it ranked best under, it goes with that field, and the model owns it. With none, whoever chose the searches does | model, else agent-skill or dataset |
 | `no_trace` | the server sent no trace: a target of its kind was sent and it did not come back | model |
+| `value_not_returned` | read apart from the rows above, on any try: the route's query filters the field on a stored value, the field came back for a search that carried a value to look for, and that stored value did not | model |
 
 "A target asked for it" means its words hold every word of the field's name
 (kept among its candidates or not), or the field ranked in its first ten with
@@ -278,8 +279,10 @@ first. A response's `warnings` are quoted as evidence and decide no cause.
 
 The script reads names and ranks, not meaning. Before an edit is aimed, settle
 what it cannot: whether two fields always go together (`never_asked`),
-whether a target of another kind meant this field (`asked_other_kind`), and
-whether a field under another name means the same (`sibling_won`). The fix for
+whether a target of another kind meant this field (`asked_other_kind`),
+whether a field under another name means the same (`sibling_won`), and whether
+the searched words mean the stored value and the model has a readable name for
+it (`value_not_returned`). The fix for
 each cause is in eval-improve, "The fix for each cause of a search miss".
 
 ### Construction (only after sufficiency)
