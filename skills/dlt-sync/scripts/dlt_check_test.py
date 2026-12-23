@@ -4,6 +4,7 @@ anywhere but its own temporary directory. Needs dlt and pyarrow at their pins; w
 
     uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_check_test
 """
+import hashlib
 import json
 import os
 import re
@@ -250,6 +251,34 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn("CONFIGURED-TOKEN-VALUE", out + err)
         self.assertIn("upstream refused ***", err)
+
+    def test_a_long_secret_is_masked_whole_wherever_check_prints_it(self):
+        source = self.root / "echoing.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='echoing')\n"
+            "def echoing(token: str = dlt.secrets.value):\n"
+            "    @dlt.resource(name='raises', write_disposition='replace')\n"
+            "    def raises():\n"
+            "        raise RuntimeError(f'upstream refused {token}')\n"
+            "        yield {}\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        yield {'n': token}\n"
+            "    return raises, rows\n"
+        )
+        hexed = lambda length: "".join(hashlib.sha256(f"{length} {i}".encode()).hexdigest() for i in range(length // 64 + 1))[:length]
+        several = f"-----BEGIN KEY-----\n{hexed(64)}\n{hexed(65)[1:]}"
+        for name, token in (("straddling", hexed(350)), ("longer than any cut", hexed(3000)), ("of several lines", several)):
+            for flags in ((), ("--type", "rows.n=number")):  # a sample row, then a refused number
+                with self.subTest(name, flags=flags):
+                    code, out, err = self.check(f"{source}:echoing", *flags, SOURCES__ECHOING__TOKEN=token)
+                    self.assertEqual(code, 1, out + err)
+                    self.assertIn("***", err)
+                    self.assertIn("***", out if not flags else err.split("stream rows", 1)[1])
+                    text = out + err
+                    for line in token.splitlines():
+                        self.assertEqual([i for i in range(len(line) - 7) if line[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:3000]}")
 
     def local_source(self, answers):
         """A source that GETs a server on loopback, which answers `answers` as JSON: its source file's path."""

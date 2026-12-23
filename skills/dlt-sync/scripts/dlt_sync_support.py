@@ -27,6 +27,19 @@ MAX_NESTED_ROW_BYTES = 16 << 20
 MIN_SECRET_SCAN = 8  # a shorter secret would refuse an id it merely happens to be inside
 
 
+def causes(error: BaseException | None, *, context: bool = True) -> Iterator[BaseException]:
+    """`error` and what it was raised from (`__cause__`, else with `context` its `__context__`), outermost first; a cycle ends the walk."""
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        yield error
+        error = error.__cause__ or (error.__context__ if context else None)
+
+
+def host_port(host: str, port: Any) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
 class Refusal(Exception):
     """A rule the run breaks, with the fix; printed, and the run exits 1. `code` is what `sync` reports it as, and `detail` the `host:port` of a refused request."""
 
@@ -108,7 +121,7 @@ def number_of_text(text: str) -> float:
             return exact_fraction(float(trimmed), Decimal(trimmed))
         raise ValueError(trimmed)
     except (ValueError, ArithmeticError):
-        raise mismatch(f"{text[:40]!r} is not a number a double holds exactly") from None
+        raise mismatch(f"'{text}' is not a number a double holds exactly") from None  # whole and unescaped, so its printer can mask a secret
 
 
 def dense_type(kind: Any) -> Any:

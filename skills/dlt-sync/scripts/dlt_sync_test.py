@@ -241,8 +241,8 @@ class FailedJobReasonTests(unittest.TestCase):
         message = "Traceback\ndlt.common.destination.exceptions.DestinationTerminalException: FileNotFoundError: gone.parquet"
         self.assertEqual(dlt_sync.failed_job_reason(self.info(message)), "FileNotFoundError: gone.parquet")
 
-    def test_a_long_cause_is_cut_and_a_package_without_failed_jobs_reads_empty(self):
-        self.assertEqual(dlt_sync.failed_job_reason(self.info("x" * 400)), "x" * 297 + "...")
+    def test_a_long_cause_is_left_whole_for_its_printer_and_a_package_without_failed_jobs_reads_empty(self):
+        self.assertEqual(dlt_sync.failed_job_reason(self.info("x" * 4000)), "x" * 4000)
         self.assertEqual(dlt_sync.failed_job_reason(self.info(jobs=False)), "")
 
 
@@ -1579,6 +1579,65 @@ class ScrubTests(unittest.TestCase):
         # secret_leaves pops the last first, so the shorter secret comes out first and only the sort puts the longer one ahead.
         self.assertEqual(dlt_sync.scrub("a SEKRET-LONG b SEKRET c", ["SEKRET-LONG", "SEKRET", ""]), "a *** b *** c")
 
+    def test_a_secret_of_several_lines_is_removed_from_a_message_cut_to_one_of_them(self):
+        secret = "-----BEGIN KEY-----\n  MIIEvQIBADANBgkq  \nhkiG9w0BAQEFAASC\n"
+        for cut in secret.strip().splitlines():
+            self.assertEqual(dlt_sync.scrub(f"refused {cut.strip()}", [secret]), "refused ***")
+
+
+class PrintedLineTests(unittest.TestCase):
+    """Each place a line of free text is printed masks the secrets first and cuts it after, so a cut never leaves part of one."""
+
+    SECRET = "".join(f"{i:04x}" for i in range(100, 200))  # 400 characters that hold no other 8 of themselves
+
+    def printed(self, call):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), unittest.mock.patch.dict(dlt_sync.RUN_SECRETS, {"token": self.SECRET}, clear=True):
+            call()
+        return err.getvalue()
+
+    def assert_masked(self, text):
+        self.assertIn("***", text)
+        self.assertEqual([i for i in range(len(self.SECRET) - 7) if self.SECRET[i : i + 8] in text][:1], [], text)
+
+    def test_a_secret_across_the_cut_is_masked_and_a_long_line_is_cut(self):
+        run = types.SimpleNamespace(secrets={}, forms={self.SECRET})
+        long = "x" * (dlt_sync.MAX_PRINTED - 100) + self.SECRET + "y" * dlt_sync.MAX_PRINTED
+        for call in (lambda: dlt_sync.say(long, run), lambda: dlt_sync.say("short", run, long), lambda: dlt_sync.fail(long, None), lambda: dlt_sync.fail("short", long)):
+            text = self.printed(call)
+            self.assert_masked(text)
+            self.assertLessEqual(len(text), dlt_sync.MAX_PRINTED + 40, text)
+            self.assertIn("...", text)
+
+    def test_a_long_message_keeps_its_fix(self):
+        run = types.SimpleNamespace(secrets={}, forms=set())
+        self.assertIn("(fix: narrow it)", self.printed(lambda: dlt_sync.say("x" * 3 * dlt_sync.MAX_PRINTED, run, "narrow it")))
+
+    def test_publishers_refusal_is_cut_only_where_it_is_printed(self):
+        detail = {"note": "n" * 200, "value": self.SECRET}
+        error = dlt_sync.ApiError(422, "LOAD_REFUSED", "no", detail)
+        self.assert_masked(self.printed(lambda: dlt_sync.fail(str(error), None)))
+
+    def test_a_secret_that_json_escapes_is_masked_in_a_row_or_a_detail_printed_as_json(self):
+        secret = 'pa"ss\\word-\u00e9-0123456789'
+        for text in (json.dumps({"n": secret}), json.dumps({"n": secret}, ensure_ascii=False), str(dlt_sync.ApiError(422, "LOAD_REFUSED", "no", {"value": secret}))):
+            masked = dlt_sync.scrub(text, [secret])
+            self.assertIn('"***"', masked, text)
+            self.assertNotIn("0123456789", masked)
+
+    def test_an_unexpected_failure_is_masked_before_it_is_cut(self):
+        def broken(_args):
+            raise RuntimeError("x" * 300 + self.SECRET)
+
+        with unittest.mock.patch.object(dlt_sync, "check_command", broken):
+            self.assert_masked(self.printed(lambda: self.assertEqual(dlt_sync.main(["check", "s.py:s"]), 1)))
+
+    def test_a_number_that_is_refused_is_named_whole_and_without_reprs_escapes(self):
+        value = 'say "no" \\ to ' + self.SECRET
+        with self.assertRaises(Refusal) as raised:
+            dlt_sync.support.number_of_text(value)
+        self.assertIn(value, str(raised.exception))
+
 
 class ManifestCheckTests(unittest.TestCase):
     MANIFEST = {
@@ -2018,9 +2077,11 @@ class WireTests(unittest.TestCase):
         refused = Refusal("x", None, "credential-host-refused", "evil.com:443")
         wrapped = RuntimeError("wrapped")
         wrapped.__cause__ = refused
-        self.assertEqual(dlt_sync.child_detail(wrapped), "evil.com:443")
-        self.assertIsNone(dlt_sync.child_detail(Theirs()))
-        self.assertEqual(len(dlt_sync.child_detail(Refusal("x", None, "credential-host-refused", "a" * 2000))), 1024)
+        self.assertEqual(dlt_sync.child_detail(wrapped, ()), "evil.com:443")
+        self.assertIsNone(dlt_sync.child_detail(Theirs(), ()))
+        self.assertEqual(len(dlt_sync.child_detail(Refusal("x", None, "credential-host-refused", "a" * 2000), ())), 1024)
+        for detail in ("sekret-tok.evil.com:443", "a" * 1020 + "sekret-tok:443"):  # the second is cut across the form
+            self.assertIsNone(dlt_sync.child_detail(Refusal("x", None, "credential-host-refused", detail), {"SEKRET-Tok"}), detail[-20:])
         out = io.StringIO()
         dlt_sync.Wire(out).stream_failed("orders", None, "credential-host-refused", "evil.com:443")
         dlt_sync.Wire(out).failed("source-address-refused", None)

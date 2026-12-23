@@ -19,6 +19,8 @@ import pendulum
 import requests
 from dlt.sources.helpers.rest_client.auth import APIKeyAuth, BearerTokenAuth, HttpBasicAuth, OAuth2ClientCredentials
 from requests.adapters import HTTPAdapter
+from requests.sessions import SessionRedirectMixin
+from requests.utils import requote_uri
 from urllib3.exceptions import LocationParseError
 from urllib3.util import parse_url
 from urllib3.util.retry import Retry
@@ -93,24 +95,22 @@ def _listed(entry: str) -> tuple[str, int]:
     return host, int(port) if colon else 443
 
 
-def _host_port(where: tuple[str, str, int]) -> str:
-    _, host, port = where
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-
-
 def _not_allowed(what: str, where: tuple[str, str, int] | None) -> Exception:
-    return Refusal(what, None, "credential-host-refused", _host_port(where) if where else None)
+    return Refusal(what, None, "credential-host-refused", dlt_sync_support.host_port(*where[1:]) if where else None)
+
+
+def _redirect_target(url: str, response: requests.Response) -> tuple[str, str, int] | None:
+    """Where `requests` follows this redirect of `url`, rewritten as its `resolve_redirects` rewrites it; None where that is not one place."""
+    try:
+        location = SessionRedirectMixin().get_redirect_target(response)  # reads the latin-1 header as UTF-8
+        return origin_of(urljoin(url, requote_uri(urlsplit(location).geturl())))
+    except ValueError:
+        return None
 
 
 def _guard_refusal(error: BaseException | None) -> BaseException | None:
     """The child's socket guard's refusal in `error`'s cause chain: its `NonPublicAddress`, which this module cannot import."""
-    seen: set[int] = set()
-    while error is not None and id(error) not in seen:
-        if getattr(error, "child_code", None) == "source-address-refused":
-            return error
-        seen.add(id(error))
-        error = error.__cause__ or error.__context__
-    return None
+    return next((cause for cause in dlt_sync_support.causes(error) if getattr(cause, "child_code", None) == "source-address-refused"), None)
 
 
 class _Retry(Retry):
@@ -139,7 +139,7 @@ class CheckedAdapter(HTTPAdapter):
         secret = self.hosts is not None or self.only is not None
         if (secret or self.origin is not None) and where[1].endswith("."):  # a `hosts` entry may end in one, and it names the same host as without
             raise _not_allowed("a host with a trailing dot is refused", where)
-        if secret and (where[0] != "https" or verify is False):
+        if secret and (where[0] != "https" or not verify):  # urllib3 verifies nothing for None, 0 or "" either
             raise _not_allowed("a credential goes over verified TLS only", where)
         if self.hosts is not None and where[1:] not in self.hosts:
             raise _not_allowed("a request to a host the credential does not list is refused", where)
@@ -152,12 +152,9 @@ class CheckedAdapter(HTTPAdapter):
         except requests.ConnectionError as error:
             if not _guard_refusal(error):
                 raise
-            raise Refusal("the address is not one the child connects to", None, "source-address-refused", _host_port(where)) from None
+            raise Refusal("the address is not one the child connects to", None, "source-address-refused", dlt_sync_support.host_port(*where[1:])) from None
         if secret and response.is_redirect:
-            try:
-                target = origin_of(urljoin(request.url, response.headers["location"]))
-            except ValueError:
-                target = None
+            target = _redirect_target(request.url, response)
             if target != where or self.only is not None:  # to another host, listed or not; a token request is never redirected
                 response.close()
                 raise _not_allowed("a redirect of a request that carries a credential to another host is refused", target)
@@ -166,6 +163,7 @@ class CheckedAdapter(HTTPAdapter):
 
 def _mounted(session: requests.Session, auth: Any, adapter: CheckedAdapter) -> requests.Session:
     os.environ["NETRC"] = os.devnull  # else requests adds a netrc entry's auth where the session has none, and after a redirect
+    session.adapters.clear()  # a longer prefix of the handed session's would pass the adapter by
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     session.auth = auth
@@ -192,6 +190,17 @@ class _ClientCredentials(OAuth2ClientCredentials):
         self.forms.update(_encodings(token))  # before any request carries it
         self.access_token = token
         self.token_expiry = pendulum.now().add(seconds=self.parse_expiration_in_seconds(body))
+
+    def parse_expiration_in_seconds(self, response_json: Any) -> int:
+        """How long to hold the token: its life, or dlt's default where `expires_in` is no positive number, less a margin so none lapses on its way."""
+        given = response_json.get("expires_in")
+        try:
+            life = 0 if isinstance(given, bool) else int(given)
+        except (TypeError, ValueError, OverflowError):
+            life = 0
+        if life <= 0:
+            life = int(self.default_token_expiration)
+        return life - min(30, life // 2)
 
 
 def _auth_of(kind: str, auth: Mapping[str, Any], secrets: Mapping[str, str], forms: set[str]) -> Any:

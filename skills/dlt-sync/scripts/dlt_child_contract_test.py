@@ -8,6 +8,7 @@ present, to start the script from its own header); without them every test skips
 import base64
 import contextlib
 import functools
+import hashlib
 import io
 import json
 import os
@@ -187,10 +188,10 @@ def pull(request):
     elif shape in COLUMNS:
         yield pa.table({"id": pa.array([1]), "note": COLUMNS[shape](value)})
     elif shape == "arrow_field":
-        yield pa.table({"id": pa.array([1]), value: pa.array(["n"])})
+        yield pa.table({"id": pa.array([1]), "note": pa.array(["n"]), value: pa.array(["n"])})
     else:
         row = {"text": {"note": value}, "nested": {"note": {"sent": [value]}}, "nested_key": {"note": {value: 1}}, "field": {"note": "n", value: 1}}
-        yield [{"id": 1, **row["field"]}] if shape == "page" else {"id": 1, **row[shape]}
+        yield [{"id": 1, **row["text"]}] if shape == "page" else {"id": 1, **row[shape]}
 '''
 
 BUILTINS["chatty"] = '''
@@ -1259,22 +1260,22 @@ class ChildContractTests(unittest.TestCase):
     # --- a credential's secret, in what a run stages and what it says
 
     def echo_server(self):
-        """A TLS server that issues `ISSUED` at /token, answers 400 with the request's headers at /fail, and else links to the next page with the query it was sent."""
+        """A TLS server that issues `mock.issued` at /token, answers 400 with the request's headers at /fail, and else links to `mock.next`, else to the next page with the query it was sent."""
         hits = []
 
         def respond(path, query, headers):
             hits.append(path)
             if path == "/token":
-                return 200, {}, json.dumps({"access_token": ISSUED, "expires_in": 3600}).encode()
+                return mock.token_status, {}, json.dumps({"access_token": mock.issued, "expires_in": 3600}).encode()
             if path == "/fail":
                 return 400, {}, json.dumps(headers).encode()
-            return 200, {}, json.dumps({} if path == "/page2" else {"next": f"{mock.base}/page2?{urlencode(query)}"}).encode()
+            return 200, {}, json.dumps({} if path == "/page2" else {"next": mock.next or f"{mock.base}/page2?{urlencode(query)}"}).encode()
 
         mock = self.tls_server(respond)
-        mock.hits = hits
+        mock.hits, mock.issued, mock.token_status, mock.next = hits, ISSUED, 200, None
         return mock
 
-    def leaky(self, mock, kind, secrets, *, echo="none", shape="text", location="query", path="/data", port=None):
+    def leaky(self, mock, kind, secrets, *, echo="none", shape="text", location="query", path="/data", port=None, note="string"):
         auth = {"type": kind}
         if kind == "api_key":
             auth.update(name="api_key" if location == "query" else "X-Api-Key", location=location)
@@ -1283,7 +1284,7 @@ class ChildContractTests(unittest.TestCase):
         base = f"https://127.0.0.1:{port}" if port else mock.base
         settings = {"echo": echo, "shape": shape, **({} if kind == "url" else {"base": base + path})}
         credential = {"hosts": [f"127.0.0.1:{port or mock.port}"], "auth": auth}
-        stream = self.column_stream("rows", [("id", "number"), ("note", "string")])
+        stream = self.column_stream("rows", [("id", "number"), ("note", note)])
         return self.run_to_end(self.run_input("leaky", streams=[stream], settings=settings, credential=credential, secrets=secrets))
 
     def assert_not_said(self, stderr, secrets):
@@ -1325,9 +1326,9 @@ class ChildContractTests(unittest.TestCase):
                 events, stderr = self.leaky(mock, kind, secrets, echo=echo, location=location)
                 self.assert_secret_in_rows(events, stderr, secrets)
 
-    def test_a_secret_anywhere_a_row_holds_text_or_in_a_field_name_fails_the_stream(self):
+    def test_a_secret_anywhere_a_row_holds_text_fails_the_stream(self):
         mock = self.echo_server()
-        for shape in ("nested", "nested_key", "field", "page", "arrow_field", "large_string", "string_view", "dictionary", "binary", "json", "struct"):
+        for shape in ("nested", "nested_key", "page", "large_string", "string_view", "dictionary", "binary", "json", "struct"):
             with self.subTest(shape=shape):
                 events, stderr = self.leaky(mock, "bearer", {"token": TOKEN}, echo="auth", shape=shape)
                 self.assert_secret_in_rows(events, stderr, {"token": TOKEN})
@@ -1335,6 +1336,17 @@ class ChildContractTests(unittest.TestCase):
             secrets = {"token": 'tok"en\\0123456789'}
             events, stderr = self.leaky(mock, "bearer", secrets, echo="auth", shape="nested")
             self.assert_secret_in_rows(events, stderr, secrets)
+
+    def test_an_undeclared_field_whose_name_holds_the_secret_is_dropped_and_the_row_stages(self):
+        mock = self.echo_server()
+        for shape in ("field", "arrow_field"):
+            with self.subTest(shape=shape):
+                events, stderr = self.leaky(mock, "bearer", {"token": TOKEN}, echo="auth", shape=shape)
+                self.assert_clean(events, stderr)
+                self.assertEqual(self.rows_by_stream(events), {"rows": [{"id": 1.0, "note": "n"}]})
+                for staged in self.out.iterdir():
+                    self.assertNotIn(TOKEN, str(pq.read_table(staged).schema))
+                    staged.unlink()
 
     def test_a_row_without_the_secret_and_a_next_link_that_echoes_it_are_staged(self):
         mock = self.echo_server()
@@ -1363,6 +1375,59 @@ class ChildContractTests(unittest.TestCase):
                     self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["source-error"], stderr)
                     self.assertIn("***", stderr, "the error did not quote the secret, so this proves nothing")
                     self.assert_not_said(stderr, secrets)
+
+    def assert_no_piece(self, text, secret):
+        self.assertEqual([i for i in range(len(secret) - 7) if secret[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:2000]}")
+
+    def test_a_secret_is_masked_whole_before_its_line_is_cut(self):
+        mock = self.echo_server()
+        oauth = {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}
+        with socket.socket() as closed:  # bound and never listening: a connect is refused
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+            # Hex that no other text holds 8 characters of; 350 of them straddle a cut at 400, and 3000 outrun any cut.
+            for length in (350, 3000):
+                secret = "".join(hashlib.sha256(f"{length} {i}".encode()).hexdigest() for i in range(length // 64 + 1))[:length]
+                url = f"https://127.0.0.1:{port}/hook?sig={secret}"
+                cases = {
+                    "source error": ("bearer", {"token": secret}, {"shape": "quote"}, "source-error"),
+                    "number column": ("bearer", {"token": secret}, {"echo": "auth", "note": "number"}, "type-mismatch"),
+                    "refused connect": ("url", {"url": url}, {"port": port}, "source-error"),
+                    "4xx": ("url", {"url": f"{mock.base}/fail?sig={secret}"}, {"shape": "status"}, "source-error"),
+                    "issued, source error": ("oauth2_client_credentials", oauth, {"shape": "quote"}, "source-error"),
+                    "issued, number column": ("oauth2_client_credentials", oauth, {"echo": "auth", "note": "number"}, "type-mismatch"),
+                }
+                for name, (kind, secrets, options, code) in cases.items():
+                    with self.subTest(name, length=length):
+                        mock.issued = secret
+                        events, stderr = self.leaky(mock, kind, secrets, **options)
+                        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], [code], stderr)
+                        self.assertIn("***", stderr, "the error did not quote the secret, so this proves nothing")
+                        self.assert_no_piece(stderr, secret)
+
+    def test_a_refused_hosts_detail_that_holds_a_secret_in_any_case_is_not_sent(self):
+        mock = self.echo_server()
+        secret = "TOK-0123456789ABCDEF"  # requests lower-cases a host
+        oauth = {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}
+        for kind, secrets in (("bearer", {"token": secret}), ("oauth2_client_credentials", oauth)):
+            with self.subTest(kind):
+                mock.issued, mock.next = secret, f"https://{secret}.evil.example/x"
+                events, stderr = self.leaky(mock, kind, secrets, shape="next")
+                failed = [e for e in events if e["type"] == "stream_failed"]
+                self.assertEqual(failed, [{"type": "stream_failed", "stream": "rows", "range": 0, "code": "credential-host-refused"}], stderr)
+                self.assertNotIn(secret.lower(), (json.dumps(events) + stderr).lower())
+        mock.next = "https://evil.example/x"
+        events, stderr = self.leaky(mock, "bearer", {"token": secret}, shape="next")
+        self.assertEqual([e.get("detail") for e in events if e["type"] == "stream_failed"], ["evil.example:443"], stderr)
+        self.assertNotIn("(fix:", stderr, "a refused host is not a value to declare a type for")
+
+    def test_a_refused_token_request_says_its_own_fix(self):
+        mock = self.echo_server()
+        mock.token_status = 401
+        events, stderr = self.leaky(mock, "oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"})
+        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["credential-rejected"], stderr)
+        self.assertIn("(fix: check the credential's client id, secret and accessTokenUrl)", stderr)
+        self.assertNotIn("declare a type", stderr)
 
     def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_source_error_naming_the_key_and_never_the_value(self):
         https = "https://127.0.0.1/data"
@@ -1593,6 +1658,22 @@ class ItemKindTests(unittest.TestCase):
         for item in (types.SimpleNamespace(id=1, flag=True), object(), {1, 2}, (1, True), "text", 5, b"x"):
             self.assert_mismatch(item)
         self.assertIsNone(self.convert(None))
+
+
+@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
+class CauseCycleTests(unittest.TestCase):
+    def test_a_pull_whose_error_is_its_own_cause_still_ends(self):
+        def looping():
+            one, two = ValueError("one"), ValueError("two")
+            one.__cause__, two.__cause__ = two, one
+            raise one
+            yield {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, {"DLT_DATA_DIR": str(Path(tmp, "data"))}):
+                with self.assertRaises(dlt_sync.Refusal) as raised:
+                    dlt_sync.extract_stream(looping(), "rows", Path(tmp, "out"), Path(tmp, "work"))
+        self.assertEqual(raised.exception.code, "source-error")
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")

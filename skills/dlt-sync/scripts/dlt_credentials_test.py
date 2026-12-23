@@ -190,22 +190,46 @@ class HostTests(Transport):
         self.assertEqual(sent[0][2]["Authorization"], f"Bearer {TOKEN}")
 
     @parametrize(
-        ("asked", "refused"),
+        ("asked", "detail"),
         [
-            ("https://evil.com\\@api.acme.com/", False),  # requests prepares it as evil.com, with the rest as a path
-            ("https://evil.com/x", True),
-            ("http://api.acme.com/x", True),
+            ("https://evil.com\\@api.acme.com/", "evil.com:443"),  # requests prepares it as evil.com, with the rest as a path
+            ("https://evil.com/x", "evil.com:443"),
+            ("http://api.acme.com/x", "api.acme.com:80"),
         ],
     )
-    def test_what_requests_prepares_is_what_is_judged(self, asked, refused):
+    def test_what_requests_prepares_is_what_is_judged(self, asked, detail):
         sent = self.transport()
-        self.assertEqual(self.refused(lambda: carrier().open().get(asked)).code, "credential-host-refused")
-        self.assertEqual(sent, [])
+        refusal = self.refused(lambda: carrier().open().get(asked))
+        self.assertEqual((refusal.code, refusal.detail, sent), ("credential-host-refused", detail, []))
 
     def test_unverified_tls_is_refused_with_a_credential(self):
         sent = self.transport()
         self.assertEqual(self.refused(lambda: carrier().open().get("https://api.acme.com/", verify=False)).code, "credential-host-refused")
         self.assertEqual(sent, [])
+
+    @parametrize("verify", [None, 0, ""])
+    def test_any_value_urllib3_takes_for_unverified_is_refused_with_a_credential(self, verify):
+        sent = self.transport()
+        adapter = carrier().open().get_adapter("https://api.acme.com/")
+        request = requests.Request("GET", "https://api.acme.com/").prepare()
+        self.assertEqual((self.refused(lambda: adapter.send(request, verify=verify)).code, sent), ("credential-host-refused", []))
+
+    def test_a_handed_sessions_own_mounts_are_dropped_so_nothing_passes_the_check_by(self):
+        sent = self.transport()
+        handed = requests.Session()
+        handed.mount("https://evil.com/", requests.adapters.HTTPAdapter())
+        session = carrier().open(handed)
+        self.assertEqual(self.refused(lambda: session.get("https://evil.com/x")).code, "credential-host-refused")
+        self.assertEqual(sent, [])
+
+    @parametrize("credentialed", [True, False])
+    def test_a_handed_sessions_own_auth_is_replaced(self, credentialed):
+        sent = self.transport()
+        handed = requests.Session()
+        handed.auth = ("theirs", "their-password")
+        made = carrier() if credentialed else credentials.CredentialSession()
+        made.open(handed).get("https://api.acme.com/x")
+        self.assertEqual(sent[0][2].get("Authorization"), f"Bearer {TOKEN}" if credentialed else None)
 
     def test_without_a_credential_any_host_is_reached_and_no_auth_is_sent(self):
         sent = self.transport()
@@ -242,6 +266,72 @@ class HostTests(Transport):
 
 
 @unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
+class TokenTests(Transport):
+    """When an issued token is replaced, on a clock the test moves."""
+
+    def clock(self):
+        """Moves the time dlt and the session read, in seconds from a start."""
+        start = credentials.pendulum.datetime(2026, 1, 1)
+        now = [start]
+        self.monkeypatch().setattr(credentials.pendulum, "now", lambda *_args, **_kwargs: now[0])
+        return lambda seconds: now.__setitem__(0, start.add(seconds=seconds))
+
+    def tokens(self, expires_in):
+        """A session whose token requests are answered in turn with `ISSUED-1`, `ISSUED-2`, each lasting `expires_in`, and what it sent."""
+        auth, secrets = auth_of("oauth2_client_credentials")
+        issued = [0]
+
+        def send(adapter, request, **_):
+            response = requests.Response()
+            response.status_code, response.url, response.request = 200, request.url, request
+            body: dict = {}
+            if "login." in request.url:
+                issued[0] += 1
+                body = {"access_token": f"{ISSUED}-{issued[0]}", "expires_in": expires_in}
+            else:
+                sent.append(request.headers["Authorization"].removeprefix(f"Bearer {ISSUED}-"))
+            response.raw = io.BytesIO(json.dumps(body).replace('"<huge>"', "1e400").encode())  # a number JSON reads as infinity
+            return response
+
+        sent: list = []
+        self.monkeypatch().setattr(requests.adapters.HTTPAdapter, "send", send)
+        forms: set = set()
+        session = credentials.CredentialSession({"hosts": HOSTS, "auth": auth}, secrets, forms).open()
+        return lambda: session.get("https://api.acme.com/items"), sent, forms
+
+    @parametrize(("expires_in", "kept", "replaced"), [(3600, 3569, 3571), (100, 69, 71), ("100", 69, 71), (40, 19, 21), (30, 14, 16)])
+    def test_a_token_near_its_end_is_replaced_before_the_next_request(self, expires_in, kept, replaced):
+        at = self.clock()
+        get, sent, forms = self.tokens(expires_in)
+        get()
+        at(kept)
+        get()
+        at(replaced)
+        get()
+        self.assertEqual(sent, ["1", "1", "2"])
+        self.assertIn(f"{ISSUED}-2", forms)
+
+    @parametrize("expires_in", [1, 2])
+    def test_a_very_short_life_is_refreshed_early_and_still_makes_progress(self, expires_in):
+        self.clock()
+        get, sent, _ = self.tokens(expires_in)
+        get()
+        get()
+        self.assertEqual(sent, ["1", "1"])
+
+    @parametrize("expires_in", [None, "soon", 0, -5, 0.5, True, [], {}, "<huge>"])
+    def test_a_life_that_is_no_positive_number_is_dlts_default(self, expires_in):
+        at = self.clock()
+        get, sent, _ = self.tokens(expires_in)
+        get()
+        at(3569)
+        get()
+        at(3571)
+        get()
+        self.assertEqual(sent, ["1", "1", "2"])
+
+
+@unittest.skipUnless(AT_PINS, "needs dlt and pyarrow at the script's pins")
 class RedirectTests(Transport):
     KINDS = [("bearer", "header"), ("api_key", "header"), ("api_key", "query"), ("http_basic", "header"), ("oauth2_client_credentials", "header")]
 
@@ -274,6 +364,26 @@ class RedirectTests(Transport):
         session, sent = self.redirected("bearer", "header", target)
         session.get("https://api.acme.com/a")
         self.assertEqual([headers.get("Authorization") for _, _, headers, _ in sent], [f"Bearer {TOKEN}"] * 2)
+
+    @parametrize(
+        ("target", "requested"),
+        [
+            ("/b c", "https://api.acme.com/b%20c"),
+            ("https://api.acme.com/b c?q=d e", "https://api.acme.com/b%20c?q=d%20e"),
+            ("b\tc", "https://api.acme.com/bc"),  # urlparse drops a tab, so requests never sends one
+            ("/caf\u00e9".encode().decode("latin1"), "https://api.acme.com/caf%C3%A9"),  # a header is read as latin-1, and requests reads it as UTF-8
+        ],
+    )
+    def test_a_redirect_on_the_same_host_is_judged_and_followed_as_requests_will_request_it(self, target, requested):
+        session, sent = self.redirected("bearer", "header", target)
+        session.get("https://api.acme.com/a")
+        self.assertEqual([(url, headers.get("Authorization")) for _, url, headers, _ in sent][1], (requested, f"Bearer {TOKEN}"))
+
+    @parametrize("target", ["https://evil.com/b c", "//evil.com/b c", "https://evil .com/", "https://api.acme.com /x"])
+    def test_a_redirect_with_a_space_to_another_host_is_still_refused(self, target):
+        session, sent = self.redirected("bearer", "header", target)
+        self.assertEqual(self.refused(lambda: session.get("https://api.acme.com/a")).code, "credential-host-refused")
+        self.assertEqual(len(sent), 1)
 
     def test_without_a_credential_a_redirect_is_followed_anywhere_but_off_an_origin(self):
         sent = self.transport(reply(302, {"Location": "https://cdn.example/x"}), reply())
@@ -369,6 +479,19 @@ class WireTests(Loopback):
         self.assertEqual(self.refused(lambda: token_session.post(f"{api.base}/oauth/token")).code, "credential-host-refused")
         self.assertEqual(self.refused(lambda: token_session.post(f"{login.base}/other")).code, "credential-host-refused")
         self.assertEqual((login.hits, api.hits), ([], []))
+
+    def test_a_token_request_over_plain_http_is_refused(self):
+        sent = self.transport()
+        made = carrier("oauth2_client_credentials", token_url="http://login.acme.com/oauth/token")
+        refusal = self.refused(lambda: made.open().get("https://api.acme.com/x"))
+        self.assertEqual((refusal.code, refusal.detail, sent), ("credential-host-refused", "login.acme.com:80", []))
+
+    @parametrize("verify", [False, None])
+    def test_a_token_request_over_unverified_tls_is_refused(self, verify):
+        sent = self.transport()
+        adapter = carrier("oauth2_client_credentials").open().auth.session.get_adapter(TOKEN_ENDPOINT)
+        request = requests.Request("POST", TOKEN_ENDPOINT).prepare()
+        self.assertEqual((self.refused(lambda: adapter.send(request, verify=verify)).code, sent), ("credential-host-refused", []))
 
     def test_a_token_request_is_not_redirected(self):
         self.environment()
@@ -488,7 +611,7 @@ class AddressTests(Guarded):
         self.guard()
         with self.assertRaises(PermissionError) as raised, socket.socket() as sock:
             sock.connect(("10.0.0.1", 80))
-        self.assertEqual((dlt_sync.child_code(raised.exception), dlt_sync.child_detail(raised.exception)), ("source-address-refused", "10.0.0.1:80"))
+        self.assertEqual((dlt_sync.child_code(raised.exception), dlt_sync.child_detail(raised.exception, ())), ("source-address-refused", "10.0.0.1:80"))
 
 
 if __name__ == "__main__":

@@ -257,7 +257,7 @@ def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec,
 def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
     """A dlt failure, from its exception chain (class name, message), as a refusal with the fix."""
     names = {name for name, _ in chain}
-    innermost = (chain[-1][1].strip().splitlines() or [""])[-1][:400] if chain else "unknown"
+    innermost = (chain[-1][1].strip().splitlines() or [""])[-1] if chain else "unknown"
     if "IncrementalCursorInvalidCoercion" in names:
         # dlt compares bound > cursor, so the second type in the TypeError is the cursor's.
         compared = re.search(r"instances of '[\w.]+' and '([\w.]+)'", innermost)
@@ -271,9 +271,9 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
     for _, message in reversed(chain):
         found = next((line.strip() for line in message.splitlines() if "Contract on" in line), None)
         if found:
-            return Refusal(f"a column changed type within this run: {found[:400]}", "make the field one type in an add_map")
+            return Refusal(f"a column changed type within this run: {found}", "make the field one type in an add_map")
     if chain and chain[-1][0] == "Refusal":  # the child's own conversion rule, raised while dlt pulled the rows
-        return Refusal(innermost, "declare a type that holds the value (`string` takes any scalar), or convert it in the source with an `add_map`")
+        return Refusal(chain[-1][1], "declare a type that holds the value (`string` takes any scalar), or convert it in the source with an `add_map`")
     return Refusal(f"dlt failed: {chain[-1][0] if chain else 'error'}: {innermost}", RERUN_FIX)
 
 
@@ -375,7 +375,7 @@ class NonPublicAddress(PermissionError):
     def __init__(self, host: str, floor: bool, port: Any = None) -> None:
         super().__init__(errno.EACCES, (FLOOR_REFUSAL if floor else PUBLIC_REFUSAL).format(host=host))
         self.host, self.floor, self.port = host, floor, port
-        self.detail = host if port is None else f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        self.detail = host if port is None else support.host_port(host, port)
 
 
 def public_address(family: int, address: Any, network: str = "public") -> Any:
@@ -727,9 +727,23 @@ def secret_leaves(values: Iterable[Any]) -> list[str]:
 
 
 def scrub(text: str, secrets: Iterable[Any]) -> str:
-    for secret in sorted(secret_leaves(secrets), key=len, reverse=True):
+    """`text` with each secret as `***`, whole or one line of it (a message may have been cut to one), as written or as `json.dumps` escapes it."""
+    leaves = secret_leaves(secrets)
+    found = set(leaves)
+    found.update(line.strip() for leaf in leaves for line in leaf.splitlines() if len(line.strip()) >= support.MIN_SECRET_SCAN)
+    found.update(json.dumps(part, ensure_ascii=ascii_only)[1:-1] for part in tuple(found) for ascii_only in (True, False))
+    for secret in sorted(found, key=len, reverse=True):
         text = text.replace(secret, "***")
     return text
+
+
+MAX_PRINTED = 2000  # one message, fix or sample row
+
+
+def printable(text: str, secrets: Iterable[Any], limit: int = MAX_PRINTED) -> str:
+    """`text` as it may be printed: masked, then cut, since a cut made first can leave part of a secret."""
+    text = scrub(text, secrets)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def child_code(error: BaseException) -> str:
@@ -738,10 +752,7 @@ def child_code(error: BaseException) -> str:
     An exception that names its own `child_code` or breaks a declared type decides, and so does a 429, a 5xx or a rate-limited 403 (`source-error`). At a 401,
     any other 403 or a 404, a type named for a rejected credential met so far wins, else the status. Any other status is no verdict; with none, that name, else source-error."""
     named_rejected = False
-    seen: set[int] = set()
-    cause: BaseException | None = error
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
+    for cause in support.causes(error):
         if isinstance(cause, Refusal):
             return cause.code
         named = getattr(cause, "child_code", None)  # a source's own exception may say which code it is
@@ -758,20 +769,20 @@ def child_code(error: BaseException) -> str:
                 return "source-error"
             if status in (401, 403, 404):
                 return "credential-rejected" if named_rejected else code
-        cause = cause.__cause__ or cause.__context__
     return "credential-rejected" if named_rejected else "source-error"
 
 
-def child_detail(error: BaseException) -> str | None:
+def refused_detail(error: BaseException) -> str | None:
     """The `host:port` a refused request was for, from the failure's cause chain: only the child's own refusals carry one, so no other text is sent."""
-    seen: set[int] = set()
-    cause: BaseException | None = error
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
-        if isinstance(cause, (Refusal, NonPublicAddress)) and cause.detail:
-            return cause.detail[:1024]
-        cause = cause.__cause__ or cause.__context__
-    return None
+    return next((cause.detail for cause in support.causes(error) if isinstance(cause, (Refusal, NonPublicAddress)) and cause.detail), None)
+
+
+def child_detail(error: BaseException, forms: Collection[str]) -> str | None:
+    """`refused_detail` as an event carries it: none where it holds one of the run's secret forms in any case, since a redirect's host is lower-cased."""
+    detail = refused_detail(error)
+    if detail is None or any(form.lower() in detail.lower() for form in forms):
+        return None
+    return detail[:1024]  # the protocol's maxLength
 
 
 def on_disk(path: str | os.PathLike[str]) -> int:
@@ -1397,14 +1408,13 @@ def json_hinted(item: Any) -> Any:
     return dlt.mark.with_hints(type(item).from_arrays(columns, names=item.schema.names), hints)
 
 
-def failed_job_reason(info: Any, limit: int = 300) -> str:
+def failed_job_reason(info: Any) -> str:
     """The last line of the first failed job's message, where dlt keeps the cause after its traceback."""
     for package in info.load_packages:
         for job in package.jobs.get("failed_jobs", ()):
             lines = [line.strip() for line in (job.failed_message or "").splitlines() if line.strip()]
             if lines:
-                last = re.sub(r"^(?:\w+\.)*DestinationTerminalException: ", "", lines[-1])  # stage's own wrapper
-                return last if len(last) <= limit else last[: limit - 3] + "..."
+                return re.sub(r"^(?:\w+\.)*DestinationTerminalException: ", "", lines[-1])  # stage's own wrapper
     return ""
 
 
@@ -1473,19 +1483,6 @@ def declared_item(item: Any, declared: Mapping[str, str], normalize: Callable[[s
     raise mismatch(f"an item of type {kind.__name__} is not one this child converts to its declared types")
 
 
-def raw_names(item: Any) -> Iterator[str]:
-    """An item's field names as the source gave them; a field nested in one is in its JSON text, which the rows check reads."""
-    import pyarrow as pa
-
-    if isinstance(item, dict):
-        yield from map(str, item)
-    elif isinstance(item, (pa.Table, pa.RecordBatch)):
-        yield from item.schema.names
-    elif isinstance(item, list):
-        for entry in item:
-            yield from raw_names(entry)
-
-
 def extract_stream(
     resource: Any,
     stream: str,
@@ -1501,7 +1498,7 @@ def extract_stream(
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen.
 
     With `declared` (column name to Malloy type) only those fields are pulled, hinted with their types; with `partial` every field is pulled and only those are typed. `hold` drops rows from each typed item.
-    A field name or staged value that holds one of `secrets` fails the pull."""
+    A staged value that holds one of `secrets` fails the pull."""
     import dlt
     import pyarrow as pa
 
@@ -1515,10 +1512,6 @@ def extract_stream(
     def rows() -> Iterator[Any]:
         nonlocal counted, items
         for item in resource:
-            if secrets:
-                names = "\0".join(raw_names(item))  # here, since dlt has snake-cased them by the time a file is written
-                if any(form in names for form in secrets):
-                    raise Refusal("a field name holds the sync's secret", None, "secret-in-rows")
             if counted < RENAME_SAMPLE_ROWS and isinstance(item, (dict, pa.Table, pa.RecordBatch)):
                 seen.update(item.schema.names if isinstance(item, (pa.Table, pa.RecordBatch)) else item)
                 counted += 1
@@ -1558,17 +1551,15 @@ def extract_stream(
             raise sink.refusal from None
         if isinstance(error, Refusal):  # the child's own check between dlt's steps
             raise
-        chain: list[tuple[str, str]] = []
-        cause: BaseException | None = error
-        fix = None
-        while cause is not None:
-            chain.append((type(cause).__name__, str(cause)))
-            fix = getattr(cause, "fix", None) or fix
-            cause = cause.__cause__
-        refusal = explain_failure(chain)
+        causes = list(support.causes(error, context=False))  # a `from None` cause keeps a context that says nothing
+        inner = causes[-1]
+        if type(inner) is Refusal and inner.code != "type-mismatch":  # raised while dlt pulled: its own message and fix stand
+            raise inner from None
+        refusal = explain_failure([(type(cause).__name__, str(cause)) for cause in causes])
+        fix = next((found for cause in reversed(causes) if (found := getattr(cause, "fix", None))), None)
         if isinstance(fix, str) and refusal.fix == RERUN_FIX:  # a source that knows the cause says what fixes it
             refusal.fix = fix
-        refusal.code, refusal.detail = child_code(error), child_detail(error)  # the refusal drops the causes, which say what failed
+        refusal.code, refusal.detail = child_code(error), refused_detail(error)  # the refusal drops the causes, which say what failed
         raise refusal from None
     if sink.refusal or (info is not None and info.has_failed_jobs):  # a run that did not raise can still have lost a file
         discard()
@@ -1611,14 +1602,9 @@ def collect_secrets() -> Callable[[Any, str], None]:
 
 
 def fail(message: str, fix: str | None) -> None:
-    print(f"error: {scrub(message, RUN_SECRETS.values())}", file=sys.stderr)
+    print(f"error: {printable(message, RUN_SECRETS.values())}", file=sys.stderr)
     if fix:
-        print(f"fix: {scrub(fix, RUN_SECRETS.values())}", file=sys.stderr)
-
-
-def short(value: Any, limit: int = 200) -> str:
-    text = json.dumps(value, default=str)
-    return text if len(text) <= limit else text[: limit - 3] + "..."
+        print(f"fix: {printable(fix, RUN_SECRETS.values())}", file=sys.stderr)
 
 
 def stream_name(resource: Any, normalize: Callable[[str], str]) -> str:
@@ -1704,9 +1690,10 @@ Opened = Mapping[str, Pullable | BaseException]
 Pull = Callable[[Pullable, tuple[Any, Any] | None, str], list[Staged]]
 
 
-def say(message: str, run: ChildRun | None) -> None:
-    """A line on stderr, which the host discards or keeps in its debug log; a secret never reaches it."""
-    print(scrub(message, [*run.secrets.values(), *run.forms] if run else ()), file=sys.stderr)
+def say(message: str, run: ChildRun | None, fix: str | None = None) -> None:
+    """A line on stderr, which the host discards or keeps in its debug log; a secret never reaches it. `fix` is cut apart, so a long message keeps it."""
+    secrets = [*run.secrets.values(), *run.forms] if run else []
+    print(printable(message, secrets) + (f" (fix: {printable(fix, secrets)})" if fix else ""), file=sys.stderr)
 
 
 def read_source(run: ChildRun, on_module: Callable[[Any, str], None] | None = None) -> Any:
@@ -1886,8 +1873,8 @@ def run_stream(run: ChildRun, stream: ChildStream, found: Pullable | BaseExcepti
         if not wire.keeps_failed:
             discard_staged([f.path for f in staged], budget, "the stream failed")
         fix = getattr(error, "fix", None) or disk_fix(error)
-        say(f"stream {stream.name}: {type(error).__name__}: {error}" + (f" (fix: {fix})" if fix else ""), run)
-        wire.stream_failed(stream.name, index, child_code(error), child_detail(error))
+        say(f"stream {stream.name}: {type(error).__name__}: {error}", run, fix)
+        wire.stream_failed(stream.name, index, child_code(error), child_detail(error, run.forms))
 
 
 def run_sync(run: ChildRun, wire: Wire, opened: Opened, pull: Pull, budget: Budget) -> None:
@@ -1927,7 +1914,7 @@ class Report(Wire):
 
                 print("  columns " + ", ".join(f"{f.name} {describe_type(f.type)}" for f in pq.read_schema(first["path"])))
                 for row in sample_rows(Path(first["path"])):
-                    print(f"  sample {short(row)}")
+                    print("  sample " + printable(json.dumps(row, default=str), RUN_SECRETS.values(), 200))
         elif kind == "stream_failed":
             self.failures += 1
             print(f"error: stream {stream}: {fields['code']}: {FIXED_MESSAGES[fields['code']]}", file=sys.stderr)
@@ -2129,7 +2116,7 @@ class ApiError(Exception):
     """Publisher answered with its error envelope; `reason` is machine-readable and `status` is the HTTP code."""
 
     def __init__(self, status: int, reason: str | None, message: str, detail: Any = None) -> None:
-        text = f"Publisher refused it: {status} {reason}: {message}" + (f" (detail {short(detail, 400)})" if detail else "")
+        text = f"Publisher refused it: {status} {reason}: {message}" + (f" (detail {json.dumps(detail, default=str)})" if detail else "")
         super().__init__(text)
         self.status = status
         self.reason = reason
@@ -2920,7 +2907,7 @@ def child_main(stdin: BinaryIO, stdout: TextIO) -> int:
         return 0
     except Exception as error:  # noqa: BLE001 - the run cannot go on; the code says why, the text stays on stderr
         say(f"{type(error).__name__}: {error}", run)
-        wire.failed(child_code(error), child_detail(error))
+        wire.failed(child_code(error), child_detail(error, run.forms if run else ()))
         return 1
     finally:
         STAGING_BUDGET = None
@@ -2984,7 +2971,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except LostReply as error:
         fail(f"no reply from Publisher ({error})", "run again")
     except Exception as error:  # noqa: BLE001 - whatever else fails is one redacted line, never a traceback that carries a secret's text
-        fail(f"unexpected failure: {type(error).__name__}: {(str(error).strip().splitlines() or [''])[0][:400]}", "run again; `check` shows the stream's own errors")
+        fail(f"unexpected failure: {type(error).__name__}: {(str(error).strip().splitlines() or [''])[0]}", "run again; `check` shows the stream's own errors")
     return 1
 
 

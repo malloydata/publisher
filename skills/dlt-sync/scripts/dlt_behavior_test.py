@@ -322,9 +322,7 @@ class DltBehaviorTests(unittest.TestCase):
         self.patch_rewrite(fail_second)
         with self.assertRaises(dlt_sync.Refusal) as refused:
             dlt_sync.extract_stream(self.rotating(), "rot", self.work / "why", self.work)
-        message = str(refused.exception)
-        self.assertIn("no space left on device", message)
-        self.assertLess(len(message), 450)
+        self.assertIn("no space left on device " + "x" * 400, str(refused.exception))  # whole: its printer cuts it, after masking
 
     def test_arrow_column_names_that_snake_case_changes_are_reported(self):
         import pyarrow as pa
