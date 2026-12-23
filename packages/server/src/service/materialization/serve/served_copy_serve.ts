@@ -30,8 +30,10 @@ import {
    primaryKeyOf,
    holdsZonedQuery,
    joinsZonedQuery,
+   anyTimezone,
+   dayCutZone,
+   overZonedQuery,
    ownStageZone,
-   queryStageZone,
    queryTimezoneOf,
 } from "../../model/ir/compiled_model";
 import {
@@ -67,13 +69,7 @@ import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { type ModelConnectionInput } from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
-import {
-   cutZonesOf,
-   joinsCutDays,
-   oneZone,
-   overZonedCut,
-   queryCutZone,
-} from "./cut_zones";
+import { cutZonesOf, oneZone } from "./cut_zones";
 import { fieldPathsIn } from "../reads/gate_paths";
 import { detachedNode, SourceMap } from "../text/source_map";
 import type { MaterializePlan } from "../domain/table_plans";
@@ -3042,7 +3038,7 @@ export function staleOnChain(
  * than it was built in (its query's stage zone ends with the
  * query, and its own applies only at read, not to the query that built the
  * table). With `restatesStageZoned`, when its query's stages computed in one
- * zone ({@link queryStageZone}), each such column stays, restated
+ * zone ({@link ownStageZone}), each such column stays, restated
  * (`stageZoned`), and a query reads one only where it truncates it again in
  * that zone (`checkZonedColumns`): `DATE_TRUNC` of a value already truncated
  * in a zone, in that zone, is that value. Otherwise each is left out
@@ -3089,8 +3085,7 @@ function zonedTruncations(
    // Its query may pass through a truncation a joined source's query cut.
    const passesJoined =
       (def as { query?: unknown } | undefined)?.query !== undefined &&
-      ((queryTimezoneOf(def) ?? chainZone) !== undefined ||
-         joinsZonedQuery(def));
+      joinsZonedQuery(def);
    if (!restatesStageZoned) {
       const joined = new Set(
          truncated.filter((name) => readsZonedJoin(name, fieldsByName)),
@@ -3098,7 +3093,7 @@ function zonedTruncations(
       const out = new Set([
          ...own.leftOut,
          ...joined,
-         ...(passesJoined && joinsZonedQuery(def) ? truncated : []),
+         ...(passesJoined ? truncated : []),
       ]);
       return {
          columns: columns.filter((c) => !out.has(c.name)),
@@ -3107,16 +3102,13 @@ function zonedTruncations(
          joined,
       };
    }
-   // Its own query's are read below, so only its fields are passed.
-   const fields = { fields: (def as { fields?: unknown }).fields };
    const kept = truncated.filter((name) => !own.leftOut.includes(name));
+   const { query } = (def ?? {}) as { query?: unknown };
    const joinedTruncations = kept.flatMap((name): JoinedTruncations[] => {
-      const cut = fieldPathsIn(
-         (fieldsByName.get(name) as { e?: unknown }).e,
-      ).flatMap((path) => cutZonesOf(fields, path));
+      const cut = cutZonesOf(def, [name], null);
       if (cut.length > 0) return [{ names: [name], cutIn: oneZone(cut) }];
-      return passesJoined && joinsCutDays(def)
-         ? [{ names: [name], cutIn: queryCutZone(def) }]
+      return query !== undefined && anyTimezone(query)
+         ? [{ names: [name], cutIn: dayCutZone(def) }]
          : [];
    });
    return {
@@ -3144,15 +3136,11 @@ function ownZonedTruncations(
    const queryShaped = (def as { query?: unknown } | undefined)?.query;
    if (
       queryShaped === undefined ||
-      (!(queryTimezoneOf(def) ?? chainZone) && !overZonedCut(def))
+      (!(queryTimezoneOf(def) ?? chainZone) && !overZonedQuery(def))
    ) {
       return { leftOut: [], restated: truncated };
    }
-   const stage = !restatesStageZoned
-      ? undefined
-      : joinsCutDays(def)
-        ? ownStageZone(def)
-        : queryStageZone(def);
+   const stage = restatesStageZoned ? ownStageZone(def) : undefined;
    if (stage === undefined) return { leftOut: truncated, restated: [] };
    return {
       leftOut: [],

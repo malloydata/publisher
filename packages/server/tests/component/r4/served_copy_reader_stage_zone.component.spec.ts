@@ -257,6 +257,24 @@ source: nest_zone is raw -> {
   nest: n is { timezone: 'Asia/Tokyo'; group_by: visit_day is ts.day }
 } -> { timezone: 'Europe/Paris'; group_by: id, visit_day is n.visit_day }
 
+#(materialize) name="beside_nest_t"
+source: beside_nest is raw -> {
+  timezone: 'Europe/Paris'
+  group_by: id, visit_day is ts.day
+  nest: n is { group_by: visit_week is ts.week }
+}
+#(materialize) name="tokyo_visits_t"
+source: tokyo_visits is visits extend {
+  timezone: 'Asia/Tokyo'
+  dimension: seen_day is visit_day
+}
+source: nests_in_tokyo is tokyo_visits -> {
+  timezone: 'Europe/Paris'
+  group_by: id
+  nest: n is { group_by: visit_day is seen_day }
+} -> { timezone: 'Europe/Paris'; group_by: id, visit_day is n.visit_day } extend { primary_key: id }
+source: joins_nests_in_tokyo is raw extend { join_one: nests_in_tokyo on id = nests_in_tokyo.id }
+
 #(materialize) name="paired_t" inline=["visits"]
 source: paired is raw extend {
   primary_key: id
@@ -322,6 +340,21 @@ const CASES: [string, string, Outcome][] = [
    [
       "a day lifted out of a nest that sets a zone of its own",
       "run: nest_zone -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
+      "live",
+   ],
+   [
+      "a stored day beside a nest, one zone in both",
+      "run: beside_nest -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
+      "table",
+   ],
+   [
+      "a day read in a nest that runs in its source's zone",
+      "run: nests_in_tokyo -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
+      "live",
+   ],
+   [
+      "the same day, through a join",
+      "run: joins_nests_in_tokyo -> { timezone: 'Europe/Paris'; group_by: id, nests_in_tokyo.visit_day }",
       "live",
    ],
    [

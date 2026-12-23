@@ -14,7 +14,11 @@
 
 import type { ModelDef } from "@malloydata/malloy";
 import { compileFacts, type CompileFacts } from "../../model/compile_facts";
-import { queryTimezoneOf, sameZone } from "../../model/ir/compiled_model";
+import {
+   nestsOf,
+   queryTimezoneOf,
+   sameZone,
+} from "../../model/ir/compiled_model";
 import { annotatedJoinedOutput } from "../../model/ir/joined_field_output";
 import {
    joinGrainAggregatePaths,
@@ -222,7 +226,8 @@ export function sourceZoneDiffers(
  * the zone the source it runs on sets or inherits from anything on its chain,
  * `ny is orders extend { timezone: … }`, which its text never names, else the
  * default); `set`, every zone its text sets, a later stage's or a nest's
- * included; and `chain`, the `sourceID`s the source derives from. A joined
+ * included, with the source's when it nests (a nest that sets none runs in
+ * the source's zone, whatever its stage sets); and `chain`, the `sourceID`s the source derives from. A joined
  * source's own `timezone:` is not applied through the join, so a table read
  * through one is read in `read` too. `stage`: the zone the query's first
  * stage computes in on the served copy, as Malloy resolves it (its own
@@ -267,14 +272,18 @@ export function readZonesOf(
                  compiled.authorModelDef as never,
               )
             : undefined;
+      const sourceZone = chainZoneOf(map, struct);
       return {
          read:
             own ??
-            chainZoneOf(map, struct) ??
+            sourceZone ??
             (author !== undefined
                ? chainZoneOf(SourceMap.of(compiled.authorModelDef), author)
                : undefined),
-         set: queryTimezones(view.query),
+         set: [
+            ...queryTimezones(view.query),
+            ...(sourceZone && nestsOf(first).length > 0 ? [sourceZone] : []),
+         ],
          chain: new Set(chain),
          ...((struct as { query?: unknown }).query === undefined
             ? {

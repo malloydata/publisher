@@ -73,9 +73,9 @@ const H = "##! experimental.persistence\n";
  * An extract over a stored day that two queries in one `zone` pass on, one of
  * them through a join.
  */
-function zonedPassed(zone: string): string {
+function zonedPassed(zone: string, then = ""): string {
    const tz = `timezone: '${zone}'`;
-   return `${H}source: v is pg.table('public.orders') -> { ${tz}; group_by: id, order_day is updated_at.day }
+   return `${H}source: v is pg.table('public.orders') -> { ${tz}; group_by: id, order_day is updated_at.day${then} }
 source: q is v -> { ${tz}; group_by: id, order_day } extend { primary_key: id }
 source: b is pg.table('public.orders') extend { ${tz} join_one: q on id = q.id }
 #(materialize)
@@ -476,6 +476,12 @@ source: e_zm is credible.table('e_zm') extend { measure: n is count() }
    },
    zoned_passed_utc: { text: zonedPassed("UTC") },
    zoned_passed_paris: { text: zonedPassed("Europe/Paris") },
+   zoned_beside_nest: {
+      text: zonedPassed("Europe/Paris", "; nest: n is { group_by: amount }"),
+   },
+   zoned_two_stages: {
+      text: zonedPassed("Europe/Paris", " } -> { group_by: id, order_day"),
+   },
    zoned_reader: {
       text: `${H}#(materialize)
 source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
@@ -987,6 +993,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       for (const [pkg, day] of [
          ["zoned_passed_utc", "2026-01-01T00:00:00.000Z"],
          ["zoned_passed_paris", "2025-12-31T23:00:00.000Z"],
+         ["zoned_beside_nest", "2025-12-31T23:00:00.000Z"],
+         ["zoned_two_stages", "2025-12-31T23:00:00.000Z"],
       ]) {
          const passed = await run(pkg);
          expect([pkg, passed.manifest?.failures ?? {}]).toEqual([pkg, {}]);
