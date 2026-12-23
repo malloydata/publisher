@@ -46,7 +46,7 @@ export interface ConnectionReads {
 }
 
 /** Where the contract holds the table a compile asked for. */
-export interface HeldTable {
+interface HeldTable {
    handle: string;
    /** It is an extract's target, whose state is the extract binder's. */
    extractTarget?: true;

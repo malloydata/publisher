@@ -1385,7 +1385,17 @@ export class PackageMaterialization {
                : undefined;
             return !address || !this.builtSinceLoad.has(address);
          }),
+         this.extractPlanSoFar(),
       );
+   }
+
+   /** The extract plan, or none while it is still being made. */
+   private extractPlanSoFar(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         return [];
+      }
    }
 
    /**
@@ -1394,12 +1404,7 @@ export class PackageMaterialization {
     * say, once made).
     */
    private extractRefusalWarnings(): ApiPackageWarning[] {
-      let extracts: readonly PlannedExtract[];
-      try {
-         extracts = this.plan.extractPlan;
-      } catch {
-         return [];
-      }
+      const extracts = this.extractPlanSoFar();
       // A refusal can quote the warehouse's error, which can name a place
       // the server keeps files: shown package-relative, as every caller
       // surface shows it.
