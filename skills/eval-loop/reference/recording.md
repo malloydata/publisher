@@ -11,6 +11,10 @@ prints nothing until `R flush`, once a turn, which merges the batches into few
 tables and loads them. `R begin` of the next task in a workflow run ends the
 step left open. `python3 record.py --help` lists every verb and flag.
 
+One command at a time works on a run. A second is refused at once and names
+the first; run it again when that one ends. Only `R show`, `R unlock` and `R
+judge-check` run beside another. A command that was killed holds nothing.
+
 ## Where the rows go
 
 The set's `eval.toml` says, under `[storage]`. When it has none (`R begin` says

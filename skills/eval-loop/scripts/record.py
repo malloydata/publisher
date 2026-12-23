@@ -441,10 +441,9 @@ class State(dict):
     def plain(self) -> dict:
         return json.loads(json.dumps(self))
 
-    def join(self) -> tuple[dict | None, list]:
-        """Read the file again and take in what other commands changed in it since this one read it. Returns the
-        file's own state, None when this state replaces it whole (no file, or a run this command begins), and what
-        both changed (run_state.merge). Called under the lock."""
+    def on_disk(self) -> dict | None:
+        """The state in the file now; None when this state replaces it whole (no file, or a run this command
+        begins). Called under the lock."""
         try:
             disk = run_state.read(self.path.parent)
         except run_state.StateUnreadable as exc:
@@ -455,54 +454,55 @@ class State(dict):
                           f"one worked on {self.get('workflow') or 'no run'}. The state file is left as that command "
                           f"wrote it; the rows this command stored are here.",
                           "give each run its own folder (--out <dir>), or go on with the run that is here (R show)")
-        if not disk or begins:
-            return None, []
-        mine, clash = self.plain(), []
-        run_state.adopt(self, mine, run_state.merge(self.base, mine, disk, clash))
-        return disk, clash
+        return None if begins else disk or None
 
     def write(self, state: dict) -> None:
         """Replace the file with `state`, whole: a command killed here leaves the old one."""
-        tmp, text = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp"), json.dumps(state, indent=1)
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
         try:
-            tmp.write_text(text)
+            tmp.write_text(json.dumps(state, indent=1))
             tmp.replace(self.path)
         finally:
             tmp.unlink(missing_ok=True)
-        self.base = json.loads(text)
 
     def save(self) -> None:
-        """Write what this command changed, and take in what other commands of the run did. What both changed is
-        refused by name, with the rest saved: neither is dropped without a word."""
+        """Write what this command changed, and take in what a command beside it did (run_state.merge). What both
+        changed is refused by name, with the rest saved: neither is dropped without a word."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        clash: list = []
         with run_state.locked(self.path.parent):
-            _, clash = self.join()
+            disk = self.on_disk()
+            if disk is not None:
+                mine = self.plain()
+                run_state.adopt(self, mine, run_state.merge(self.base, mine, disk, clash))
             self.write(self)
-        self.refuse_clash(clash)
+            self.base = self.plain()
+        if clash:
+            self.refuse_clash(clash)
 
     def take(self, key: str, start: int = 0) -> int:
         """The next number of a count that names rows or files, kept in the file at once: two commands that each
-        counted for themselves gave two batches one name, and the second replaced the first."""
-        n, clash = int(self.get(key) or start) + 1, []
+        counted for themselves gave two batches one name, and the second replaced the first. Nothing else this
+        command changed is written: save does that."""
+        n = int(self.get(key) or start) + 1
         if self.path and self.path.is_file():
             with run_state.locked(self.path.parent):
-                disk, clash = self.join()
-                n = int(self.get(key) or start) + 1
+                disk = self.on_disk()
                 if disk is not None:
+                    n = max(n, int(disk.get(key) or start) + 1)
                     self.write({**disk, key: n})
+                    self.base[key] = n
         self[key] = n
-        self.refuse_clash(clash)
         return n
 
     def refuse_clash(self, clash: list) -> None:
-        if not clash:
-            return
         words = lambda v: "not set" if v is run_state.GONE else json.dumps(v)[:200]  # noqa: E731
         raise Refused("another command of this run changed the same thing while this one worked, so its value stands "
                       "and this command's is not saved. " + "; ".join(
                           f"{at}: it is {words(theirs)} now, and this "
                           f"command had {words(mine)}" for at, theirs, mine in clash)
-                      + ". Everything else this command changed is saved.",
+                      + f". What this command changed outside {', '.join(dict.fromkeys(c[0].split('.')[0] for c in clash))}"
+                        f" is saved.",
                       "R show says where the run stands; run this command again if what it did is still missing")
 
     @property
@@ -5077,9 +5077,10 @@ def write_workflow_row(a, st: State, cols: dict) -> dict:
         row = {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else \
             {"workflow_run_id": st.wf, "target": st.get("target")}
     st["workflow_row"] = {**row, **cols}
-    # Saved, then numbered: a command that saved its columns before this one took its number is in this row.
+    # Saved on both sides of the number: every column a command saved before this one took its number is in this row.
     st.save()
     n = st.take("workflow_n")
+    st.save()
     record_io.write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [st["workflow_row"]])
     return st["workflow_row"]
 
@@ -15777,6 +15778,22 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "unlock": cmd_unlock, "show": cmd_show, "publish-recording": cmd_publish_recording, "void": cmd_void}
 
 
+# The commands that may run beside another on one run; every other one holds the run while it lasts (hold_run).
+# `R show` reads. `R unlock` frees a run whose conductor is gone. `R judge-check` judges for minutes and stores only
+# its own row and what it cost, so a repair agent may store a rubric meanwhile; two of them would write one report.
+ALONGSIDE = ("show", "unlock", "judge-check")
+
+
+def hold_run(a):
+    """The hold a command takes on the run for as long as it works (run_state.held). Two that open, measure,
+    decide or end something would each act on a state the other is changing: two `R candidate` became one
+    candidate aimed at the questions of both."""
+    if a.command in ("show", "unlock") or a.command == "begin" and a.print_queries:
+        return contextlib.nullcontext()
+    name = f".{a.command}.lock" if a.command in ALONGSIDE else run_state.HOLD
+    return run_state.held(pathlib.Path(a.out), a.command, now(), name)
+
+
 def record_crash(a, exc: Exception) -> None:
     """An R command ended with a Python error, not a refusal: store it as a command step that stopped
     (loop_rules.CRASHED), so the run reads blocked, with the error, until a later command gets past it
@@ -15837,6 +15854,18 @@ def main(argv: list[str]) -> int:
     # What R starts reads the open run's pins from R's out folder (boxes/pin.run_signoff): the answer run
     # that writes who signs off into its run.json, and any script the conductor runs beside it.
     os.environ["R_OUT"] = str(pathlib.Path(a.out).resolve())
+    try:
+        with hold_run(a):
+            return run_verb(a)
+    except run_state.Busy as busy:
+        who = busy.who
+        raise Refused(f"R {who.get('command') or '(another command)'} is running on this run"
+                      + (f" (process {who['pid']}, since {who['at']})" if who.get("pid") else "")
+                      + f", so R {a.command} did nothing: one command at a time works on a run.",
+                      f"wait until it ends, then R {a.command} again") from None
+
+
+def run_verb(a) -> int:
     if a.command not in LOCK_FREE and a.command != "begin":
         check_lock(a)
     if a.command in AUDIT_FIRST:

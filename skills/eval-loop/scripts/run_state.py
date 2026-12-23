@@ -5,23 +5,26 @@ A missing file is no run. A file that is there and cannot be read is refused, ne
 for work already paid for, and a command that took it for a new folder would begin another run over it. Reading
 changes nothing.
 
-Commands of one run overlap (`R repair` while `R judge-check` runs), and each works from the state it read at its
-start. So no command writes that state back as it is: under the lock (`locked`, held for the read and the write
-and never for work) it reads the file again and writes only what it changed itself (`merge`; record.State.save).
+One command at a time works on a run: it holds the run while it lasts, and a second one is refused (`held`). The
+few that may run beside it (record.ALONGSIDE) save through `merge`: under the state's own lock (`locked`, held for
+the read and the write and never for work) a save reads the file again and writes only what the command changed.
 """
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import pathlib
 import re
 import shlex
+import uuid
 
 NAME = "state.json"
 LOCK = ".state.lock"  # in the out folder; the system lets go of it when its process ends, so none is ever stale
 # The state's own totals: two commands that each added to one have both added. Every other number is a value.
 TOTALS = ("extra_usd", "agent_usd", "definitions_usd", "repair_usd", "probe_usd", "routes_usd", "derived_usd",
           "confirmed_usd", "estimated_usd", "repair_n")
+HOLD = ".running.lock"  # in the out folder: held by the command that works on the run (held)
 GONE = object()  # merge: the key is not there
 WORKFLOW = r"\d{12}_[0-9a-f]{6}"  # record.workflow_id
 
@@ -52,6 +55,48 @@ def read(out: pathlib.Path | str) -> dict:
     return state
 
 
+class Busy(Exception):
+    """Another command holds the run: `who` is {"command", "pid", "at"}, as far as its lock file says."""
+
+    def __init__(self, who: dict):
+        super().__init__(who)
+        self.who = who
+
+
+@contextlib.contextmanager
+def held(out: pathlib.Path, command: str, at: str, name: str = HOLD):
+    """Hold the run in `out` for the whole of one command, or raise Busy at once. The system lets go when the
+    process ends, however it ends. A command that this one starts, in its process or as a child, goes on under
+    its hold: $R_HELD names the hold, and the lock file says whose it is."""
+    import fcntl
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / name).open("a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.seek(0)
+            try:
+                who = json.loads(f.read())
+            except ValueError:
+                who = {}
+            if who.get("hold") and who["hold"] == os.environ.get("R_HELD"):
+                yield
+                return
+            raise Busy(who) from None
+        hold, was = uuid.uuid4().hex, os.environ.get("R_HELD")
+        f.truncate(0)
+        f.write(json.dumps({"command": command, "pid": os.getpid(), "at": at, "hold": hold}))
+        f.flush()
+        os.environ["R_HELD"] = hold
+        try:
+            yield
+        finally:
+            f.truncate(0)
+            os.environ.pop("R_HELD")
+            if was is not None:
+                os.environ["R_HELD"] = was
+
+
 @contextlib.contextmanager
 def locked(out: pathlib.Path):
     """Hold the state file's lock while it is read, joined and written: milliseconds. A second one in the same
@@ -64,8 +109,9 @@ def locked(out: pathlib.Path):
 
 def merge(base, mine, theirs, clash: list[tuple[str, object, object]], at: str = ""):
     """`theirs` (the file now) with what `mine` changed since both were `base`. A part only one side changed is
-    that side's; dicts are joined key by key; items both added to a list are all kept, and so is what both added to
-    a total. Anything else both changed stays as the file has it and goes in `clash`: (where, theirs, mine)."""
+    that side's; dicts are joined key by key; what both added to a total is all kept. Anything else both changed
+    goes in `clash` ((where, theirs, mine)), and the whole of its top-level key stays as the file has it: half of
+    one command's check with half of another's is no check."""
     if at in TOTALS and mine is not GONE and theirs is not GONE:
         return round(theirs + mine - (0 if base is GONE else base), 4)
     if mine == base or mine == theirs:
@@ -73,28 +119,14 @@ def merge(base, mine, theirs, clash: list[tuple[str, object, object]], at: str =
     if theirs == base:
         return mine
     if isinstance(mine, dict) and isinstance(theirs, dict):
-        was = base if isinstance(base, dict) else {}
+        was, found = base if isinstance(base, dict) else {}, len(clash)
         both = {k: merge(was.get(k, GONE), mine.get(k, GONE), theirs.get(k, GONE), clash, f"{at}.{k}" if at else k)
                 for k in [*theirs, *(k for k in mine if k not in theirs)]}
+        if not at:
+            both.update({k: theirs.get(k, GONE) for k in {c[0].split(".")[0] for c in clash[found:]}})
         return {k: v for k, v in both.items() if v is not GONE}
-    if isinstance(mine, list) and isinstance(theirs, list):
-        was = base if isinstance(base, list) else []
-        ours = added(was, mine)
-        if ours is not None and added(was, theirs) is not None:
-            return theirs + [x for x in ours if x not in theirs]
     clash.append((at, theirs, mine))
     return theirs
-
-
-def added(was: list, now: list) -> list | None:
-    """What `now` adds to `was`; None when it took something out, changed it or moved it."""
-    left, new = list(was), []
-    for x in now:
-        if left and x == left[0]:
-            left.pop(0)
-        else:
-            new.append(x)
-    return None if left else new
 
 
 def adopt(live: dict, was: dict, now: dict) -> None:

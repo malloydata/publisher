@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import shlex
 import types
 import unittest
@@ -1626,7 +1627,60 @@ class DamagedStateTest(Base):
 
 
 class TwoCommandsAtOnceTest(Base):
-    """Two commands of one run, each with the state it read: what each saves is what it changed (State.save)."""
+    """One command at a time works on a run (run_state.held), and one that may run beside it saves only what it
+    changed (State.save)."""
+
+    def start(self, *argv, **env):
+        """A real `python3 record.py` on this run."""
+        p = subprocess.Popen([sys.executable, "-B", str(HERE / "record.py"), argv[0], "--out", str(self.out), "--set",
+                              str(self.set), "--workdir", str(self.work), *argv[1:]], env={**os.environ, **env},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close), self.addCleanup(p.stderr.close)
+        return p
+
+    def said(self, *argv, **env):
+        p = self.start(*argv, **env)
+        return p.communicate()[1], p.returncode
+
+    def test_two_candidates_opened_at_once_are_not_one(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        self.R("measure"), self.R("measure"), self.R("check")
+        both = [self.start("candidate", "--targets", q, "--title", q, "--edit-kind", "describe",
+                           "--why", "two opened at once, on purpose") for q in ("q1", "q2")]
+        errs = [p.communicate()[1] for p in both]
+        self.assertEqual(sorted(p.returncode for p in both), [0, 1], errs)
+        (c,) = self.state()["candidates"].values()
+        self.assertEqual(c["targets"], ["q1" if both[0].returncode == 0 else "q2"])
+
+    def test_a_command_holds_the_run_until_it_ends_and_its_own_children_go_on(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        held, go = self.tmp / "held", self.tmp / "go"
+        wait = (f"import pathlib, time\npathlib.Path({str(held)!r}).touch()\n"
+                f"while not pathlib.Path({str(go)!r}).exists(): time.sleep(.05)")
+
+        def hold():
+            held.unlink(missing_ok=True)
+            p = self.start("exec", "--", sys.executable, "-c", wait)
+            for _ in range(400):
+                if held.exists() or p.poll() is not None:
+                    break
+                time.sleep(.05)
+            self.assertTrue(held.exists(), "the first command did not start")
+            return p
+        p = hold()
+        err, rc = self.said("caveat", "--text", "x")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"R exec is running on this run (process {p.pid}, since ", err)
+        self.assertIn("Fix: wait until it ends, then R caveat again", err)
+        self.assertEqual(self.said("show")[1], 0)
+        self.assertNotIn("is running on this run", self.said("judge-check")[0])
+        p.kill(), p.wait()
+        self.assertEqual(self.said("caveat", "--text", "after the kill")[1], 0)  # nothing to remove first
+        go.touch()
+        err, rc = self.said("exec", "--", sys.executable, "-B", str(HERE / "record.py"), "caveat", "--out",
+                            str(self.out), "--set", str(self.set), "--text", "by a child")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.state()["workflow_row"]["caveat"], "by a child")
 
     def two(self, **state):
         self.out.mkdir(exist_ok=True)
@@ -1638,13 +1692,12 @@ class TwoCommandsAtOnceTest(Base):
                             owed={"id": "w_c1"})
         cand = one["candidates"]["1"]
         one["extra_usd"], cand["last"] = 1.5, "kept"
-        one["repairs"].append({"qid": "b"})
         two["extra_usd"], two["candidates"]["1"]["reruns"] = 1.25, ["r"]
         two["repairs"].append({"qid": "c"})
         del two["owed"]
         two.save(), one.save()
         self.assertEqual(self.state(), {
-            "workflow": "w", "extra_usd": 1.75, "repairs": [{"qid": "a"}, {"qid": "c"}, {"qid": "b"}],
+            "workflow": "w", "extra_usd": 1.75, "repairs": [{"qid": "a"}, {"qid": "c"}],
             "candidates": {"1": {"last": "kept", "x": 1, "reruns": ["r"]}}})
         self.assertEqual(dict(one), self.state())  # and the command goes on with both
         cand["x"] = 2  # through the part it held before the save
@@ -1655,17 +1708,22 @@ class TwoCommandsAtOnceTest(Base):
         self.assertEqual(self.state()["extra_usd"], 1.75)
 
     def test_one_thing_both_changed_is_said_and_the_rest_is_kept(self):
-        one, two = self.two(base="a", order=["x", "y"], gone={"k": 1})
-        one.update(base="b", mine=1, order=["y"], gone={"k": 2})
-        two.update(base="c", yours=2, order=["x"])
+        one, two = self.two(base="a", order=["x", "y"], gone={"k": 1}, seq=1)
+        one.update(base="b", mine=1, order=["y"], gone={"k": 2}, pending={"n": 1, "a": ["r1"], "members": ["q1"]})
+        two.update(base="c", yours=2, order=["x"], pending={"n": 2, "a": ["r2"]})
         del two["gone"]
         two.save()
+        self.assertEqual(one.next_seq(), 1)  # a number is given, and says nothing of what is not saved yet
+        self.assertNotIn("mine", self.state())
         with self.assertRaises(record.Refused) as e:
             one.save()
         self.assertIn('base: it is "c" now, and this command had "b"', str(e.exception))
         self.assertIn('gone: it is not set now, and this command had {"k": 2}', str(e.exception))
         self.assertIn("order:", str(e.exception))
-        self.assertEqual(self.state(), {"workflow": "w", "base": "c", "yours": 2, "mine": 1, "order": ["x"]})
+        self.assertIn("changed outside base, order, pending, gone is saved", str(e.exception))
+        # Whole: half of one check with half of the other is no check.
+        self.assertEqual(self.state(), {"workflow": "w", "base": "c", "yours": 2, "mine": 1, "order": ["x"], "seq": 2,
+                                        "pending": {"n": 2, "a": ["r2"]}})
 
     def test_numbers_that_name_a_batch_are_never_given_twice(self):
         one, two = self.two(spend_n=4)
@@ -14743,7 +14801,6 @@ class MissingDuckDBTest(Base):
             "standing_now": lambda: record.standing_now(a, st),
             "right_again": lambda: record.right_again(a, st, ["q1"]),
             "overfit_notes": lambda: record.overfit_notes(a, st),
-            "judging_unsettled": lambda: record.judging_unsettled(a, st),  # its handler takes any SystemExit
         }
         with mock.patch.dict(os.environ, {"PATH": str(self.tmp / "empty-bin")}), \
                 mock.patch.object(record, "current_check", lambda *x: (1, ["r1"])), \
