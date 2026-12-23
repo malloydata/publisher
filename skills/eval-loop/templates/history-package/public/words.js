@@ -3124,15 +3124,16 @@ export function latencyPointTip(p) {
  * or for latency "typical query 0.71 s → 0.03 s, slowest 5% 11.5 s → 2.02 s". Null when the run measured nothing.
  * `points` are the history's over_time rows; a run's own before and after are its first and last of them. For
  * quality, "before" is the run's earliest measurement of the same questions and goldens as its last (sameSetChain), and a
- * run whose set changed says so, and says when it changed back.
+ * run whose set changed says so, and says when it changed back. Another run may have measured between two of this one's
+ * checks: which checks may be compared is followed over every point, and this run's are read from it.
  */
 export function runChange(points, workflowRunId, kind) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
   if (!mine.length) return null
   if (kind === 'quality') {
-    const a = sameSetChain(mine)[0], b = mine.at(-1)
+    const a = sameSetChain(points, mine)[0], b = mine.at(-1)
     const n = b.answers
-    const p = mine.slice(1).filter((x) => x.set_change).at(-1), moved = setChangeWords(p), back = comparedPoint(mine, p)
+    const p = mine.slice(1).filter((x) => x.set_change).at(-1), moved = setChangeWords(p), back = comparedPoint(points, p)
     const rest = pointScoreRest(b)
     const apart = moved ? `; ${moved} during the run, ${back ? backTo(back) : 'and the checks before that are not compared'}` : ''
     return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}${apart}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}${apart}`
@@ -3142,16 +3143,16 @@ export function runChange(points, workflowRunId, kind) {
   if (a === b) return `typical query ${secs(b.p50_ms)}, slowest 5% ${secs(b.p95_ms)}`
   return `typical query ${pair(a.p50_ms, b.p50_ms)}, slowest 5% ${pair(a.p95_ms, b.p95_ms)}`
 }
-/** A run's quality points that may be compared with its last one, oldest first: each named by the next one's compared_with. */
-function sameSetChain(mine) {
+/** A run's quality points (`mine`) that may be compared with its last one, oldest first: each point names the one before it (compared_with), which may be another run's. */
+function sameSetChain(points, mine) {
   const chain = [mine.at(-1)]
-  for (let p = comparedPoint(mine, chain[0]); p; p = comparedPoint(mine, p)) chain.unshift(p)
+  for (let p = comparedPoint(points, chain[0]); p; p = comparedPoint(points, p)) if (mine.includes(p)) chain.unshift(p)
   return chain
 }
 /** The tries behind runChange's numbers, for its hover: the rule, then each try's own count. Null for latency or one try. */
 export function runTries(points, workflowRunId) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
-  const t = (mine.length ? sameSetChain(mine) : []).map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
+  const t = (mine.length ? sameSetChain(points, mine) : []).map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
   if (!t.length) return null
   return `${RIGHT_EVERY_TRY} Each try on its own: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
 }

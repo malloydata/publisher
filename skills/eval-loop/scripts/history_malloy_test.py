@@ -1187,22 +1187,26 @@ def set_grew(d: pathlib.Path) -> None:
 
 
 def scored_changed(d: pathlib.Path) -> None:
-    """Six checks of one set, 16 questions, whose questions and goldens never change (a golden's status is no part of
+    """Nine checks of one set, 16 questions, whose questions and goldens never change (a golden's status is no part of
     its version). q11 to q13 have goldens nobody verified at check 1, are verified by check 2, q13's is in doubt at
     check 4 and settled by check 5, and at check 6 the run leaves all three out, as a run does by default. Every try
-    of q16 fails at check 1, and of q10 at check 3: no verdict, for another reason."""
+    of q16 fails at check 1, and of q10 at check 3: no verdict, for another reason. At check 8 the judge finds q13's
+    golden wrong on both tries, and at check 9 on one, where the other try failed."""
     w = history_model_test.write
     verified = {11, 12, 13}
     # check -> (goldens that cannot be scored, questions whose tries fail, questions the run leaves out)
     checks = {1: (verified, {16}, set()), 2: (set(), set(), set()), 3: (set(), {10}, set()), 4: ({13}, set(), set()),
-              5: (set(), set(), set()), 6: (set(), set(), verified)}
+              5: (set(), set(), set()), 6: (set(), set(), verified), 7: (set(), set(), set()), 8: (set(), set(), set()),
+              9: (set(), set(), set())}
+    judged_wrong = {"q-8a": "not_counted", "q-8b": "not_counted", "q-9a": "not_counted", "q-9b": "none"}   # q13's
     tries = [(f"q-{n}{side}", n, side, f"2026-12-1{n}T01:{m}:00+00:00") for n in checks for side, m in (("a", "00"), ("b", "10"))]
     w(d, "measurement", [{"run_id": r, "workflow_run_id": LWF, "kind": "quality", "role": "baseline", "candidate_id": "",
                           "check_n": n, "side": side, "selection": "all", "status": "complete", "started_at": at}
                          for r, n, side, at in tries])
     w(d, "answer", [{"run_id": r, "workflow_run_id": LWF, "qid": f"q{i:02}", "attempt": 0, "split": "dev",
                      "no_golden": i in checks[n][0],
-                     "outcome": "none" if i in checks[n][0] | checks[n][1] else "pass" if i <= 13 else "fail"}
+                     "outcome": judged_wrong[r] if i == 13 and r in judged_wrong else
+                     "none" if i in checks[n][0] | checks[n][1] else "pass" if i <= 13 else "fail"}
                     for r, n, _, _ in tries for i in range(1, 17) if i not in checks[n][2]])
     # A Scorecard carries its whole set's versions, the questions the run left out included.
     for f in d.glob(f"{record.PREFIX}scorecard__*.csv"):
@@ -2476,7 +2480,12 @@ class BeforeAndAfter(Served):
             (5, 13, 16, 0, f"{LWF}|3", "scored", 1),
             # the run left three out: the set did not shrink. Check 1 could score the same ones, but counts of 16
             # and of 13 are never set side by side as the same questions
-            (6, 10, 13, 0, None, "scored", -3)])
+            (6, 10, 13, 0, None, "scored", -3),
+            (7, 13, 16, 0, f"{LWF}|5", "scored", 3),
+            # the judge found one golden wrong: a try that does not count is no more scorable than a missing golden.
+            # Check 4 could score the same 15
+            (8, 12, 16, 1, f"{LWF}|4", "scored", -1),
+            (9, 12, 16, 1, f"{LWF}|8", None, 0)])
 
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
