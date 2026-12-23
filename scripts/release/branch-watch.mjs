@@ -283,8 +283,8 @@ export function macsNeverStarted(jobs) {
 
 /**
  * Each job's result in a run, by name, from the jobs of all its attempts: the
- * newest attempt in which it ran to a pass or a failure, or null when it did in
- * none (no machine, cancelled). A job every attempt skipped is left out.
+ * newest attempt in which it ran to a pass or a failure (a time-out is one), or
+ * null when it did in none (no machine, cancelled). A job every attempt skipped is left out.
  */
 export function jobResults(jobs) {
   const out = new Map();
@@ -299,7 +299,20 @@ export function jobResults(jobs) {
 
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
-  // The jobs of every attempt of a run.
+  // The jobs of every attempt of a run. GitHub reports a job it stopped at its
+  // time limit as cancelled, told apart by an annotation: a hang is a failure.
+  const timedOut = (j) =>
+    j.conclusion === "cancelled" &&
+    !!j.runner_id &&
+    lines(
+      gh([
+        "api",
+        "--paginate",
+        `repos/{owner}/{repo}/check-runs/${j.id}/annotations?per_page=100`,
+        "--jq",
+        ".[].message | tojson",
+      ]),
+    ).some((m) => m.includes("exceeded the maximum execution time"));
   const jobsOf = (run) =>
     lines(
       gh([
@@ -309,7 +322,7 @@ export function branchApi(gh = defaultGh) {
         "--jq",
         ".jobs[] | {id, name, status, conclusion, run_attempt, runner_id, labels, steps, html_url, started_at, completed_at} | tojson",
       ]),
-    );
+    ).map((j) => (timedOut(j) ? { ...j, conclusion: "timed_out" } : j));
   // macsNeverStarted for a run. Jobs that cannot be read leave its failure
   // standing.
   const onlyMacsMissing = (run) => {

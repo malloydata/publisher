@@ -891,6 +891,7 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
       but(ran(mac(1), "timed_out")),
       but(ran(mac(1), "cancelled")), // cancelled while running
       but({ ...lost(mac(1)), steps: null }), // not reported
+      but({ ...lost(mac(1)), runner_id: 1000223680 }), // it had a machine
       but(lost(win(1))), // no Windows machine
       but(ran(ROLLUP, "failure"), ran("Platform-sensitive merge?", "failure")),
       but(ran(mac(1), "success"), ran(mac(2), "success")), // nothing explains it
@@ -911,6 +912,8 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
     conclusion?: string;
     status?: string;
     attempt?: number;
+    /** Every annotation on its cancelled jobs that ran. */
+    notes?: string[];
   };
   const stateOf = (commits: Tip[]) => {
     const out = (rows: unknown[]) =>
@@ -918,13 +921,30 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
     const jobsOf = (c: Tip) => {
       if (c.jobs instanceof Error) throw c.jobs;
       const html_url = `https://github.com/o/r/actions/runs/${c.run}/job/1`;
-      return c.jobs.map((j) => ({ ...j, html_url }));
+      return c.jobs.map((j) => ({ ...j, id: c.run, html_url }));
     };
     const gh = (args: string[]) => {
       const url = args.find((a) => a.startsWith("repos/"))!;
       const of = commits.find((c) => url.includes(c.sha));
       const run = commits.find((c) => url.includes(`/actions/runs/${c.run}/`));
-      if (run) return out(jobsOf(run));
+      // As GitHub answers: one page (5 jobs here) without --paginate, and the
+      // newest attempt alone without filter=all.
+      if (run) {
+        const jobs = jobsOf(run);
+        const newest = Math.max(...jobs.map((j) => j.run_attempt));
+        return out(
+          jobs
+            .filter(
+              (j) => url.includes("filter=all") || j.run_attempt === newest,
+            )
+            .slice(0, args.includes("--paginate") ? undefined : 5),
+        );
+      }
+      const noted = /\/check-runs\/(\d+)\/annotations/.exec(url);
+      if (noted)
+        return out(
+          commits.find((c) => c.run === Number(noted[1]))!.notes ?? [],
+        );
       if (url.includes("/check-runs")) {
         const at = "2026-12-20T10:00:00Z";
         const jobs = Array.isArray(of!.jobs) ? of!.jobs : RUN_51227044613;
@@ -1039,6 +1059,29 @@ describe("a platform roll-up that failed for want of Mac machines", () => {
         : at("between" + i, 20 - i, [lost(win(1)), lost(mac(1))], "cancelled"),
     );
     expect(stateOf([C, ...between, A])).toMatchObject(RED_FROM_A);
+  });
+  it("counts a Mac job stopped at its time limit as failed, and one cancelled while running as no result", () => {
+    const b = at("mergeB", 2, suite(ran(mac(1), "cancelled")));
+    // Its annotations as job 157122164730's.
+    const hung = {
+      ...b,
+      notes: [
+        "The operation was canceled.",
+        "The job has exceeded the maximum execution time of 45m0s",
+      ],
+    };
+    expect(stateOf([C, hung])).toMatchObject({
+      state: "red",
+      failingAt: "mergeC",
+      checks: [mac(1)],
+    });
+    // Cancelled: its own run's roll-up is red, and the next run decides.
+    const stopped = { ...b, notes: ["The operation was canceled."] };
+    expect(stateOf([stopped])).toMatchObject({
+      state: "red",
+      checks: [ROLLUP],
+    });
+    expect(stateOf([C, stopped]).state).toBe("green");
   });
   it("ends it once that same job runs and passes", () => {
     const passed = at("mergeB", 2, suite(ran(win(1), "failure")));
