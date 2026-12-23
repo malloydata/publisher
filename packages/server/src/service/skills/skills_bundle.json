@@ -174,8 +174,8 @@
                "size": 8937
             },
             "scripts/diagnose.py": {
-               "digest": "sha256:74831c32ae24c2afdbf76bc04797ea218721ebe3feda9d0a918fe6fc58827689",
-               "size": 75878
+               "digest": "sha256:de891942263e01afa3f06b16d66f85981fb99625b6d7f3a9f3011076b5593be0",
+               "size": 75896
             },
             "scripts/perf_findings.py": {
                "digest": "sha256:228f72ae3da9471f2414a7b5faad05c2edab8375ec364dc2e675a432ea9385be",
