@@ -351,6 +351,7 @@ function defaultRepoAt(sha) {
     exists: (f) => at().exists(f),
     read: (f) => at().read(f),
     grep: (w) => at().grep(w),
+    files: () => at().files(),
   };
 }
 

@@ -12374,6 +12374,16 @@ export class Environment {
                         })
                         .catch(() => {});
                   }
+                  if (!retiredPath) {
+                     // The empty folder of a configured package whose first
+                     // publish failed: left, the next boot would publish the
+                     // package again (#3092). Before the rows, so a delete
+                     // stopped between the two does not leave it. One with
+                     // files is kept.
+                     await new VersionStore(
+                        this.environmentPath,
+                     ).removeEmptyPackageFolder(packageName);
+                  }
                   // Not loaded, and no versions: its rows go under the lock too,
                   // so a first versioned publish cannot land between.
                   await options.removeRecords?.();
