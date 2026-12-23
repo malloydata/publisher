@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import http.server
+import importlib.util
 import io
 import ipaddress
 import json
@@ -1392,6 +1393,13 @@ class ConvertValueTests(unittest.TestCase):
             self.convert(value, kind)
         self.assertEqual(raised.exception.code, "type-mismatch")
 
+    @unittest.skipUnless(importlib.util.find_spec("pandas"), "needs pandas")
+    def test_a_nat_is_a_type_mismatch_whatever_time_type_it_is_declared(self):
+        import pandas
+
+        for kind in ("date", "timestamp", "timestamptz"):
+            self.refused(pandas.NaT, kind)
+
     def test_a_null_is_a_null_whatever_the_type(self):
         for kind in ("number", "string", "boolean", "date", "timestamp", "timestamptz"):
             self.assertIsNone(self.convert(None, kind))
@@ -1508,6 +1516,10 @@ class ChildCodeTests(unittest.TestCase):
             error.__cause__ = cause
             return error
 
+        def during(raised, handled):
+            raised.__context__ = handled
+            return raised
+
         limited = {"Retry-After": "60"}
         for label, chain, code in (
             ("429 over 404", failure(429, cause=failure(404)), "source-error"),
@@ -1518,6 +1530,14 @@ class ChildCodeTests(unittest.TestCase):
             ("an UnauthorizedError over a limited 403", failure(name="UnauthorizedError", cause=failure(403, limited)), "source-error"),
             ("404 over 429", failure(404, cause=failure(429)), "source-inaccessible"),
             ("a wrapper over 404", failure(cause=failure(404)), "source-inaccessible"),
+            ("an azure ClientAuthenticationError holding a 403", failure(403, name="ClientAuthenticationError"), "credential-rejected"),
+            ("an AuthenticationError over a 404", failure(name="AuthenticationError", cause=failure(404)), "credential-rejected"),
+            ("an AuthenticationError holding a 400", failure(400, name="AuthenticationError"), "credential-rejected"),
+            ("an AuthenticationError under a 404", failure(404, cause=failure(name="AuthenticationError")), "source-inaccessible"),
+            ("a 400 raised while handling a 401", during(failure(400), failure(401)), "credential-rejected"),
+            ("a 422 over a 404", failure(422, cause=failure(404)), "source-inaccessible"),
+            ("a 200 over a 429", failure(200, cause=failure(429)), "source-error"),
+            ("a 400 alone", failure(400), "source-error"),
         ):
             with self.subTest(label):
                 self.assertEqual(dlt_sync.child_code(chain), code)

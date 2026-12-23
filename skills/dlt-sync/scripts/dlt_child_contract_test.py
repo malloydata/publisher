@@ -80,23 +80,32 @@ from datetime import datetime
 
 import pyarrow as pa
 
-MANIFEST, _ = source("rows", "merge", ("id",), "at", at={"type": "array"}, arrow={"type": "boolean"}, ends={"type": "boolean"})
+MANIFEST, _ = source("rows", "merge", ("id",), "at", at={"type": "array"}, arrow={"type": "boolean"}, ends={"type": "boolean"}, page={"type": "boolean"}, name={"type": "string"}, sent_as={"type": "string"})
 
 
 def plan(settings):
-    return dlt_sync_support.StreamPlan("merge", ("id",), "at", settings.get("ends", True))
+    return dlt_sync_support.StreamPlan("merge", ("id",), settings.get("name", "at"), settings.get("ends", True))
 
 
 def pull(request):
     low, high = request.window  # never applied: every range gets every row
-    number = request.columns["at"] == "number"
-    rows = [
-        {"id": i + 1, "at": None if at == "null" else int(at) if number else datetime.fromisoformat(at), "asked": f"{low}|{high}|{request.send_end}"}
-        for i, at in enumerate(request.settings["at"])
-    ]
+    name = request.settings.get("name", "at")
+    key = request.settings.get("sent_as", name)
+    number = request.columns[name] == "number"
+
+    def value(at):
+        if at == "null":
+            return None
+        if at == "nan":
+            return float("nan")
+        return int(at) if number else datetime.fromisoformat(at)
+
+    rows = [{"id": i + 1, key: value(at), "asked": f"{low}|{high}|{request.send_end}"} for i, at in enumerate(request.settings["at"])]
     if request.settings.get("arrow"):
-        kind = pa.int64() if number else pa.timestamp("us", tz="UTC")
-        yield pa.table({"id": pa.array([r["id"] for r in rows], pa.int64()), "at": pa.array([r["at"] for r in rows], kind), "asked": pa.array([r["asked"] for r in rows])})
+        kind = (pa.float64() if "nan" in request.settings["at"] else pa.int64()) if number else pa.timestamp("us", tz="UTC")
+        yield pa.table({"id": pa.array([r["id"] for r in rows], pa.int64()), key: pa.array([r[key] for r in rows], kind), "asked": pa.array([r["asked"] for r in rows])})
+    elif request.settings.get("page"):
+        yield rows
     else:
         yield from rows
 '''
@@ -634,13 +643,13 @@ class ChildContractTests(unittest.TestCase):
         ids = sorted(row["id"] for _, o in self.objects(events) for row in pq.read_table(o["path"]).to_pylist())
         self.assertEqual(ids, [3, 4])  # the rows of 2000-01-12 and 2000-01-17
 
-    def deaf_run(self, at, arrow=False, ends=True, kind="timestamptz", **over):
+    def deaf_run(self, at, arrow=False, ends=True, kind="timestamptz", settings=None, **over):
         """The `deaf` built-in's events and the rows it staged, each as (id, the window it was asked for)."""
-        columns = [{"name": "id", "type": "number"}, {"name": "at", "type": kind}, {"name": "asked", "type": "string"}]
+        columns = [{"name": "id", "type": "number"}, {"name": (settings or {}).get("name", "at"), "type": kind}, {"name": "asked", "type": "string"}]
         stream = self.stream("rows", type=columns, **over)
         for path in self.out.iterdir():
             path.unlink()
-        events, stderr = self.run_to_end(self.run_input("deaf", settings={"at": at, "arrow": arrow, "ends": ends}, streams=[stream]))
+        events, stderr = self.run_to_end(self.run_input("deaf", settings={"at": at, "arrow": arrow, "ends": ends, **(settings or {})}, streams=[stream]))
         rows = [(int(row["id"]), row["asked"]) for table in self.staged_tables(events) for row in table.to_pylist()]
         return events, sorted(rows), stderr
 
@@ -675,6 +684,34 @@ class ChildContractTests(unittest.TestCase):
         self.assert_clean(events, stderr)
         self.assertEqual(rows, [(3, "2000-02-26 00:00:00+00:00|2000-03-01 00:00:00+00:00|False")])
 
+    def test_the_window_holds_a_list_page_and_a_cursor_under_the_sources_own_key(self):
+        at = ["2000-02-25T23:59:59+00:00", "2000-02-26T00:00:00+00:00", "2000-03-01T00:00:00+00:00"]
+        for label, settings in (("a list page", {"page": True}), ("a raw key", {"name": "updated_at", "sent_as": "updatedAt"})):
+            with self.subTest(label):
+                events, rows, stderr = self.deaf_run(at, settings=settings, boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")
+                self.assert_clean(events, stderr)
+                self.assertEqual([i for i, _ in rows], [2], rows)
+
+    def test_the_window_holds_a_naive_timestamp_cursor(self):
+        at = ["2000-02-25T23:59:59", "2000-02-26T00:00:00", "2000-03-01T00:00:00"]
+        events, rows, stderr = self.deaf_run(at, kind="timestamp", boundary="2000-02-26T01:00:00Z", cursorType="timestamp")
+        self.assert_clean(events, stderr)
+        self.assertEqual([i for i, _ in rows], [2], rows)
+
+    def test_a_nan_cursor_is_a_null_one(self):
+        for arrow in (False, True):
+            with self.subTest(arrow=arrow):
+                events, rows, stderr = self.deaf_run(["nan"], arrow, kind="number")
+                self.assert_clean(events, stderr)
+                self.assertEqual([i for i, _ in rows], [1] * 8, rows)
+
+    def test_a_cursor_type_that_is_not_the_cursors_declared_type_is_a_type_mismatch(self):
+        kinds = ("number", "date", "timestamp", "timestamptz")
+        for declared, cursor_type in ((d, c) for d in kinds for c in kinds if d != c):
+            with self.subTest(declared=declared, cursor_type=cursor_type):
+                events, rows, _ = self.deaf_run([], kind=declared, cursorType=cursor_type)
+                self.assertEqual((rows, [(e["range"], e["code"]) for e in events if e["type"] == "stream_failed"]), ([], [(None, "type-mismatch")]), events)
+
     def test_a_pull_whose_only_rows_are_just_past_as_of_commits_empty(self):
         for arrow in (False, True):
             with self.subTest(arrow=arrow):
@@ -691,12 +728,17 @@ class ChildContractTests(unittest.TestCase):
                 self.assertEqual([(e["range"], e["code"]) for e in events if e["type"] == "stream_failed"], [(7, "type-mismatch")])
                 self.assertEqual(len([e for e in events if e["type"] == "range_complete"]), 7)
 
+    def test_one_second_past_a_year_after_as_of_is_out_of_reach(self):
+        events, rows, _ = self.deaf_run([str(951868800 + 86400 * 365 + 1)], kind="number")
+        self.assertEqual((rows, [e["code"] for e in events if e["type"] == "stream_failed"]), ([], ["type-mismatch"]), events)
+
     def test_a_number_cursor_with_any_row_in_reach_or_a_boundary_commits_what_it_kept(self):
         as_of = 951868800  # 2000-03-01T00:00:00Z
         millis = "951000000000"
         for label, at, over, kept in (
             ("one row in range", [str(as_of - 60), millis], {}, [1]),
             ("under a year past asOf", [str(as_of + 86400 * 364)], {}, []),
+            ("a year past asOf to the second", [str(as_of + 86400 * 365)], {}, []),
             ("a NULL cursor", ["null", millis], {}, [1] * 8),
             ("a boundary", [millis], {"boundary": as_of - 3600, "cursorType": "number"}, []),
         ):

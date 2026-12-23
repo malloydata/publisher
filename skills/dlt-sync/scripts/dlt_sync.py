@@ -602,6 +602,8 @@ def convert_value(value: Any, kind: str) -> Any:
             return value
         raise mismatch(f"a {type(value).__name__} is not a boolean")
     if isinstance(value, datetime):
+        if value != value:  # pandas' NaT
+            raise mismatch(f"a NaT is not a {kind}")
         aware = value.tzinfo is not None and value.utcoffset() is not None
         if kind == "timestamptz":
             return value.astimezone(UTC) if aware else value.replace(tzinfo=UTC)
@@ -732,7 +734,10 @@ def scrub(text: str, secrets: Iterable[Any]) -> str:
 
 
 def child_code(error: BaseException) -> str:
-    """What a failure reports as, by its cause chain: the first exception that names its own `child_code`, breaks a declared type or carries an HTTP status decides; with none, a type named for a rejected credential anywhere in it, else source-error."""
+    """What a failure reports as, by its cause chain, outermost first.
+
+    An exception that names its own `child_code` or breaks a declared type decides, and so does a 429, a 5xx or a rate-limited 403 (`source-error`). At a 401,
+    any other 403 or a 404, a type named for a rejected credential met so far wins, else the status. Any other status is no verdict; with none, that name, else source-error."""
     named_rejected = False
     seen: set[int] = set()
     cause: BaseException | None = error
@@ -747,9 +752,13 @@ def child_code(error: BaseException) -> str:
         status = getattr(response, "status_code", None)
         if type(cause).__name__ == "DataValidationError":
             return "type-mismatch"
-        if status:
-            return support.http_code(status, getattr(response, "headers", None) or {})
         named_rejected = named_rejected or bool(CREDENTIAL_ERROR_NAMES.search(type(cause).__name__))
+        if status:
+            code = support.http_code(status, getattr(response, "headers", None) or {})
+            if status == 429 or status >= 500 or (status == 403 and code == "source-error"):
+                return "source-error"
+            if status in (401, 403, 404):
+                return "credential-rejected" if named_rejected else code
         cause = cause.__cause__ or cause.__context__
     return "credential-rejected" if named_rejected else "source-error"
 
@@ -1613,7 +1622,7 @@ class CursorRows:
         self.far = self.near = False  # over all ranges: a `number` cursor more than a year past asOf, and any other row
 
     def keeps(self, value: Any, window: tuple[Any, Any]) -> bool:
-        if value is None:
+        if value is None or value != value:  # a NaN is a NULL
             self.near = True
             return True
         if isinstance(value, float) and value > self.far_after:
@@ -1763,7 +1772,7 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
         return None, [(None if open_start else to_bound(FLOOR, "timestamp"), to_bound(run.as_of, "timestamp"))]
     declared = stream.columns[spec.cursor] if typed else stream.columns.get(spec.cursor) or stream.cursor_type
     cursor_type = stream.cursor_type or declared
-    if declared not in CURSOR_TYPES or (declared == "number") != (cursor_type == "number"):
+    if declared not in CURSOR_TYPES or declared != cursor_type:
         raise Refusal(f"the cursor {spec.cursor} is declared {declared}, which does not fit the stream's cursor type {cursor_type}", None, "type-mismatch")
     # dlt reads the incremental's lag in the cursor's unit: days for a date, else seconds.
     unit = "days" if cursor_type == "date" else "seconds"
