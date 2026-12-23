@@ -30,6 +30,8 @@ import {
    primaryKeyOf,
    holdsZonedQuery,
    joinsZonedQuery,
+   overZonedQuery,
+   ownStageZone,
    queryStageZone,
    queryTimezoneOf,
 } from "../../model/ir/compiled_model";
@@ -144,6 +146,7 @@ import {
    readersOf,
    readsInAnotherZone,
    readsRerootedTables,
+   readZonesOf,
    stageReadsOf,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
@@ -1107,14 +1110,15 @@ export class ServedCopyServe {
     * takes its offset in the zone's wall time, so across a daylight-saving
     * change a read at the build's own clock needs up to an hour older than
     * the build stored. A table's zone-dependent columns alone are decided
-    * per column (`checkZonedColumns`). The zone is that of each query that
-    * reads the table, the caller's or a source's own ({@link stageReadsOf}).
+    * per column (`checkZonedColumns`). Asked of the caller's query for
+    * every table, and of each query that reads the table
+    * ({@link stageReadsOf}); either declines.
     */
    private async checkTimeZone(
       attempt: AnswerAttempt,
       tablesRead: readonly Binding[],
    ): Promise<void> {
-      const { compiled, decline } = attempt;
+      const { compiled, decline, prepared } = attempt;
       const zoned = tablesRead.filter(
          (b) =>
             compiled.computedTables?.has(b.tablePath) ||
@@ -1124,12 +1128,15 @@ export class ServedCopyServe {
       const computed = zoned.some((b) =>
          compiled.computedTables?.has(b.tablePath),
       );
+      const caller = readZonesOf(compiled, await prepared());
       const stages = await stageReadsOf(attempt);
       if (
-         zoned.some((b) =>
-            readersOf(stages, b).some((s) =>
-               readsInAnotherZone(compiled, s.zones, b),
-            ),
+         zoned.some(
+            (b) =>
+               readsInAnotherZone(compiled, caller, b) ||
+               readersOf(stages, b).some((s) =>
+                  readsInAnotherZone(compiled, s.zones, b),
+               ),
          )
       ) {
          decline(
@@ -3034,9 +3041,9 @@ export function staleOnChain(
  * (`stageZoned`), and a query reads one only where it truncates it again in
  * that zone (`checkZonedColumns`): `DATE_TRUNC` of a value already truncated
  * in a zone, in that zone, is that value. Otherwise each is left out
- * (`leftOut`) and a query reading it answers live, as is one that may pass
- * through a truncation a joined source's query cut in its own zone
- * ({@link joinsZonedQuery}). A source with no zone
+ * (`leftOut`) and a query reading it answers live. One that may pass through a
+ * truncation a joined source's query cut is held to that query's zone as well
+ * (`joinedTruncations`), and with no read checks is left out. A source with no zone
  * keeps its columns (`restated`), built in the source's own zone, and a
  * query that reads one in another zone is declined (`checkZonedColumns`).
  */
@@ -3067,89 +3074,87 @@ function zonedTruncations(
          (type === "timestamp" || type === "timestamptz")
       );
    };
-   // Cut in the query of a source it joins: read only in that zone, or, for a
-   // compile with no read checks, left out.
-   // Its own query's are read below, so only its fields are passed.
-   const fields = { fields: (def as { fields?: unknown }).fields };
-   const cutIn = new Map(
-      restatesStageZoned
-         ? columns.filter(truncation).flatMap((c) => {
-              const read = fieldPathsIn(
-                 (fieldsByName.get(c.name) as { e?: unknown }).e,
-              ).flatMap((path) => cutZonesOf(fields, path));
-              return read.length > 0 ? [[c.name, oneZone(read)] as const] : [];
-           })
-         : [],
+   const truncated = columns.filter(truncation).map((c) => c.name);
+   const own = ownZonedTruncations(
+      truncated,
+      def,
+      chainZone,
+      restatesStageZoned,
    );
-   const joined = restatesStageZoned
-      ? new Set(cutIn.keys())
-      : new Set(
-           columns
-              .filter(truncation)
-              .filter((c) => readsZonedJoin(c.name, fieldsByName))
-              .map((c) => c.name),
-        );
-   if (joined.size > 0) {
-      const rest = zonedTruncations(
-         columns.filter((c) => !joined.has(c.name)),
-         def,
-         fieldsByName,
-         chainZone,
-         restatesStageZoned,
+   // Its query may pass through a truncation a joined source's query cut.
+   const passesJoined =
+      (def as { query?: unknown } | undefined)?.query !== undefined &&
+      ((queryTimezoneOf(def) ?? chainZone) !== undefined ||
+         joinsZonedQuery(def));
+   if (!restatesStageZoned) {
+      const joined = new Set(
+         truncated.filter((name) => readsZonedJoin(name, fieldsByName)),
       );
-      if (!restatesStageZoned) {
-         return { ...rest, leftOut: [...rest.leftOut, ...joined], joined };
-      }
+      const out = new Set([
+         ...own.leftOut,
+         ...joined,
+         ...(passesJoined && joinsZonedQuery(def) ? truncated : []),
+      ]);
       return {
-         ...rest,
-         columns: columns.filter((c) => !rest.leftOut.includes(c.name)),
-         restated: [...rest.restated, ...joined],
-         joinedTruncations: [
-            ...(rest.joinedTruncations ?? []),
-            ...[...cutIn].map(([name, zone]) => ({
-               names: [name],
-               cutIn: zone,
-            })),
-         ],
+         columns: columns.filter((c) => !out.has(c.name)),
+         leftOut: [...out],
+         restated: own.restated.filter((name) => !out.has(name)),
+         joined,
       };
    }
-   const truncated = columns.filter(truncation).map((c) => c.name);
+   // Its own query's are read below, so only its fields are passed.
+   const fields = { fields: (def as { fields?: unknown }).fields };
+   const kept = truncated.filter((name) => !own.leftOut.includes(name));
+   const joinedTruncations = kept.flatMap((name): JoinedTruncations[] => {
+      const cut = fieldPathsIn(
+         (fieldsByName.get(name) as { e?: unknown }).e,
+      ).flatMap((path) => cutZonesOf(fields, path));
+      if (cut.length > 0) return [{ names: [name], cutIn: oneZone(cut) }];
+      return passesJoined && joinsCutDays(def)
+         ? [{ names: [name], cutIn: queryCutZone(def) }]
+         : [];
+   });
+   return {
+      columns: columns.filter((c) => !own.leftOut.includes(c.name)),
+      ...own,
+      ...(joinedTruncations.length > 0 ? { joinedTruncations } : {}),
+   };
+}
+
+/**
+ * {@link zonedTruncations} by the zone of the source's own query alone,
+ * whatever a source it joins cut: what each truncation's reader is held to
+ * first.
+ */
+function ownZonedTruncations(
+   truncated: string[],
+   def: unknown,
+   chainZone: string | undefined,
+   restatesStageZoned: boolean,
+): {
+   leftOut: string[];
+   restated: string[];
+   stageZoned?: { zone: string | undefined; names: string[] };
+} {
    const queryShaped = (def as { query?: unknown } | undefined)?.query;
    if (
       queryShaped === undefined ||
-      (!(queryTimezoneOf(def) ?? chainZone) && !joinsZonedQuery(def))
+      (!(queryTimezoneOf(def) ?? chainZone) && !overZonedQuery(def))
    ) {
-      return { columns: [...columns], leftOut: [], restated: truncated };
+      return { leftOut: [], restated: truncated };
    }
-   if (restatesStageZoned && joinsCutDays(def)) {
-      return {
-         columns: [...columns],
-         leftOut: [],
-         restated: [],
-         ...(truncated.length > 0
-            ? {
-                 joinedTruncations: [
-                    { names: truncated, cutIn: queryCutZone(def) },
-                 ],
-              }
-            : {}),
-      };
-   }
-   const stage = restatesStageZoned ? queryStageZone(def) : undefined;
-   if (stage !== undefined) {
-      return {
-         columns: [...columns],
-         leftOut: [],
-         restated: [],
-         ...(truncated.length > 0
-            ? { stageZoned: { zone: stage.zone, names: truncated } }
-            : {}),
-      };
-   }
+   const stage = !restatesStageZoned
+      ? undefined
+      : joinsCutDays(def)
+        ? ownStageZone(def)
+        : queryStageZone(def);
+   if (stage === undefined) return { leftOut: truncated, restated: [] };
    return {
-      columns: columns.filter((c) => !truncation(c)),
-      leftOut: truncated,
+      leftOut: [],
       restated: [],
+      ...(truncated.length > 0
+         ? { stageZoned: { zone: stage.zone, names: truncated } }
+         : {}),
    };
 }
 

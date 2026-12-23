@@ -441,17 +441,16 @@ query: e_u_pq_refine_extract is pq + { limit: 10 }
 source: e_u_pq_refine is credible.table('e_u_pq_refine') extend { measure: n is count() }
 `,
    },
-   // A stored day read by a source in a query of its own, in the zone it was
-   // cut in (answered from the table) and in UTC (which cuts it again, so no
-   // stored table answers).
+   // A stored day read on the source that stores it, in the zone it was cut
+   // in (answered from the table), and by a source in a UTC query of its own
+   // (which cuts it again, so no stored table answers).
    zoned_match: {
       reader: "e_zm",
       text: `${H}#(materialize)
 source: d is pg.table('public.orders') -> { timezone: 'Europe/Paris'; group_by: id, order_day is updated_at.day }
-source: by_day is d -> { timezone: 'Europe/Paris'; group_by: id, order_day }
 
 #(extract) into="credible.e_zm" freshness.window="1h"
-query: e_zm_extract is by_day -> { group_by: id, order_day }
+query: e_zm_extract is d -> { timezone: 'Europe/Paris'; group_by: id, order_day }
 
 source: e_zm is credible.table('e_zm') extend { measure: n is count() }
 `,
@@ -951,7 +950,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       expect(entries.some((e) => e.extract)).toBe(false);
    });
 
-   it("copies a stored day only through a reader in the zone it was cut in", async () => {
+   it("copies a stored day only in the zone it was cut in", async () => {
       // Order 1 is at midnight on 2026-01-01 UTC, in the Paris day that
       // starts an hour before.
       const matched = await run("zoned_match");

@@ -53,6 +53,10 @@ source: visits_utc is raw -> {
   group_by: id, visit_day is ts.day
 } extend { primary_key: id }
 
+source: zoned_base is raw extend {
+  timezone: 'Europe/Paris'
+  dimension: visit_day is ts.day
+}
 source: by_day is visits -> { group_by: visit_day }
 source: by_day_selected is visits -> { select: visit_day }
 source: by_day_expression is visits -> { select: d is visit_day + 0 seconds }
@@ -111,6 +115,14 @@ source: day_table_paris is visits -> {
   aggregate: n is count()
 }
 
+source: zoned_joined_day is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: d is zoned_base on id = d.id
+} -> { select: id, ts, visit_day is d.visit_day }
+#(materialize) name="zoned_joined_day_t"
+source: stored_joined_day is zoned_joined_day extend { primary_key: id }
+#(materialize) name="passed_day_t"
+source: passed_day is stored_joined_day -> { select: id, visit_day }
 #(materialize) name="joined_day_table_t"
 source: joined_day_table is ev_joined -> {
   group_by: visit_day is visits.visit_day
@@ -148,6 +160,7 @@ source: inlined_uses is raw extend {
   measure: last_day is max(visits.visit_day)
   view: by_month is { group_by: joined_month; aggregate: n is count() }
 }
+source: inlined_total is inlined -> { aggregate: total is amt.sum() }
 source: inlined_child is inlined extend {
   dimension: child_day is visits.visit_day
   dimension: child_pick is pick visits.visit_day when id > 2 else ts.day
@@ -230,6 +243,26 @@ const ALL = "-> { select: * }";
 const CASES: [string, string, Outcome][] = [
    ["the issue's reader", `run: by_day ${ALL}`, "live"],
    ["a reader's select", `run: by_day_selected ${ALL}`, "live"],
+   [
+      "a stored query that passes on another query's day",
+      "run: passed_day -> { select: * }",
+      "live",
+   ],
+   [
+      "a reader of an inlined join's table",
+      `run: inlined_total ${ALL}`,
+      "table",
+   ],
+   [
+      "a reader of an inlined join's table, the caller in another zone",
+      "run: inlined_total -> { timezone: 'Europe/Paris'; select: * }",
+      "live",
+   ],
+   [
+      "a reader of a table filtered on a time, the caller in another zone",
+      "run: ny_late_count -> { timezone: 'UTC'; select: * }",
+      "live",
+   ],
    ["an expression over the day", `run: by_day_expression ${ALL}`, "live"],
    ["a filter on the day", `run: by_day_filtered ${ALL}`, "live"],
    ["a week", `run: by_week ${ALL}`, "live"],
@@ -287,6 +320,16 @@ const CASES: [string, string, Outcome][] = [
       "table",
    ],
    ["a reader in the same zone", `run: by_day_paris ${ALL}`, "table"],
+   [
+      "a reader in the same zone, naming the day",
+      "run: by_day_paris -> { group_by: visit_day }",
+      "live",
+   ],
+   [
+      "the stored source, in the day's zone",
+      "run: visits -> { timezone: 'Europe/Paris'; group_by: visit_day }",
+      "table",
+   ],
    [
       "a reader over a source given the zone",
       `run: by_day_extended ${ALL}`,

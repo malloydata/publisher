@@ -754,9 +754,12 @@ source: joins_unread is visits extend {
                "run: by_day -> { timezone: 'Europe/Paris'; select: * }",
             ),
          ).toBe("served_copy_time_zone");
+         // Cut again in its own zone, but named in a query over a reader.
+         expect(
+            await codeOf("run: by_day_paris -> { group_by: visit_day }"),
+         ).toBe("served_copy_time_zone");
          for (const kept of [
             "run: by_day_paris -> { select: * }",
-            "run: by_day_paris -> { group_by: visit_day }",
             "run: by_id -> { select: * }",
             // The reader is joined and not read.
             "run: joins_unread -> { group_by: id }",

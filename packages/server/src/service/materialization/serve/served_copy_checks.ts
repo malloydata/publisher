@@ -533,9 +533,10 @@ function readsJoinStar(
  * dimension, a restated timestamp truncation) in another zone than the table
  * was built in ({@link readsInAnotherZone}) is answered live. Decided per
  * column: a query that reads none of them stays on the table, whatever zone it
- * reads in, and per query the answer runs ({@link stageReadsOf}): a source
- * that reads the column in a query of its own cuts it in that query's zone,
- * not the caller's. A column of the table a query runs on is read by a field
+ * reads in. Asked twice, and either declines: of the caller's query, for
+ * every table, and of each query the answer runs ({@link stageReadsOf}), for
+ * the tables it reads: a source that reads the column in a query of its own
+ * cuts it in that query's zone, not the caller's. A column of the table a query runs on is read by a field
  * path of one name; a joined table's, by a longer path ending in its name (an
  * unrelated field of the same name is declined too, never served wrong).
  *
@@ -552,48 +553,81 @@ export async function checkZonedColumns(
    attempt: AnswerAttempt,
    tablesRead: readonly Binding[],
 ): Promise<void> {
-   const { compiled } = attempt;
-   const zonedOf = (b: Binding) =>
-      compiled.zonedColumns?.get(b.sourceIDs?.[0] ?? "");
-   const stagedOf = (b: Binding) =>
-      compiled.stageZonedTruncations?.get(b.sourceIDs?.[0] ?? "");
-   const joinedOf = (b: Binding) =>
-      compiled.joinedTruncations?.get(b.sourceIDs?.[0] ?? "");
-   const joined = tablesRead.filter((b) => joinedOf(b) !== undefined);
-   const zoned = tablesRead.filter((b) => zonedOf(b) !== undefined);
-   const staged = tablesRead.filter((b) => stagedOf(b) !== undefined);
-   if (zoned.length + staged.length + joined.length === 0) return;
+   const { compiled, prepared } = attempt;
+   const idOf = (b: Binding) => b.sourceIDs?.[0] ?? "";
+   const read = tablesRead.filter((b) =>
+      [
+         compiled.zonedColumns,
+         compiled.stageZonedTruncations,
+         compiled.joinedTruncations,
+      ].some((m) => m?.has(idOf(b))),
+   );
+   if (read.length === 0) return;
+   const view = await prepared();
+   const zones = readZonesOf(compiled, view);
+   declineZonedReads(
+      attempt,
+      view,
+      zones,
+      ownCutElsewhere(compiled, zones, read),
+   );
    const stages = await stageReadsOf(attempt);
    for (const stage of stages) {
-      const { view, zones } = stage;
-      const reads = (b: Binding) => readersOf(stages, b).includes(stage);
-      // A query-shaped re-root's zoned truncation is truncated again in the
-      // zone the query's first stage computes in: the identity only in the
-      // one its query truncated it in, and only when every zone the query
-      // sets is that one too.
-      const cutsIn = (zone: string | undefined) =>
-         zones?.stage !== undefined &&
-         sameZone(zones.stage.zone, zone) &&
-         zones.set.every((z) => sameZone(z, zone));
-      const stagedElsewhere = staged.filter(reads).flatMap((b) => {
-         const { zone, names } = stagedOf(b)!;
-         return cutsIn(zone) ? [] : [{ binding: b, names }];
-      });
-      // One a joined source's query cut, in that query's zone.
-      const joinedElsewhere = joined.filter(reads).flatMap((b) =>
-         joinedOf(b)!
-            .filter(({ cutIn }) => cutIn === undefined || !cutsIn(cutIn.zone))
-            .map(({ names }) => ({ binding: b, names: new Set(names) })),
-      );
-      const elsewhere = zoned
-         .filter((b) => reads(b) && readsInAnotherZone(compiled, zones, b))
-         .map((b) => ({ binding: b, names: zonedOf(b) ?? new Set<string>() }));
-      declineZonedReads(attempt, view, zones, [
-         ...elsewhere,
-         ...stagedElsewhere,
-         ...joinedElsewhere,
+      const tables = read.filter((b) => readersOf(stages, b).includes(stage));
+      declineZonedReads(attempt, stage.view, stage.zones, [
+         ...ownCutElsewhere(compiled, stage.zones, tables),
+         // One a joined source's query cut, in that query's zone.
+         ...tables.flatMap((b) =>
+            (compiled.joinedTruncations?.get(idOf(b)) ?? [])
+               .filter(
+                  ({ cutIn }) =>
+                     cutIn === undefined || !cutsIn(stage.zones, cutIn.zone),
+               )
+               .map(({ names }) => ({ binding: b, names: new Set(names) })),
+         ),
       ]);
    }
+}
+
+/**
+ * Whether a query with `zones` truncates a stored truncation again in
+ * `zone`: its first stage computes there, and every zone it sets is that one.
+ */
+function cutsIn(
+   zones: ReadZones | undefined,
+   zone: string | undefined,
+): boolean {
+   return (
+      zones?.stage !== undefined &&
+      sameZone(zones.stage.zone, zone) &&
+      zones.set.every((z) => sameZone(z, zone))
+   );
+}
+
+/**
+ * The zone-dependent columns of `tables` that a query with `zones` reads in
+ * another zone than the table's own build did: a stored value it was built
+ * with, or a query-shaped re-root's truncation, cut again in the zone the
+ * query's first stage computes in.
+ */
+function ownCutElsewhere(
+   compiled: Compiled,
+   zones: ReadZones | undefined,
+   tables: readonly Binding[],
+): { binding: Binding; names: ReadonlySet<string> }[] {
+   return tables.flatMap((binding) => {
+      const id = binding.sourceIDs?.[0] ?? "";
+      const zoned = compiled.zonedColumns?.get(id);
+      const staged = compiled.stageZonedTruncations?.get(id);
+      return [
+         ...(zoned && readsInAnotherZone(compiled, zones, binding)
+            ? [{ binding, names: zoned }]
+            : []),
+         ...(staged && !cutsIn(zones, staged.zone)
+            ? [{ binding, names: staged.names }]
+            : []),
+      ];
+   });
 }
 
 /**

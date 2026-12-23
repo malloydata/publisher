@@ -198,6 +198,17 @@ export function queryStageZone(
    return joinsZonedQuery(def) ? undefined : ownStageZone(def);
 }
 
+/**
+ * Whether a query-shaped source runs over another query that computes in a
+ * zone: it may pass through a truncation cut there, though it sets no zone
+ * itself.
+ */
+export function overZonedQuery(def: unknown): boolean {
+   const base = (def as { query?: { structRef?: unknown } } | undefined)?.query
+      ?.structRef as { query?: unknown } | null | undefined;
+   return base?.query !== undefined && anyTimezone(base);
+}
+
 /** {@link queryStageZone}, whatever a joined source's query computed in. */
 export function ownStageZone(
    def: unknown,
