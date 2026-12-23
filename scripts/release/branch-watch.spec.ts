@@ -19,6 +19,7 @@ import {
   FIX_WINDOW_MINUTES,
   HELD_POST_MINUTES,
   LANDING_DRY_RUN,
+  macsNeverStarted,
   newMemo,
   nextBisect,
   openRevert,
@@ -784,6 +785,199 @@ describe("a pull request's runs on the branch's commits", () => {
       branchApi(gh([{ sha: "tip", checks: [], runs: [r] }])).activeRuns("tip");
     expect(active({ ...LANDING, status: "in_progress" })).toBe(0);
     expect(active({ ...PUSH, status: "in_progress" })).toBe(1);
+  });
+});
+
+describe("a platform roll-up that failed for want of Mac machines", () => {
+  const P = "Cross Platform Tests / Platform: ";
+  const ROLLUP = `${P}(macOS, Windows)`;
+  const mac = (n: number) =>
+    `${P}(macos-latest) server (${n}/3)${n === 3 ? ", SDK, Console, skills, examples, scripts, CLI" : ""}`;
+  const win = (n: number) => `${P}(windows-latest) server (${n}/4)`;
+  const WIN_CLIENTS = `${P}(windows-latest) SDK, Console, skills, examples, scripts, CLI`;
+  type Job = {
+    name: string;
+    conclusion: string;
+    run_attempt: number;
+    runner_id: number | null;
+    labels: string[];
+    steps: unknown[] | null;
+  };
+  const labels = (name: string) => [
+    /macos-latest|windows-latest/.exec(name)?.[0] ?? "ubuntu-latest",
+  ];
+  const ran = (name: string, conclusion: string, run_attempt = 1): Job => ({
+    name,
+    conclusion,
+    run_attempt,
+    runner_id: 1000223680,
+    labels: labels(name),
+    steps: [{}, {}],
+  });
+  /** As GitHub reports a job no machine took: runner 0, or null in a re-run. */
+  const lost = (
+    name: string,
+    run_attempt = 1,
+    runner_id: number | null = 0,
+  ): Job => ({
+    ...ran(name, "cancelled", run_attempt),
+    runner_id,
+    steps: [],
+  });
+  const windows = (attempt = 1, first = "success") => [
+    ran(win(1), first, attempt),
+    ...[win(2), win(3), win(4), WIN_CLIENTS].map((n) =>
+      ran(n, "success", attempt),
+    ),
+  ];
+  // Real runs, as the jobs API answered on 2026-12-23.
+  const RUN_51227044613 = [
+    ...windows(),
+    lost(mac(1)),
+    lost(mac(2)),
+    ran(mac(3), "success"),
+    ran(ROLLUP, "failure"),
+  ];
+  const RUN_51153703575 = [
+    ...windows(1, "failure"),
+    lost(mac(1)),
+    ran(mac(2), "success"),
+    lost(mac(3)),
+    ran(ROLLUP, "failure"),
+    ...windows(2, "failure"),
+    lost(mac(1), 2, null),
+    ran(mac(2), "success", 2),
+    lost(mac(3), 2),
+    ran(ROLLUP, "failure", 2),
+  ];
+
+  it("ignores run 51227044613, whose two missing Mac jobs never got a machine", () => {
+    expect(macsNeverStarted(RUN_51227044613)).toBe(true);
+  });
+  it("counts run 51153703575, whose Windows job failed beside the missing Macs", () => {
+    expect(macsNeverStarted(RUN_51153703575)).toBe(false);
+  });
+  it("counts anything but a Mac that never started", () => {
+    const but = (...js: Job[]) => [
+      ...RUN_51227044613.filter((j) => !js.some((x) => x.name === j.name)),
+      ...js,
+    ];
+    for (const jobs of [
+      but(ran(mac(1), "failure")),
+      but(ran(mac(1), "timed_out")),
+      but(ran(mac(1), "cancelled")), // cancelled while running
+      but({ ...lost(mac(1)), steps: null }), // not reported
+      but(lost(win(1))), // no Windows machine
+      but(ran(ROLLUP, "failure"), ran("Platform-sensitive merge?", "failure")),
+      but(ran(mac(1), "success"), ran(mac(2), "success")), // nothing explains it
+      but(ran(mac(1), "failure"), lost(mac(1), 2, null)), // failed, then no machine
+      [],
+    ])
+      expect(macsNeverStarted(jobs)).toBe(false);
+    expect(
+      macsNeverStarted(but(ran(mac(1), "success"), lost(mac(1), 2, null))),
+    ).toBe(true);
+  });
+
+  // The branch: each commit's push run of the platform workflow, newest first.
+  type Tip = { sha: string; run: number; jobs: Job[] | Error };
+  const stateOf = (commits: Tip[]) => {
+    const out = (rows: unknown[]) =>
+      rows.map((r) => JSON.stringify(r)).join("\n");
+    const jobsOf = (c: Tip) => {
+      if (c.jobs instanceof Error) throw c.jobs;
+      return c.jobs;
+    };
+    const gh = (args: string[]) => {
+      const url = args.find((a) => a.startsWith("repos/"))!;
+      const of = commits.find((c) => url.includes(c.sha));
+      const run = commits.find((c) => url.includes(`/actions/runs/${c.run}/`));
+      if (run) return out(jobsOf(run));
+      if (url.includes("/check-runs")) {
+        const at = "2026-12-20T10:00:00Z";
+        const jobs = Array.isArray(of!.jobs) ? of!.jobs : RUN_51227044613;
+        const last = Math.max(...jobs.map((j) => j.run_attempt));
+        return out(
+          [
+            ran("npx test", "success", last),
+            ...jobs.filter((j) => j.run_attempt === last),
+          ].map((j) => ({
+            name: j.name,
+            status: "completed",
+            conclusion: j.conclusion,
+            started_at: at,
+            completed_at: at,
+            check_suite: { id: of!.run },
+            html_url: `https://github.com/o/r/actions/runs/${of!.run}/job/1`,
+          })),
+        );
+      }
+      if (url.includes("/statuses")) return "";
+      if (url.includes("/actions/runs?head_sha="))
+        return out([{ suite: of!.run, event: "push", branch: "release/0.30" }]);
+      if (url.includes("/workflows/cross-platform-nightly.yml/runs"))
+        return out(
+          commits.map((c) => ({
+            sha: c.sha,
+            run: c.run,
+            attempt: 1,
+            event: "push",
+            status: "completed",
+            conclusion: "failure",
+          })),
+        );
+      if (url.includes("/workflows/")) return "";
+      return out(
+        commits.map((c, i) => ({
+          sha: c.sha,
+          title: `feat: x (#${i + 1})`,
+          date: "2026-12-20T09:00:00Z",
+          parents: commits[i + 1] ? [commits[i + 1].sha] : [],
+        })),
+      );
+    };
+    return branchState({
+      branch: "release/0.30",
+      api: branchApi(gh),
+      now: NOW,
+    });
+  };
+  const TIP = { sha: "tip", run: 11, jobs: RUN_51227044613 };
+
+  it("reads the branch green on such a run, and red on a failed Windows job", () => {
+    expect(stateOf([TIP]).state).toBe("green");
+    expect(stateOf([{ ...TIP, jobs: RUN_51153703575 }])).toMatchObject({
+      state: "red",
+      checks: [win(1), ROLLUP],
+    });
+  });
+  it("lets such a run clear an older Windows failure it passed, roll-up included", () => {
+    expect(
+      stateOf([TIP, { sha: "old", run: 12, jobs: RUN_51153703575 }]).state,
+    ).toBe("green");
+  });
+  it("still carries an older Mac failure past a run whose Macs never started", () => {
+    const jobs = [
+      ...windows(),
+      ran(mac(1), "failure"),
+      ran(mac(2), "success"),
+      ran(mac(3), "success"),
+      ran(ROLLUP, "failure"),
+    ];
+    expect(stateOf([TIP, { sha: "old", run: 12, jobs }])).toMatchObject({
+      state: "red",
+      failingAt: "tip",
+      checks: [mac(1)],
+    });
+  });
+  it("counts a roll-up whose jobs cannot be read, and waits out an outage", () => {
+    expect(stateOf([{ ...TIP, jobs: new Error("HTTP 404") }])).toMatchObject({
+      state: "red",
+      checks: [ROLLUP],
+    });
+    expect(() =>
+      stateOf([{ ...TIP, jobs: new TransientError("HTTP 502") }]),
+    ).toThrow(TransientError);
   });
 });
 

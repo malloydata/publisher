@@ -13,11 +13,12 @@
 // last run, so a merge need not have a run of its own. The watcher walks the
 // branch's first-parent history from the tip (each PR's squash and each
 // sync merge is one commit there) and reads each commit's checks; a
-// cancelled or skipped check is no verdict. A failed check of a workflow
-// whose newest run on the branch failed is held against each newer merge that
-// did not run it (a path-filtered suite: connection integration, main thread,
-// store migrations, skills), until it reports again. The newest commit whose
-// checks finished decides the state:
+// cancelled or skipped check is no verdict, and a platform roll-up that failed
+// only for want of Mac machines is no failure (macsNeverStarted). A failed
+// check of a workflow whose newest run on the branch failed is held against
+// each newer merge that did not run it (a path-filtered suite: connection
+// integration, main thread, store migrations, skills), until it reports again.
+// The newest commit whose checks finished decides the state:
 //
 //   green    every check on it passed;
 //   red      one failed (a failed check being re-run still counts as failed).
@@ -80,7 +81,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { releaseMinor } from "./markers.mjs";
+import { PLATFORM_CHECK, releaseMinor } from "./markers.mjs";
 import {
   ghRun,
   isGitTransient,
@@ -238,8 +239,68 @@ const isPullRequestRun = (r) =>
   String(r.event ?? "").startsWith("pull_request") ||
   String(r.branch ?? "").startsWith("refs/pull/");
 
+/**
+ * Whether a job never got a machine: cancelled with no runner and no step run.
+ * One cancelled while running has both. GitHub's "was not acquired by Runner"
+ * annotation is not used: a re-run's job can lack it (run 51180342479).
+ */
+const neverStarted = (j) =>
+  j.conclusion === "cancelled" &&
+  !j.runner_id &&
+  Array.isArray(j.steps) &&
+  j.steps.length === 0;
+
+const isMacJob = (j) =>
+  (j.labels ?? []).some((l) => /^macos\b/i.test(String(l)));
+
+/**
+ * Whether a run's platform roll-up failed only for want of Mac machines, from
+ * the jobs of all its attempts: beside the roll-up, every job whose newest
+ * attempt did not pass is a Mac job that never got a machine in any attempt it
+ * did not pass. So a Mac test that ran and failed counts even when its re-run
+ * got no machine, and so does any other job.
+ */
+export function macsNeverStarted(jobs) {
+  const byName = new Map();
+  for (const j of jobs)
+    if (j.name !== PLATFORM_CHECK)
+      byName.set(j.name, [...(byName.get(j.name) ?? []), j]);
+  const passed = (j) => ["success", "skipped"].includes(j.conclusion);
+  const missed = [...byName.values()].filter(
+    (of) =>
+      !passed(of.reduce((a, b) => (b.run_attempt > a.run_attempt ? b : a))),
+  );
+  return (
+    missed.length > 0 &&
+    missed.every((of) =>
+      of.every((j) => passed(j) || (isMacJob(j) && neverStarted(j))),
+    )
+  );
+}
+
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
+  // macsNeverStarted for a run. Jobs that cannot be read leave its failure
+  // standing.
+  const onlyMacsMissing = (run) => {
+    if (!run) return false;
+    try {
+      return macsNeverStarted(
+        lines(
+          gh([
+            "api",
+            "--paginate",
+            `repos/{owner}/{repo}/actions/runs/${run}/jobs?filter=all&per_page=100`,
+            "--jq",
+            ".jobs[] | {name, conclusion, run_attempt, runner_id, labels, steps} | tojson",
+          ]),
+        ),
+      );
+    } catch (error) {
+      rethrowOutage(error);
+      return false;
+    }
+  };
   return {
     // The commits list is date-ordered over every parent, so a sync merge
     // of many main commits can push the first-parent line past a page: read
@@ -273,7 +334,10 @@ export function branchApi(gh = defaultGh) {
     },
     // Every check on the commit but those of a pull request's runs, left out
     // before the newest of each name is taken, so a PR's pass never hides a
-    // push run's failure. A check with no workflow run (an App's) counts.
+    // push run's failure. A check with no workflow run (an App's) counts. A
+    // platform roll-up that failed only for want of Mac machines reads as
+    // passed, so it also ends an older roll-up failure's carry; a Mac job that
+    // ran and failed is still carried by its own name.
     checks(sha) {
       const runs = lines(
         gh([
@@ -303,6 +367,13 @@ export function branchApi(gh = defaultGh) {
         ...withFirstFailure(
           runs
             .filter((c) => !prSuites.has(c.check_suite?.id))
+            .map((c) =>
+              c.name === PLATFORM_CHECK &&
+              isRed(c.conclusion) &&
+              onlyMacsMissing(runOf(c.html_url))
+                ? { ...c, conclusion: "neutral" }
+                : c,
+            )
             .map(fromCheckRun),
         ),
         ...lines(
@@ -323,7 +394,8 @@ export function branchApi(gh = defaultGh) {
     // Each watched workflow whose verdict on the branch is not green:
     //   `{ workflow, sha, run }`             its newest finished push or
     //       dispatch run there failed (a cancelled or skipped run is no
-    //       verdict), or a re-run of a failed run is in progress;
+    //       verdict, nor is one that failed only for want of Mac machines), or a
+    //       re-run of a failed run is in progress;
     //   `{ workflow, sha, run, rerunning }`  a re-run of a run that passed or
     //       was cancelled is in progress: no verdict until it finishes;
     //   `{ workflow, unreachable }`          no verdict within `maxPages` pages
@@ -387,6 +459,7 @@ export function branchApi(gh = defaultGh) {
             if (NO_VERDICT.has(r.conclusion)) continue;
             const job = SUITE_JOB[workflow];
             if (job && !isRed(r.conclusion) && suiteSkipped(r, job)) continue;
+            if (job && isRed(r.conclusion) && onlyMacsMissing(r.run)) continue;
             verdict = r;
             break;
           }

@@ -610,6 +610,8 @@ cut until it lands.
   skipped check is no verdict, and `CodeRabbit` and the quarantined `(not required)` job never
   decide. Nor do a pull request's runs: the open landing PR's head is the branch's tip, so its runs
   report on the same commit, and one fails there by design until the upgrade guide is assembled.
+  The macOS and Windows roll-up doesn't count as failed when every job that didn't pass is a Mac
+  job that never got a machine; a Mac or Windows test that ran and failed still does.
 - **On red it names the culprit.** For the failed checks it finds the newest older commit where
   those same checks passed. When every merge between is accounted for, the oldest failing one is
   the culprit. When the red run covered several untested merges, it bisects them automatically,
