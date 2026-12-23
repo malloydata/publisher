@@ -8,9 +8,6 @@ present, to start the script from its own header); without them every test skips
 import base64
 import contextlib
 import functools
-import hashlib
-import gzip
-import io
 import json
 import os
 import re
@@ -492,8 +489,9 @@ class ContractSchemaTests(unittest.TestCase):
         self.assertEqual(found, ["$.type: has fewer than 1 items"])
 
 
-@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
-class ChildContractTests(unittest.TestCase):
+class ChildCase(unittest.TestCase):
+    """Starts the child and reads what it staged; every module of contract tests builds on it."""
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="dlt-contract-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
@@ -625,8 +623,324 @@ class ChildContractTests(unittest.TestCase):
     def objects(self, events):
         return [(e, o) for e in events if e["type"] == "range_complete" for o in e["objects"]]
 
-    # --- the contract
+    def deaf_run(self, at, arrow=False, ends=True, kind="timestamptz", settings=None, **over):
+        """The `deaf` built-in's events and the rows it staged, each as (id, the window it was asked for)."""
+        columns = [{"name": "id", "type": "number"}, {"name": (settings or {}).get("name", "at"), "type": kind}, {"name": "asked", "type": "string"}]
+        stream = self.stream("rows", type=columns, **over)
+        for path in self.out.iterdir():
+            path.unlink()
+        events, stderr = self.run_to_end(self.run_input("deaf", settings={"at": at, "arrow": arrow, "ends": ends, **(settings or {})}, streams=[stream]))
+        rows = [(int(row["id"]), row["asked"]) for table in self.staged_tables(events) for row in table.to_pylist()]
+        return events, sorted(rows), stderr
 
+    def typed_run(self, **settings):
+        columns = [("id", "number"), ("qty", "number"), ("updated_at", "timestamptz"), ("seen", "timestamp")]
+        stream = self.stream("items", type=[{"name": n, "type": t} for n, t in columns])
+        return self.run_input("typed", settings=settings, streams=[stream])
+
+    def staged_tables(self, events):
+        return [pq.read_table(o["path"]) for _, o in self.objects(events)]
+
+    def docs_run(self, meta, arrow):
+        columns = [("id", "number"), ("meta", meta), ("tags", meta)]
+        stream = self.stream("docs", type=[{"name": n, "type": t} for n, t in columns])
+        return self.run_input("nested", settings={"arrow": arrow}, streams=[stream])
+
+    # --- the built-in sources (builtin:<name>) against a mock of each upstream: the real child, every event validated
+
+    def column_stream(self, name, columns, **over):
+        return self.stream(name, type=[{"name": n, "type": t} for n, t in columns], **over)
+
+    def rows_by_stream(self, events):
+        rows = {}
+        for event, obj in self.objects(events):
+            rows.setdefault(event["stream"], []).extend(pq.read_table(obj["path"]).to_pylist())
+        return rows
+
+    def assert_clean(self, events, stderr=""):
+        """Nothing failed: in particular no stream fails type-mismatch on the built-in's own fixture."""
+        self.assertEqual([e for e in events if e.get("code") == "type-mismatch"], [], stderr)
+        self.assertEqual([e for e in events if e["type"] == "stream_failed" or e.get("outcome") == "failed"], [], stderr)
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
+
+    def serve(self, mock):
+        self.addCleanup(mock.stop)
+        return mock
+
+    def tls_server(self, respond):
+        """An https server on loopback whose certificate the child trusts through REQUESTS_CA_BUNDLE."""
+        key, cert = self.root / "key.pem", self.root / "cert.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+        mock = self.serve(Served(respond, str(cert), str(key)))
+        self.child_env["REQUESTS_CA_BUNDLE"] = str(cert)
+        return mock
+
+    def tls_mock(self, body):
+        hits, queries = [], []
+
+        def respond(path, query, headers):
+            hits.append(path)
+            queries.append(query)
+            if mock.redirect:
+                return 302, {"Location": mock.redirect}, b""
+            return mock.status, {"Content-Type": "application/octet-stream"}, body
+
+        mock = self.tls_server(respond)
+        mock.hits, mock.queries, mock.status, mock.redirect = hits, queries, 200, None
+        return mock
+
+    def url_files(self):
+        """Each format's fixture: its bytes, the declared types of its columns, and what the child stages for it."""
+        import io
+
+        import openpyxl
+        import pyarrow as pa
+
+        csv = b"id,name,amount,active,joined,seen\n1,ann,1.5,true,2024-01-02,2024-01-02 03:04:05\n2,bob,2,false,2024-01-03,2024-01-03 04:05:06\n3,,,true,,\n"
+        ndjson = b'{"id":1,"name":"ann","tags":["a","b"],"meta":{"k":1},"active":true}\n{"id":2,"name":"bob","tags":[],"meta":{},"active":false}\n{"id":3}\n'
+        table = pa.table({
+            "id": pa.array([1, 2, 3], pa.int64()),
+            "name": pa.array(["ann", "bob", None]).dictionary_encode(),
+            "active": pa.array([True, False, None]),
+            "joined": pa.array([date(2024, 1, 2), date(2024, 1, 3), None], pa.date32()),
+            "seen": pa.array([datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), datetime(2024, 1, 3, 4, 5, 6, tzinfo=UTC), None], pa.timestamp("us", "UTC")),
+            "price": pa.array([Decimal("1.50"), Decimal("2.25"), None], pa.decimal128(10, 2)),
+            "small": pa.array([1, 2, None], pa.int8()),
+            "meta": pa.array([{"k": 1}, {"k": 2}, None]),
+            "tags": pa.array([["a"], [], None]),
+        })
+        parquet = io.BytesIO()
+        pq.write_table(table, parquet)
+        book = openpyxl.Workbook()
+        book.active.append(["id", "name", "amount", "when"])
+        book.active.append([1, "ann", 1.5, datetime(2024, 1, 2, 3, 4, 5)])
+        book.active.append([2, "bob", 2, datetime(2024, 1, 3, 4, 5, 6)])
+        xlsx = io.BytesIO()
+        book.save(xlsx)
+        return {
+            "csv": (csv, [("id", "number"), ("name", "string"), ("amount", "number"), ("active", "boolean"), ("joined", "date"), ("seen", "timestamp")], [
+                {"id": 1.0, "name": "ann", "amount": 1.5, "active": True, "joined": date(2024, 1, 2), "seen": datetime(2024, 1, 2, 3, 4, 5)},
+                {"id": 2.0, "name": "bob", "amount": 2.0, "active": False, "joined": date(2024, 1, 3), "seen": datetime(2024, 1, 3, 4, 5, 6)},
+                {"id": 3.0, "name": "", "amount": None, "active": True, "joined": None, "seen": None},  # a text column keeps an empty field as text
+            ]),
+            "json": (ndjson, [("id", "number"), ("name", "string"), ("tags", "string"), ("meta", "string"), ("active", "boolean")], [
+                {"id": 1.0, "name": "ann", "tags": '["a","b"]', "meta": '{"k":1}', "active": True},
+                {"id": 2.0, "name": "bob", "tags": "[]", "meta": "{}", "active": False},
+                {"id": 3.0, "name": None, "tags": None, "meta": None, "active": None},
+            ]),
+            "parquet": (parquet.getvalue(), [("id", "number"), ("name", "string"), ("active", "boolean"), ("joined", "date"), ("seen", "timestamptz"), ("price", "number"), ("small", "number"), ("meta", "string"), ("tags", "string")], [
+                {"id": 1.0, "name": "ann", "active": True, "joined": date(2024, 1, 2), "seen": datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), "price": 1.5, "small": 1.0, "meta": '{"k":1}', "tags": '["a"]'},
+                {"id": 2.0, "name": "bob", "active": False, "joined": date(2024, 1, 3), "seen": datetime(2024, 1, 3, 4, 5, 6, tzinfo=UTC), "price": 2.25, "small": 2.0, "meta": '{"k":2}', "tags": "[]"},
+                {"id": 3.0, "name": None, "active": None, "joined": None, "seen": None, "price": None, "small": None, "meta": None, "tags": None},
+            ]),
+            "xlsx": (xlsx.getvalue(), [("id", "number"), ("name", "string"), ("amount", "number"), ("when", "timestamp")], [
+                {"id": 1.0, "name": "ann", "amount": 1.5, "when": datetime(2024, 1, 2, 3, 4, 5)},
+                {"id": 2.0, "name": "bob", "amount": 2.0, "when": datetime(2024, 1, 3, 4, 5, 6)},
+            ]),
+        }
+
+    def url_input(self, mock, fmt, columns, **over):
+        return self.run_input("url", settings={"url": f"{mock.base}/data", "format": fmt}, streams=[self.column_stream("file", columns)], **over)
+
+    def assert_no_address_or_trace_on_disk(self, status):
+        body, columns, _ = self.url_files()["csv"]
+        mock = self.tls_mock(body)
+        mock.status = status
+        run = self.url_input(mock, "csv", columns)
+        run["settings"]["url"] = f"{mock.base}/TOKENINURL"
+        # Every removal of a tree (a range's dlt directory, then the whole scratch) is scanned first: for the path, and
+        # for a trace.pickle, which dlt fills with the config values it resolved and writes group-readable.
+        hook = self.root / f"hook{status}"
+        hook.mkdir()
+        leaks = self.root / f"leaks{status}.log"
+        (hook / "sitecustomize.py").write_text(
+            "import os, shutil\n"
+            "_real = shutil.rmtree\n"
+            "def _scan(path):\n"
+            "    token = os.environ['LEAK_TOKEN'].encode()\n"
+            "    for base, dirs, files in os.walk(path):\n"
+            "        for name in dirs + files:\n"
+            "            full = os.path.join(base, name)\n"
+            "            if name == 'trace.pickle' or token in full.encode() or (os.path.isfile(full) and token in open(full, 'rb').read()):\n"
+            "                open(os.environ['LEAK_LOG'], 'a').write(full + '\\n')\n"
+            "def rmtree(path, *args, **kwargs):\n"
+            "    _scan(path)\n"
+            "    return _real(path, *args, **kwargs)\n"
+            "shutil.rmtree = rmtree\n"
+        )
+        self.child_env.update(PYTHONPATH=str(hook), LEAK_TOKEN="TOKENINURL", LEAK_LOG=str(leaks))
+        events, stderr = self.run_to_end(run)
+        if status == 200:
+            self.assert_clean(events, stderr)
+        else:
+            code = "source-inaccessible" if status == 404 else "source-error"
+            self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", code), ("finished", None)])
+        self.assertNotIn("TOKENINURL", json.dumps(events))
+        self.assertEqual(leaks.read_text() if leaks.exists() else "", "", "dlt left a trace or the address in a file under staging.dir")
+        for path in self.staging.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"TOKENINURL", path.read_bytes(), str(path))
+
+    def refused_run(self, run):
+        """The code and stderr of a run the child fails before it plans a stream; its `finished` carries nothing but the code."""
+        events, stderr = self.run_to_end(run)
+        self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
+        self.assertEqual(events[-1], {"type": "finished", "outcome": "failed", "code": events[-1].get("code")})
+        return events[-1]["code"], stderr
+
+    # --- the rest_api source
+
+    ISSUE_COLUMNS = [("id", "string"), ("title", "string"), ("updated_at", "timestamptz")]
+
+    def api(self, respond):
+        """A TLS server over `respond(query, headers, mock)`; `mock.lines` and `mock.bodies` are what it was sent."""
+
+        def answer(path, query, headers):
+            status, sent, body = respond(query, headers, mock)
+            return status, sent, body if isinstance(body, bytes) else json.dumps(body).encode()
+
+        mock = self.tls_server(answer)
+        return mock
+
+    def rest_run(self, mock, settings, columns, *, credential=None, secrets=None, run=None, **stream):
+        settings = {"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}
+        credential = {} if credential is None else {"credential": {"hosts": [f"127.0.0.1:{mock.port}"], "auth": credential}, "secrets": secrets}
+        for path in self.out.iterdir():
+            path.unlink()
+        return self.run_to_end(self.run_input("rest_api", streams=[self.column_stream("rows", columns, **stream)], settings=settings, **credential, **(run or {})))
+
+    def rows_and_codes(self, events):
+        return self.rows_by_stream(events).get("rows", []), [e["code"] for e in events if e["type"] == "stream_failed"]
+
+    # --- a credential's secret, in what a run stages and what it says
+
+    def echo_server(self):
+        """A TLS server that issues `mock.issued` at /token, answers 400 with the request's headers at /fail, and else links to `mock.next`, else to the next page with the query it was sent."""
+        hits = []
+
+        def respond(path, query, headers):
+            hits.append(path)
+            if path == "/token":
+                return mock.token_status, {}, json.dumps({"access_token": mock.issued, "expires_in": 3600}).encode()
+            if path == "/fail":
+                return 400, {}, json.dumps(headers).encode()
+            return 200, {}, json.dumps({} if path == "/page2" else {"next": mock.next or f"{mock.base}/page2?{urlencode(query)}"}).encode()
+
+        mock = self.tls_server(respond)
+        mock.hits, mock.issued, mock.token_status, mock.next = hits, ISSUED, 200, None
+        return mock
+
+    def leaky(self, mock, kind, secrets, *, echo="none", shape="text", location="query", path="/data", port=None, note="string", columns=None, **run):
+        auth = {"type": kind}
+        if kind == "api_key":
+            auth.update(name="api_key" if location == "query" else "X-Api-Key", location=location)
+        if kind == "oauth2_client_credentials":
+            auth["accessTokenUrl"] = f"{mock.base}/token"
+        base = f"https://127.0.0.1:{port}" if port else mock.base
+        settings = {"echo": echo, "shape": shape, **({} if kind == "url" else {"base": base + path})}
+        credential = {"hosts": [f"127.0.0.1:{port or mock.port}"], "auth": auth}
+        stream = self.column_stream("rows", columns or [("id", "number"), ("note", note)])
+        return self.run_to_end(self.run_input("leaky", streams=[stream], settings=settings, credential=credential, secrets=secrets, **run))
+
+    def assert_not_said(self, stderr, secrets):
+        """No secret of the run is in `stderr`, as itself, percent-encoded, in a basic pair or as the token it was issued."""
+        values = [v for name, v in secrets.items() if name not in ("username", "clientId") or len(secrets) == 1]
+        if "username" in secrets:
+            values.append(base64.b64encode(f"{secrets['username']}:{secrets.get('password', '')}".encode()).decode())
+        if "clientSecret" in secrets:
+            values.append(ISSUED)
+        if "url" in secrets:
+            values.append(secrets["url"].split("/", 3)[3])
+        for value in values:
+            for form in (value, quote(value), quote(value, safe=""), quote_plus(value)):
+                self.assertNotIn(form, stderr)
+
+    def assert_secret_in_rows(self, events, stderr, secrets):
+        self.assertEqual([e["type"] for e in events], ["started", "planned", "stream_failed", "finished"], stderr)
+        self.assertEqual(events[2]["code"], "secret-in-rows", stderr)
+        self.assertEqual(list(self.out.iterdir()), [], "a file that holds the secret stays in staging")
+        self.assert_not_said(stderr, secrets)
+
+    def echoed_credentials(self, mock):
+        """Each auth type as (kind, secrets, where the built-in reads what was sent, the key's location)."""
+        return [
+            ("bearer", {"token": TOKEN}, "auth", "query"),
+            ("api_key", {"apiKey": TOKEN}, "key", "header"),
+            ("api_key", {"apiKey": "k3y 0123/+&=abc"}, "url", "query"),
+            ("http_basic", {"username": "user-0123456789", "password": "pass-0123456789"}, "auth", "query"),
+            ("http_basic", {"username": "key-0123456789abc"}, "auth", "query"),
+            ("oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}, "auth", "query"),
+            ("url", {"url": f"{mock.base}/hook/{TOKEN}?sig=s3cret%20sig+x"}, "path", "query"),
+            ("url", {"url": f"{mock.base}/hook/{TOKEN}"}, "url", "query"),
+        ]
+
+    def assert_no_piece(self, text, secret):
+        self.assertEqual([i for i in range(len(secret) - 7) if secret[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:2000]}")
+
+    # --- a preview
+
+    MALLOY_TYPES = {"double": "number", "string": "string", "bool": "boolean", "date32[day]": "date", "timestamp[us]": "timestamp", "timestamp[us, tz=UTC]": "timestamptz", "json": "string"}
+
+    PREVIEWED = [
+        {"id": 1, "userId": 7, "price": 1.5, "big": 2**53 + 1, "flag": True, "aware": "2024-01-02T03:04:05Z", "naive": "2024-01-02 03:04:05", "day": "2024-01-02", "count": "5", "mixed": "x", "zones": "2024-01-02T03:04:05Z", "empty": None, "meta": {"a": 1}, "tags": ["x"]},
+        {"id": 2, "userId": 8, "price": 2, "big": 1, "flag": False, "aware": "2024-01-03T03:04:05+02:00", "naive": "2024-01-03T04:05:06", "day": "2024-01-03", "count": "6", "mixed": 5, "zones": "2024-01-03T03:04:05", "empty": None, "meta": None, "tags": []},
+        {"id": 3},
+    ]
+
+    def previewed(self, events, stderr=""):
+        """A preview's one range: its staged column types, its rows and `omitted`."""
+        self.assert_clean(events, stderr)
+        (complete,) = [e for e in events if e["type"] == "range_complete"]
+        schemas = [pq.read_schema(o["path"]) for o in complete["objects"]]
+        types = {f.name: dlt_sync.describe_type(f.type) for schema in schemas for f in schema}
+        rows = [row for o in complete["objects"] for row in pq.read_table(o["path"]).to_pylist()]
+        return types, rows, complete["omitted"]
+
+    def preview_then_pull(self, run_of):
+        """Previews a one-field type, declares exactly what it staged, and pulls the same rows; the preview's types and rows."""
+        types, rows, omitted = self.previewed(*run_of([("id", "number")], {"preview": True}))
+        self.assertEqual(omitted, [])
+        events, stderr = run_of([(name, self.MALLOY_TYPES[kind]) for name, kind in types.items()], {})
+        self.assert_clean(events, stderr)
+        self.assertNotIn("omitted", next(e for e in events if e["type"] == "range_complete"))
+        (pulled,) = self.rows_by_stream(events).values()
+        self.assertEqual(pulled, rows)
+        return types, rows
+
+    def url_preview_then_pull(self, body, fmt):
+        mock = self.tls_mock(body)
+
+        def run_of(columns, run):
+            for path in self.out.iterdir():
+                path.unlink()
+            return self.run_to_end(self.url_input(mock, fmt, columns, **run))
+
+        return self.preview_then_pull(run_of)
+
+    def as_each_format(self, table):
+        """The table as a csv, a newline-delimited json and a parquet file."""
+        import io
+
+        rows, parquet = table.to_pylist(), io.BytesIO()
+        pq.write_table(table, parquet)
+        csv = "\n".join([",".join(table.column_names), *(",".join(str(v) for v in row.values()) for row in rows)])
+        return {"csv": csv.encode() + b"\n", "json": b"".join(json.dumps(row).encode() + b"\n" for row in rows), "parquet": parquet.getvalue()}
+
+    def items_mock(self, items):
+        return self.api(lambda *_: (200, {}, {"items": items}))
+
+    def assert_left_out(self, events, stderr, secrets, rows):
+        _, staged, omitted = self.previewed(events, stderr)
+        self.assertEqual(omitted, ["note"], stderr)
+        self.assertEqual(staged, rows)
+        self.assert_not_said(stderr, secrets)
+        self.assert_not_said(json.dumps(events), secrets)
+        for path in self.out.iterdir():
+            self.assert_not_said(str(pq.read_table(path).to_pydict()), secrets)
+
+
+@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
+class ChildContractTests(ChildCase):
     def test_the_first_line_is_the_protocol_and_the_last_is_done(self):
         events, _ = self.run_to_end(self.run_input())
         self.assertEqual(events[0], {"type": "started", "version": 3})
@@ -700,16 +1014,6 @@ class ChildContractTests(unittest.TestCase):
         self.assertEqual(events[1]["ranges"][-1]["to"], "2000-01-20T00:00:00Z")
         ids = sorted(row["id"] for _, o in self.objects(events) for row in pq.read_table(o["path"]).to_pylist())
         self.assertEqual(ids, [3, 4])  # the rows of 2000-01-12 and 2000-01-17
-
-    def deaf_run(self, at, arrow=False, ends=True, kind="timestamptz", settings=None, **over):
-        """The `deaf` built-in's events and the rows it staged, each as (id, the window it was asked for)."""
-        columns = [{"name": "id", "type": "number"}, {"name": (settings or {}).get("name", "at"), "type": kind}, {"name": "asked", "type": "string"}]
-        stream = self.stream("rows", type=columns, **over)
-        for path in self.out.iterdir():
-            path.unlink()
-        events, stderr = self.run_to_end(self.run_input("deaf", settings={"at": at, "arrow": arrow, "ends": ends, **(settings or {})}, streams=[stream]))
-        rows = [(int(row["id"]), row["asked"]) for table in self.staged_tables(events) for row in table.to_pylist()]
-        return events, sorted(rows), stderr
 
     def test_a_first_pull_keeps_every_older_row_and_none_at_or_past_as_of(self):
         at = ["1999-01-01T00:00:00+00:00", "2000-02-29T23:59:59+00:00", "2000-03-01T00:00:00+00:00", "2000-03-02T00:00:00+00:00", "null"]
@@ -855,14 +1159,6 @@ class ChildContractTests(unittest.TestCase):
                 Path(obj["path"]).unlink()
         self.assertEqual(outcomes, {"any": "connected", "public": "refused"})
 
-    def typed_run(self, **settings):
-        columns = [("id", "number"), ("qty", "number"), ("updated_at", "timestamptz"), ("seen", "timestamp")]
-        stream = self.stream("items", type=[{"name": n, "type": t} for n, t in columns])
-        return self.run_input("typed", settings=settings, streams=[stream])
-
-    def staged_tables(self, events):
-        return [pq.read_table(o["path"]) for _, o in self.objects(events)]
-
     def test_only_the_declared_fields_are_staged_hinted_to_their_declared_types(self):
         for arrow in (False, True):
             for path in self.out.iterdir():
@@ -911,11 +1207,6 @@ class ChildContractTests(unittest.TestCase):
         events, _ = self.run_to_end(self.run_input("plain", streams=[self.stream("events")]))
         self.assertEqual([e["type"] for e in events], ["started", "planned", "range_complete", "finished"])
         self.assertEqual(events[1]["key"], None)
-
-    def docs_run(self, meta, arrow):
-        columns = [("id", "number"), ("meta", meta), ("tags", meta)]
-        stream = self.stream("docs", type=[{"name": n, "type": t} for n, t in columns])
-        return self.run_input("nested", settings={"arrow": arrow}, streams=[stream])
 
     def test_a_nested_value_declared_string_is_staged_as_its_json_text_by_dicts_and_arrow_alike(self):
         staged = {}
@@ -1001,7 +1292,6 @@ class ChildContractTests(unittest.TestCase):
             self.assertTrue(path.lstat().st_mode & 0o020, f"{path} is not group-writable")
         self.assertLess(max(len(path.relative_to(self.staging).parts) for path in found), 16, "well under the host's 32 levels")
 
-
     def test_sigterm_cancels_the_run_with_a_cancelled_line_and_leaves_no_scratch_directory(self):
         fifo = self.root / "ready"
         os.mkfifo(fifo)
@@ -1034,1071 +1324,6 @@ class ChildContractTests(unittest.TestCase):
         child.stdout.close()  # Publisher gone
         self.assertIsNotNone(child.wait(15), "the child leaves on its own, under uv as under Python run directly")
         self.assertEqual(self.leftovers(), [])
-
-    # --- the built-in sources (builtin:<name>) against a mock of each upstream: the real child, every event validated
-
-    def column_stream(self, name, columns, **over):
-        return self.stream(name, type=[{"name": n, "type": t} for n, t in columns], **over)
-
-    def rows_by_stream(self, events):
-        rows = {}
-        for event, obj in self.objects(events):
-            rows.setdefault(event["stream"], []).extend(pq.read_table(obj["path"]).to_pylist())
-        return rows
-
-    def assert_clean(self, events, stderr=""):
-        """Nothing failed: in particular no stream fails type-mismatch on the built-in's own fixture."""
-        self.assertEqual([e for e in events if e.get("code") == "type-mismatch"], [], stderr)
-        self.assertEqual([e for e in events if e["type"] == "stream_failed" or e.get("outcome") == "failed"], [], stderr)
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
-
-    def serve(self, mock):
-        self.addCleanup(mock.stop)
-        return mock
-
-    def tls_server(self, respond):
-        """An https server on loopback whose certificate the child trusts through REQUESTS_CA_BUNDLE."""
-        key, cert = self.root / "key.pem", self.root / "cert.pem"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
-        mock = self.serve(Served(respond, str(cert), str(key)))
-        self.child_env["REQUESTS_CA_BUNDLE"] = str(cert)
-        return mock
-
-    def tls_mock(self, body):
-        hits, queries = [], []
-
-        def respond(path, query, headers):
-            hits.append(path)
-            queries.append(query)
-            if mock.redirect:
-                return 302, {"Location": mock.redirect}, b""
-            return mock.status, {"Content-Type": "application/octet-stream"}, body
-
-        mock = self.tls_server(respond)
-        mock.hits, mock.queries, mock.status, mock.redirect = hits, queries, 200, None
-        return mock
-
-    def url_files(self):
-        """Each format's fixture: its bytes, the declared types of its columns, and what the child stages for it."""
-        import io
-
-        import openpyxl
-        import pyarrow as pa
-
-        csv = b"id,name,amount,active,joined,seen\n1,ann,1.5,true,2024-01-02,2024-01-02 03:04:05\n2,bob,2,false,2024-01-03,2024-01-03 04:05:06\n3,,,true,,\n"
-        ndjson = b'{"id":1,"name":"ann","tags":["a","b"],"meta":{"k":1},"active":true}\n{"id":2,"name":"bob","tags":[],"meta":{},"active":false}\n{"id":3}\n'
-        table = pa.table({
-            "id": pa.array([1, 2, 3], pa.int64()),
-            "name": pa.array(["ann", "bob", None]).dictionary_encode(),
-            "active": pa.array([True, False, None]),
-            "joined": pa.array([date(2024, 1, 2), date(2024, 1, 3), None], pa.date32()),
-            "seen": pa.array([datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), datetime(2024, 1, 3, 4, 5, 6, tzinfo=UTC), None], pa.timestamp("us", "UTC")),
-            "price": pa.array([Decimal("1.50"), Decimal("2.25"), None], pa.decimal128(10, 2)),
-            "small": pa.array([1, 2, None], pa.int8()),
-            "meta": pa.array([{"k": 1}, {"k": 2}, None]),
-            "tags": pa.array([["a"], [], None]),
-        })
-        parquet = io.BytesIO()
-        pq.write_table(table, parquet)
-        book = openpyxl.Workbook()
-        book.active.append(["id", "name", "amount", "when"])
-        book.active.append([1, "ann", 1.5, datetime(2024, 1, 2, 3, 4, 5)])
-        book.active.append([2, "bob", 2, datetime(2024, 1, 3, 4, 5, 6)])
-        xlsx = io.BytesIO()
-        book.save(xlsx)
-        return {
-            "csv": (csv, [("id", "number"), ("name", "string"), ("amount", "number"), ("active", "boolean"), ("joined", "date"), ("seen", "timestamp")], [
-                {"id": 1.0, "name": "ann", "amount": 1.5, "active": True, "joined": date(2024, 1, 2), "seen": datetime(2024, 1, 2, 3, 4, 5)},
-                {"id": 2.0, "name": "bob", "amount": 2.0, "active": False, "joined": date(2024, 1, 3), "seen": datetime(2024, 1, 3, 4, 5, 6)},
-                {"id": 3.0, "name": "", "amount": None, "active": True, "joined": None, "seen": None},  # a text column keeps an empty field as text
-            ]),
-            "json": (ndjson, [("id", "number"), ("name", "string"), ("tags", "string"), ("meta", "string"), ("active", "boolean")], [
-                {"id": 1.0, "name": "ann", "tags": '["a","b"]', "meta": '{"k":1}', "active": True},
-                {"id": 2.0, "name": "bob", "tags": "[]", "meta": "{}", "active": False},
-                {"id": 3.0, "name": None, "tags": None, "meta": None, "active": None},
-            ]),
-            "parquet": (parquet.getvalue(), [("id", "number"), ("name", "string"), ("active", "boolean"), ("joined", "date"), ("seen", "timestamptz"), ("price", "number"), ("small", "number"), ("meta", "string"), ("tags", "string")], [
-                {"id": 1.0, "name": "ann", "active": True, "joined": date(2024, 1, 2), "seen": datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), "price": 1.5, "small": 1.0, "meta": '{"k":1}', "tags": '["a"]'},
-                {"id": 2.0, "name": "bob", "active": False, "joined": date(2024, 1, 3), "seen": datetime(2024, 1, 3, 4, 5, 6, tzinfo=UTC), "price": 2.25, "small": 2.0, "meta": '{"k":2}', "tags": "[]"},
-                {"id": 3.0, "name": None, "active": None, "joined": None, "seen": None, "price": None, "small": None, "meta": None, "tags": None},
-            ]),
-            "xlsx": (xlsx.getvalue(), [("id", "number"), ("name", "string"), ("amount", "number"), ("when", "timestamp")], [
-                {"id": 1.0, "name": "ann", "amount": 1.5, "when": datetime(2024, 1, 2, 3, 4, 5)},
-                {"id": 2.0, "name": "bob", "amount": 2.0, "when": datetime(2024, 1, 3, 4, 5, 6)},
-            ]),
-        }
-
-    def url_input(self, mock, fmt, columns, **over):
-        return self.run_input("url", settings={"url": f"{mock.base}/data", "format": fmt}, streams=[self.column_stream("file", columns)], **over)
-
-    def test_the_url_source_plans_one_replace_range_and_stages_each_format_under_its_declared_types(self):
-        for fmt, (body, columns, expected) in self.url_files().items():
-            for path in self.out.iterdir():
-                path.unlink()
-            mock = self.tls_mock(body)
-            events, stderr = self.run_to_end(self.url_input(mock, fmt, columns))
-            self.assert_clean(events, f"{fmt}: {stderr}")
-            (plan,) = [e for e in events if e["type"] == "planned"]
-            self.assertEqual((plan["stream"], plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("file", "replace", None, None, 1), fmt)
-            self.assertEqual(self.rows_by_stream(events)["file"], expected, fmt)
-            self.assertEqual(mock.hits, ["/data"], fmt)
-            self.assertEqual(self.leftovers(), [], f"{fmt}: the download is scratch, removed with it")
-
-    def test_dlt_keeps_no_trace_and_no_file_under_staging_holds_the_address(self):
-        # A failed fetch is where it would land: the extract step's trace stays (normalize never runs to replace it) with the
-        # resolved config and the transport's error text, which holds the url's path and query.
-        for status in (200, 404, 503):
-            with self.subTest(status=status):
-                self.assert_no_address_or_trace_on_disk(status)
-
-    def assert_no_address_or_trace_on_disk(self, status):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        mock.status = status
-        run = self.url_input(mock, "csv", columns)
-        run["settings"]["url"] = f"{mock.base}/TOKENINURL"
-        # Every removal of a tree (a range's dlt directory, then the whole scratch) is scanned first: for the path, and
-        # for a trace.pickle, which dlt fills with the config values it resolved and writes group-readable.
-        hook = self.root / f"hook{status}"
-        hook.mkdir()
-        leaks = self.root / f"leaks{status}.log"
-        (hook / "sitecustomize.py").write_text(
-            "import os, shutil\n"
-            "_real = shutil.rmtree\n"
-            "def _scan(path):\n"
-            "    token = os.environ['LEAK_TOKEN'].encode()\n"
-            "    for base, dirs, files in os.walk(path):\n"
-            "        for name in dirs + files:\n"
-            "            full = os.path.join(base, name)\n"
-            "            if name == 'trace.pickle' or token in full.encode() or (os.path.isfile(full) and token in open(full, 'rb').read()):\n"
-            "                open(os.environ['LEAK_LOG'], 'a').write(full + '\\n')\n"
-            "def rmtree(path, *args, **kwargs):\n"
-            "    _scan(path)\n"
-            "    return _real(path, *args, **kwargs)\n"
-            "shutil.rmtree = rmtree\n"
-        )
-        self.child_env.update(PYTHONPATH=str(hook), LEAK_TOKEN="TOKENINURL", LEAK_LOG=str(leaks))
-        events, stderr = self.run_to_end(run)
-        if status == 200:
-            self.assert_clean(events, stderr)
-        else:
-            code = "source-inaccessible" if status == 404 else "source-error"
-            self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", code), ("finished", None)])
-        self.assertNotIn("TOKENINURL", json.dumps(events))
-        self.assertEqual(leaks.read_text() if leaks.exists() else "", "", "dlt left a trace or the address in a file under staging.dir")
-        for path in self.staging.rglob("*"):
-            if path.is_file():
-                self.assertNotIn(b"TOKENINURL", path.read_bytes(), str(path))
-
-    def test_options_reach_the_url_source_through_run_input_and_a_refused_one_fails_the_run(self):
-        mock = self.tls_mock(b"junk\n1;a\n2;b\n")
-        columns = [("column_0", "number"), ("column_1", "string")]
-        run = self.url_input(mock, "csv", columns)
-        run["settings"]["options"] = {"delimiter": ";", "skip": 1, "header": False}
-        events, stderr = self.run_to_end(run)
-        self.assert_clean(events, stderr)
-        self.assertEqual(self.rows_by_stream(events)["file"], [{"column_0": 1.0, "column_1": "a"}, {"column_0": 2.0, "column_1": "b"}])
-        for bad in ({"skip": -1}, {"unknown": 1}, {"header": "yes"}, ["header"]):
-            run["settings"]["options"] = bad
-            events, _ = self.run_to_end(run)
-            self.assertEqual([(e["type"], e.get("code")) for e in events], [("started", None), ("finished", "source-error")], bad)
-        self.assertEqual(mock.hits, ["/data"], "only the valid run fetched")
-
-    def test_a_download_that_would_pass_staging_max_bytes_fails_staging_full(self):
-        mock = self.tls_mock(b"id,pad\n" + b"".join(b"%d,%s\n" % (i, b"x" * 90) for i in range(220_000)))  # about 20 MiB
-        run = self.url_input(mock, "csv", [("id", "number"), ("pad", "string")])
-        run["staging"]["maxBytes"] = 4 << 20
-        events, _ = self.run_to_end(run)
-        failure = [e for e in events if e["type"] == "stream_failed"]
-        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "staging-full")], events)
-        self.assertEqual(self.objects(events), [])
-
-    def test_a_file_that_decodes_to_far_more_than_it_weighs_fails_stream_too_large_inside_the_memory_bound(self):
-        import pyarrow as pa
-
-        # What a child holds before it reads, measured by a probe source in a run of its own: the bound is that plus url.MEMORY_BYTES of headroom.
-        events, _ = self.run_to_end(self.run_input("vmprobe", streams=[self.column_stream("probe", [("vm", "number")])]))
-        entry = int(self.rows_by_stream(events)["probe"][0]["vm"])
-        for path in self.out.iterdir():
-            path.unlink()
-        value = pa.array(["x" * (400 << 20)])
-        buffer = io.BytesIO()
-        pq.write_table(pa.table({f"c{i}": value for i in range(8)}), buffer, compression="zstd")
-        del value
-        self.assertLess(len(buffer.getvalue()), 1 << 20)  # eight 400 MiB strings, in well under a megabyte
-        mock = self.tls_mock(buffer.getvalue())
-        run = self.url_input(mock, "parquet", [(f"c{i}", "string") for i in range(8)])
-        child = self.start(run)
-        events = self.events(child)
-        child.stdin.close()
-        _, _, usage = os.wait4(child.pid, 0)
-        failure = [e for e in events if e["type"] == "stream_failed"]
-        self.assertEqual([(f["stream"], f["code"]) for f in failure], [("file", "stream-too-large")], events)
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"})
-        # Resident memory is within virtual size, which the bound holds under what the process had plus 3 GiB (Linux reports KiB); unbounded this file takes several times that.
-        self.assertLess(usage.ru_maxrss * 1024, entry + (3 << 30) + (256 << 20), "the child's peak resident memory passed what the address-space bound allows")
-
-    def test_the_public_network_refuses_a_url_that_resolves_to_a_private_address_before_any_request(self):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        events, stderr = self.run_to_end(self.url_input(mock, "csv", columns, network="public"))
-        failure = [e for e in events if e["type"] == "stream_failed"]
-        self.assertEqual([(f["stream"], f["code"], f["detail"]) for f in failure], [("file", "source-address-refused", f"127.0.0.1:{mock.port}")], events)
-        self.assertEqual(mock.hits, [])
-        self.assertEqual(stderr.count("network guard: refused"), 1, "the refusal was tried again: " + stderr)
-
-    def test_a_source_that_is_not_a_built_in_fails_the_run_before_any_stream_is_planned(self):
-        for source in ("builtin:nope", "builtin:../x", "builtin:../sources/url", "builtin:url.py", "builtin:", "url", "url.py:url"):
-            code, stderr = self.refused_run(self.run_input(source="url", streams=[self.stream("file")]) | {"source": source})
-            self.assertEqual(code, "source-error", source)
-            self.assertIn("built", stderr, source)
-            self.assertEqual(list(self.out.iterdir()), [], source)
-
-    def test_dlts_own_plugins_are_not_loaded_by_a_run(self):
-        site, marker = self.root / "site", self.root / "plugin-imported"
-        info = site / "plug_dlt-1.dist-info"
-        info.mkdir(parents=True)
-        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: plug_dlt\nVersion: 1\n")
-        (info / "entry_points.txt").write_text("[dlt]\nplug = plug_mod:run\n")
-        (site / "plug_mod.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
-        self.child_env["PYTHONPATH"] = str(site)
-        events, stderr = self.run_to_end(self.run_input())
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "done"}, stderr)
-        self.assertFalse(marker.exists(), "a package's `dlt` entry point ran in the child")
-
-    def refused_run(self, run):
-        """The code and stderr of a run the child fails before it plans a stream; its `finished` carries nothing but the code."""
-        events, stderr = self.run_to_end(run)
-        self.assertEqual([e["type"] for e in events], ["started", "finished"], stderr)
-        self.assertEqual(events[-1], {"type": "finished", "outcome": "failed", "code": events[-1].get("code")})
-        return events[-1]["code"], stderr
-
-    # --- the rest_api source
-
-    ISSUE_COLUMNS = [("id", "string"), ("title", "string"), ("updated_at", "timestamptz")]
-
-    def api(self, respond):
-        """A TLS server over `respond(query, headers, mock)`; `mock.lines` and `mock.bodies` are what it was sent."""
-
-        def answer(path, query, headers):
-            status, sent, body = respond(query, headers, mock)
-            return status, sent, body if isinstance(body, bytes) else json.dumps(body).encode()
-
-        mock = self.tls_server(answer)
-        return mock
-
-    def rest_run(self, mock, settings, columns, *, credential=None, secrets=None, run=None, **stream):
-        settings = {"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}
-        credential = {} if credential is None else {"credential": {"hosts": [f"127.0.0.1:{mock.port}"], "auth": credential}, "secrets": secrets}
-        for path in self.out.iterdir():
-            path.unlink()
-        return self.run_to_end(self.run_input("rest_api", streams=[self.column_stream("rows", columns, **stream)], settings=settings, **credential, **(run or {})))
-
-    def test_a_secret_used_as_a_column_name_or_path_of_the_settings_is_not_printed(self):
-        mock = self.api(lambda *_: (200, {}, {"items": []}))
-        secrets = {"token": "k3y 0123/+&=abc"}
-        sent = quote(secrets["token"], safe="")  # a form of it, since the harness keeps the value itself off stdin
-        for entry, said in (({sent: "a b"}, "settings.columns.*** is malformed"), ({"id": f"{sent} x"}, "settings.columns.id is malformed")):
-            with self.subTest(said):
-                events, stderr = self.rest_run(mock, {"columns": entry}, [("id", "number")], credential={"type": "bearer"}, secrets=secrets)
-                self.assertIn(said, stderr)
-                self.assert_not_said(stderr + json.dumps(events), secrets)
-
-    def rows_and_codes(self, events):
-        return self.rows_by_stream(events).get("rows", []), [e["code"] for e in events if e["type"] == "stream_failed"]
-
-    def test_the_issue_tracker_tag_pages_a_graphql_query_and_keeps_offset_and_millisecond_rows(self):
-        query = """query($after: String) {
-  issues(after: $after, filter: { updatedAt: { gte: "{incremental.start_value}" } }) {
-    nodes { id title updatedAt } pageInfo { endCursor hasNextPage }
-  }
-}"""
-        stamps = [
-            "1999-12-31T23:59:59Z",  # before the window, and kept by a first pull
-            "2000-02-25T23:00:00-02:00",  # in it, though its text sorts before the bound's
-            "2000-02-26T00:00:00.500Z",  # the same, by milliseconds
-            "2000-03-01T01:00:00+02:00",  # before asOf, though its text sorts after it
-            "2000-03-01T00:00:00Z",  # at asOf
-        ]
-        nodes = [{"id": str(i), "title": f"t{i}", "updatedAt": at} for i, at in enumerate(stamps)]
-
-        def respond(_query, headers, mock):
-            after = json.loads(mock.bodies[-1])["variables"].get("after")
-            some = nodes[:2] if after is None else nodes[2:]
-            return 200, {}, {"data": {"issues": {"nodes": some, "pageInfo": {"endCursor": "c1" if after is None else "c2", "hasNextPage": after is None}}}}
-
-        mock = self.api(respond)
-        settings = {
-            "base_url": f"{mock.base}/",
-            "path": "graphql",
-            "method": "POST",
-            "json": {"query": query, "variables": {"first": 100}},
-            "data_selector": "data.issues.nodes",
-            "columns": {"updated_at": "updatedAt"},
-            "primary_key": ["id"],
-            "cursor": "updated_at",
-            "paginator": {"type": "cursor", "cursor_path": "data.issues.pageInfo.endCursor", "cursor_body_path": "variables.after", "has_more_path": "data.issues.pageInfo.hasNextPage"},
-        }
-        events, stderr = self.rest_run(mock, settings, self.ISSUE_COLUMNS, credential={"type": "bearer"}, secrets={"token": TOKEN}, boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")
-        self.assert_clean(events, stderr)
-        (plan,) = [e for e in events if e["type"] == "planned"]
-        self.assertEqual((plan["mode"], plan["cursor"], plan["key"], len(plan["ranges"])), ("merge", "updated_at", ["id"], 1))
-        rows, _ = self.rows_and_codes(events)
-        self.assertEqual([row["id"] for row in rows], ["1", "2", "3"])
-        self.assertEqual(rows[1], {"id": "2", "title": "t2", "updated_at": datetime(2000, 2, 26, 0, 0, 0, 500000, tzinfo=UTC)})
-        sent = query.replace("{incremental.start_value}", "2000-02-25T23:59:59Z")
-        self.assertEqual(mock.lines, ["POST /graphql", "POST /graphql"])
-        self.assertEqual([json.loads(body) for body in mock.bodies], [{"query": sent, "variables": {"first": 100}}, {"query": sent, "variables": {"first": 100, "after": "c1"}}])
-        del mock.bodies[:]
-        events, stderr = self.rest_run(mock, settings, self.ISSUE_COLUMNS, credential={"type": "bearer"}, secrets={"token": TOKEN})
-        self.assert_clean(events, stderr)
-        self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], ["0", "1", "2", "3"], "a first pull is one range with no lower bound")
-        self.assertIn("1970-01-01T00:00:00Z", json.loads(mock.bodies[0])["query"])
-
-    def test_a_coarser_cursor_format_widens_the_request_and_the_rows_outside_the_range_are_dropped(self):
-        stamps = ["2000-02-25T23:59:59Z", "2000-02-26T00:00:00Z", "2000-03-01T11:00:00Z", "2000-03-01T12:00:00Z"]
-        mock = self.api(lambda *_: (200, {}, {"items": [{"id": i, "at": at} for i, at in enumerate(stamps)]}))
-        settings = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until", "cursor_format": "date"}
-        for path in self.out.iterdir():
-            path.unlink()
-        events, stderr = self.run_to_end(self.run_input("rest_api", asOf="2000-03-01T12:00:00Z", settings={"base_url": mock.base, "path": "data", "data_selector": "items", "paginator": {"type": "single_page"}, **settings}, streams=[self.column_stream("rows", [("id", "number"), ("at", "timestamptz")], boundary="2000-02-26T01:00:00Z", cursorType="timestamptz")]))
-        self.assert_clean(events, stderr)
-        self.assertEqual(mock.lines, ["GET /data?since=2000-02-24&until=2000-03-03"])
-        self.assertEqual([row["id"] for row in self.rows_and_codes(events)[0]], [1.0, 2.0])
-
-    def test_a_built_in_guesses_no_time_zone_in_any_format(self):
-        bare, offset = "2024-01-02T03:04:05", "2024-01-02T03:04:05+02:00"
-        passing = [
-            ("local", "timestamp", bare, datetime(2024, 1, 2, 3, 4, 5)),
-            ("instant", "timestamptz", offset, datetime(2024, 1, 2, 1, 4, 5, tzinfo=UTC)),
-            ("day", "date", "2024-01-02T00:00:00", date(2024, 1, 2)),
-            ("utc_day", "date", "2024-01-02T00:00:00Z", date(2024, 1, 2)),
-        ]
-        failing = [[("at", "timestamp", offset, None)], [("at", "timestamptz", bare, None)]]
-
-        def parquet(values):
-            import pyarrow as pa
-
-            sink = io.BytesIO()
-            pq.write_table(pa.table({name: [datetime.fromisoformat(value)] for name, value in values.items()}), sink)
-            return sink.getvalue()
-
-        formats = {
-            "json": lambda values: (json.dumps(values) + "\n").encode(),
-            "csv": lambda values: f"{','.join(values)}\n{','.join(values.values())}\n".encode(),
-            "parquet": parquet,
-        }
-        for source in (*formats, "rest_api"):
-            for cases in (passing, *failing):
-                with self.subTest(source=source, column=cases[0][:3]):
-                    values = {name: value for name, _, value, _ in cases}
-                    columns = [(name, kind) for name, kind, _, _ in cases]
-                    for path in self.out.iterdir():
-                        path.unlink()
-                    if source == "rest_api":
-                        mock = self.api(lambda *_: (200, {}, {"items": [values]}))
-                        events, stderr = self.rest_run(mock, {}, columns)
-                        rows = self.rows_and_codes(events)[0]
-                    else:
-                        mock = self.tls_mock(formats[source](values))
-                        events, stderr = self.run_to_end(self.url_input(mock, source, columns))
-                        rows = self.rows_by_stream(events).get("file", [])
-                    codes = [e["code"] for e in events if e["type"] == "stream_failed"]
-                    if cases is passing:
-                        self.assertEqual((rows, codes), ([{name: found for name, _, _, found in cases}], []), stderr)
-                    else:
-                        self.assertEqual((rows, codes), ([], ["type-mismatch"]), stderr)
-                        self.assertIn("declare it `timestamp" + ("`" if cases[0][1] == "timestamptz" else "tz`"), stderr)
-        body, columns, _ = self.url_files()["xlsx"]  # a workbook's times hold no offset
-        for path in self.out.iterdir():
-            path.unlink()
-        events, stderr = self.run_to_end(self.url_input(self.tls_mock(body), "xlsx", [(name, "timestamptz" if kind == "timestamp" else kind) for name, kind in columns]))
-        self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
-        self.assertIn("declare it `timestamp`", stderr)
-
-    def test_a_first_pull_of_a_number_cursor_that_is_milliseconds_fails_whether_or_not_an_end_is_sent(self):
-        def respond(query, headers, mock):
-            until = query.get("until")
-            return 200, {}, {"items": [{"id": 1, "at": 951000000000}] if until is None or 951000000000 < int(until) else []}
-
-        mock = self.api(respond)
-        for extra in ({}, {"cursor_end_param": "until"}):
-            with self.subTest(extra):
-                events, stderr = self.rest_run(mock, {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", **extra}, [("id", "number"), ("at", "number")])
-                self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
-        mock = self.api(lambda *_: (200, {}, {"items": [{"id": 1, "at": 951868801}]}))  # a second past asOf
-        events, stderr = self.rest_run(mock, {"cursor": "at", "primary_key": ["id"], "cursor_param": "since"}, [("id", "number"), ("at", "number")])
-        self.assert_clean(events, stderr)
-        self.assertEqual((self.rows_and_codes(events), len([e for e in events if e["type"] == "range_complete"])), (([], []), 1))
-
-    def test_a_replace_keyed_by_a_primary_key_keeps_every_row(self):
-        mock = self.api(lambda *_: (200, {}, {"items": [{"id": 1, "note": "a"}]}))
-        events, stderr = self.rest_run(mock, {"primary_key": ["id"]}, [("id", "number"), ("note", "string")])
-        self.assert_clean(events, stderr)
-        (plan,) = [e for e in events if e["type"] == "planned"]
-        self.assertEqual((plan["mode"], plan["cursor"], plan["key"]), ("replace", None, ["id"]))
-        self.assertEqual(self.rows_and_codes(events)[0], [{"id": 1.0, "note": "a"}])
-
-    def test_a_rest_api_pull_fails_by_the_code_of_what_went_wrong_and_stages_nothing(self):
-        other = self.api(lambda *_: (200, {}, {"items": []}))
-        cases = [
-            ("unauthorized", (401, {}, {}), {}, "credential-rejected"),
-            ("forbidden", (403, {}, {}), {}, "source-inaccessible"),
-            ("not found", (404, {}, {}), {}, "source-inaccessible"),
-            ("rate limited", (403, {"Retry-After": "1"}, {}), {}, "source-error"),
-            ("too many requests", (429, {"Retry-After": "1"}, {}), {}, "source-error"),
-            ("only an error", (200, {}, {"error": "no"}), {}, "source-error"),
-            ("a null list", (200, {}, {"items": None}), {}, "source-error"),
-            ("a 204", (204, {}, b""), {}, "source-error"),
-            ("a repeated next link", (200, {}, {"items": [{"id": 1}], "next": "/data"}), {"paginator": {"type": "json_link", "next_url_path": "next"}}, "source-error"),
-            ("a next link to another host", (200, {}, {"items": [], "next": f"{other.base}/data"}), {"paginator": {"type": "json_link", "next_url_path": "next"}}, "credential-host-refused"),
-            ("two fields for one column", (200, {}, {"items": [{"updated_at": 1, "updatedAt": 2}]}), {}, "type-mismatch"),
-        ]
-        for label, answer, settings, code in cases:
-            with self.subTest(label):
-                mock = self.api(lambda *_: answer)
-                events, stderr = self.rest_run(mock, settings, [("id", "number"), ("updated_at", "number")])
-                self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
-                self.assertEqual(list(self.out.iterdir()), [])
-        self.assertEqual(other.lines, [])
-        for answer in ((200, {}, {"total": 0}), (200, {}, {"items": None}), (204, {}, b"")):
-            mock = self.api(lambda *_, answer=answer: answer)
-            events, stderr = self.rest_run(mock, {"missing_is_empty": True}, [("id", "number")])
-            self.assert_clean(events, stderr)
-            self.assertEqual(self.rows_and_codes(events), ([], []))
-
-    def test_the_contracts_name_pattern_is_the_childs(self):
-        stream = schemas()["RunInputStream"]["properties"]
-        for name in (stream["name"], stream["type"]["items"]["properties"]["name"]):
-            self.assertEqual(name["pattern"], dlt_sync.IDENTIFIER.pattern)
-
-    def test_a_pull_with_no_boundary_whose_rows_all_lack_the_cursor_fails_naming_it(self):
-        cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
-        columns = [("id", "number"), ("at", "timestamptz")]
-        for nulls in ([{"id": 1, "stamp": "2000-01-03T00:00:00Z"}], [{"id": 1, "at": None}, {"id": 2}]):
-            mock = self.api(lambda *_: (200, {}, {"items": nulls}))
-            events, stderr = self.rest_run(mock, cursor, columns)
-            self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
-            self.assertIn("no row has a value for the cursor at", stderr)
-            # With a boundary, rows with no cursor may be all that a quiet hour holds.
-            events, stderr = self.rest_run(mock, cursor, columns, boundary="2000-02-29T00:00:00Z", cursorType="timestamptz")
-            self.assert_clean(events, stderr)
-            self.assertEqual(self.rows_and_codes(events)[0], [{"id": float(row["id"]), "at": None} for row in nulls])
-        # One value in one range of eight is enough, and so is no row at all.
-        for items in ([{"id": 1, "at": "2000-01-03T00:00:00Z"}, {"id": 2}], []):
-            mock = self.api(lambda query, *_: (200, {}, {"items": items if len(mock.lines) == 1 else items[1:]}))
-            events, stderr = self.rest_run(mock, cursor, columns)
-            self.assert_clean(events, stderr)
-            self.assertEqual(len([e for e in events if e["type"] == "range_complete"]), 8)
-
-    def test_a_built_ins_value_that_does_not_fit_is_not_told_of_an_add_map(self):
-        for items, columns, fix in (
-            ([{"id": "x"}], [("id", "number")], "(fix: declare a type that holds the value (`string` takes any scalar))"),
-            ([{"other": 1}], [("id", "number")], "(fix: point data_selector at the rows, or name their fields in columns)"),
-            ([1], [("id", "number")], "(fix: point data_selector at the rows)"),
-            ([], [(f"c{i}", "number") for i in range(301)], "over the limit of 300"),
-        ):
-            with self.subTest(fix):
-                events, stderr = self.rest_run(self.api(lambda *_: (200, {}, {"items": items})), {}, columns)
-                self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
-                self.assertIn(fix, stderr)
-                self.assertNotIn("add_map", stderr)
-
-    def test_a_url_pull_fails_by_the_code_of_what_went_wrong_and_says_why_but_not_the_address(self):
-        path = "/data?sig=0123456789abcdef"
-        cases = [
-            ((401, {}, b""), "csv", "credential-rejected", "the source answered 401"),
-            ((404, {}, b""), "csv", "source-inaccessible", "the source answered 404"),
-            ((429, {}, b""), "csv", "source-error", "the source answered 429"),
-            ((200, {"Content-Encoding": "gzip"}, gzip.compress(b"id\n1\n")[:-1]), "csv", "source-error", "could not be downloaded whole (ChunkedEncodingError) (fix: run again"),
-            ((200, {}, b'id\n1\n"2\n'), "csv", "source-error", "the file ends inside a quoted field"),
-            ((200, {}, b"id\n1\n2,LEAK\n"), "csv", "source-error", "the file is not the CSV its options describe"),
-            ((200, {}, ("id," + ",".join(f"c{i}" for i in range(300))).encode()), "csv", "stream-too-large", "the file has over 300 columns (fix: publish a file with fewer columns)"),
-            ((200, {}, b"key\n1\n"), "csv", "type-mismatch", "the file holds none of the declared columns"),
-            ((200, {}, b'[{"id": 1}, {"key": 2}]'), "json", "type-mismatch", "a row holds none of the declared columns"),
-            ((200, {}, b'[{"id": NaN}]'), "json", "source-error", "NaN is not JSON"),
-        ]
-        for answer, fmt, code, said in cases:
-            with self.subTest(said):
-                mock = self.tls_server(lambda *_, answer=answer: answer)
-                secrets = {"url": mock.base + path}
-                run = self.url_input(mock, fmt, [("id", "number")], credential={"hosts": [f"127.0.0.1:{mock.port}"], "auth": {"type": "url"}}, secrets=secrets)
-                del run["settings"]["url"]
-                events, stderr = self.run_to_end(run)
-                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], [code], stderr)
-                self.assertIn(said, stderr)
-                self.assertNotIn("LEAK", stderr)
-                self.assert_not_said(stderr + json.dumps(events), secrets)
-                self.assertEqual(list(self.out.iterdir()), [])
-
-    def test_each_rest_api_auth_types_secret_fails_in_a_row_and_is_said_nowhere(self):
-        """The secret sent is echoed in a row, then in the body of an error, then in a next link, which alone stages."""
-
-        def respond(query, headers, mock):
-            if mock.lines[-1].startswith("POST /token"):
-                return 200, {}, {"access_token": ISSUED, "expires_in": 3600}
-            said = f"{headers.get('Authorization') or headers.get('X-Api-Key') or ''} {mock.lines[-1]}"
-            if headers.get("Authorization", "").startswith("Basic "):
-                said += " " + base64.b64decode(headers["Authorization"][6:]).decode()
-            if mock.mode == "row":
-                return 200, {}, {"items": [{"id": 1, "note": said}]}
-            if mock.mode == "error":
-                return 400, {}, {"error": said}
-            return 200, {}, {"items": [{"id": 1, "note": "n"}], "next": None if "page=2" in mock.lines[-1] else f"/data?page=2&echo={quote(said, safe='')}"}
-
-        mock = self.api(respond)
-        for auth, secrets in (
-            ({"type": "bearer"}, {"token": TOKEN}),
-            ({"type": "api_key", "name": "X-Api-Key", "location": "header"}, {"apiKey": TOKEN}),
-            ({"type": "api_key", "name": "key", "location": "query"}, {"apiKey": "k3y 0123/+&=abc"}),
-            ({"type": "http_basic"}, {"username": "user-0123456789", "password": "pass-0123456789"}),
-            ({"type": "oauth2_client_credentials", "accessTokenUrl": f"{mock.base}/token"}, {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}),
-        ):
-            for mock.mode in ("row", "error", "next"):
-                with self.subTest(auth=auth, mode=mock.mode):
-                    events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link", "next_url_path": "next"}}, [("id", "number"), ("note", "string")], credential=auth, secrets=secrets)
-                    if mock.mode == "row":
-                        self.assert_secret_in_rows(events, stderr, secrets)
-                    elif mock.mode == "error":
-                        self.assertEqual(self.rows_and_codes(events), ([], ["source-error"]), stderr)
-                        self.assert_not_said(stderr, secrets)
-                    else:
-                        self.assert_clean(events, stderr)
-                        self.assertEqual(len(self.rows_and_codes(events)[0]), 2)
-                        self.assert_not_said(stderr, secrets)
-
-    def test_a_secret_percent_encoded_in_lower_case_hex_or_twice_fails_in_a_row_and_is_masked_in_a_404s_url(self):
-        secrets = {"token": "cs-0123456789+/abcdef"}
-        columns, paginator = [("id", "number"), ("note", "string")], {"paginator": {"type": "json_link", "next_url_path": "next"}}
-        for form in ("cs-0123456789%2b%2fabcdef", "cs-0123456789%252B%252Fabcdef", "cs-0123456789%252b%252fabcdef"):
-            mock = self.api(lambda _query, _headers, mock: (404, {}, {}) if "/gone" in mock.lines[-1] else (200, {}, {"items": [{"id": 1, "note": mock.note}], "next": f"/gone?after={form}"}))
-            for mock.note, code in ((f"to {form}.", "secret-in-rows"), ("n", "source-inaccessible")):
-                with self.subTest(form, code=code):
-                    events, stderr = self.rest_run(mock, paginator if mock.note == "n" else {}, columns, credential={"type": "bearer"}, secrets=secrets)
-                    self.assertEqual(self.rows_and_codes(events), ([], [code]), stderr)
-                    self.assertNotIn(form, stderr)
-                    if mock.note == "n":
-                        self.assertIn("/gone?after=***", stderr, "the error did not quote the link, so this proves nothing")
-
-    def test_a_401_on_an_issued_token_taken_earlier_in_the_pull_is_source_error_and_any_other_credential_rejected(self):
-        oauth = ("oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"})
-        bearer = ("bearer", {"token": TOKEN})
-        cursor = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
-        for label, (kind, secrets), settings, refused, code in (
-            ("the first request", oauth, {}, 1, "credential-rejected"),
-            ("the next page", oauth, {}, 2, "source-error"),
-            ("the next range", oauth, cursor, 2, "source-error"),
-            ("a fixed key's next page", bearer, {}, 2, "credential-rejected"),
-        ):
-            with self.subTest(label):
-
-                def respond(_query, _headers, mock):
-                    if mock.lines[-1].startswith("POST /token"):
-                        return 200, {}, {"access_token": ISSUED, "expires_in": 3600}
-                    if len([line for line in mock.lines if line.startswith("GET")]) >= refused:
-                        return 401, {}, {}
-                    return 200, {}, {"items": [{"id": 1, "at": "2000-01-03T00:00:00Z"}], "next": None if settings else "/data?page=2"}
-
-                mock = self.api(respond)
-                auth = {"type": kind, **({"accessTokenUrl": f"{mock.base}/token"} if kind != "bearer" else {})}
-                events, stderr = self.rest_run(mock, {"paginator": {"type": "json_link", "next_url_path": "next"}, **settings}, [("id", "number"), ("at", "timestamptz")], credential=auth, secrets=secrets)
-                self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], [code], stderr)
-                self.assertEqual("a token it accepted earlier in this pull" in stderr, code == "source-error", stderr)
-                self.assertEqual((len(mock.bodies), len(mock.lines) - len(mock.bodies)), (1 if kind != "bearer" else 0, refused), mock.lines)
-
-    # --- a credential's secret, in what a run stages and what it says
-
-    def echo_server(self):
-        """A TLS server that issues `mock.issued` at /token, answers 400 with the request's headers at /fail, and else links to `mock.next`, else to the next page with the query it was sent."""
-        hits = []
-
-        def respond(path, query, headers):
-            hits.append(path)
-            if path == "/token":
-                return mock.token_status, {}, json.dumps({"access_token": mock.issued, "expires_in": 3600}).encode()
-            if path == "/fail":
-                return 400, {}, json.dumps(headers).encode()
-            return 200, {}, json.dumps({} if path == "/page2" else {"next": mock.next or f"{mock.base}/page2?{urlencode(query)}"}).encode()
-
-        mock = self.tls_server(respond)
-        mock.hits, mock.issued, mock.token_status, mock.next = hits, ISSUED, 200, None
-        return mock
-
-    def leaky(self, mock, kind, secrets, *, echo="none", shape="text", location="query", path="/data", port=None, note="string", columns=None, **run):
-        auth = {"type": kind}
-        if kind == "api_key":
-            auth.update(name="api_key" if location == "query" else "X-Api-Key", location=location)
-        if kind == "oauth2_client_credentials":
-            auth["accessTokenUrl"] = f"{mock.base}/token"
-        base = f"https://127.0.0.1:{port}" if port else mock.base
-        settings = {"echo": echo, "shape": shape, **({} if kind == "url" else {"base": base + path})}
-        credential = {"hosts": [f"127.0.0.1:{port or mock.port}"], "auth": auth}
-        stream = self.column_stream("rows", columns or [("id", "number"), ("note", note)])
-        return self.run_to_end(self.run_input("leaky", streams=[stream], settings=settings, credential=credential, secrets=secrets, **run))
-
-    def assert_not_said(self, stderr, secrets):
-        """No secret of the run is in `stderr`, as itself, percent-encoded, in a basic pair or as the token it was issued."""
-        values = [v for name, v in secrets.items() if name not in ("username", "clientId") or len(secrets) == 1]
-        if "username" in secrets:
-            values.append(base64.b64encode(f"{secrets['username']}:{secrets.get('password', '')}".encode()).decode())
-        if "clientSecret" in secrets:
-            values.append(ISSUED)
-        if "url" in secrets:
-            values.append(secrets["url"].split("/", 3)[3])
-        for value in values:
-            for form in (value, quote(value), quote(value, safe=""), quote_plus(value)):
-                self.assertNotIn(form, stderr)
-
-    def assert_secret_in_rows(self, events, stderr, secrets):
-        self.assertEqual([e["type"] for e in events], ["started", "planned", "stream_failed", "finished"], stderr)
-        self.assertEqual(events[2]["code"], "secret-in-rows", stderr)
-        self.assertEqual(list(self.out.iterdir()), [], "a file that holds the secret stays in staging")
-        self.assert_not_said(stderr, secrets)
-
-    def echoed_credentials(self, mock):
-        """Each auth type as (kind, secrets, where the built-in reads what was sent, the key's location)."""
-        return [
-            ("bearer", {"token": TOKEN}, "auth", "query"),
-            ("api_key", {"apiKey": TOKEN}, "key", "header"),
-            ("api_key", {"apiKey": "k3y 0123/+&=abc"}, "url", "query"),
-            ("http_basic", {"username": "user-0123456789", "password": "pass-0123456789"}, "auth", "query"),
-            ("http_basic", {"username": "key-0123456789abc"}, "auth", "query"),
-            ("oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}, "auth", "query"),
-            ("url", {"url": f"{mock.base}/hook/{TOKEN}?sig=s3cret%20sig+x"}, "path", "query"),
-            ("url", {"url": f"{mock.base}/hook/{TOKEN}"}, "url", "query"),
-        ]
-
-    def test_each_auth_types_secret_echoed_in_a_row_fails_the_stream_and_stages_nothing(self):
-        mock = self.echo_server()
-        for kind, secrets, echo, location in self.echoed_credentials(mock):
-            with self.subTest(kind=kind, echo=echo, secrets=sorted(secrets)):
-                events, stderr = self.leaky(mock, kind, secrets, echo=echo, location=location)
-                self.assert_secret_in_rows(events, stderr, secrets)
-
-    def test_a_secret_anywhere_a_row_holds_text_fails_the_stream(self):
-        mock = self.echo_server()
-        for shape in ("nested", "nested_key", "page", "large_string", "string_view", "dictionary", "binary", "json", "struct"):
-            with self.subTest(shape=shape):
-                events, stderr = self.leaky(mock, "bearer", {"token": TOKEN}, echo="auth", shape=shape)
-                self.assert_secret_in_rows(events, stderr, {"token": TOKEN})
-        with self.subTest("a secret that JSON text escapes"):
-            secrets = {"token": 'tok"en\\0123456789'}
-            events, stderr = self.leaky(mock, "bearer", secrets, echo="auth", shape="nested")
-            self.assert_secret_in_rows(events, stderr, secrets)
-
-    def test_an_undeclared_field_whose_name_holds_the_secret_is_dropped_and_the_row_stages(self):
-        mock = self.echo_server()
-        for shape in ("field", "arrow_field"):
-            with self.subTest(shape=shape):
-                events, stderr = self.leaky(mock, "bearer", {"token": TOKEN}, echo="auth", shape=shape)
-                self.assert_clean(events, stderr)
-                self.assertEqual(self.rows_by_stream(events), {"rows": [{"id": 1.0, "note": "n"}]})
-                for staged in self.out.iterdir():
-                    self.assertNotIn(TOKEN, str(pq.read_table(staged).schema))
-                    staged.unlink()
-
-    def test_a_row_without_the_secret_and_a_next_link_that_echoes_it_are_staged(self):
-        mock = self.echo_server()
-        events, stderr = self.leaky(mock, "bearer", {"token": TOKEN})
-        self.assert_clean(events, stderr)
-        self.assertEqual(self.rows_by_stream(events), {"rows": [{"id": 1.0, "note": "n"}]})
-        del mock.hits[:]
-        events, stderr = self.leaky(mock, "api_key", {"apiKey": TOKEN}, shape="next")
-        self.assert_clean(events, stderr)
-        self.assertEqual(mock.hits, ["/data", "/page2"])
-        self.assertEqual(self.rows_by_stream(events), {"rows": [{"id": 2.0, "note": "n"}]})
-
-    def test_no_form_of_a_secret_reaches_stderr_through_an_error(self):
-        mock = self.echo_server()
-        with socket.socket() as closed:  # bound and never listening: a connect is refused
-            closed.bind(("127.0.0.1", 0))
-            port = closed.getsockname()[1]
-            cases = {f"paginator {kind} {location}": (kind, secrets, {"shape": "quote", "location": location}) for kind, secrets, _, location in self.echoed_credentials(mock)}
-            for name, path, extra in (("status", "/fail", {"shape": "status"}), ("refused connect", "/data", {"port": port})):
-                url = f"{mock.base if name == 'status' else f'https://127.0.0.1:{port}'}{'/fail' if name == 'status' else '/hook'}?sig=s3cret%20{TOKEN}"
-                cases[f"{name} api_key"] = ("api_key", {"apiKey": "k3y 0123/+&=abc"}, {"path": path, **extra})
-                cases[f"{name} url"] = ("url", {"url": url}, extra)
-            for name, (kind, secrets, options) in cases.items():
-                with self.subTest(name):
-                    events, stderr = self.leaky(mock, kind, secrets, **options)
-                    self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["source-error"], stderr)
-                    self.assertIn("***", stderr, "the error did not quote the secret, so this proves nothing")
-                    self.assert_not_said(stderr, secrets)
-
-    def test_a_sources_own_code_over_a_refusal_it_wraps_is_the_streams(self):
-        events, stderr = self.leaky(self.echo_server(), "bearer", {"token": TOKEN}, shape="coded")
-        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["stream-too-large"], stderr)
-        self.assertIn("the source's reason (fix: the source's fix)", stderr)
-
-    def assert_no_piece(self, text, secret):
-        self.assertEqual([i for i in range(len(secret) - 7) if secret[i : i + 8] in text][:1], [], f"a piece of the secret is printed: {text[:2000]}")
-
-    def test_a_secret_is_masked_whole_before_its_line_is_cut(self):
-        mock = self.echo_server()
-        oauth = {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}
-        with socket.socket() as closed:  # bound and never listening: a connect is refused
-            closed.bind(("127.0.0.1", 0))
-            port = closed.getsockname()[1]
-            # Hex that no other text holds 8 characters of; 350 of them straddle a cut at 400, and 3000 outrun any cut.
-            for length in (350, 3000):
-                secret = "".join(hashlib.sha256(f"{length} {i}".encode()).hexdigest() for i in range(length // 64 + 1))[:length]
-                url = f"https://127.0.0.1:{port}/hook?sig={secret}"
-                cases = {
-                    "source error": ("bearer", {"token": secret}, {"shape": "quote"}, "source-error"),
-                    "number column": ("bearer", {"token": secret}, {"echo": "auth", "note": "number"}, "type-mismatch"),
-                    "refused connect": ("url", {"url": url}, {"port": port}, "source-error"),
-                    "4xx": ("url", {"url": f"{mock.base}/fail?sig={secret}"}, {"shape": "status"}, "source-error"),
-                    "issued, source error": ("oauth2_client_credentials", oauth, {"shape": "quote"}, "source-error"),
-                    "issued, number column": ("oauth2_client_credentials", oauth, {"echo": "auth", "note": "number"}, "type-mismatch"),
-                }
-                for name, (kind, secrets, options, code) in cases.items():
-                    with self.subTest(name, length=length):
-                        mock.issued = secret
-                        events, stderr = self.leaky(mock, kind, secrets, **options)
-                        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], [code], stderr)
-                        unquoted = length > 2000 and code == "type-mismatch"  # too long to print, so its length stands for it
-                        self.assertIn("a text of " if unquoted else "***", stderr, "the error did not quote the secret, so this proves nothing")
-                        self.assert_no_piece(stderr, secret)
-
-    def test_a_refused_hosts_detail_that_holds_a_secret_in_any_case_is_not_sent(self):
-        mock = self.echo_server()
-        secret = "TOK-0123456789ABCDEF"  # requests lower-cases a host
-        oauth = {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"}
-        for kind, secrets in (("bearer", {"token": secret}), ("oauth2_client_credentials", oauth)):
-            with self.subTest(kind):
-                mock.issued, mock.next = secret, f"https://{secret}.evil.example/x"
-                events, stderr = self.leaky(mock, kind, secrets, shape="next")
-                failed = [e for e in events if e["type"] == "stream_failed"]
-                self.assertEqual(failed, [{"type": "stream_failed", "stream": "rows", "range": 0, "code": "credential-host-refused"}], stderr)
-                self.assertNotIn(secret.lower(), (json.dumps(events) + stderr).lower())
-        mock.next = "https://evil.example/x"
-        events, stderr = self.leaky(mock, "bearer", {"token": secret}, shape="next")
-        self.assertEqual([e.get("detail") for e in events if e["type"] == "stream_failed"], ["evil.example:443"], stderr)
-        self.assertNotIn("(fix:", stderr, "a refused host is not a value to declare a type for")
-
-    def test_a_refused_token_request_says_its_own_fix(self):
-        mock = self.echo_server()
-        mock.token_status = 401
-        events, stderr = self.leaky(mock, "oauth2_client_credentials", {"clientId": "client-0123456789", "clientSecret": "secret-0123456789"})
-        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["credential-rejected"], stderr)
-        self.assertIn("(fix: check the credential's client id, secret and accessTokenUrl)", stderr)
-        self.assertNotIn("declare a type", stderr)
-
-    def test_a_built_in_whose_setting_the_manifest_refuses_fails_the_run_source_error_naming_the_key_and_never_the_value(self):
-        https = "https://127.0.0.1/data"
-        bad = "LEAKYVALUE bad"
-        cases = {
-            # Each rule kind url's manifest declares: type, pattern, enum, maxLength, minimum, additionalProperties and atLeastOne.
-            "a null is unset": ({"url": None, "format": "csv"}, "secrets.url"),
-            "type of a string": ({"url": https, "format": 7}, "format"),
-            "url pattern": ({"url": "http://127.0.0.1/data"}, "settings.url"),
-            "a query in the url": ({"url": https + "?token=LEAKYVALUE"}, "settings.url"),
-            "pattern anchored to the whole value": ({"url": https + "\n"}, "settings.url"),
-            "enum": ({"url": https, "format": bad}, "format"),
-            "maxLength": ({"url": "https://127.0.0.1/" + "a" * 2048}, "settings.url"),
-            "a key in another case": ({"url": https, "URL": https + "?token=LEAKYVALUE"}, "settings.URL"),
-            "type of an object": ({"url": https, "options": [bad]}, "options"),
-            "type of a boolean": ({"url": https, "options": {"header": bad}}, "options.header"),
-            "type of an integer": ({"url": https, "options": {"skip": True}}, "options.skip"),
-            "minimum": ({"url": https, "options": {"skip": -1}}, "options.skip"),
-            "pattern of an option": ({"url": https, "options": {"delimiter": ";;"}}, "options.delimiter"),
-            "pattern excluding the quote": ({"url": https, "options": {"delimiter": '"'}}, "options.delimiter"),
-            "additionalProperties": ({"url": https, "options": {bad: 1}}, "options"),
-            "additionalProperties as a type": ({"url": https, "params": {"page": 7}}, "params"),
-            "atLeastOne": ({"format": "csv"}, "secrets.url"),
-        }
-        for label, (settings, key) in cases.items():
-            with self.subTest(label):
-                code, stderr = self.refused_run(self.run_input("url", settings=settings, streams=[self.stream("file")]))
-                self.assertEqual(code, "source-error")
-                self.assertIn(key, stderr)
-                self.assertNotIn("LEAKYVALUE", stderr)
-
-    def test_a_redirect_a_built_in_parses_while_it_reads_keeps_its_source_error(self):
-        body, columns, _ = self.url_files()["csv"]
-        mock = self.tls_mock(body)
-        run = self.url_input(mock, "csv", columns)
-        mock.redirect = "http://127.0.0.1/plain"  # `_parse` refuses it, but after the file is read from
-        events, _ = self.run_to_end(run)
-        self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
-        self.assertEqual(mock.hits, ["/data"])
-
-    def test_a_built_in_that_raises_while_it_reads_is_source_error(self):
-        events, _ = self.run_to_end(self.run_input("midway", streams=[self.column_stream("rows", [("id", "number")])]))
-        self.assertEqual([(e["type"], e.get("code")) for e in events[1:]], [("planned", None), ("stream_failed", "source-error"), ("finished", None)])
-
-    def test_a_sources_temporary_files_are_in_the_dlt_directory_the_host_counts_and_removes(self):
-        events, _ = self.run_to_end(self.run_input("tempdir", streams=[self.column_stream("where", [("path", "string"), ("mode", "string"), ("installers", "string")])]))
-        self.assert_clean(events)
-        # Group-writable, so the host can remove a 0600 file in it; and the child sees UV_OFFLINE and PIP_NO_INDEX, so a source's installer stays off the network.
-        self.assertEqual(self.rows_by_stream(events)["where"], [{"path": str(self.staging / "dlt" / "tmp"), "mode": "0o775", "installers": "11"}])
-        self.assertEqual(self.leftovers(), [])
-
-    # --- a preview
-
-    MALLOY_TYPES = {"double": "number", "string": "string", "bool": "boolean", "date32[day]": "date", "timestamp[us]": "timestamp", "timestamp[us, tz=UTC]": "timestamptz", "json": "string"}
-    PREVIEWED = [
-        {"id": 1, "userId": 7, "price": 1.5, "big": 2**53 + 1, "flag": True, "aware": "2024-01-02T03:04:05Z", "naive": "2024-01-02 03:04:05", "day": "2024-01-02", "count": "5", "mixed": "x", "zones": "2024-01-02T03:04:05Z", "empty": None, "meta": {"a": 1}, "tags": ["x"]},
-        {"id": 2, "userId": 8, "price": 2, "big": 1, "flag": False, "aware": "2024-01-03T03:04:05+02:00", "naive": "2024-01-03T04:05:06", "day": "2024-01-03", "count": "6", "mixed": 5, "zones": "2024-01-03T03:04:05", "empty": None, "meta": None, "tags": []},
-        {"id": 3},
-    ]
-
-    def previewed(self, events, stderr=""):
-        """A preview's one range: its staged column types, its rows and `omitted`."""
-        self.assert_clean(events, stderr)
-        (complete,) = [e for e in events if e["type"] == "range_complete"]
-        schemas = [pq.read_schema(o["path"]) for o in complete["objects"]]
-        types = {f.name: dlt_sync.describe_type(f.type) for schema in schemas for f in schema}
-        rows = [row for o in complete["objects"] for row in pq.read_table(o["path"]).to_pylist()]
-        return types, rows, complete["omitted"]
-
-    def preview_then_pull(self, run_of):
-        """Previews a one-field type, declares exactly what it staged, and pulls the same rows; the preview's types and rows."""
-        types, rows, omitted = self.previewed(*run_of([("id", "number")], {"preview": True}))
-        self.assertEqual(omitted, [])
-        events, stderr = run_of([(name, self.MALLOY_TYPES[kind]) for name, kind in types.items()], {})
-        self.assert_clean(events, stderr)
-        self.assertNotIn("omitted", next(e for e in events if e["type"] == "range_complete"))
-        (pulled,) = self.rows_by_stream(events).values()
-        self.assertEqual(pulled, rows)
-        return types, rows
-
-    def url_preview_then_pull(self, body, fmt):
-        mock = self.tls_mock(body)
-
-        def run_of(columns, run):
-            for path in self.out.iterdir():
-                path.unlink()
-            return self.run_to_end(self.url_input(mock, fmt, columns, **run))
-
-        return self.preview_then_pull(run_of)
-
-    def as_each_format(self, table):
-        """The table as a csv, a newline-delimited json and a parquet file."""
-        import io
-
-        rows, parquet = table.to_pylist(), io.BytesIO()
-        pq.write_table(table, parquet)
-        csv = "\n".join([",".join(table.column_names), *(",".join(str(v) for v in row.values()) for row in rows)])
-        return {"csv": csv.encode() + b"\n", "json": b"".join(json.dumps(row).encode() + b"\n" for row in rows), "parquet": parquet.getvalue()}
-
-    def test_a_url_column_whose_name_dlt_would_read_as_a_path_lands_under_the_name_a_preview_gives(self):
-        import pyarrow as pa
-
-        for fmt, body in self.as_each_format(pa.table({"id": [1, 2], "Amount__c": [5, 6]})).items():
-            with self.subTest(fmt):
-                _, rows = self.url_preview_then_pull(body, fmt)
-                self.assertEqual(rows, [{"id": 1.0, "amount_c": 5.0}, {"id": 2.0, "amount_c": 6.0}])
-        # Two names that are one to dlt: a preview shows both, the second by its position, and a type that declares that column is refused.
-        for fmt, body in self.as_each_format(pa.table({"id": [1], "a__b": [2], "a_b": [3]})).items():
-            mock = self.tls_mock(body)
-            for column, preview in (("id", True), ("a_b", True), ("a_b", False)):
-                with self.subTest("two of one name", fmt=fmt, column=column, preview=preview):
-                    for path in self.out.iterdir():
-                        path.unlink()
-                    events, stderr = self.run_to_end(self.url_input(mock, fmt, [(column, "number")], **({"preview": True} if preview else {})))
-                    if column == "id":
-                        self.assertEqual(self.previewed(events, stderr)[1], [{"id": 1.0, "a_b": 2.0, "a_b_2": 3.0}])
-                        continue
-                    self.assertEqual([e["code"] for e in events if e["type"] == "stream_failed"], ["type-mismatch"], stderr)
-                    self.assertIn("`a__b` and `a_b`", stderr)
-                    self.assertEqual(list(self.out.iterdir()), [])
-
-    def test_a_preview_keeps_a_key_first_seen_in_a_later_batch(self):
-        pad = "\\u0041" * 3400  # 20 KB of a line that decodes to 3.4 KB, so the second batch is under the preview's byte bound
-        late = ', "late": 7'
-        lines = [f'{{"id": {i}, "pad": "{pad}"{late if i == 900 else ""}}}' for i in range(1000)]
-        mock = self.tls_mock("\n".join(lines).encode())
-        types, rows, _ = self.previewed(*self.run_to_end(self.url_input(mock, "json", [("id", "number")], preview=True)))
-        self.assertEqual(list(types), ["id", "pad", "late"])
-        self.assertEqual((len(rows), rows[900]["late"], rows[0]["late"]), (1000, 7.0, None))
-
-    def test_a_time_finer_than_a_microsecond_is_a_string_a_pull_takes(self):
-        import io
-
-        import pyarrow as pa
-
-        ns, hour = 1704164645_123456789, 3600_000000000
-        table = pa.table({
-            "id": pa.array([1, 2]),
-            "at": pa.array([ns, ns - 789], pa.timestamp("ns")),
-            "zoned": pa.array([ns, None], pa.timestamp("ns", "UTC")),
-            "clock": pa.array([hour + 1, hour], pa.time64("ns")),
-        })
-        parquet = io.BytesIO()
-        pq.write_table(table, parquet)
-        types, rows = self.url_preview_then_pull(parquet.getvalue(), "parquet")
-        self.assertEqual([types[name] for name in ("at", "zoned", "clock")], ["string"] * 3)
-        self.assertEqual(rows, [
-            {"id": 1.0, "at": "2024-01-02T03:04:05.123456789", "zoned": "2024-01-02T03:04:05.123456789+00:00", "clock": "01:00:00.000000001"},
-            {"id": 2.0, "at": "2024-01-02T03:04:05.123456", "zoned": None, "clock": "01:00:00"},
-        ])
-
-    def test_a_url_preview_leaves_out_the_column_that_holds_the_secret(self):
-        path = "/data?sig=0123456789abcdef"
-        mock = self.tls_mock(f"id,note\n1,GET {path}\n".encode())
-        secrets = {"url": mock.base + path}
-        run = self.url_input(mock, "csv", [("id", "number")], preview=True, credential={"hosts": [f"127.0.0.1:{mock.port}"], "auth": {"type": "url"}}, secrets=secrets)
-        del run["settings"]["url"]  # the secret is the address
-        self.assert_left_out(*self.run_to_end(run), secrets, [{"id": 1.0}])
-
-    def test_a_previews_last_scan_refuses_a_secret_that_only_conversion_makes_text(self):
-        secrets = {"token": "1234567890123"}  # echoed as an integer column, which the column scan does not read, and declared as text
-        events, stderr = self.leaky(self.echo_server(), "bearer", secrets, echo="auth", shape="integer", preview=True)
-        self.assert_secret_in_rows(events, stderr, secrets)
-
-    def test_a_secret_in_json_text_inside_a_nested_field_is_left_out_or_fails(self):
-        mock = self.echo_server()
-        for secret in ('tok"en-0123456789', "tok\\en-0123456789", "tok\u00e9n-0123456789"):
-            secrets = {"token": secret}
-            with self.subTest(secret=secret, run="pull"):
-                events, stderr = self.leaky(mock, "bearer", secrets, echo="auth", shape="wrapped")
-                self.assert_secret_in_rows(events, stderr, secrets)
-            with self.subTest(secret=secret, run="preview"):
-                for path in self.out.iterdir():
-                    path.unlink()
-                self.assert_left_out(*self.leaky(mock, "bearer", secrets, echo="auth", shape="wrapped", columns=[("id", "number")], preview=True), secrets, [{"id": 1.0}])
-
-    def items_mock(self, items):
-        return self.api(lambda *_: (200, {}, {"items": items}))
-
-    def test_the_types_a_preview_gives_rest_api_rows_are_ones_a_pull_of_them_accepts(self):
-        mock = self.items_mock(self.PREVIEWED)
-        types, rows = self.preview_then_pull(lambda columns, run: self.rest_run(mock, {}, columns, run=run))
-        self.assertEqual(types, {
-            "id": "double", "user_id": "double", "price": "double", "big": "string", "flag": "bool", "aware": "timestamp[us, tz=UTC]", "naive": "timestamp[us]",
-            "day": "date32[day]", "count": "string", "mixed": "string", "zones": "string", "empty": "string", "meta": "json", "tags": "json",
-        })
-        self.assertEqual((rows[0]["big"], rows[0]["meta"], rows[1]["aware"]), ("9007199254740993", '{"a":1}', datetime(2024, 1, 3, 1, 4, 5, tzinfo=UTC)))
-
-    def test_the_types_a_preview_gives_a_url_file_are_ones_a_pull_of_it_accepts(self):
-        csv = (
-            b"id,User ID,price,big,flag,aware,naive,day,mixed,empty\n"
-            b"1,7,1.5,9007199254740993,true,2024-01-02T03:04:05Z,2024-01-02 03:04:05,2024-01-02,x,\n"
-            b"2,8,2,1,false,2024-01-03T03:04:05+02:00,2024-01-03 04:05:06,2024-01-03,5,\n"
-        )
-        files = {"csv": csv, "json": b"\n".join(json.dumps(row).encode() for row in self.PREVIEWED), "parquet": self.url_files()["parquet"][0]}
-        for fmt, body in files.items():
-            with self.subTest(fmt):
-                types, rows = self.url_preview_then_pull(body, fmt)
-                self.assertEqual(types["id"], "double")
-                self.assertEqual(len(rows), 2 if fmt == "csv" else 3)
-
-    def test_a_preview_stops_at_1000_rows_and_asks_for_no_further_page(self):
-        def respond(query, headers, mock):
-            offset = int(query["offset"])
-            return 200, {}, {"items": [{"id": i} for i in range(offset, offset + 400)]}
-
-        mock = self.api(respond)
-        paginator = {"type": "offset", "limit": 400, "total_path": None}
-        _, rows, _ = self.previewed(*self.rest_run(mock, {"paginator": paginator}, [("id", "number")], run={"preview": True}))
-        self.assertEqual([row["id"] for row in rows], list(range(1000)))
-        self.assertEqual(len(mock.lines), 3)
-
-    def test_a_preview_slices_the_url_sources_batch_at_1000_rows(self):
-        mock = self.tls_mock(b"id\n" + b"".join(b"%d\n" % i for i in range(3000)))
-        _, rows, _ = self.previewed(*self.run_to_end(self.url_input(mock, "csv", [("id", "number")], preview=True)))
-        self.assertEqual([row["id"] for row in rows], list(range(1000)))
-        self.assertEqual(self.leftovers(), [])
-
-    def test_a_previews_range_is_the_last_7_days_and_is_only_asked_for(self):
-        items = [{"id": 1, "at": "1999-01-01T00:00:00Z"}, {"id": 2, "at": "2031-01-01T00:00:00Z"}]
-        settings = {"cursor": "at", "primary_key": ["id"], "cursor_param": "since", "cursor_end_param": "until"}
-        ids, unix = [("id", "number")], 951264000  # 2000-02-23, 7 days before asOf
-        filled = {"params": {"q": "{incremental.start_value}..{incremental.end_value}"}}
-        cases = {
-            "a boundary is ignored": (ids, {}, {"boundary": "1999-01-01T00:00:00Z", "cursorType": "timestamptz"}, "?since=2000-02-22T23%3A59%3A59Z", "2000-02-23T00:00:00Z"),
-            "no cursor type": (ids, {}, {}, "?since=2000-02-22T23%3A59%3A59Z", "2000-02-23T00:00:00Z"),
-            "the request's cursor type": (ids, {}, {"cursorType": "number"}, f"?since={unix - 1}", unix),
-            "the declared cursor": (ids + [("at", "timestamptz")], {"cursor_format": "unix"}, {}, f"?since={unix - 1}", "2000-02-23T00:00:00Z"),
-            "no end parameter": (ids, {"cursor_end_param": None}, {}, "?since=2000-02-22T23%3A59%3A59Z", "2000-02-23T00:00:00Z"),
-            "a placeholder": (ids, {**filled, "cursor_param": None, "cursor_end_param": None}, {}, "?q=2000-02-22T23%3A59%3A59Z..2000-03-01T00%3A00%3A00Z", "2000-02-23T00:00:00Z"),
-        }
-        for name, (columns, over, stream, query, low) in cases.items():
-            with self.subTest(name):
-                mock = self.items_mock(items)
-                merged = {key: value for key, value in {**settings, **over}.items() if value is not None}
-                events, stderr = self.rest_run(mock, merged, columns, run={"preview": True}, **stream)
-                _, rows, _ = self.previewed(events, stderr)
-                (planned,) = [e for e in events if e["type"] == "planned"]
-                high = 951868800 if isinstance(low, int) else "2000-03-01T00:00:00Z"
-                self.assertEqual(planned["ranges"], [{"range": 0, "from": low, "to": high}])
-                (complete,) = [e for e in events if e["type"] == "range_complete"]
-                self.assertEqual((complete["from"], complete["to"]), (low, high))
-                self.assertEqual((planned["cursor"], planned["key"]), ("at", ["id"]))
-                self.assertEqual(mock.lines, [f"GET /data{query}"])
-                self.assertEqual([row["id"] for row in rows], [1.0, 2.0])
-
-    def test_a_preview_of_no_rows_stages_nothing(self):
-        events, stderr = self.rest_run(self.items_mock([]), {}, [("id", "number")], run={"preview": True})
-        self.assertEqual(self.previewed(events, stderr), ({}, [], []))
-        self.assertEqual(list(self.out.iterdir()), [])
-
-    def test_a_preview_shows_columns_that_no_type_may_declare(self):
-        wide = {"id": 1, "rowid": 2, "x" * 70: 3, **{f"c{i}": i for i in range(300)}}
-        _, rows, _ = self.previewed(*self.rest_run(self.items_mock([wide]), {}, [("id", "number")], run={"preview": True}))
-        self.assertEqual((len(rows[0]), rows[0]["rowid"], rows[0]["c299"]), (303, 2.0, 299.0))
-
-    def test_a_previews_failures_keep_a_pulls_codes(self):
-        preview = {"preview": True}
-        events, _ = self.rest_run(self.items_mock([{"id": "ten"}]), {}, [("id", "number")], run=preview)
-        self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]))
-        mock = self.tls_mock(b"")
-        mock.status = 401
-        events, _ = self.run_to_end(self.url_input(mock, "csv", [("id", "number")], preview=True))
-        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["credential-rejected"])
-        stream = self.column_stream("things", [("id", "number")])
-        events, _ = self.run_to_end(self.run_input("bulky", staging={"dir": str(self.staging), "maxBytes": 50_000}, streams=[stream], preview=True))
-        self.assertEqual([e.get("code") for e in events if e["type"] == "stream_failed"], ["staging-full"])
-        self.assertEqual(self.leftovers(), [])
-
-    def test_two_fields_of_one_name_are_resolved_through_columns(self):
-        mock = self.items_mock([{"userName": "a", "user_name": "b", "tags": ["t1", "t2"]}])
-        events, stderr = self.rest_run(mock, {}, [("user_name", "string")], run={"preview": True})
-        self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), stderr)
-        self.assertIn("columns", stderr)
-        settings = {"columns": {"user_name": "userName", "first_tag": "tags[0]"}}
-        _, rows, _ = self.previewed(*self.rest_run(mock, settings, [("user_name", "string")], run={"preview": True}))
-        self.assertEqual(rows, [{"user_name": "a", "first_tag": "t1", "tags": '["t1","t2"]'}])
-        events, _ = self.rest_run(mock, settings, [("user_name", "string")])
-        self.assertEqual(self.rows_and_codes(events), ([], ["type-mismatch"]), "a pull still refuses an undeclared columns entry")
-
-    def assert_left_out(self, events, stderr, secrets, rows):
-        _, staged, omitted = self.previewed(events, stderr)
-        self.assertEqual(omitted, ["note"], stderr)
-        self.assertEqual(staged, rows)
-        self.assert_not_said(stderr, secrets)
-        self.assert_not_said(json.dumps(events), secrets)
-        for path in self.out.iterdir():
-            self.assert_not_said(str(pq.read_table(path).to_pydict()), secrets)
-
-    def test_a_preview_leaves_out_and_names_each_field_that_holds_a_secret(self):
-        mock = self.echo_server()
-        one = [("id", "number")]
-        for kind, secrets, echo, location in self.echoed_credentials(mock):
-            for name, options, rows in (
-                ("undeclared", {"columns": one}, [{"id": 1.0}]),
-                ("declared", {}, [{"id": 1.0}]),
-                ("declared number", {"note": "number"}, [{"id": 1.0}]),
-                ("nested", {"columns": one, "shape": "nested"}, [{"id": 1.0}]),
-                ("the 900th row", {"columns": one, "shape": "late"}, [{"id": float(i)} for i in range(1000)]),
-            ):
-                with self.subTest(kind=kind, echo=echo, secrets=sorted(secrets), name=name):
-                    for path in self.out.iterdir():
-                        path.unlink()
-                    events, stderr = self.leaky(mock, kind, secrets, echo=echo, location=location, preview=True, **options)
-                    self.assert_left_out(events, stderr, secrets, rows)
-
-    def test_a_preview_with_a_secret_in_a_field_name_or_in_every_field_fails(self):
-        mock = self.echo_server()
-        for shape in ("field", "arrow_field", "only"):
-            with self.subTest(shape=shape):
-                events, stderr = self.leaky(mock, "bearer", {"token": TOKEN}, echo="auth", shape=shape, preview=True)
-                self.assert_secret_in_rows(events, stderr, {"token": TOKEN})
-        with self.subTest("rest_api, whose names are snake_case by the time they are staged"):
-            mock = self.api(lambda query, headers, mock: (200, {}, {"items": [{"id": 1, headers["Authorization"].split()[1]: 2}]}))
-            events, stderr = self.rest_run(mock, {}, [("id", "number")], credential={"type": "bearer"}, secrets={"token": TOKEN}, run={"preview": True})
-            self.assert_secret_in_rows(events, stderr, {"token": TOKEN})
 
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
