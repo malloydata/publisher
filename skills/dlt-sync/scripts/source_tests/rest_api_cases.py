@@ -13,6 +13,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import requests
+
 import dlt_sync
 import dlt_sync_credentials
 import dlt_sync_support
@@ -34,6 +36,13 @@ def page(items, **extra):
 
 def rows(*ids):
     return [{"id": i} for i in ids]
+
+
+def wrapped(selector, group, at):
+    """A body in the shape `selector` walks: orders numbered from `at`, each holding the line ids of one entry of `group`."""
+    lines = (lambda ids: [{"item": row} for row in rows(*ids)]) if selector.endswith(".item") else (lambda ids: rows(*ids))
+    orders = [{"order": at + n, "lines": lines(ids)} for n, ids in enumerate(group)]
+    return orders if selector.startswith("$") else {"orders": orders}
 
 
 def query_of(line: str) -> dict:
@@ -64,6 +73,16 @@ class RestApiTests(Support):
         mock = self.serve(answer, certfile=self.cert, keyfile=self.key)
         mock.headers = []
         return mock
+
+    def offset_api(self, total, *, cap=None, hidden=()):
+        """An offset API over ids below `total`: at most `cap` rows a page, less the `hidden` ids it drops after paging."""
+
+        def respond(query, headers, mock):
+            offset, limit = int(query["offset"]), int(query["limit"])
+            kept = range(total)[offset : offset + min(limit, cap or limit)]
+            return page(rows(*(i for i in kept if i not in hidden)), total=total)
+
+        return self.mock(respond)
 
     def pages(self, *answers):
         """A mock that answers the n-th request with the n-th answer, then an empty page."""
@@ -166,22 +185,155 @@ class RestApiTests(Support):
                 self.assertIn("the API returned 1 rows for limit=2; set paginator.limit to 1", message)
 
     @parametrize(
-        "paginator, answers",
+        "paginator, answers, fix",
         [
-            ({"type": "page_number", "total_path": "total"}, [page(rows(1), total=1, more=True)]),
-            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)]),
-            ({"type": "page_number", "maximum_page": 9, "total_path": "total"}, [page(rows(1), total=1, more=True)]),
-            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")]),
-            ({"type": "cursor"}, [page(rows(1), more=True)]),
-            ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})]),
-            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})]),
+            ({"type": "page_number", "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=True)], "set paginator.stop_after_empty_page: false"),
+            ({"type": "page_number", "maximum_page": 9, "total_path": "total"}, [page(rows(1), total=1, more=True)], "fix the paginator's settings"),
+            ({"type": "offset", "limit": 1, "maximum_offset": 9}, [page(rows(1), more=True), page([], more="true")], "set paginator.stop_after_empty_page: false"),
+            ({"type": "cursor"}, [page(rows(1), more=True)], "fix the paginator's settings"),
+            ({"type": "cursor", "stop_after_empty_page": True}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "c"})], "set paginator.stop_after_empty_page: false"),
+            ({"type": "cursor"}, [page(rows(1), more=True, cursors={"next": "b"}), page([], more=True, cursors={"next": "b"})], "fix the paginator's settings"),
         ],
     )
-    def test_a_stop_while_has_more_path_reads_true_fails(self, paginator, answers):
+    def test_a_stop_while_has_more_path_reads_true_fails(self, paginator, answers, fix):
         mock = self.pages(*answers)
         code, message = self.code_of(self.settings(mock, {**paginator, "has_more_path": "more"}))
         self.assertEqual(code, "source-error", message)
         self.assertIn("more rows", message)
+        self.assertTrue(message.endswith(fix), message)
+
+    @parametrize(
+        "paginator, answers",
+        [
+            ({"type": "page_number"}, [page(rows(1), more="false")]),
+            ({"type": "offset", "limit": 5}, [page(rows(1), more="false")]),
+            ({"type": "page_number"}, [page(rows(1), more=True), page([], more=None)]),
+        ],
+    )
+    def test_has_more_path_as_the_text_false_or_null_at_a_stop_ends_the_pull(self, paginator, answers):
+        mock = self.pages(*answers)
+        self.assertEqual(self.pull(self.settings(mock, {**paginator, "has_more_path": "more"})), rows(1))
+
+    # --- offset: what says a page was cut short
+
+    @parametrize("limit", [3, 2])
+    def test_an_api_that_hides_rows_after_paging_is_read_once_a_page_holds_limit_rows(self, limit):
+        mock = self.offset_api(9, hidden={4, 6})
+        self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": limit})), rows(0, 1, 2, 3, 5, 7, 8))
+
+    def test_a_later_page_longer_than_the_first_short_one_does_not_prove_the_limit(self):
+        """A capped API that also hides rows answers this way, and stepping by `limit` would skip rows 4 to 9."""
+        mock = self.offset_api(30, cap=4, hidden={1})
+        code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 10}))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("the API returned 4 rows for limit=10; set paginator.limit to 4", message)
+
+    @parametrize(
+        "path, said",
+        [
+            ({"has_more_path": "more"}, {"more": True}),
+            ({"has_more_path": "more"}, {"more": "true"}),
+            ({"total_path": "total"}, {"total": 4}),
+            ({"total_path": "total"}, {"total": "3"}),
+            ({"total_path": "total", "maximum_offset": 1}, {"total": 4}),
+        ],
+    )
+    def test_a_short_offset_page_the_source_has_more_after_fails_at_once(self, path, said):
+        mock = self.pages(page(rows(1, 2), **said))
+        code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 5, **path}))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("the API returned 2 rows for limit=5; set paginator.limit to 2", message)
+        self.assertEqual(len(mock.lines), 1)
+
+    @parametrize(
+        "answers",
+        [
+            [page(rows(1, 2), total=2)],
+            [page(rows(1, 2), total="2")],
+            [page(rows(1, 2, 3, 4, 5), total=7), page(rows(6, 7), total=7)],
+            [page(rows(1, 2, 3, 4, 5), total=12), page([], total=None)],
+            [page(rows(1, 2, 3, 4, 5), total=12), page([], total="")],
+        ],
+    )
+    def test_a_total_that_is_reached_or_says_nothing_on_the_last_page_ends_the_pull(self, answers):
+        mock = self.pages(*answers)
+        found = self.pull(self.settings(mock, {"type": "offset", "limit": 5, "total_path": "total"}))
+        self.assertEqual(found, [row for answer in answers for row in json.loads(answer[2])["items"]])
+
+    @parametrize("paginator", [{}, {"maximum_offset": 4}])
+    def test_an_empty_offset_page_below_total_fails_naming_the_stop_to_turn_off(self, paginator):
+        mock = self.offset_api(6, hidden={2, 3})
+        code, message = self.code_of(self.settings(mock, {"type": "offset", "limit": 2, "total_path": "total", **paginator}))
+        self.assertEqual(code, "source-error", message)
+        self.assertTrue(message.endswith("set paginator.stop_after_empty_page: false"), message)
+
+    @parametrize(
+        "paginator, found",
+        [
+            ({"stop_after_empty_page": False}, rows(0, 1, 4, 5)),
+            ({"stop_after_empty_page": False, "maximum_offset": 4}, rows(0, 1)),
+            ({"offset": 2, "maximum_offset": 2}, []),
+        ],
+    )
+    def test_an_empty_offset_page_passes_with_the_stop_off_or_at_the_authors_maximum(self, paginator, found):
+        mock = self.offset_api(6, hidden={2, 3})
+        self.assertEqual(self.pull(self.settings(mock, {"type": "offset", "limit": 2, "total_path": "total", **paginator})), found)
+
+    def test_page_numbers_total_counts_pages_so_its_empty_page_ends_the_pull(self):
+        mock = self.pages(page(rows(1), total=30), page([], total=30))
+        self.assertEqual(self.pull(self.settings(mock, {"type": "page_number", "total_path": "total"})), rows(1))
+
+    # --- a data_selector that walks a list inside a list
+
+    @parametrize("selector", ["orders[*].lines[*]", "orders[0:5].lines[*]", "orders[*].lines[*].item", "$[*].lines[*]"])
+    def test_a_nested_selector_pages_by_its_first_list(self, selector):
+        orders = [[], [], [1, 2, 3], [4], [], [], [5]]
+        for paginator in ({"type": "page_number"}, {"type": "offset", "limit": 2}):
+            with self.subTest(paginator["type"]):
+
+                def respond(query, headers, mock):
+                    at = int(query["offset"]) if "offset" in query else 2 * int(query["page"])
+                    return 200, {}, json.dumps(wrapped(selector, orders[at : at + 2], at)).encode()
+
+                mock = self.mock(respond)
+                self.assertEqual(self.pull(self.settings(mock, paginator, data_selector=selector)), rows(1, 2, 3, 4, 5))
+
+    def test_two_like_pages_of_no_rows_fail_only_where_nothing_bounds_the_pull(self):
+        orders = [[], [], [], [], [1]]
+        body = lambda at: (200, {}, json.dumps({"orders": [{"lines": rows(*ids)} for ids in orders[at : at + 2]]}).encode())
+        mock = self.mock(lambda query, headers, mock: body(2 * int(query["page"])))
+        code, message = self.code_of(self.settings(mock, "page_number", data_selector="orders[*].lines[*]"))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("paginator.total_path, has_more_path or a maximum", message)
+        bounded = {"type": "page_number", "maximum_page": 9}
+        self.assertEqual(self.pull(self.settings(mock, bounded, data_selector="orders[*].lines[*]")), rows(1))
+
+    def test_missing_is_empty_pages_by_the_list_before_the_key_that_is_left_out(self):
+        edges = [{}, {}, {"node": {"id": 1}}, {}]
+        mock = self.mock(lambda query, headers, mock: (200, {}, json.dumps({"data": {"edges": edges[int(query["offset"]) :][:2]}}).encode()))
+        settings = self.settings(mock, {"type": "offset", "limit": 2}, data_selector="data.edges[*].node", missing_is_empty=True)
+        self.assertEqual(self.pull(settings), rows(1))
+
+    def test_missing_is_empty_does_not_pass_a_page_that_leaves_out_the_outer_list(self):
+        mock = self.pages((200, {}, b'{"orders": [{"lines": [{"id": 1}]}]}'), (200, {}, b"{}"))
+        code, message = self.code_of(self.settings(mock, "page_number", data_selector="orders[*].lines[*]", missing_is_empty=True))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("data_selector", message)
+
+    def test_outer_elements_that_differ_may_hold_the_same_rows(self):
+        bodies = [(200, {}, json.dumps({"items": [{"order": n, "tags": [{"id": 7}]}]}).encode()) for n in (1, 2)]
+        mock = self.pages(*bodies)
+        self.assertEqual(self.pull(self.settings(mock, "page_number", data_selector="items[*].tags[*]")), rows(7, 7))
+
+    def test_a_wrapper_of_one_element_is_named_by_its_index_and_else_fails_instead_of_looping(self):
+        hits = lambda query, headers, mock: (200, {}, json.dumps({"results": [{"hits": rows(1) if query["page"] == "0" else []}]}).encode())
+        mock = self.mock(hits)
+        code, message = self.code_of(self.settings(mock, "page_number", data_selector="results[*].hits[*]"))
+        self.assertEqual(code, "source-error", message)
+        self.assertIn("data_selector", message)
+        self.assertEqual(len(mock.lines), 3)
+        self.assertEqual(self.pull(self.settings(mock, "page_number", data_selector="results[0].hits[*]")), rows(1))
 
     def test_the_authors_maximum_may_stop_a_pull_the_source_has_more_of(self):
         for paginator in ({"type": "page_number", "maximum_page": 2}, {"type": "offset", "limit": 1, "maximum_offset": 2}):
@@ -394,7 +546,7 @@ class RestApiTests(Support):
         self.assertEqual(self.code_of(self.settings(mock, data_selector=selector, missing_is_empty=True))[0], "source-error")
 
     def test_an_answer_that_is_not_json_or_not_a_page_fails(self):
-        for status, body, said in ((200, b"<html>", "not JSON"), (204, b"", "not JSON"), (300, b'{"items": [{"id": 1}]}', "not a page"), (302, b'{"items": []}', "not a page")):
+        for status, body, said in ((200, b"<html>", "not UTF-8 JSON"), (204, b"", "not UTF-8 JSON"), (300, b'{"items": [{"id": 1}]}', "not a page"), (302, b'{"items": []}', "not a page")):
             with self.subTest(status=status):
                 mock = self.pages((status, {}, body))
                 code, message = self.code_of(self.settings(mock))
@@ -413,7 +565,7 @@ class RestApiTests(Support):
         mock = self.pages((200, {"Content-Type": "application/json; charset=latin-1"}, body))
         code, message = self.code_of(self.settings(mock))
         self.assertEqual(code, "source-error", message)
-        self.assertIn("not JSON", message)
+        self.assertIn("not UTF-8 JSON", message)
 
     @parametrize("encoding", [None, "gzip"])
     def test_a_page_over_the_cap_once_decoded_fails_without_being_inflated_whole(self, encoding):
@@ -427,6 +579,18 @@ class RestApiTests(Support):
         code, message = self.code_of(self.settings(mock))
         self.assertEqual(code, "stream-too-large", message)
         self.assertLess(tracemalloc.get_traced_memory()[1], 24 << 20)
+
+    def test_a_page_of_exactly_the_cap_is_read_and_one_byte_more_is_refused_and_closed(self):
+        body = b'{"items": [{"id": 1}]}'
+        closed = []
+        close = requests.Response.close
+        self.monkeypatch().setattr(requests.Response, "close", lambda response: (closed.append(response.status_code), close(response))[1])
+        self.monkeypatch().setattr(rest_api, "PAGE_MAX_BYTES", len(body))
+        self.assertEqual(self.pull(self.settings(self.pages((200, {}, body)))), rows(1))
+        self.monkeypatch().setattr(rest_api, "PAGE_MAX_BYTES", len(body) - 1)
+        closed.clear()
+        self.assertEqual(self.code_of(self.settings(self.pages((200, {}, body))))[0], "stream-too-large")
+        self.assertEqual(closed, [200])
 
     def test_a_gzip_page_under_the_cap_is_read(self):
         mock = self.pages((200, {"Content-Encoding": "gzip"}, gzip.compress(b'{"items": [{"id": 1}]}')))
@@ -566,7 +730,7 @@ class RestApiTests(Support):
                     continue
                 with self.assertRaises(dlt_sync.Refusal) as refused:
                     self.open_case(case)
-                self.assertIn(case["refused"], str(refused.exception))
+                self.assertTrue(str(refused.exception).startswith(case["refused"]), str(refused.exception))
 
     def open_case(self, case) -> None:
         """A case as the child runs it: the run's input, the source's plan, and the pull up to its first request."""

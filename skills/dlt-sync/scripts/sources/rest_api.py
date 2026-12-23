@@ -5,7 +5,8 @@
               method            optional: GET or POST
               params, headers   optional: names to strings; no two settings send one query parameter
               json              optional, with POST: the body
-              data_selector     the JSONPath, with no filter, to a page's rows; a page where it finds nothing, not even an empty list, fails
+              data_selector     the JSONPath, with no filter, to a page's rows; a page where it finds nothing, not even an empty list, fails.
+                                Where it goes on past a list (`orders[*].lines[*]`), the paginator counts that list, which the API pages
               missing_is_empty  optional: a page that holds the selector's parent but not its last key is empty
               columns           optional: column to the JSONPath of its field in a row; else the field whose snake_case name matches
               primary_key       optional: the merge key with a cursor, else the key of the replace
@@ -20,7 +21,10 @@ The bounds may also stand in a string of `params`, `headers` or `json` as `{incr
 as text drops rows; the child drops the rows outside a range itself. Every other brace is sent as written.
 
 A pull lands every row the API has for the range or fails: each row is an object that holds a declared column, and a
-paginator that would loop, or stop short of what the source says it has, fails it.
+paginator that would loop, or stop while `has_more_path` reads true, fails it. So does `offset` where a page under
+`limit`, before any full one, is followed by another or has more after it by `has_more_path` or `total_path`, and where
+an empty page ends the pull below `total_path`.
+Under `offset`, set `limit` to the API's documented maximum and give `total_path` or `has_more_path`: without them a page the API caps or empties can read as the end.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime, time, timedelta
+from functools import reduce
 from typing import Any
 
 import dlt_sync_credentials
@@ -51,15 +56,14 @@ from dlt.sources.helpers.rest_client.paginators import (
     SinglePagePaginator,
 )
 from dlt.sources.rest_api import rest_api_resources
-from jsonpath_ng.jsonpath import Child, Fields, Root, Slice, Wildcard
+from jsonpath_ng.ext.filter import Filter
+from jsonpath_ng.jsonpath import Child, Fields, Root, Slice, Where, WhereNot, Wildcard
 
 Refusal = dlt_sync_support.Refusal
 
 START, END = "{incremental.start_value}", "{incremental.end_value}"
 _PLACEHOLDER = re.compile(f"({re.escape(START)}|{re.escape(END)})")
 _STRAY = ("{incremental.", "{resources.")
-# `[?` opens a filter, which would hide rows from the paginator.
-_FILTER = re.compile(r"\[\s*\?")
 # The most a page may hold once decoded: it is parsed whole.
 PAGE_MAX_BYTES = 128 << 20
 # A bound written inside a request cannot be left out, so a pull with no boundary starts here.
@@ -185,6 +189,9 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
     options: dict[str, Any] = {}
     if "paginator" in settings:
         options = _paginator_options(settings["paginator"])
+        for name in ("total_path", "has_more_path", "cursor_path", "next_url_path"):
+            if options.get(name):
+                _jsonpath(options[name], f"paginator.{name}")
         _paginator(settings["paginator"])
         body = next((name for name, value in options.items() if name.endswith("_body_path") and value), None)
         if method != "POST" and body:
@@ -203,18 +210,16 @@ def plan(settings: Mapping[str, Any]) -> dlt_sync_support.StreamPlan:
             if name in settings:
                 raise Refusal(f"{name} is a setting of a cursor", "set cursor, or remove it")
         if used:
-            raise Refusal("a bound placeholder needs a cursor", "set cursor, or remove it")
+            raise Refusal("cursor is not set, and a bound placeholder needs it", "set cursor, or remove the placeholder")
     elif "cursor_param" not in settings and START not in used:
-        raise Refusal("no cursor_param or start placeholder sends the start of the range", f"set cursor_param, or write {START} in params, headers or json")
+        raise Refusal("cursor_param or a start placeholder is needed to send the start of the range", f"set cursor_param, or write {START} in params, headers or json")
     sent: dict[str, str] = {}
     for setting, name in _query_parameters(settings, options):
         if name in sent:
             raise Refusal(f"{setting} and {sent[name]} send the same query parameter {name}", "rename one")
         sent[name] = setting
-    selector = settings.get("data_selector", "$")
-    if _FILTER.search(selector):
+    if _filters(_jsonpath(settings.get("data_selector", "$"), "data_selector")):
         raise Refusal("data_selector filters, which hides rows from the paginator", "take the filter out; a path in columns may filter inside a row")
-    _jsonpath(selector, "data_selector")
     for column, path in settings.get("columns", {}).items():
         _jsonpath(path, f"columns.{column}")
     ends = cursor is None or "cursor_end_param" in settings or END in used
@@ -238,7 +243,7 @@ def pull(request: dlt_sync_support.PullRequest) -> Iterator[Any]:
         "method": settings.get("method", _SETTINGS["method"]["default"]),
         "params": _fill(params, text),
         "data_selector": settings["data_selector"],
-        "paginator": _Checked(_paginator(paginator)),
+        "paginator": _Checked(_paginator(paginator), selector),
         "response_actions": [_page_check(selector, settings.get("missing_is_empty", False))],
     }
     if "headers" in settings:
@@ -335,7 +340,7 @@ def _refuse_what_the_credential_sends(settings: Mapping[str, Any], options: Mapp
     else:
         taken = next((setting for setting, sent in _query_parameters(settings, options) if sent == name), None)
     if taken:
-        raise Refusal(f"the credential sends the {'header' if where == 'header' else 'parameter'} {name}, and {taken} sends it too", "remove it from the settings")
+        raise Refusal(f"{taken} sends the {'header' if where == 'header' else 'parameter'} {name}, which the credential sends too", "remove it from the settings")
 
 
 # ---------------------------------------------------------------------------- pagination
@@ -357,10 +362,10 @@ def _paginator_options(paginator: Mapping[str, Any]) -> dict[str, Any]:
             options[name] = given[name]
         elif not any(other in given for other, value in cases[0]["when"].items() if value is None):
             if cases[0].get("required"):
-                raise Refusal(f"the {kind} paginator needs paginator.{name}", "set it")
+                raise Refusal(f"paginator.{name} is needed by the {kind} paginator", "set it")
             options[name] = options[cases[0]["from"]] if "from" in cases[0] else cases[0]["value"]
     if "page" in given and "base_page" not in given:  # dlt counts `total_path` from base_page, not from page
-        raise Refusal("paginator.page needs paginator.base_page, the number of the first page", "set paginator.base_page")
+        raise Refusal("paginator.base_page, the number of the first page, is needed beside paginator.page", "set paginator.base_page")
     return options
 
 
@@ -369,7 +374,7 @@ def _paginator(paginator: Mapping[str, Any]) -> BasePaginator:
     try:
         return PAGINATORS[paginator["type"]](**options)
     except Exception as error:  # noqa: BLE001 - dlt's own refusal of options that do not go together, or of a JSONPath
-        raise Refusal(f"dlt does not take these paginator options: {error}", "fix the sync's settings") from None
+        raise Refusal(f"paginator options that dlt does not take: {error}", "fix the sync's settings") from None
 
 
 class _Checked(BasePaginator):
@@ -377,14 +382,15 @@ class _Checked(BasePaginator):
 
     An empty next reference ends it: dlt would send it, and an API reads an empty cursor as the first page."""
 
-    def __init__(self, paginator: BasePaginator) -> None:
+    def __init__(self, paginator: BasePaginator, selector: Any) -> None:
         super().__init__()
         self.paginator = paginator
+        self._paged = _paged_list(selector)
         self._sent: set[bytes] = set()
         self._read: set[bytes] = set()
         self._response: Any = None
-        self._rows = 0  # in the last page
-        self._short = 0  # the rows of a non-empty offset page under the limit, which only an empty page may follow
+        self._items = 0  # of the last page: what the API pages, which under a nested selector is not the rows
+        self._short: int | None = 0  # the items of an offset page under `limit`; None once a page holds `limit`
 
     @property
     def has_next_page(self) -> bool:
@@ -395,15 +401,16 @@ class _Checked(BasePaginator):
         self._new_request(request)
 
     def update_state(self, response: Any, data: list[Any] | None = None) -> None:
-        self._response, self._rows = response, len(data or ())
+        items = data if self._paged is None else [match.value for match in self._paged.find(response.json())]
+        self._response, self._items = response, len(items or ())
         counts = isinstance(self.paginator, RangePaginator)
-        if counts and data and not self._new(self._read, data):
+        # Pages with no rows can be alike and still be progress, so they count only where nothing else ends the pull.
+        if counts and items and (data or not self._bounded()) and not self._new(self._read, items):
             raise self._repeats()
-        if isinstance(self.paginator, OffsetPaginator) and data:
-            if self._short:
-                raise Refusal(f"the API returned {self._short} rows for limit={self.paginator.limit}; set paginator.limit to {self._short}", "set paginator.limit to at most what the API returns")
-            self._short = self._rows if self._rows < self.paginator.limit else 0
-        self.paginator.update_state(response, data)
+        offset = self.paginator.current_value if isinstance(self.paginator, OffsetPaginator) else None
+        self.paginator.update_state(response, items)  # first, as it refuses a total or a has_more it cannot read
+        if offset is not None and items:
+            self._check_limit(offset)
         if isinstance(self.paginator, BaseReferencePaginator) and not self.paginator._next_reference:
             self._has_next_page = False
         maximum = self.paginator.maximum_value if counts else None
@@ -415,16 +422,56 @@ class _Checked(BasePaginator):
             return
         self.paginator.update_request(request)
         if not self._new_request(request):
-            if self._rows:
+            if self._items:
                 raise self._repeats()
             self._refuse_more()
             self._has_next_page = False
 
+    def _check_limit(self, offset: int) -> None:
+        """Fails a short page that may be the API's own cap, past which stepping by `limit` would skip rows."""
+        limit = self.paginator.limit
+        if self._short is None:
+            return
+        if self._items >= limit:  # only this shows the API takes the limit: a longer short page may be a cap less hidden rows
+            self._short = None
+        elif self._short or self._says_more() or self._total_past(offset + self._items):
+            most = max(self._short, self._items)
+            said = f"the API returned {most} rows for limit={limit}; set paginator.limit to {most}{self._nested()}"
+            raise Refusal(said, "set paginator.limit to at most what the API returns")
+        else:
+            self._short = self._items
+
     def _refuse_more(self) -> None:
-        path = getattr(self.paginator, "has_more_path", None)
-        found = jsonpath.find_values(path, self._response.json()) if path else []
-        if found and found[0] is not None and str2bool(str(found[0])):
-            raise Refusal("has_more_path says there are more rows, and the paginator stops here", "fix the paginator's settings")
+        """Fails a stop the source says is short of its rows."""
+        said = "has_more_path" if self._says_more() else None
+        # `page_number`'s total counts pages, and authors who give it an item count end on the empty page.
+        if said is None and not self._items and isinstance(self.paginator, OffsetPaginator) and self._total_past(self.paginator.current_value):
+            said = "total_path"
+        if said:
+            after_empty = not self._items and getattr(self.paginator, "stop_after_empty_page", False)
+            fix = "set paginator.stop_after_empty_page: false" if after_empty else "fix the paginator's settings"
+            raise Refusal(f"{said} says there are more rows, and the paginator stops here: {fix}", fix)
+
+    def _bounded(self) -> bool:
+        return any(getattr(self.paginator, name) is not None for name in ("total_path", "has_more_path", "maximum_value"))
+
+    def _says(self, option: str) -> Any:
+        """What the paginator's `option` path finds in the last page, or None."""
+        path = getattr(self.paginator, option, None)
+        return next(iter(jsonpath.find_values(path, self._response.json())), None) if path else None
+
+    def _says_more(self) -> bool:
+        more = self._says("has_more_path")
+        return more is not None and str2bool(str(more))
+
+    def _total_past(self, offset: int) -> bool:
+        try:
+            return int(self._says("total_path")) > offset
+        except (TypeError, ValueError):  # no total_path, or a total that is no number, which dlt refuses on a page with rows
+            return False
+
+    def _nested(self, fix: str = "") -> str:
+        return "" if self._paged is None else f" (data_selector's first list is what the API pages: name a one-element wrapper by its index{fix})"
 
     def _new_request(self, request: Any) -> bool:
         return self._new(self._sent, [request.url, request.params or None, request.json])  # a followed link leaves None where the first sent {}
@@ -437,9 +484,9 @@ class _Checked(BasePaginator):
         seen.add(digest)
         return True
 
-    @staticmethod
-    def _repeats() -> Exception:
-        return Refusal("the source repeats a next link, a cursor or a page, so the pull would not end", "check the paginator's settings against what the API sends")
+    def _repeats(self) -> Exception:
+        hint = self._nested(", or bound the pull with paginator.total_path, has_more_path or a maximum")
+        return Refusal(f"the source repeats a next link, a cursor or a page, so the pull would not end{hint}", "check the paginator's settings against what the API sends")
 
 
 # ---------------------------------------------------------------------------- the page
@@ -450,6 +497,23 @@ def _jsonpath(text: str, name: str) -> Any:
         return jsonpath.compile_path(text)
     except Exception:  # noqa: BLE001 - the parser raises plain Exception subclasses
         raise Refusal(f"{name} is not a JSONPath", "fix the sync's settings") from None
+
+
+def _filters(path: Any) -> bool:
+    """Whether the path holds a filter: `[?...]`, `where` or `wherenot`."""
+    sides = (getattr(path, "left", None), getattr(path, "right", None))
+    return isinstance(path, (Filter, Where, WhereNot)) or any(map(_filters, filter(None, sides)))
+
+
+def _steps(path: Any) -> list[Any]:
+    return [*_steps(path.left), *_steps(path.right)] if isinstance(path, Child) else [path]
+
+
+def _paged_list(selector: Any) -> Any:
+    """The selector up to the first list it walks, which is what the API pages; None where that list's elements are the rows."""
+    steps = _steps(selector)
+    first = next((at for at, step in enumerate(steps[:-1]) if isinstance(step, (Wildcard, Slice))), None)
+    return None if first is None else reduce(Child, steps[: first + 1])
 
 
 def _refuse_constant(name: str) -> Any:
@@ -472,7 +536,7 @@ def _page_check(selector: Any, missing_is_empty: bool) -> Any:
             # A number a double would round stays as written.
             body = json.loads(response.content.decode("utf-8-sig"), parse_float=dlt_sync_support.exact_float, parse_constant=_refuse_constant)
         except ValueError:
-            raise Refusal("the source's answer is not JSON") from None
+            raise Refusal("the source's answer is not UTF-8 JSON") from None
         response.json = lambda **_: body  # dlt and each paginator read this parse
         found = [match.value for match in selector.find(body)]
         empty = not found and (_walks_an_empty_list(selector, body) or (missing_is_empty and _leaves_out_the_list(selector, body)))

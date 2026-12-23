@@ -281,7 +281,7 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
 
 CHILD_PROTOCOL = 3
 SECRET_VARIABLE = re.compile(r"DLT_SECRET_[0-9]+")  # where the host sets a secret's value; the request names it, never carries it
-CURSOR_TYPES = ("number", "date", "timestamp", "timestamptz")
+CURSOR_TYPES = support.CURSOR_TYPES
 CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
 # The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.
@@ -1774,7 +1774,7 @@ def open_source(run: ChildRun, normalize: Callable[[str], str]) -> Opened:
         if stream.name != declared["name"]:
             continue
         if plan.cursor and not plan.key:  # only the keyed merge absorbs the lag's overlap
-            opened[stream.name] = Refusal(f"the stream {stream.name} has a cursor and no primary_key", None, "type-mismatch")
+            opened[stream.name] = Refusal(f"primary_key is not set, and the stream {stream.name} has a cursor", None, "type-mismatch")
             continue
         pull = functools.partial(built_in_rows, module, settings, stream.columns, session)
         held = CursorRows(plan.cursor, normalize, run.as_of) if plan.cursor else None

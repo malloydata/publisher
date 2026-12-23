@@ -1848,10 +1848,23 @@ class ChangedDefaultsTests(unittest.TestCase):
 
     def test_a_default_that_moves_into_defaults_with_its_value_is_no_change(self):
         older = self.manifest(limit=10)
-        moved = lambda *values: self.manifest(extra={"limit": {"type": "integer", "defaults": [{"value": v, "when": {"type": [f"t{i}"]}} for i, v in enumerate(values)]}})
+        kinds = {"type": "string", "enum": ["t0", "t1"]}
+        moved = lambda *values: self.manifest(extra={"type": kinds, "limit": {"type": "integer", "defaults": [{"value": v, "when": {"type": [f"t{i}"]}} for i, v in enumerate(values)]}})
         self.assertEqual(dlt_sync.support.changed_defaults(older, moved(10, 10)), [])
-        for values in ((11,), (10, 11), ()):
+        for values in ((11,), (10, 11), (), (10,)):
             self.assertEqual(dlt_sync.support.changed_defaults(older, moved(*values)), ["url.limit"], values)
+
+    def test_a_default_that_moves_into_defaults_is_no_change_only_where_they_cover_every_condition(self):
+        older = self.manifest(limit=10)
+
+        def moved(*whens, kinds={"type": "string", "enum": ["t0", "t1"]}):
+            return self.manifest(extra={"type": kinds, "limit": {"type": "integer", "defaults": [{"value": 10, "when": when} for when in whens]}})
+
+        for covering in ([{"type": ["t0", "t1"]}], [{"type": ["t0"]}, {"type": ["t1"]}], [{"$cursorType": list(dlt_sync.CURSOR_TYPES)}]):
+            self.assertEqual(dlt_sync.support.changed_defaults(older, moved(*covering)), [], covering)
+        for partial in ([{"type": ["t0"]}], [{"type": ["t0", "t1"], "other": None}], [{"other": None}], [{"$cursorType": ["number"]}], [{"type": ["t0"]}, {"$cursorType": ["number"]}]):
+            self.assertEqual(dlt_sync.support.changed_defaults(older, moved(*partial)), ["url.limit"], partial)
+        self.assertEqual(dlt_sync.support.changed_defaults(older, moved({"type": ["t0"]}, kinds={"type": "string"})), ["url.limit"])
 
     def test_a_default_that_changes_or_goes_is_named_by_its_path(self):
         older = self.manifest()
