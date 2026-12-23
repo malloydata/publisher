@@ -76,6 +76,7 @@ import {
    type Placement,
 } from "../core/annotations/annotation_reader";
 import { deprecatedDescriptionFinding } from "../core/annotations/description_note";
+import { docOf } from "../core/annotations/doc_note";
 import {
    agentHiddenPlacementFinding,
    deprecatedRouteFinding,
@@ -83,6 +84,7 @@ import {
    invalidCode,
    misplacedRouteFindings,
    ownedTagFindings,
+   routeAt,
    statementRouteFindings,
    unparseableRouteFindings,
    type NoteStatement,
@@ -486,11 +488,11 @@ function bareRouteRewrite(
 
 /**
  * The exact line to write for a near miss of an owned `#(route)`: the note's
- * level and block bar, the route spelled right, then what the note said,
- * taken out of the brackets when it was written inside them
- * (`#(doc "Revenue")`, `#(docs) Revenue` and `# (doc) Revenue` are all
- * `#(doc) Revenue`), without its quotes. Any other route, a `#@` directive,
- * or a note whose shape is not recognised, gets the spelling.
+ * level and block bar, the route spelled right, then all the note said, taken
+ * out of the brackets when it was written inside them (`#(doc "Revenue")`,
+ * `#(docs) Revenue` and `# (doc) Revenue` are all `#(doc) Revenue`). Any
+ * other route, a `#@` directive, or a note whose text cannot be read out
+ * whole, gets the spelling.
  */
 function nearMissRewrite(text: string, intended: Intended): string {
    const plain = `write \`${intended.spelling}\``;
@@ -503,18 +505,29 @@ function nearMissRewrite(text: string, intended: Intended): string {
       return plain;
    }
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
-   const shape =
-      /^(##?)(\|?)\s*(?:[([{<]\s*[A-Za-z_][\w-]*\s*(.*?)\s*[)\]}>]|[A-Za-z_][\w-]*)(.*)$/.exec(
-         line,
+   const opener = /^[#|]+/.exec(line)?.[0] ?? "#";
+   const said = nearMissProse(line.slice(opener.length));
+   if (said === undefined) return plain;
+   return `write \`${opener}(${intended.route})${said ? ` ${said}` : ""}\``;
+}
+
+/** What a misspelled prose note says, after its `#`s, or undefined when its shape is not one read here. */
+function nearMissProse(rest: string): string | undefined {
+   // `(docs) Revenue`, `[doc] Revenue`, `doc Revenue`.
+   const after =
+      /^\s*[([{<]\s*[A-Za-z_][\w-]*\s*[)\]}>](.*)$/.exec(rest) ??
+      /^\s*[A-Za-z_][\w-]*(?:\s+(.*))?$/.exec(rest);
+   if (after) return unquotedProse(after[1] ?? "");
+   // `(doc "Revenue")`, `(doc="Revenue")`, `(doc: "Revenue")`.
+   const quoted =
+      /^\s*\(\s*[A-Za-z_][\w-]*\s*[=:]?\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\)\s*$/.exec(
+         rest,
       );
-   if (!shape) return plain;
-   const [, level, bar, inside = "", after = ""] = shape;
-   const said = [inside, after.trim()]
-      .filter((part) => part !== "")
-      .map(unquotedProse)
-      .join(" ");
-   const written = `${level}${bar}(${intended.route})${said ? ` ${said}` : ""}`;
-   return `write \`${shown(written)}\``;
+   if (quoted) return unquotedProse(quoted[1]);
+   // `(doc Revenue)`.
+   return /^\s*\(\s*[A-Za-z_][\w-]*\s+([^()"'=:\s][^()]*?)\s*\)\s*$/.exec(
+      rest,
+   )?.[1];
 }
 
 /** A `"…"` or `'…'` prose payload without its quotes; anything else as written. */
@@ -546,6 +559,15 @@ export function annotationNearMisses(
 ): AnnotationFinding[] {
    const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
+   // The givens a `#(doc)` describes: an older spelling there is only removed.
+   const describedGivens = new Set(
+      notes
+         .filter(
+            ({ placement, text }) =>
+               placement === "given" && docOf([text]) !== undefined,
+         )
+         .map((note) => note.subject),
+   );
    for (const note of notes) {
       const where = {
          ...(note.subject ? { subject: note.subject } : {}),
@@ -576,7 +598,9 @@ export function annotationNearMisses(
          continue;
       }
       if (note.placement === "given") {
-         const description = deprecatedDescriptionFinding(note);
+         const description = deprecatedDescriptionFinding(note, {
+            hasDoc: describedGivens.has(note.subject),
+         });
          if (description) {
             findings.push({ ...description, ...where });
             continue;
@@ -649,8 +673,15 @@ export function annotationNearMisses(
          });
          continue;
       }
-      const intended = intendedRoute(note.text);
-      if (intended === undefined) continue;
+      const meant = intendedRoute(note.text);
+      if (meant === undefined) continue;
+      // The route to write, which where the note sits may be another:
+      // `#(markdwon)` on a source is `#(doc)`.
+      const at = meant === "malformed" ? "" : routeAt(meant.route, placement);
+      const intended =
+         meant === "malformed" || meant.bare || at === meant.route
+            ? meant
+            : { ...meant, route: at, spelling: `#(${at})` };
       // On an output field, `#(column)`'s near misses and a bare tag named
       // for a route (`# dbt …`, `# doc …` in a view's stage) are checked:
       // the bare tag does nothing there as anywhere else.
@@ -664,7 +695,7 @@ export function annotationNearMisses(
       const written = shown(note.text);
       if (intended !== "malformed" && intended.bare) {
          const level = note.text.trimStart().startsWith("##") ? "##" : "#";
-         const spelled = `${level}(${intended.route})`;
+         const spelled = `${level}(${at})`;
          // A retired route with no route to spell in its place (`# dbt …`,
          // retired for `#(pipeline) dbt=…`): its own code and rewrite.
          const spec = PUBLISHER_ROUTES[intended.route];
@@ -701,7 +732,7 @@ export function annotationNearMisses(
                `which nothing reads, so it does nothing`,
             rewrite: bareRouteRewrite(
                spelled,
-               intended.route,
+               at,
                payloadOfNote(note.text.trimStart())
                   .replace(/^\s*[A-Za-z_]\w*/, "")
                   .trimEnd(),

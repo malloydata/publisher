@@ -13,8 +13,12 @@ to write:
   on them.
 - A near miss of `#(doc)` (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`), reported as
   `annotation-near-miss`, now names the whole line to write: `#(doc) Revenue`.
-- `#(markdown)` on a source, a named query or a given fails as `markdown-misplaced`: it is report prose,
-  read only on the model file as a `##|(markdown) name` block.
+- `#(markdown)` on a source, a named query or a given, which nothing reads, warns as
+  `markdown-misplaced` with the `#(doc)` line to write, and 0.31.0 fails the load on it. Report prose is
+  a `##|(markdown) name` block on the model file.
+
+`Given.description` changes for a given that has both a `#(doc)` and a `# description=`: it is now the
+`#(doc)` text.
 
 To upgrade, rewrite each as `#(doc)`: `#(description="Region to focus on")` above a `given:` becomes
 `#(doc) Region to focus on`, and `# label="Region" description="Pick one"` becomes

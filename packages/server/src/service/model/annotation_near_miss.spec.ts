@@ -73,6 +73,13 @@ describe("annotationNearMisses", () => {
          ["#(doc 'Revenue')", "#(doc) Revenue"],
          ["# (doc) Revenue", "#(doc) Revenue"],
          ["#( doc ) Revenue", "#(doc) Revenue"],
+         [
+            '#(doc "Revenue (net) of refunds")',
+            "#(doc) Revenue (net) of refunds",
+         ],
+         ['#(doc="Net revenue")', "#(doc) Net revenue"],
+         ['#(doc: "Net revenue")', "#(doc) Net revenue"],
+         ["#(doc Net (after tax) revenue)", "#(doc)"],
          ["##(docs) the model", "##(doc) the model"],
          ["#|(docs)\nRevenue\n|#", "#|(doc)"],
          ['#(clasification) "phi.x"', "#(classification)"],

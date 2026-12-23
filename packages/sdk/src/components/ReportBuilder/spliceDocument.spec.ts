@@ -2049,6 +2049,32 @@ given: CATEGORY :: filter<string> is f''`);
       expect(result).not.toContain("The old text");
    });
 
+   it.each([
+      [`# bogus=1 description="A b"`, "# bogus=1", "A b"],
+      [
+         `# bogus="x description=\\"no\\"" description="A b" other=2`,
+         `# bogus="x description=\\"no\\"" other=2`,
+         "A b",
+      ],
+      [
+         `# bogus { description="its own" } description="A b"`,
+         `# bogus { description="its own" }`,
+         "A b",
+      ],
+   ])(
+      "takes description= off a line it keeps for a key it does not know: %s",
+      async (line, kept, text) => {
+         const source = FILE(`${line}
+given: CATEGORY :: filter<string> is f''`);
+         const result = await spliced(source, (d) => {
+            d.localGivens![0].label = "Product category";
+         });
+         expect(result).toContain(
+            `${kept}\n#(doc) ${text}\n# label="Product category"\ngiven: CATEGORY`,
+         );
+      },
+   );
+
    it("replaces the #(doc) when the description is set", async () => {
       const source = FILE(`#(secure)
 #(doc) The current text

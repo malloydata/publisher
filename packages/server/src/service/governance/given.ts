@@ -206,8 +206,7 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
       type: renderedType,
       annotations: allNotes
          // `(markdown)` is a notebook cell's own prose, not part of the given;
-         // on a given it fails the load (`markdown-misplaced`), so this only
-         // guards a model that never served.
+         // on a given nothing reads it (`markdown-misplaced`).
          .filter(
             (note) =>
                !isReservedRoute(note.route) && note.route !== MARKDOWN_ROUTE,

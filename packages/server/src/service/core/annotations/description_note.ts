@@ -28,7 +28,7 @@ import {
 import { hasEnvReference, parseBounded, tagText } from "./motly";
 
 /** Every deprecated description spelling warns with this code. */
-export const DESCRIPTION_DEPRECATED_CODE = "description-deprecated";
+const DESCRIPTION_DEPRECATED_CODE = "description-deprecated";
 
 /** What every deprecated description spelling's warning says. */
 const DEPRECATED =
@@ -40,9 +40,9 @@ export const RETIRED_GIVEN_TAG_KEY = "description";
 /** `#(description`, spaced or glued, at either level: the deprecated route spelling. */
 const DESCRIPTION_ROUTE = /^#{1,2}\|?\s*\(\s*description\b/i;
 
-/** `#(description="…")` or `#(description='…')`: the quoted value. */
+/** `#(description="…")`, `#(description: '…')` or `#(description=Region)`: the value. */
 const GLUED_VALUE =
-   /^#{1,2}\s*\(\s*description\s*=\s*(["'])((?:\\.|(?!\1).)*)\1/i;
+   /^#{1,2}\|?\s*\(\s*description\s*[=:]\s*(?:(["'])((?:\\.|(?!\1).)*)\1|([^\s()"']+)\s*\))/i;
 
 /** `#(description) …`: the text after the route. */
 const ROUTED_TEXT = /^#{1,2}\|?\s*\(\s*description\s*\)\s*([\s\S]*)$/i;
@@ -51,7 +51,7 @@ const ROUTED_TEXT = /^#{1,2}\|?\s*\(\s*description\s*\)\s*([\s\S]*)$/i;
 const ENV_KEYED = /(?:^|[\s{])description\s*=/;
 
 /** A note on a given and where it was written. */
-export interface GivenNote {
+interface GivenNote {
    text: string;
    at?: DocumentLocation;
    subject?: string;
@@ -72,13 +72,15 @@ function unquoted(text: string): string {
 
 /**
  * The helper text a given's notes say in a deprecated description spelling,
- * the first that says any, or undefined. Read only when the given has no
- * `#(doc)`.
+ * or undefined: its last `# description=`, as 0.29 read it, else the first
+ * `#(description…)`. Read only when the given has no `#(doc)`.
  */
 export function deprecatedDescriptionText(
    texts: readonly string[],
 ): string | undefined {
-   for (const text of texts) {
+   const tags = texts.filter((text) => publisherRouteOf(text.trim()) === "");
+   const routed = texts.filter((text) => !tags.includes(text));
+   for (const text of [...tags.reverse(), ...routed]) {
       const said = deprecatedDescription({ text })?.said?.trim();
       if (said) return said;
    }
@@ -88,16 +90,20 @@ export function deprecatedDescriptionText(
 /**
  * The `description-deprecated` finding for a note on a given written in a
  * deprecated description spelling, or undefined for any other note.
+ * `hasDoc`: the given has a `#(doc)`, which already wins, so the rewrite
+ * removes the old spelling rather than adding a second description.
  */
 export function deprecatedDescriptionFinding(
    note: GivenNote,
+   { hasDoc }: { hasDoc: boolean },
 ): AnnotationFinding | undefined {
-   return deprecatedDescription(note)?.finding;
+   return deprecatedDescription(note, hasDoc)?.finding;
 }
 
 /** The finding for a deprecated description note, and the text it says. */
 function deprecatedDescription(
    note: GivenNote,
+   hasDoc = false,
 ): { finding: AnnotationFinding; said?: string } | undefined {
    const text = note.text.trim();
    const finding = (message: string, rewrite: string): AnnotationFinding => ({
@@ -114,13 +120,15 @@ function deprecatedDescription(
    if (DESCRIPTION_ROUTE.test(text)) {
       const glued = GLUED_VALUE.exec(text);
       const said = glued
-         ? glued[2].replace(/\\(.)/g, "$1")
+         ? (glued[3] ?? glued[2].replace(/\\(.)/g, "$1"))
          : unquoted(ROUTED_TEXT.exec(text)?.[1] ?? "");
       return {
          said,
          finding: finding(
             `\`${shown}\` ${DEPRECATED}`,
-            `write \`${docLine(said)}\` in its place`,
+            hasDoc
+               ? "remove it: the given's `#(doc)` already describes it"
+               : `write \`${docLine(said)}\` in its place`,
          ),
       };
    }
@@ -133,7 +141,9 @@ function deprecatedDescription(
       return {
          finding: finding(
             keyMessage,
-            `remove \`description=\`, and write \`${docLine(undefined)}\` on its own line above the given`,
+            hasDoc
+               ? "remove `description=`: the given's `#(doc)` already describes it"
+               : `remove \`description=\`, and write \`${docLine(undefined)}\` on its own line above the given`,
          ),
       };
    }
@@ -146,12 +156,16 @@ function deprecatedDescription(
    const others = [...tag.entries()].some(
       ([key]) => key !== RETIRED_GIVEN_TAG_KEY,
    );
-   // Nothing said: the exact rewrite is to drop it.
-   if (!said) {
+   // Nothing said, or said by the given's `#(doc)`: the rewrite is to drop it.
+   if (!said || hasDoc) {
       return {
+         ...(said ? { said } : {}),
          finding: finding(
             keyMessage,
-            others ? "remove `description=` from the tag" : "remove the line",
+            (others
+               ? "remove `description=` from the tag"
+               : "remove the line") +
+               (said ? ": the given's `#(doc)` already describes it" : ""),
          ),
       };
    }

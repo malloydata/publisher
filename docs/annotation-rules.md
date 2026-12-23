@@ -70,7 +70,7 @@ annotation is never an error: coverage (`classification-coverage`) still only wa
 | On a given, a `control=` other than `"select"` or `"multiselect"`, or a `range_min=` or `range_max=` that is not a number | `given-control-bad-value` | fails the load |
 | An owned `#` tag only Publisher reads (`drill`, `artifact`, `givens`, a given's control tags) where it does not attach (`# drill { to="r" }` on a source). A tag Malloy's renderer reads by the same name (`label`, `description`, `dashboard`) is never checked | `drill-misplaced`, `artifact-misplaced`, `givens-misplaced`, `given-control-misplaced` | fails the load |
 | A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | warns; fails the load in 0.31.0 (D2) |
-| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | fails the load |
+| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | warns; fails the load from 0.31.0 |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
@@ -147,8 +147,8 @@ connection's, never written by hand. Since 0.30.0 every other spelling names the
 to write. On a given, `#(description="…")`, `#(description) …` and the control tag key
 `# description="…"` warn as `description-deprecated` and are still read when there is no `#(doc)`,
 until 0.31.0 fails the load on them. `#(markdown)`, which is report prose read only on the model file
-(a `##|(markdown) name` block), fails the load as `markdown-misplaced` on a source, a query or a
-given. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
+(a `##|(markdown) name` block), warns as `markdown-misplaced` on a source, a query or a given, until
+0.31.0 fails the load on it. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
 `annotation-near-miss`, with the whole line to write, `#(doc) Revenue`. See
 [givens](givens.md#annotations).
 

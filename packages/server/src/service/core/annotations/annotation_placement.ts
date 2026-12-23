@@ -165,9 +165,33 @@ export function invalidCode(route: string): string {
  * (`detachedFrom`), else `<route>-invalid`.
  */
 function misplacedCode(route: string, placement: Placement): string {
-   return PUBLISHER_ROUTES[route]?.detachedFrom?.includes(placement)
+   return isDetached(route, placement)
       ? `${routeCodeWord(route)}-misplaced`
       : invalidCode(route);
+}
+
+/** Whether `route` attached at `placement` until 0.30.0. */
+function isDetached(route: string, placement: Placement): boolean {
+   return !!PUBLISHER_ROUTES[route]?.detachedFrom?.includes(placement);
+}
+
+/**
+ * The route a note meant for `route` belongs on where it sits:
+ * `#(markdown)` on a source is `#(doc)` (`misplacedAs`), and any other is
+ * itself.
+ */
+export function routeAt(
+   route: string,
+   placement: Placement | undefined,
+): string {
+   const spec = PUBLISHER_ROUTES[route];
+   const as = spec?.misplacedAs;
+   return as !== undefined &&
+      placement !== undefined &&
+      !spec?.attachesTo.includes(placement) &&
+      PUBLISHER_ROUTES[as]?.attachesTo.includes(placement)
+      ? as
+      : route;
 }
 
 /** An unparseable note's code: `dbmeta-unparseable`. */
@@ -413,26 +437,34 @@ export function misplacedRouteFindings(
       if (attaches.placements.includes(note.placement)) continue;
       if (ownCheckCovers(route, note)) continue;
       const opener = note.text.trimStart().split(/\s/, 1)[0] ?? "";
+      const block = opener.includes("|(");
       const spelled = attaches.directive
          ? `#${route} ${attaches.directive}`
-         : opener.includes("|(")
+         : block
            ? spelledBlock(note, route)
            : spellingOf(note, route);
       const as = owned.spec.misplacedAs;
       const respelled = as === undefined ? undefined : respell(note, route, as);
+      const warns =
+         isDetached(route, note.placement) &&
+         owned.spec.detachedEnforcement === "warn";
+      // Before a statement that declares several, `#(doc)` is each field's.
+      const each =
+         (note.statement?.fields.length ?? 0) > 1 ? " before each field" : "";
       findings.push({
          route,
-         outcome: "malformed",
+         outcome: warns ? "deprecated" : "malformed",
          code: misplacedCode(route, note.placement),
          message:
             `\`${spelled}\` is misplaced: it is on ` +
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
-            `it attaches to ${listed(attaches.placements)}`,
+            `it attaches to ${listed(attaches.placements)}` +
+            (warns ? "; 0.31.0 fails the load on it" : ""),
          rewrite:
             respelled !== undefined
-               ? respelled.includes("|(")
-                  ? `write \`${respelled.split(/\s/, 1)[0]}\` in place of \`${spelledBlock(note, route)}\`, its body kept: \`${routeSpelling(as ?? route)}\` is the one description of what it sits on`
-                  : `write \`${respelled}\`: \`${routeSpelling(as ?? route)}\` is the one description of what it sits on`
+               ? block
+                  ? `write \`${respelled.split(/\s/, 1)[0]}\`${each} in place of \`${spelledBlock(note, route)}\`, its body kept: \`${routeSpelling(as ?? route)}\` is the one description of what it sits on`
+                  : `write \`${respelled}\`${each}: \`${routeSpelling(as ?? route)}\` is the one description of what it sits on`
                : `move it onto ${listed(attaches.placements)}, or remove it`,
          ...whereOf(note),
       });

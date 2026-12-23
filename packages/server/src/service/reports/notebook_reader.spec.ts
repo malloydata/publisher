@@ -233,7 +233,7 @@ const EXPECTED: Record<string, { cells: unknown[]; annotations: string[] }> = {
       cells: [
          def(3, 3, IMPORT),
          // A statement's `#(doc)` is its description, never cell prose:
-         // `#(markdown)` there fails the load (`markdown-misplaced`).
+         // `#(markdown)` there warns (`markdown-misplaced`).
          {
             ...def(
                5,

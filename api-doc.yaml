@@ -9773,8 +9773,9 @@ components:
             on a note where the route does not attach, with the route's
             `-invalid` code (`secure-invalid`, `index-invalid`,
             `classification-invalid`, `carries-invalid`,
-            `markdown-invalid`, or `markdown-misplaced` on a source, a
-            query or a given, `dbmeta-invalid`, `authorize-invalid`,
+            `markdown-invalid` (on a source, a query or a given it is
+            `markdown-misplaced`, which warns until 0.31.0),
+            `dbmeta-invalid`, `authorize-invalid`,
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
             a tag that does not parse, with its `-unparseable` code
@@ -12522,8 +12523,8 @@ components:
             join with a blank line, adjacent lines with a newline. Author
             prose, so it is served even when `queryInfo` is withheld. Absent
             when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
-            query or a given fails a package's load (`markdown-misplaced`, write
-            `#(doc)`), so a served report's definition cell carries none.
+            query or a given warns (`markdown-misplaced`, write `#(doc)`), and
+            0.31.0 fails the package's load on it.
         proseLines:
           type: array
           description:

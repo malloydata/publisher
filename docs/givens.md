@@ -117,7 +117,7 @@ write, and are still read when the given has no `#(doc)`. 0.31.0 fails the load 
 | `#(doc) Earliest report date to include` | read: the helper text |
 | `# description="Earliest report date to include"` | `description-deprecated`: still read; write the `#(doc)` line in its place |
 | `#(description="Earliest report date to include")`, `#(description) Earliest …` | `description-deprecated`: still read; write the `#(doc)` line in its place |
-| `#(markdown) Earliest report date to include` | `markdown-misplaced` (fails the load): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
+| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; fails the load from 0.31.0): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
 
 Malloy reads an annotation's route from the sigil to the first whitespace, so `#(description="…")` with
 more than one word also draws the compiler's own `malformed-route` warning.

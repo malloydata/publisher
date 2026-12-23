@@ -767,6 +767,11 @@ export interface RouteSpec {
     * `<route>-invalid` it already had (`misplacedCode`).
     */
    detachedFrom?: readonly Placement[];
+   /**
+    * Whether a `<route>-misplaced` note fails the load (the default) or
+    * warns, for a placement the docs of an earlier release listed.
+    */
+   detachedEnforcement?: "warn" | "fail";
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
    /**
@@ -1484,9 +1489,11 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    markdown: {
       payload: "prose",
       attachesTo: ["model"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it fails the load as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description.`,
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.31.0 fails the load on it.`,
       misplacedAs: "doc",
       detachedFrom: ["source", "query", "given"],
+      // 0.31.0 refuses it: remove this line.
+      detachedEnforcement: "warn",
    },
    // The report prose spelling `(markdown)` replaced, read only as a
    // floating `##(text)` note. Retired: a note on it fails the load.

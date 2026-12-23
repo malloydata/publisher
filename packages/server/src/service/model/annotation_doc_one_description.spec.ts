@@ -6,8 +6,8 @@
  * names the exact `#(doc)` line to write. A given's `#(description="…")`,
  * `#(description) …` and `# description=` are in use, so they warn
  * (`description-deprecated`) and are still read when there is no `#(doc)`,
- * until 0.31.0 fails the load on them; `#(markdown)` on a source, a query or
- * a given fails the load now.
+ * until 0.31.0 fails the load on them. `#(markdown)` on a source, a query or a
+ * given, which nothing reads, warns until then too.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -18,7 +18,10 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
-import { findingSeverity } from "../core/annotations/annotation_reader";
+import {
+   findingSeverity,
+   PUBLISHER_ROUTES,
+} from "../core/annotations/annotation_reader";
 import { readGivenControlSpec } from "../governance/given";
 import { testFileURL } from "../../test_helpers/test_file_url";
 
@@ -94,6 +97,15 @@ describe("a given's helper text is its #(doc)", () => {
             `#(doc) Region to focus on\n`,
          ]),
       ).toEqual({ description: "Region to focus on" });
+   });
+
+   it("reads the last # description= of two, as 0.29 did", () => {
+      expect(
+         readGivenControlSpec([
+            `# description="First"\n`,
+            `# description="Last"\n`,
+         ]),
+      ).toEqual({ description: "Last" });
    });
 });
 
@@ -221,12 +233,91 @@ describe("#(markdown) is report prose on the model only", () => {
          "raw.c",
          "write `#(doc) The a column`: `#(doc)` is the one description of what it sits on",
       ],
-   ])("fails %s", async (name, text, subject, rewrite) => {
-      const code = ["on a view", "on a dimension"].includes(name)
-         ? "markdown-invalid"
-         : "markdown-misplaced";
+   ])("reports %s", async (name, text, subject, rewrite) => {
+      const never = ["on a view", "on a dimension"].includes(name);
       expect(await findings(text)).toEqual([
-         { code, severity: "error", subject, rewrite },
+         {
+            code: never ? "markdown-invalid" : "markdown-misplaced",
+            severity: never ? "error" : "warn",
+            subject,
+            rewrite,
+         },
       ]);
+   });
+
+   it("refuses a detached placement once the registry stops warning on it", async () => {
+      const markdown = PUBLISHER_ROUTES.markdown as {
+         detachedEnforcement?: "warn" | "fail";
+      };
+      const was = markdown.detachedEnforcement;
+      markdown.detachedEnforcement = "fail";
+      try {
+         const [finding] = await findings(`#(markdown) Orders\n${RAW}\n`);
+         expect(finding).toMatchObject({
+            code: "markdown-misplaced",
+            severity: "error",
+         });
+      } finally {
+         markdown.detachedEnforcement = was;
+      }
+   });
+
+   it("does not read (b) in a one-line note's text as a block", async () => {
+      expect(
+         (await findings(`#(markdown) see a|(b) thing\n${RAW}\n`))[0]?.rewrite,
+      ).toStartWith("write `#(doc) see a|(b) thing`:");
+   });
+
+   it("says before each field, where one #(markdown) sits over two", async () => {
+      const [finding] = await findings(
+         `${RAW} extend {\n  #(markdown) Both\n  dimension: c is a, d is b\n}\n`,
+      );
+      expect(finding?.rewrite).toStartWith(
+         "write `#(doc) Both` before each field:",
+      );
+   });
+});
+
+describe("a rewrite is a line that loads", () => {
+   const LONG =
+      "Net revenue after refunds, discounts and tax, in US dollars, counted on the day the order shipped and not the day it was placed";
+   it.each([
+      [`#(docs) ${LONG}`, `#(doc) ${LONG}`],
+      [`#(doc "${LONG}")`, `#(doc) ${LONG}`],
+      [`# (doc) ${LONG}`, `#(doc) ${LONG}`],
+      ["#(markdwon) Orders", "#(doc) Orders"],
+      ["#(Markdown) Orders", "#(doc) Orders"],
+      ["# markdown Orders", "#(doc) Orders"],
+      ["# text Orders", "#(doc) Orders"],
+   ])("on a source, %s", async (note, line) => {
+      const [finding] = await findings(`${note}\n${RAW}\n`);
+      expect(finding?.rewrite).toBe(`write \`${line}\``);
+      expect(await findings(`${line}\n${RAW}\n`)).toEqual([]);
+   });
+
+   it.each([
+      [`  # description="Old"`, "remove the line"],
+      [
+         `  # label="Region" description="Old"`,
+         "remove `description=` from the tag",
+      ],
+      [`  #(description="Old")`, "remove it"],
+   ])("on a given with a #(doc), %s is only removed", async (note, rewrite) => {
+      expect(
+         (await findings(given(`  #(doc) Region\n${note}`))).map(
+            (f) => f.rewrite,
+         ),
+      ).toEqual([`${rewrite}: the given's \`#(doc)\` already describes it`]);
+   });
+
+   it("names the text of the other #(description…) shapes", async () => {
+      for (const note of [
+         '#(description: "Region")',
+         "#(description=Region)",
+      ]) {
+         expect((await findings(given(`  ${note}`)))[0]?.rewrite).toBe(
+            "write `#(doc) Region` in its place",
+         );
+      }
    });
 });

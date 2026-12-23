@@ -286,6 +286,23 @@ function noteLines(lines: string[], line: number): number[] {
       : Array.from({ length: end - line + 1 }, (_, i) => line + i);
 }
 
+/**
+ * A `#` tag line without its top-level `description=` key, everything else
+ * on it as written; quoted text and a `{ … }` group are passed over.
+ */
+function withoutDescriptionKey(line: string): string {
+   let depth = 0;
+   return line.replace(
+      /(?<=\s)description\s*=\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]/g,
+      (token) => {
+         if (token === "{") depth++;
+         else if (token === "}") depth--;
+         else if (depth === 0 && token.startsWith("description")) return "";
+         return token;
+      },
+   );
+}
+
 const isDocNote = (note: string) => readProseNote(note)?.route === "doc";
 
 /** A given's `#(doc)` notes, as written. */
@@ -979,6 +996,17 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
                  const key = tagKey(tag.text);
                  return key !== undefined && MODELLED_GIVEN_TAG_KEYS.has(key);
               });
+      // A line kept for a key the builder does not know still gives up its
+      // `description=`, which the rewrite carries as `#(doc)`.
+      if (want !== undefined && was.description !== undefined) {
+         for (const tag of tags) {
+            if (owned.includes(tag) || !/^\s*#\s/.test(lines[tag.line]))
+               continue;
+            const kept = withoutDescriptionKey(lines[tag.line]).trimEnd();
+            if (kept !== lines[tag.line].trimEnd())
+               edits.push({ ...wholeLine(tag.line), text: `${kept}\n` });
+         }
+      }
       // Prose leaves with a removed declaration for the same reason.
       const ownedLines = [
          ...owned.flatMap((tag) => noteLines(lines, tag.line)),

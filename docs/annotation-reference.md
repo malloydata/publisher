@@ -250,8 +250,8 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 
 ### `#(markdown)`
 
-- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which fails the load. Anywhere else: `markdown-invalid`, which fails the load.
-- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it fails the load as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description.
+- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which warns until 0.31.0 fails the load on it. Anywhere else: `markdown-invalid`, which fails the load.
+- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and warns as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description, until 0.31.0 fails the load on it.
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 

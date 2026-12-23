@@ -44,11 +44,10 @@ export function givenHelperText(given: Given): string | undefined {
  */
 export function deprecatedDescriptionNote(note: string): string | undefined {
    const trimmed = note.trim();
-   const glued = /^#\(description\s*=\s*(["'])((?:\\.|(?!\1).)*)\1\s*\)/.exec(
-      trimmed,
-   );
+   const glued =
+      /^#\(\s*description\s*=\s*(["'])((?:\\.|(?!\1).)*)\1\s*\)/i.exec(trimmed);
    if (glued) return glued[2].replace(/\\(.)/g, "$1").trim();
-   const routed = /^#\(description\)(.*)$/s.exec(trimmed);
+   const routed = /^#\(\s*description\s*\)(.*)$/is.exec(trimmed);
    return routed?.[1]
       .trim()
       .replace(/^(["'])(.*)\1$/s, "$2")

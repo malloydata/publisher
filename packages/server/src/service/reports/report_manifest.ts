@@ -979,7 +979,7 @@ function givenSpec(
       // by `readGivenControlSpec`), and the narrowing is permanent: Credible's app
       // consumes this field from another repo, so widening it reintroduces a
       // bug this repo cannot see. `(markdown)` is cell prose, not control help,
-      // and on a given it fails the load (`markdown-misplaced`).
+      // and on a given nothing reads it (`markdown-misplaced`).
       annotations: declaration.annotations.filter(
          (text) => /^##?\(/.test(text) && !isMarkdownNote(text),
       ),
