@@ -803,17 +803,19 @@ def proposal(said: dict[str, Any], term: dict[str, Any], *, docs: dict[str, str]
             "question": one_line(said.get("question")) or f"What does \"{term['term']}\" mean here?"}
 
 
-# Malloy's comments, strings, quoted names and annotations, whichever opens first: what a reading of the code
-# must not take a word or a bracket from.
-_NOT_CODE = re.compile(r"""/\*.*?\*/|//[^\n]*|--[^\n]*|(?:^|(?<=\s))\#[^\n]*"""
+# Malloy's comments, strings, quoted names, times and annotations, whichever opens first: what a reading of the
+# code must not take a word or a bracket from. An annotation opens at any `#`, a space before it or not.
+_NOT_CODE = re.compile(r"""/\*.*?\*/|//[^\n]*|--[^\n]*|\#[^\n]*|@\d[\w.\-]*(?::\d\d[\w.]*)*(?: \d\d:\d\d(?::\d\d[\w.]*)?)?"""
                        r"""|\"{3}.*?\"{3}|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`[^`\n]*`""", re.S | re.M)
-_FIELD_STATEMENT = re.compile(r"\s*(?:(?:public|internal|private)\s+)?(?:dimension|measure)\s*:(?!:)")
-_STATEMENT = re.compile(r"\s*(?:\}|$|(?:(?:public|internal|private)\s+)?\w+\s*:(?!:))")
+_FIELD_STATEMENT = re.compile(r"\s*(?:(?:public|internal|private)\s+)?(?:dimension|measure)\s*:(?!:)", re.I)
+_STATEMENT = re.compile(r"\s*(?:\}|$|(?:(?:public|internal|private)\s+)?[a-z_]\w*\s*:(?!:))", re.I)
+# What spans lines, or could be left open, so that a line after it is no longer read as it was.
+_SPANS_LINES = ("/*", "*/", "#|", "|#", '"""')
 
 
 def _code(text: str) -> str:
     """Malloy text with each string and quoted name as `x`, and no comment or annotation."""
-    return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`" else " ", text)
+    return _NOT_CODE.sub(lambda m: "x" if m.group(0)[0] in "'\"`@" else " ", text)
 
 
 def _outside_brackets(code: str) -> str | None:
@@ -831,6 +833,8 @@ def _outside_brackets(code: str) -> str | None:
 
 
 def _last_line(text: str) -> str:
+    """Its last line that is no comment."""
+    text = _NOT_CODE.sub(lambda m: " " if m.group(0)[0] in "/-" else m.group(0), text)
     return next((x.strip() for x in reversed(text.splitlines()) if x.strip()), "")
 
 
@@ -838,16 +842,26 @@ def changes_answers(before: str, added: str, after: str) -> str | None:
     """Why `added`, put between `before` and `after` in a model file, may be more than new fields, or None. A
     definition is not measured, so it may hold only whole `dimension:` and `measure:` statements, between
     statements: a `where:` of a source, or a filter put after a field, keeps every line and every field and
-    changes what they answer."""
+    changes what they answer. It holds whole lines, so no comment of its own takes in the code after it and no
+    word before it (`private`) is taken from the field it was for."""
+    if not added:
+        return None
+    if any(x in added for x in _SPANS_LINES) or re.search(r"\\['\"`]", added):
+        return "write each comment and description it adds on lines that start with `#` or `//`, with no escaped quote"
+    if not (re.search(r"(?:\A|\n)[ \t]*\Z", before) or re.match(r"[ \t]*\r?\n", added)) \
+            or not (re.search(r"\n[ \t]*\Z", added) or re.match(r"[ \t]*(?:\r?\n|\Z)", after)):
+        return "what it adds must be on lines of its own"
+    if not added.strip():
+        return None
     code = _code(added)
     if not code.strip():
-        return None if not added.strip() else "it adds a description to a field the model has, and no field"
+        return "it adds a description to a field the model has, and no field"
     if re.search(r"^\s*##", added, re.M):
         return "it adds a `##` line, which is about the whole file"
     outside = _outside_brackets(code)
     if outside is None:
         return "what it adds does not close each bracket it opens"
-    other = [w for w in re.findall(r"(\w+)\s*:(?!:)", outside) if w not in DEFINITION_FIELDS]
+    other = [w for w in re.findall(r"([A-Za-z_]\w*)\s*:(?!:)", outside) if w.lower() not in DEFINITION_FIELDS]
     if other:
         return (f"it adds `{other[0]}:`, which can change what the model already answers, and nobody measures a "
                 f"definition. It may add only `dimension:` and `measure:`")
@@ -855,7 +869,7 @@ def changes_answers(before: str, added: str, after: str) -> str | None:
         return "what it adds must start with `dimension:` or `measure:`"
     if _last_line(before).startswith("#") or _last_line(added).startswith("#"):
         return "it comes between a field and its description"
-    if not _STATEMENT.match(_code(after)):
+    if not _STATEMENT.match(_code(after)) or re.search(r"(?:\b(?:public|internal|private)|:)\s*\Z", _code(before), re.I):
         return "it is put in the middle of a statement of the model"
     return None
 

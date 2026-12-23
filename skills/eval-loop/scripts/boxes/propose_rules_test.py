@@ -333,13 +333,19 @@ class ProposedDefinitions(unittest.TestCase):
                 ("extend {", doc + add + "\n  except: x", "`except:`"),
                 ("extend {", doc + add + "\n}\nsource: z is s extend {", "bracket"),
                 ("extend {", doc + "\n  is_paid is true", "dimension:"),
-                ("measure: n is count()", " { where: x = 1 }" + doc + add, "dimension:"),
-                ("measure: n is count(", ")" + doc + "\n  measure: p is count(", "bracket"),
+                ("measure: n is count()", " { where: x = 1 }" + doc + add, "lines of its own"),
+                ("measure: n is count(", ")" + doc + "\n  measure: p is count(", "lines of its own"),
                 ("extend {", doc + add + "\n  #(doc) left over", "description"),
                 ("extend {", "\n  ##! experimental" + doc + add, "`##`"),
                 ("  #(doc) all\n", doc.lstrip("\n") + add + "\n", "description"),
                 ("dimension: a is x\n", "  #(doc) p\n  measure: p is count()\n", "middle"),
-                ("measure: n is count", doc + add, "middle")):
+                ("measure: n is count", doc + add, "lines of its own"),
+                # A comment, a description or a word on the same line takes in, or loses, the model's own.
+                ("source: s is d.table('t') ", doc + add + " // paid", "lines of its own"), ("source: s is", doc + add + " # percent", "lines of its own"),
+                ("extend {", doc + add + "\n  /*", "start with"),
+                ("extend {", doc + "\n  dimension: q is d ~ r'\\' where: ok //'", "escaped quote"),
+                ("extend {", doc + add + "# x\n  where: status = 'void'", "`where:`"),
+                ("extend {", doc + add.replace("measure", "MEASURE") + "\n  WHERE: ok", "`WHERE:`")):
             with self.subTest(text=text, after=after):
                 got, said = edit(after, text)
                 self.assertEqual(got, {})
