@@ -12,7 +12,8 @@
  * (base64url parts; the key id is 16 hex digits derived from the key, so it
  * names the key without revealing it). The GCM additional data binds each
  * value to where it is stored: the envelope version, the key id, the table,
- * the row's id and the field's path in the row's config. A value copied to
+ * the row's id and the field's path in the row's config, one array element per
+ * key or index, so a key that holds a dot is never another field. A value copied to
  * another row or field (by someone who can write the store but not read the
  * key) does not decrypt. Row ids are the store's own, which a rename keeps.
  * A stored value that does not parse as an envelope is plaintext and is read
@@ -36,25 +37,18 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { BadRequestError } from "../errors";
 import { digest, short } from "../service/address/digest";
 import { settings } from "../settings";
-import { looksSealed, mapSecretValues } from "./sealed_values";
+import {
+   type FieldPath,
+   fieldText,
+   looksSealed,
+   mapSecretValues,
+} from "./sealed_values";
 
 /**
  * Whether writes seal (step 2 of the rollout above). False in this release:
  * sealed values are read, never written.
  */
 export const SEAL_ON_WRITE: boolean = false;
-
-let sealOnWriteOverride: boolean | undefined;
-
-/** Whether this server seals what it writes. */
-export function sealsOnWrite(): boolean {
-   return sealOnWriteOverride ?? SEAL_ON_WRITE;
-}
-
-/** For specs: act as the release that seals (`true`), or as this one (`undefined`). */
-export function overrideSealOnWriteForSpecs(value: boolean | undefined): void {
-   sealOnWriteOverride = value;
-}
 
 const VERSION = "v1";
 const IV_BYTES = 12;
@@ -68,7 +62,7 @@ export const PREVIOUS_KEY_SETTING =
    "store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS)";
 
 /** A key, and the id its envelopes carry. */
-export interface SecretKey {
+interface SecretKey {
    readonly id: string;
    readonly key: Buffer;
 }
@@ -77,6 +71,8 @@ export interface SecretKey {
 export interface Keyring {
    readonly current: SecretKey | undefined;
    readonly byId: ReadonlyMap<string, SecretKey>;
+   /** Whether writes under this ring seal: {@link SEAL_ON_WRITE}, but for a spec that acts as the next release. */
+   readonly seals: boolean;
 }
 
 /**
@@ -92,7 +88,7 @@ export class SecretKeyError extends BadRequestError {
 }
 
 /** 32 bytes from 64 hex digits or base64 (standard or url-safe); the settings' pattern admits only those. */
-export function decodeKey(raw: string): Buffer {
+function decodeKey(raw: string): Buffer {
    const key = /^[0-9a-fA-F]{64}$/.test(raw)
       ? Buffer.from(raw, "hex")
       : Buffer.from(raw.replace(/-/g, "+").replace(/_/g, "/"), "base64");
@@ -115,6 +111,7 @@ export function keyId(key: Buffer): string {
 export function makeKeyring(
    currentRaw: string | undefined,
    previousRaw: string | undefined,
+   seals: boolean = SEAL_ON_WRITE,
 ): Keyring {
    const toKey = (raw: string): SecretKey => {
       const key = decodeKey(raw);
@@ -125,7 +122,7 @@ export function makeKeyring(
    const byId = new Map<string, SecretKey>();
    if (previous) byId.set(previous.id, previous);
    if (current) byId.set(current.id, current);
-   return { current, byId };
+   return { current, byId, seals };
 }
 
 let cached: { current?: string; previous?: string; ring: Keyring } | undefined;
@@ -147,17 +144,19 @@ export function keyring(): Keyring {
 const b64 = (buf: Buffer) => buf.toString("base64url");
 
 /** Where a sealed value is stored: what its additional data binds it to. */
-export interface SecretBinding {
+interface SecretBinding {
    /** The store table: `connections`, `storage_destinations` or `secrets`. */
    readonly table: string;
    /** The row's id (a `secrets` row's ref), which a rename keeps. */
    readonly rowId: string;
    /** The value's path in the row's config; empty for a `secrets` row. */
-   readonly field: string;
+   readonly field: FieldPath;
 }
 
 function aad(id: string, binding: SecretBinding): Buffer {
-   // JSON, so no part's text can be read as a boundary between two others.
+   // JSON, so no part's text can be read as a boundary between two others. A
+   // release that seals writes this format and this one must open it after a
+   // rollback, so secrets_at_rest.spec.ts pins it: a change is a new VERSION.
    return Buffer.from(
       JSON.stringify([
          `$pubsec$${VERSION}`,
@@ -205,7 +204,8 @@ export function open(
    what: string,
 ): string {
    const match = ENVELOPE.exec(stored);
-   const field = binding.field ? ` (${binding.field})` : "";
+   const field =
+      binding.field.length > 0 ? ` (${fieldText(binding.field)})` : "";
    if (!match) {
       if (!looksSealed(stored)) return stored;
       throw new SecretKeyError(
@@ -242,14 +242,14 @@ export function open(
 }
 
 /** A row's place, for its config's values: each value's field is its path. */
-export interface RowBinding {
+interface RowBinding {
    readonly table: string;
    readonly rowId: string;
 }
 
 /**
  * `config` as the store writes it for the row `row`. While this release
- * writes plaintext ({@link sealsOnWrite}), or no key is set, every value is
+ * writes plaintext ({@link Keyring.seals}), or no key is set, every value is
  * plaintext; otherwise each secret-named value is sealed, as the JSON of the
  * value, under the current key. An envelope in `config` is opened first for
  * this very row and field, so a value is never sealed twice, and one that
@@ -262,7 +262,7 @@ export function sealConfig(
    row: RowBinding,
    ring: Keyring = keyring(),
 ): Record<string, unknown> {
-   const key = sealsOnWrite() ? ring.current : undefined;
+   const key = ring.seals ? ring.current : undefined;
    return mapSecretValues(
       config,
       (secret, field, named) => {
@@ -282,7 +282,7 @@ export function sealConfig(
 }
 
 /** A sealed value {@link openConfigLeniently} could not open: where, and why. */
-export interface UnreadableSecret {
+interface UnreadableSecret {
    readonly field: string;
    readonly message: string;
 }
@@ -327,7 +327,10 @@ export function openConfigLeniently(
             );
          } catch (error) {
             if (!(error instanceof SecretKeyError)) throw error;
-            unreadable.push({ field, message: error.message });
+            unreadable.push({
+               field: fieldText(field),
+               message: error.message,
+            });
             return secret;
          }
       },
@@ -378,7 +381,7 @@ export function parseSecretJson(text: string, what: string): unknown {
 const secretRowBinding = (ref: string): SecretBinding => ({
    table: "secrets",
    rowId: ref,
-   field: "",
+   field: [],
 });
 
 /**
@@ -391,7 +394,7 @@ export function sealSecretRow(
    ref: string,
    ring: Keyring = keyring(),
 ): { ciphertext: string; keyId: string | null } {
-   const key = sealsOnWrite() ? ring.current : undefined;
+   const key = ring.seals ? ring.current : undefined;
    return key
       ? { ciphertext: seal(json, key, secretRowBinding(ref)), keyId: key.id }
       : { ciphertext: json, keyId: null };

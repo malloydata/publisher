@@ -18,7 +18,6 @@ import {
    openConfig,
    openConfigLeniently,
    openSecretRow,
-   overrideSealOnWriteForSpecs,
    seal,
    SEAL_ON_WRITE,
    sealConfig,
@@ -41,7 +40,11 @@ const SA_JSON = '{"type":"service_account","private_key":"-----BEGIN"}';
 
 const idOf = (raw: string) => makeKeyring(raw, undefined).current!.id;
 
-const AT = { table: "connections", rowId: "row-1", field: "password" };
+/** The ring of the release that seals, under these keys. */
+const sealing = (current?: string, previous?: string) =>
+   makeKeyring(current, previous, true);
+
+const AT = { table: "connections", rowId: "row-1", field: ["password"] };
 const ROW = { table: "connections", rowId: "row-1" };
 
 const warehouse = (password: string) => ({
@@ -51,8 +54,6 @@ const warehouse = (password: string) => ({
 });
 
 describe("secret_cipher", () => {
-   afterEach(() => overrideSealOnWriteForSpecs(undefined));
-
    it("round-trips under each key format, with a fresh IV each time", () => {
       for (const raw of [KEY_A, KEY_B, KEY_C]) {
          const ring = makeKeyring(raw, undefined);
@@ -87,7 +88,7 @@ describe("secret_cipher", () => {
       const sealed = seal(PASSWORD, ring.current!, AT);
       for (const elsewhere of [
          { ...AT, rowId: "row-2" },
-         { ...AT, field: "postgresConnection.password" },
+         { ...AT, field: ["postgresConnection", "password"] },
          { ...AT, table: "storage_destinations" },
       ]) {
          expect(() => open(sealed, ring, elsewhere, "w")).toThrow(
@@ -95,6 +96,72 @@ describe("secret_cipher", () => {
          );
       }
       expect(open(sealed, ring, AT, "w")).toBe(PASSWORD);
+   });
+
+   it("tells a key that holds a dot from the nested field it reads like", () => {
+      const ring = sealing(KEY_A);
+      const nested = sealConfig(warehouse(PASSWORD), ROW, ring)
+         .postgresConnection as { password: string };
+      const field = "postgresConnection.password";
+      const moved = { name: "w", [field]: nested.password };
+      expect(() => openConfig(moved, ROW, "w", ring)).toThrow(
+         /could not be decrypted/,
+      );
+      // An index is not a key spelled like one, either.
+      const listed = sealConfig({ a: [{ password: "p" }] }, ROW, ring) as {
+         a: { password: string }[];
+      };
+      for (const elsewhere of [
+         { a: { "0": listed.a[0] } },
+         { "a[0]": listed.a[0] },
+      ]) {
+         expect(() => openConfig(elsewhere, ROW, "w", ring)).toThrow(
+            /could not be decrypted/,
+         );
+      }
+      expect(openConfig(listed, ROW, "w", ring)).toEqual({
+         a: [{ password: "p" }],
+      });
+   });
+
+   // Written once by this release's seal() under a made-up key (the bytes 0 to
+   // 31). A release that seals must write what these pin, or a rollback to this
+   // one cannot read it: never regenerate them, add a new envelope version.
+   it("opens the envelopes the v1 format was fixed with", () => {
+      const ring = makeKeyring(
+         Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("hex"),
+         undefined,
+      );
+      expect(ring.current!.id).toBe("135ee5ed12272169");
+      const config = (password: string) => ({
+         duckdbConnection: {
+            attachedDatabases: [
+               { name: "a" },
+               { name: "b", postgresConnection: { password } },
+            ],
+         },
+      });
+      expect(
+         openConfig(
+            config(
+               "$pubsec$v1$135ee5ed12272169$4ZEVK99GBBUOCEo7$6tSBP28srm6c$FHKaLfouJSgS297LDzKdsg",
+            ),
+            ROW,
+            "w",
+            ring,
+         ),
+      ).toEqual(config("made-up"));
+      expect(
+         openSecretRow(
+            {
+               ref: "connections/row-1",
+               ciphertext:
+                  "$pubsec$v1$135ee5ed12272169$Dyx8B96noKXavbI-$SqfPTfNCLrQFpgukWwUFwzDxGNL6zTSRwru-2sqVFr7Tf2nG4j0S8uotWOXT$1kbza0vMPkRVU4luM_TSig",
+               key_id: "135ee5ed12272169",
+            },
+            ring,
+         ),
+      ).toBe('{"postgresConnection":{"password":"made-up"}}');
    });
 
    it("writes plaintext in this release, even with a key, and seals once sealing is on", () => {
@@ -107,15 +174,13 @@ describe("secret_cipher", () => {
          ciphertext: "{}",
          keyId: null,
       });
-      overrideSealOnWriteForSpecs(true);
       expect(
-         JSON.stringify(sealConfig(warehouse(PASSWORD), ROW, ring)),
+         JSON.stringify(sealConfig(warehouse(PASSWORD), ROW, sealing(KEY_A))),
       ).not.toContain(PASSWORD);
    });
 
    it("seals every secret-named value of a config, at any depth and of any type, and opens it back", () => {
-      overrideSealOnWriteForSpecs(true);
-      const ring = makeKeyring(KEY_A, undefined);
+      const ring = sealing(KEY_A);
       const config = {
          bigqueryConnection: { projectId: "p", serviceAccountKeyJson: SA_JSON },
          duckdbConnection: {
@@ -166,9 +231,8 @@ describe("secret_cipher", () => {
    });
 
    it("re-seals a value sealed under another key, never twice", () => {
-      overrideSealOnWriteForSpecs(true);
-      const old = makeKeyring(KEY_B, undefined);
-      const both = makeKeyring(KEY_A, KEY_B);
+      const old = sealing(KEY_B);
+      const both = sealing(KEY_A, KEY_B);
       const resealed = sealConfig(
          sealConfig(warehouse(PASSWORD), ROW, old),
          ROW,
@@ -216,7 +280,7 @@ describe("secret_cipher", () => {
       const sealed = seal(
          JSON.stringify(PASSWORD),
          makeKeyring(KEY_A, undefined).current!,
-         { ...ROW, field: "postgresConnection.password" },
+         { ...ROW, field: ["postgresConnection", "password"] },
       );
       const config = warehouse(sealed);
       const read = openConfigLeniently(
@@ -249,7 +313,7 @@ describe("secret_cipher", () => {
             password: PASSWORD,
             userName: seal(JSON.stringify("u"), ring.current!, {
                ...ROW,
-               field,
+               field: field.split("."),
             }),
          },
       };
@@ -287,7 +351,7 @@ describe("secret_cipher", () => {
             password: PASSWORD,
             userName: seal(JSON.stringify("u"), ring.current!, {
                ...ROW,
-               field,
+               field: field.split("."),
             }),
          },
       };
@@ -299,8 +363,7 @@ describe("secret_cipher", () => {
             userName: "u",
          },
       });
-      overrideSealOnWriteForSpecs(true);
-      const sealed = sealConfig(config, ROW, ring) as ReturnType<
+      const sealed = sealConfig(config, ROW, sealing(KEY_A)) as ReturnType<
          typeof warehouse
       >;
       expect(sealed.postgresConnection.userName).toBe("u");
@@ -314,7 +377,7 @@ describe("secret_cipher", () => {
       const raw = "hunter2-not-json{";
       const sealed = seal(raw, ring.current!, {
          ...ROW,
-         field: "postgresConnection.password",
+         field: ["postgresConnection", "password"],
       });
       const read = openConfigLeniently(warehouse(sealed), ROW, "w", ring);
       expect(read.unreadable).toHaveLength(1);
@@ -364,7 +427,13 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
    let envId: string;
    let restoreSettings: (() => void) | undefined;
 
+   // The release that seals, under the keys last set: its boot pass, and, run
+   // after each write of `repo`, the store as its own writes would leave it.
+   let nextRing = sealing();
+   const reseal = () => resealSecrets(db, nextRing);
+
    const withKeys = (current?: string, previous?: string) => {
+      nextRing = sealing(current, previous);
       restoreSettings?.();
       restoreSettings = installSettings({
          env: {
@@ -377,18 +446,30 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
    };
 
    beforeEach(async () => {
-      overrideSealOnWriteForSpecs(true);
       withKeys();
       const catalog = await openSpecCatalog();
       close = catalog.close;
       db = catalog.db;
-      repo = createDuckDBRepository(db);
+      repo = new Proxy(createDuckDBRepository(db), {
+         get(target, name) {
+            const method = Reflect.get(target, name) as (
+               ...args: unknown[]
+            ) => Promise<unknown>;
+            if (!/^(create|update|upsert|apply)/.test(String(name))) {
+               return method.bind(target);
+            }
+            return async (...args: unknown[]) => {
+               const answer = await method.apply(target, args);
+               await reseal();
+               return answer;
+            };
+         },
+      });
       envId = (await repo.createEnvironment({ name: "env", path: "/tmp/env" }))
          .id;
    });
 
    afterEach(async () => {
-      overrideSealOnWriteForSpecs(undefined);
       await close().catch(() => undefined);
       restoreSettings?.();
       restoreSettings = undefined;
@@ -414,7 +495,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
    it("with no key, stores plaintext as before and counts it for the boot's warning", async () => {
       await create();
       expect(await storedText()).toContain(PASSWORD);
-      expect(await resealSecrets(db)).toEqual({
+      expect(await reseal()).toEqual({
          resealed: 0,
          plaintext: 2,
          unreadable: [],
@@ -453,7 +534,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       });
    });
 
-   it("reads legacy plaintext, re-encrypts it on the next write, and at boot", async () => {
+   it("reads legacy plaintext, and re-encrypts it at boot", async () => {
       const created = await create();
       const other = await repo.createConnection({
          environmentId: envId,
@@ -465,26 +546,24 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
          warehouse(PASSWORD),
       );
-      await repo.updateConnection(created.id, {
-         config: warehouse(PASSWORD),
-      });
-      expect(await storedText()).not.toContain(PASSWORD);
+      expect(await storedText()).toContain(PASSWORD);
       expect(await storedText()).toContain("other-password");
-      const outcome = await resealSecrets(db);
+      const outcome = await reseal();
       expect(outcome.unreadable).toEqual([]);
-      expect(outcome.resealed).toBe(2); // the other's config and its secrets row
+      expect(outcome.resealed).toBe(4); // each config and its secrets row
+      expect(await storedText()).not.toContain(PASSWORD);
       expect(await storedText()).not.toContain("other-password");
       expect((await repo.getConnectionById(other.id))!.config).toMatchObject(
          warehouse("other-password"),
       );
-      expect((await resealSecrets(db)).resealed).toBe(0);
+      expect((await reseal()).resealed).toBe(0);
    });
 
    it("rotates: the boot re-encrypts under the new key, which then reads alone", async () => {
       withKeys(KEY_A);
       const created = await create();
       withKeys(KEY_B, KEY_A);
-      expect((await resealSecrets(db)).resealed).toBe(2);
+      expect((await reseal()).resealed).toBe(2);
       const text = await storedText();
       expect(text).not.toContain(idOf(KEY_A));
       expect(text).toContain(idOf(KEY_B));
@@ -498,7 +577,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       withKeys(KEY_A);
       await create();
       withKeys(undefined, KEY_A);
-      expect((await resealSecrets(db)).resealed).toBe(2);
+      expect((await reseal()).resealed).toBe(2);
       const text = await storedText();
       expect(text).toContain(PASSWORD);
       expect(text).not.toContain("$pubsec$");
@@ -518,7 +597,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       );
       expect(JSON.stringify(read)).not.toContain(PASSWORD);
       const before = await storedText();
-      const outcome = await resealSecrets(db);
+      const outcome = await reseal();
       expect(outcome.resealed).toBe(0);
       expect(outcome.unreadable).toHaveLength(2);
       expect(outcome.unreadable[0]).toBe(
@@ -539,12 +618,13 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       );
       const ref = secretRef("connections", created.id);
       for (const seals of [true, false]) {
-         overrideSealOnWriteForSpecs(seals);
          // No key first: with one, a release that does not seal opens the
          // row's config, which is then plaintext to count.
          for (const keys of [[], [KEY_A]] as string[][]) {
-            withKeys(...keys);
-            const outcome = await resealSecrets(db);
+            const outcome = await resealSecrets(
+               db,
+               makeKeyring(keys[0], undefined, seals),
+            );
             expect(outcome.unreadable).toContain(ref);
             expect(outcome.plaintext).toBe(0);
          }
@@ -605,7 +685,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       const read = await repo.getConnectionById(created.id);
       expect(read!.name).toBe("renamed");
       expect(read!.config).toMatchObject(warehouse(PASSWORD));
-      expect((await resealSecrets(db)).unreadable).toEqual([]);
+      expect((await reseal()).unreadable).toEqual([]);
    });
 
    it("leaves an unchanged connection alone in an environment change, sealed or not", async () => {
@@ -765,7 +845,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          JSON.stringify({ postgresConnection: { password: PASSWORD } }),
          ref,
       ]);
-      expect((await resealSecrets(db)).resealed).toBe(1);
+      expect((await reseal()).resealed).toBe(1);
       expect(await storedText()).not.toContain(PASSWORD);
       await db.run("UPDATE secrets SET ciphertext = ? WHERE ref = ?", [
          "$pubsec$v1$damaged",
@@ -811,7 +891,6 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
    });
 
    afterEach(async () => {
-      overrideSealOnWriteForSpecs(undefined);
       await close().catch(() => undefined);
       restoreSettings?.();
       restoreSettings = undefined;
@@ -839,9 +918,8 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
 
    it("rolled back from a release that sealed: reads its values, and the boot writes them back as plaintext", async () => {
       withKeys(KEY_A);
-      overrideSealOnWriteForSpecs(true);
       const created = await create();
-      overrideSealOnWriteForSpecs(undefined);
+      await resealSecrets(db, sealing(KEY_A));
       // This release reads what the sealing release wrote.
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
          warehouse(PASSWORD),
@@ -879,7 +957,7 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
             userName: seal(JSON.stringify("u"), ring.current!, {
                table: "connections",
                rowId: a.id,
-               field,
+               field: field.split("."),
             }),
          },
       };
@@ -906,9 +984,8 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
 
    it("reads under store.secretsKeyPrevious while a key rotates", async () => {
       withKeys(KEY_A);
-      overrideSealOnWriteForSpecs(true);
       const created = await create();
-      overrideSealOnWriteForSpecs(undefined);
+      await resealSecrets(db, sealing(KEY_A));
       withKeys(KEY_B, KEY_A);
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
          warehouse(PASSWORD),

@@ -54,6 +54,12 @@ const fails = (name: string): Expected => ({ fails: name });
 
 /** Embedding settings are off without a key, so their rows set one. */
 const KEY = { EMBEDDING_API_KEY: "sk-test" };
+
+/** Two made-up store secrets keys: 32 bytes counting up from 0, and from 32. */
+const [STORE_KEY, STORE_KEY_PREVIOUS] = [0, 32].map((from) =>
+   Buffer.from(Array.from({ length: 32 }, (_, i) => from + i)).toString("hex"),
+) as [string, string];
+
 /**
  * A `retrieval` block settings/retrieval_config.ts rejects (an unknown LLM provider),
  * holding these embedding keys. The server runs retrieval on its defaults.
@@ -2417,34 +2423,18 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "PUBLISHER_STORE_SECRETS_KEY, 64 hex digits",
          env: {
-            PUBLISHER_STORE_SECRETS_KEY:
-               "1111111111111111111111111111111111111111111111111111111111111111",
+            PUBLISHER_STORE_SECRETS_KEY: STORE_KEY,
          },
-         expect: value(
-            keyId(
-               Buffer.from(
-                  "1111111111111111111111111111111111111111111111111111111111111111",
-                  "hex",
-               ),
-            ),
-         ),
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
       },
       {
          name: "the same key as base64",
          env: {
-            PUBLISHER_STORE_SECRETS_KEY: Buffer.from(
-               "1111111111111111111111111111111111111111111111111111111111111111",
-               "hex",
-            ).toString("base64"),
-         },
-         expect: value(
-            keyId(
-               Buffer.from(
-                  "1111111111111111111111111111111111111111111111111111111111111111",
-                  "hex",
-               ),
+            PUBLISHER_STORE_SECRETS_KEY: Buffer.from(STORE_KEY, "hex").toString(
+               "base64",
             ),
-         ),
+         },
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
       },
       {
          name: "16 bytes is too short",
@@ -2454,11 +2444,22 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_STORE_SECRETS_KEY"),
       },
       {
+         name: "one repeated byte is refused, saying how to make a key",
+         env: { PUBLISHER_STORE_SECRETS_KEY: "0".repeat(64) },
+         expect: fails(
+            "not a repeated byte or pattern (make one with: openssl rand -base64 32), got (set)",
+         ),
+      },
+      {
+         name: "a repeated character as base64 is refused",
+         env: { PUBLISHER_STORE_SECRETS_KEY: "a".repeat(43) },
+         expect: fails("openssl rand -base64 32"),
+      },
+      {
          name: "the file refuses the key itself: a secret there is a ${VAR} reference",
          file: {
             store: {
-               secretsKey:
-                  "1111111111111111111111111111111111111111111111111111111111111111",
+               secretsKey: STORE_KEY,
             },
          },
          expect: fails("a secret in the file must be one ${VAR} reference"),
@@ -2466,18 +2467,10 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "the file, as a ${VAR} reference",
          env: {
-            MY_KEY:
-               "1111111111111111111111111111111111111111111111111111111111111111",
+            MY_KEY: STORE_KEY,
          },
          file: { store: { secretsKey: "${MY_KEY}" } },
-         expect: value(
-            keyId(
-               Buffer.from(
-                  "1111111111111111111111111111111111111111111111111111111111111111",
-                  "hex",
-               ),
-            ),
-         ),
+         expect: value(keyId(Buffer.from(STORE_KEY, "hex"))),
       },
    ],
    "store.secretsKeyPrevious": [
@@ -2485,42 +2478,27 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "both keys read",
          env: {
-            PUBLISHER_STORE_SECRETS_KEY:
-               "1111111111111111111111111111111111111111111111111111111111111111",
-            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS:
-               "2222222222222222222222222222222222222222222222222222222222222222",
+            PUBLISHER_STORE_SECRETS_KEY: STORE_KEY,
+            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: STORE_KEY_PREVIOUS,
          },
          expect: value(
             [
-               keyId(
-                  Buffer.from(
-                     "1111111111111111111111111111111111111111111111111111111111111111",
-                     "hex",
-                  ),
-               ),
-               keyId(
-                  Buffer.from(
-                     "2222222222222222222222222222222222222222222222222222222222222222",
-                     "hex",
-                  ),
-               ),
+               keyId(Buffer.from(STORE_KEY, "hex")),
+               keyId(Buffer.from(STORE_KEY_PREVIOUS, "hex")),
             ].sort(),
          ),
       },
       {
+         name: "one repeated byte is refused",
+         env: { PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: "0".repeat(64) },
+         expect: fails("PUBLISHER_STORE_SECRETS_KEY_PREVIOUS"),
+      },
+      {
          name: "read alone, for decrypting back to plaintext",
          env: {
-            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS:
-               "2222222222222222222222222222222222222222222222222222222222222222",
+            PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: STORE_KEY_PREVIOUS,
          },
-         expect: value([
-            keyId(
-               Buffer.from(
-                  "2222222222222222222222222222222222222222222222222222222222222222",
-                  "hex",
-               ),
-            ),
-         ]),
+         expect: value([keyId(Buffer.from(STORE_KEY_PREVIOUS, "hex"))]),
       },
    ],
    "store.postgresUrl": [

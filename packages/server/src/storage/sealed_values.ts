@@ -21,30 +21,46 @@ export function looksSealed(value: unknown): value is string {
 }
 
 /**
+ * Where a value sits in a config: the object keys and array indices down to
+ * it. Never compared or bound as text: a key may hold a dot, so `a.b` can be
+ * one key or two.
+ */
+export type FieldPath = readonly (string | number)[];
+
+/** A path as a message shows it (`a.b[2].c`). For reading only. */
+export function fieldText(path: FieldPath): string {
+   return path
+      .map((part, i) =>
+         typeof part === "number" ? `[${part}]` : i === 0 ? part : `.${part}`,
+      )
+      .join("");
+}
+
+/**
  * Every secret-named value in `config`, at any depth, with `fn` applied to it
- * and its path (`a.b[2].c`). With `everySealed` (the read side), also every
+ * and its path. With `everySealed` (the read side), also every
  * value that {@link looksSealed} under any name: a later release may seal a
  * field this one does not name a secret, and this release must still open
  * it, so a rollback to it reads what that one wrote.
  */
 export function mapSecretValues(
    value: unknown,
-   fn: (secret: unknown, path: string, named: boolean) => unknown,
+   fn: (secret: unknown, path: FieldPath, named: boolean) => unknown,
    everySealed = false,
-   path = "",
+   path: FieldPath = [],
 ): unknown {
-   if (everySealed && path !== "" && looksSealed(value)) {
+   if (everySealed && path.length > 0 && looksSealed(value)) {
       return fn(value, path, false);
    }
    if (Array.isArray(value)) {
       return value.map((v, i) =>
-         mapSecretValues(v, fn, everySealed, `${path}[${i}]`),
+         mapSecretValues(v, fn, everySealed, [...path, i]),
       );
    }
    if (value && typeof value === "object") {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value)) {
-         const at = path ? `${path}.${k}` : k;
+         const at = [...path, k];
          out[k] =
             isSecretFieldName(k) && v !== null && v !== undefined
                ? fn(v, at, true)
@@ -65,7 +81,9 @@ export function unreadableSecretField(config: unknown): string | undefined {
    mapSecretValues(
       config,
       (secret, field) => {
-         if (found === undefined && looksSealed(secret)) found = field;
+         if (found === undefined && looksSealed(secret)) {
+            found = fieldText(field);
+         }
          return secret;
       },
       true,

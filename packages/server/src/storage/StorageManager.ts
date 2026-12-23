@@ -23,12 +23,7 @@ import {
    recordStoreBackend,
 } from "./postgres/catalog_health";
 import { resealSecrets, sweepOrphanSecrets } from "./secrets";
-import {
-   KEY_SETTING,
-   keyring,
-   PREVIOUS_KEY_SETTING,
-   sealsOnWrite,
-} from "./secret_cipher";
+import { KEY_SETTING, keyring, PREVIOUS_KEY_SETTING } from "./secret_cipher";
 import {
    PostgresCatalogDriver,
    StoreLockUnavailableError,
@@ -650,16 +645,16 @@ async function reportSecretsAtRest(catalog: CatalogDriver): Promise<void> {
       const outcome = await resealSecrets(catalog, ring);
       if (outcome.resealed > 0) {
          logger.info(
-            sealsOnWrite() && ring.current
+            ring.seals && ring.current
                ? `Encrypted ${outcome.resealed} stored secret entries under store.secretsKey (key id ${ring.current.id})`
                : `Decrypted ${outcome.resealed} stored secret entries to plaintext: ${
-                    sealsOnWrite()
+                    ring.seals
                        ? "store.secretsKey is unset and store.secretsKeyPrevious is set"
                        : "this release reads encrypted secrets but stores them as plaintext"
                  }`,
          );
       }
-      if (sealsOnWrite() && outcome.plaintext > 0) {
+      if (ring.seals && outcome.plaintext > 0) {
          logger.warn(
             `The store holds ${outcome.plaintext} secret entries as plaintext: set ${KEY_SETTING} to encrypt them at rest`,
          );

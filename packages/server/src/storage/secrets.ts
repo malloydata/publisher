@@ -15,7 +15,6 @@ import {
    SecretKeyError,
    sealConfig,
    sealSecretRow,
-   sealsOnWrite,
 } from "./secret_cipher";
 import { looksSealed, unreadableSecretField } from "./sealed_values";
 import { storedJson } from "./duckdb/rows";
@@ -284,7 +283,7 @@ export async function deleteEnvironmentSecrets(
 }
 
 /** What {@link resealSecrets} did, for the boot's log lines. Counts and names only: never a value. */
-export interface ResealOutcome {
+interface ResealOutcome {
    /** Rows rewritten under the current key, or back to plaintext. */
    resealed: number;
    /** Rows still holding a plaintext secret (counted only with no key set). */
@@ -298,7 +297,7 @@ export interface ResealOutcome {
 
 /**
  * Bring every stored secret to the form this release writes, at boot. While
- * it seals ({@link sealsOnWrite}) with `store.secretsKey` set: seal what is
+ * it seals ({@link Keyring.seals}) with `store.secretsKey` set: seal what is
  * plaintext or sealed under another key (rotation). Otherwise, with any key
  * set (`store.secretsKey` or `store.secretsKeyPrevious`): open every sealed
  * value back to plaintext, so the store opens on the release before this
@@ -310,7 +309,7 @@ export async function resealSecrets(
    ring: Keyring = keyring(),
 ): Promise<ResealOutcome> {
    const outcome: ResealOutcome = { resealed: 0, plaintext: 0, unreadable: [] };
-   const target = sealsOnWrite() ? (ring.current?.id ?? null) : null;
+   const target = ring.seals ? (ring.current?.id ?? null) : null;
    const active = ring.byId.size > 0;
    await db.transaction(async (tx) => {
       for (const table of ["connections", "storage_destinations"] as const) {

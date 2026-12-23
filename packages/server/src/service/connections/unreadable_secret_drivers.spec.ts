@@ -45,7 +45,11 @@ const sealedElsewhere = (field: string) =>
    seal(
       JSON.stringify("made-up-secret"),
       makeKeyring(randomBytes(32).toString("hex"), undefined).current!,
-      { table: "storage_destinations", rowId: "some-row", field },
+      {
+         table: "storage_destinations",
+         rowId: "some-row",
+         field: field.split("."),
+      },
    );
 
 /** A Postgres that asks for a password, records it, and refuses the login. */

@@ -630,6 +630,9 @@ each release's store opens on the release before it:
 
 `store.secretsKey` (`PUBLISHER_STORE_SECRETS_KEY`, or a whole `${VAR}` reference in
 `publisher.config.json`) is 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32`).
+It is a key, not a passphrase: nothing slows down a guess, and the key's id, which is in every
+encrypted value, lets one be checked. Startup refuses a key that is a repeated byte or short pattern,
+but it cannot recognize a passphrase, so generate the key.
 Setting it now, before upgrading to the release that encrypts, changes nothing this release stores.
 Keep the key outside the server root and its backups. If you may roll back past this release, set it
 as the environment variable rather than in `publisher.config.json`: a release before this one does not
@@ -637,9 +640,9 @@ know the key and refuses to start on a config file that names it.
 
 Each encrypted value is a versioned envelope that names its key by an id derived from the key
 (`$pubsec$v1$<key id>$…`), so the key id appears in the store and in errors and the key never does.
-AES-256-GCM binds it to where it is stored: the table, the row's id and the field. A value copied to
-another row or field, by someone who can write the store but not read the key, does not decrypt. A
-rename keeps a row's id, so it changes nothing.
+AES-256-GCM binds it to where it is stored: the table, the row's id and the field's full path. A
+value copied to another row or field, by someone who can write the store but not read the key, does
+not decrypt. A rename keeps a row's id, so it changes nothing.
 
 - **A wrong or missing key.** A value no configured key opens is never read as text. Only its
   connection or storage destination fails: each package that uses the connection reports a

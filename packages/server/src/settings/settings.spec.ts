@@ -1563,7 +1563,8 @@ describe("step 2: the derived names", () => {
          "x",
          "Acme_Publisher",
          "sample-token-0123456789",
-         "1".repeat(64),
+         // A store secrets key: 32 bytes, no repeated byte.
+         Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("hex"),
       ].find((v) => type.allows(v))!;
       return { raw: text, json: text, value: text };
    }

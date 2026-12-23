@@ -35,7 +35,7 @@ const sealedElsewhere = () =>
       {
          table: "connections",
          rowId: "some-row",
-         field: "postgresConnection.password",
+         field: ["postgresConnection", "password"],
       },
    );
 
