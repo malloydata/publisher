@@ -365,7 +365,9 @@ export function branchApi(gh = defaultGh) {
         `${branch}: the first-parent line did not fit in ${maxPages} pages of commits`,
       );
     },
-    // Every check on the commit but those of a pull request's runs, left out
+    // Every check on the commit, of every attempt (by default GitHub leaves out
+    // the ones a re-run replaced, so a red run being re-run would show no
+    // failure), but those of a pull request's runs, left out
     // before the newest of each name is taken, so a PR's pass never hides a
     // push run's failure. A check with no workflow run (an App's) counts. A
     // platform roll-up that failed only for want of Mac machines reads as
@@ -376,7 +378,7 @@ export function branchApi(gh = defaultGh) {
         gh([
           "api",
           "--paginate",
-          `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`,
+          `repos/{owner}/{repo}/commits/${sha}/check-runs?filter=all&per_page=100`,
           "--jq",
           ".check_runs[] | tojson",
         ]),
