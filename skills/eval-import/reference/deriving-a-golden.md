@@ -29,7 +29,7 @@ You are never the improver of the edit whose routes you write.
   `get_context` and `execute_query`. You are not that agent.
 - Write one query, as `canonicalQuery`: on the raw data where there is a truth package, on the model where
   there is none. A number with no query is a guess.
-- Check your answer as malloy-analysis step 5 says (`skill:malloy-analysis`, "Verify before trusting"). The
+- Check your answer as malloy-analysis step 5 says (the malloy-analysis skill, "Verify before trusting"). The
   agent that confirms the golden reads the same list, and it looks for what you missed.
 - Set `status: provisional`. You never verify your own golden ("What verified takes", below).
 - Where two readings are both defensible and nothing settles one, do not pick: record each as a reading of a
