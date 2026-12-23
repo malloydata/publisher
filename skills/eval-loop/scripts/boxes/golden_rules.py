@@ -1429,11 +1429,17 @@ def disagreement_lines(qid: str, first: tuple[str, Any, Any], second: tuple[str,
     return out + [f"  Which one is wrong? {fix}"]
 
 
-def mark_disagreed(golden: dict[str, Any], route: dict[str, Any], model_value: Any, at: str) -> dict[str, Any]:
+# The rows of a model's value kept to be read, when all of them are too many to be a golden.
+MODEL_VALUE_SHOWN = 20
+
+
+def mark_disagreed(golden: dict[str, Any], route: dict[str, Any], model_value: Any, at: str,
+                   cut: bool = False) -> dict[str, Any]:
     """The golden set to needs_review because its model route and its raw
-    derivation disagree, with both values kept."""
+    derivation disagree, with both values kept. `cut`: `model_value` is only
+    the first rows of what the model gave, so it can never become the golden's."""
     return {**golden, "status": "needs_review", "needsReviewBecause": "disagreed",
-            "disagreement": {"rawValue": golden.get("value"), "modelValue": model_value,
+            "disagreement": {"rawValue": golden.get("value"), "modelValue": model_value, "modelValueCut": cut,
                              "modelRoute": route.get("query"), "at": at}}
 
 
@@ -1453,7 +1459,15 @@ def resolve_disagreement(golden: dict[str, Any], side: str, by: str, why: str, a
         "side": side, "by": by, "why": why, "at": at}}}
     out.pop("needsReviewBecause", None)
     if side == "model":
-        out["value"] = d.get("modelValue")
+        value = d.get("modelValue")
+        # One stored before `modelValueCut` was kept its first rows only, and nothing says whether there were more.
+        if d.get("modelValueCut", isinstance(value, list) and len(value) >= MODEL_VALUE_SHOWN):
+            raise ValueError("the model's value was not kept whole, so it cannot become the golden's. Fix: R repair "
+                             "with a golden that holds every row the model's route gives")
+        if isinstance(value, list) and len(value) == 1 and isinstance(golden.get("value"), dict):
+            value = value[0]
+        out["value"], out["kind"] = value, "rows" if isinstance(value, list) else "scalar"
+        out.pop("path", None)
         out["verifiedBy"] = f"resolved by {by}: the model is right"
     else:
         out["verifiedBy"] = f"resolved by {by}: the raw data is right"

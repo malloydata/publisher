@@ -1014,8 +1014,7 @@ def rival_golden(g: dict[str, Any], settled: list[dict[str, Any]], main: dict[st
         return None
     terms = {s["term"] for s in rivals}
     words = lambda s, f: f"{s['term']} as {f}"  # noqa: E731
-    # A route that gives another value keeps its first rows only: a full page of them is not the whole answer.
-    first = g["value"] if main["state"] == "reproduces" else value_of(main) if len(main.get("rows") or []) < 20 else None
+    first = g["value"] if main["state"] == "reproduces" else value_of(main)
     readings = [{"reading": "; ".join(words(s, s["field"]) for s in rivals), "value": first, "query": main["query"]}]
     readings += [{"reading": words(s, o["field"]), "value": o["value"], "query": o["query"]}
                  for s in rivals for o in s["alsoFits"] if "value" in o]
@@ -1111,8 +1110,8 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
                     said_notes.append("the model defines the term its golden called undefined, and nothing kept shows "
                                       "the field is new since. It needs review: R review --accept or --reject")
         # The golden agent's routes, each tagged as its own whatever the reply says of where it came from.
-        agent = [run_route({**r, "origin": golden_rules.DEFAULT_ORIGIN}, g, server, entities, holds, givens=sent)
-                 for r in said]
+        agent = [run_route({**r, "origin": golden_rules.DEFAULT_ORIGIN}, g, server, entities, holds, givens=sent,
+                           rows_kept=VALUE_ROWS + 1) for r in said]
         if not looked:
             settled, notes_ = settle(q, golden_rules.reading_value(g, 0), server, entities, sent)
             said_notes += notes_
@@ -1130,6 +1129,9 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
             elif rival and golden_rules.status_of(g) in golden_rules.SCORED:
                 said_notes.append("another published field fits its words equally well and gives another value: a "
                                   "person decides whether its term is defined (the golden is not changed)")
+        # Every row the first route gave, for the golden (mark_disagreed_in_set); its line keeps the first ones.
+        whole = agent[0] if agent else {}
+        agent = [{**r, "rows": r["rows"][:golden_rules.MODEL_VALUE_SHOWN]} if "rows" in r else r for r in agent]
         if qid in (*out["moved"], *out["undefined"]):
             # Written before its line, as a disagreement is below: a run stopped between the two asks again.
             rewrite_cases(set_dir, {qid: g})
@@ -1170,7 +1172,7 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
             disagreed.append(qid)
             # Marked before its line is written: a run stopped between the two never scores a golden its
             # routes disagree with, where the line alone would tell the next run that this one is done.
-            mark_disagreed_in_set(set_dir, {qid: agent[0]})
+            mark_disagreed_in_set(set_dir, {qid: whole})
         # Routes nobody could check are kept too: the agent was paid for them, and `rerun` runs them free.
         kept = not only_reproducing or unsettled or line["state"] in (*golden_rules.ROUTES_STATES_KEPT, "nothing_to_find")
         if kept:
@@ -1238,9 +1240,14 @@ def rewrite_cases(set_dir: pathlib.Path, changed: dict[str, dict[str, Any]]) -> 
 
 
 def mark_disagreed_in_set(set_dir: pathlib.Path, routes: dict[str, dict[str, Any]]) -> None:
+    """`routes`: each question's route as it was run, with every row it gave (run_route's `rows_kept`)."""
     cases = cases_by_qid(set_dir)
-    changed = {q: golden_rules.mark_disagreed(cases[q]["golden"], r, r.get("rows"), now())
-               for q, r in routes.items()}
+    changed = {}
+    for q, r in routes.items():
+        rows = r.get("rows") or []
+        cut = bool(r.get("rowsCapped")) or len(rows) > VALUE_ROWS
+        changed[q] = golden_rules.mark_disagreed(
+            cases[q]["golden"], r, rows[:golden_rules.MODEL_VALUE_SHOWN] if cut else rows, now(), cut)
     rewrite_cases(set_dir, changed)
 
 

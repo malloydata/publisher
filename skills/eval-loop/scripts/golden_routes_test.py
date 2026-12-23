@@ -213,6 +213,37 @@ class Check(Base):
         self.assertEqual((g["disagreement"]["rawValue"], g["disagreement"]["modelValue"]),
                          ({"revenue": 10.0}, [{"revenue": 12.0}]))
 
+    MONTHS = "run: order_items -> { group_by: m; aggregate: revenue is total_sales }"
+
+    def settled_with_the_model(self, rows, value, kind="rows", **more):
+        """The golden of `rev`, holding `value`, once a person says the model, which gave `rows`, is right."""
+        cases = [json.loads(line) for line in (self.set / "cases.jsonl").read_text().splitlines()]
+        cases[1]["golden"].update(kind=kind, value=value)
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.answers[self.MONTHS] = {**answer(rows, measures=["total_sales"]), **more}
+        gr.check(self.set, self.reply(rev=[self.MONTHS]), self.server)
+        return gr.resolve(self.set, "rev", "model", "ann", "the raw derivation summed only shipped lines")
+
+    def test_the_model_s_whole_value_is_kept_when_a_person_says_it_is_right(self):
+        rows = [{"m": i, "revenue": i + 0.5} for i in range(1, 31)]
+        g = self.settled_with_the_model(rows, [{**r, "revenue": 1.5} for r in rows])
+        self.assertEqual(g["value"], rows)
+        # The routes file still keeps only the first rows, for a person to read.
+        self.assertEqual(len(ledger.read_jsonl(self.set / "routes.jsonl")[0]["routes"][0]["rows"]), 20)
+
+    def test_a_single_value_stays_an_object_when_a_person_says_the_model_is_right(self):
+        g = self.settled_with_the_model([{"revenue": 12.0}], {"revenue": 10.0}, kind="scalar")
+        self.assertEqual((g["kind"], g["value"]), ("scalar", {"revenue": 12.0}))
+
+    def test_a_model_value_not_kept_whole_is_refused_and_the_golden_stays(self):
+        rows = [{"m": i, "revenue": i + 0.5} for i in range(1, 31)]
+        for sent, more in ((rows * 10, {}), (rows, {"rowsCapped": 30})):
+            with self.subTest(more=more), self.assertRaisesRegex(SystemExit, "not kept whole"):
+                self.settled_with_the_model(sent, [{"m": 1, "revenue": 1.5}], **more)
+            g = gr.cases_by_qid(self.set)["rev"]["golden"]
+            self.assertEqual((g["status"], g["value"]), ("needs_review", [{"m": 1, "revenue": 1.5}]))
+            self.setUp()
+
     def test_a_disagreement_shows_a_person_both_queries_and_shapes_and_no_value(self):
         q = "run: order_items -> { aggregate: revenue is total_sales }"
         self.answers[q] = answer([{"revenue": 12.75}], measures=["total_sales"])
@@ -1108,7 +1139,7 @@ class Resolve(Base):
 
     def test_a_person_settles_it_with_a_reason(self):
         g = gr.resolve(self.set, "rev", "model", "Ana", "the raw derivation summed only shipped lines")
-        self.assertEqual((g["status"], g["value"]), ("verified", [{"revenue": 12.0}]))
+        self.assertEqual((g["status"], g["value"]), ("verified", {"revenue": 12.0}))
         self.assertEqual(g["disagreement"]["resolved"]["why"], "the raw derivation summed only shipped lines")
 
     def test_the_review_agent_settles_nothing_the_set_did_not_turn_it_on_for(self):
