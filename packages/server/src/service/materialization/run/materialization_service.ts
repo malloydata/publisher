@@ -136,7 +136,7 @@ import {
    withoutUniquenessPasses,
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
-import { stampedGenerations } from "./stamped_generations";
+import { derivedPastStamps } from "./stamped_generations";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -526,6 +526,17 @@ function runQueryContext(run: RunScope): QueryContext {
       trigger: opts.runContext?.trigger ?? opts.trigger,
       // Always set, so a run's statements group in query history.
       runId: opts.runContext?.runId ?? id,
+   };
+}
+
+/** The query metadata a run's builds, and the probes it makes, carry. */
+function runBuildMetadata(run: RunScope, pkg: RunTarget["pkg"]) {
+   return {
+      // Optional: a lighter package surface resolves without a
+      // package-level layer.
+      packageMaterialization: pkg.getMaterializationConfig(),
+      context: runQueryContext(run),
+      publisherRunId: run.id,
    };
 }
 
@@ -2292,27 +2303,13 @@ export class MaterializationService {
                hold,
                packageName,
             );
-         let derived = await deriveWith(writtenGenerations);
-         // A table already stamped with a build at or past the generation
-         // minted for it, which no record names any longer: minted
-         // again, past the stamp.
-         const stamped = await stampedGenerations(
-            derived.instructions,
-            compiled,
-            // Its probes carry the run's query metadata, as its builds do.
+         // Its probes carry the run's query metadata, as its builds do.
+         const siteContext = () =>
             tableSiteContext({
                compiled,
                environment,
-               buildMetadata: {
-                  packageMaterialization: pkg.getMaterializationConfig(),
-                  context: runQueryContext(run),
-                  publisherRunId: run.id,
-               },
-            }).runOptions,
-         );
-         if (stamped.length > 0) {
-            derived = await deriveWith([...writtenGenerations, ...stamped]);
-         }
+               buildMetadata: runBuildMetadata(run, pkg),
+            });
          ({
             instructions,
             carried,
@@ -2324,7 +2321,12 @@ export class MaterializationService {
             rebuiltToVerify,
             skipped = {},
             resettleSkips,
-         } = derived);
+         } = await derivedPastStamps(
+            deriveWith,
+            writtenGenerations,
+            compiled,
+            siteContext,
+         ));
          skipped = await recheckCarried({
             recheck,
             confirmExists,
@@ -2333,16 +2335,7 @@ export class MaterializationService {
             skipped,
             resettleSkips,
             owner: packageOwner(environmentName, packageName),
-            siteContext: () =>
-               tableSiteContext({
-                  compiled,
-                  environment,
-                  buildMetadata: {
-                     packageMaterialization: pkg.getMaterializationConfig(),
-                     context: runQueryContext(run),
-                     publisherRunId: run.id,
-                  },
-               }),
+            siteContext,
          });
       }
       const stood = skipsThatStood(skipped, carried, run);
@@ -2746,13 +2739,7 @@ export class MaterializationService {
          seedEntries: carried,
          signal,
          owner: orchestrated ? { environmentId, packageName } : undefined,
-         buildMetadata: {
-            // Optional: a lighter package surface resolves without a
-            // package-level layer.
-            packageMaterialization: pkg.getMaterializationConfig(),
-            context: runQueryContext(run),
-            publisherRunId: run.id,
-         },
+         buildMetadata: runBuildMetadata(run, pkg),
          incremental,
          priorRefusals: Object.values(derivedRefused),
          clearedTiers,

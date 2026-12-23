@@ -14,7 +14,33 @@ import type { BuildInstruction } from "../domain/types";
 import type { RunPlan } from "./run_plan";
 import { readBuildStamp } from "./table_ownership";
 import { stampAddress } from "./table_mark_sql";
-import { databaseTableSite } from "./table_site";
+import { databaseTableSite, type TableSiteContext } from "./table_site";
+
+/** What reading a stamp takes of the run's plan. */
+type StampReads = Pick<RunPlan, "addresses" | "tables" | "connections">;
+
+/**
+ * A standalone run's instructions, from `derive`, each generation minted past
+ * `known` and past the build stamp on the table it builds: where a table is
+ * stamped at or past the generation minted for it ({@link stampedGenerations}),
+ * they are derived once more, past the stamps.
+ */
+export async function derivedPastStamps<
+   T extends { instructions: readonly BuildInstruction[] },
+>(
+   derive: (known: readonly WrittenGeneration[]) => Promise<T>,
+   known: readonly WrittenGeneration[],
+   compiled: StampReads,
+   siteContext: () => Pick<TableSiteContext, "runOptions">,
+): Promise<T> {
+   const derived = await derive(known);
+   const stamped = await stampedGenerations(
+      derived.instructions,
+      compiled,
+      siteContext(),
+   );
+   return stamped.length > 0 ? derive([...known, ...stamped]) : derived;
+}
 
 /**
  * For a standalone run, the generation each table it is about to build is
@@ -31,10 +57,10 @@ import { databaseTableSite } from "./table_site";
  * not there or a probe that fails reads as nothing, and the run mints from
  * its store alone.
  */
-export async function stampedGenerations(
+async function stampedGenerations(
    instructions: readonly BuildInstruction[],
-   compiled: Pick<RunPlan, "addresses" | "tables" | "connections">,
-   runOptions: (connectionName: string) => Record<string, unknown> = () => ({}),
+   compiled: StampReads,
+   context: Pick<TableSiteContext, "runOptions">,
 ): Promise<WrittenGeneration[]> {
    const connectionOf = new Map<string, string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
@@ -52,7 +78,7 @@ export async function stampedGenerations(
             name === undefined ? undefined : compiled.connections.get(name);
          if (!isGeneration(minted) || connection === undefined) return [];
          const stamp = await readBuildStamp(
-            databaseTableSite(connection, runOptions(name!)),
+            databaseTableSite(connection, context.runOptions?.(name!)),
             instruction.physicalTableName,
          );
          return typeof stamp === "object" &&

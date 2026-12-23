@@ -241,6 +241,7 @@ with the same build, drop and key check.
 | `table_claims.ts`        | Which tables an active run writes, so two runs never write one at once (the table lock)              |
 | `table_ownership.ts`     | Who owns a table an auto-run writes at an author's name (the owned-name lock)                        |
 | `table_mark_sql.ts`      | The ownership mark on a table, and reading it back                                                   |
+| `stamped_generations.ts` | A standalone run's generations minted past the build stamps on the tables it replaces                |
 | `table_site.ts`          | Where a table's marks are read: its connection, or a session on its destination                      |
 | `reclaimer.ts`           | Dropping tables no manifest holds, applying the table ledger's rules                                 |
 | `storage_admin.ts`       | A destination's tables outside a build: drop, schema listing, DuckLake file cleanup                  |
