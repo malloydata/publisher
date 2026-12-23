@@ -19,7 +19,9 @@ the golden.
   lacks what the question asks: reply `not_answerable`, with two queries by different routes that confirm
   the gap. Take each `expectedEntities` id from the model text.
   With `--rewrite` the questions are those of an existing set, and you write each golden on the model under
-  test, without being shown the one there is ("Write a set's goldens again", below).
+  test, without being shown the one there is ("Write a set's goldens", below). The prompt holds the question's
+  `givens` and the questions asked before it, when it has any: send the first with every query, and read the
+  question as following on from the second.
 - `golden_routes.py ask`: write the routes for goldens that exist (section "Write the routes"). Your folder
   holds the whole model under test and `questions.json` with each golden's fixed part.
 
@@ -172,9 +174,10 @@ approved the model, the confirmation records its approval as `unknown`, and the 
 or both (`golden_rules.VERIFIED_BY_CONFIRMED`). Every printed score counts the ones that rest on the model
 only. For those, the score shows that the agent uses the model, not that the model is right.
 
-## Write a set's goldens again
+## Write a set's goldens, again or for the first time
 
-For a set whose goldens were written another way, or before the model settled:
+For a set whose goldens were written another way, or before the model settled, or whose questions are chosen and
+have no golden yet:
 
 ```bash
 D=skills/eval-loop/scripts/derive_keys.py
@@ -186,7 +189,9 @@ python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote
 The model server `eval.toml` names must be up. The script runs each new query and compares what it gives with
 the golden's value. The same value: the golden keeps all it says and its raw query, gains the new query, the
 authority and the definitions, and is `provisional` until `--promote`. Another value: it keeps its own, goes to
-`needs_review`, and the new one is kept beside it. Each golden goes into the set when its reply arrives. Run
+`needs_review`, and the new one is kept beside it. No golden yet: the
+question gets one, `provisional`, under the id and split it has, when the query gives the value the agent said. Each
+golden goes into the set when its reply arrives. Run
 the same command again to go on after a stop: it pays for no reply twice, and leaves the goldens it wrote as
 they are now. It prints counts, the ids of working questions, and no value. A held-out question's reply is in
 `held-out/` in the work folder, which you do not open. A convention in `set.json` with no `id` or `means` is
