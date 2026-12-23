@@ -5537,6 +5537,28 @@ def audit_first(a) -> None:
         raise void_refusal(a, st, then)
 
 
+def diagnosed_run(a, words: list[str]) -> tuple[list[str], pathlib.Path]:
+    """The run an `EVAL diagnose` reads, by --run or --label, and the command with that run's folder and the
+    set in it, so what is diagnosed is the run its findings are stored on. Refuses before the call, which is
+    paid for, when the command names no run R knows: its findings would be stored nowhere."""
+    from eval import flag_value
+    said = flag_value(words, "--run") or flag_value(words, "--label")
+    run = next((d for d in (pathlib.Path(said), run_dir(a, said)) if d.is_dir()), None) if said else None
+    if run is None:
+        raise Refused((f"there is no run {said} in {workdir(a) / 'runs'}" if said else "this diagnose names no run")
+                      + ", so R could not store what it finds. Nothing was run.",
+                      f"R exec -- EVAL diagnose --set {shlex.quote(str(a.set_dir))} --run <a run's name, as R check "
+                      f"prints it, or its folder>")
+    out, skip = [], False
+    for w in words:
+        if not skip and w.split("=", 1)[0] not in ("--run", "--label"):
+            out.append(w)
+        skip = not skip and w in ("--run", "--label")
+    if flag_value(out, "--set") is None:
+        out += ["--set", str(a.set_dir)]
+    return [*out, "--run", str(run)], run
+
+
 def cmd_exec(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -5544,9 +5566,8 @@ def cmd_exec(a) -> int:
     if not words:
         raise Refused("nothing to run.", "R exec -- <command ...>")
     diagnosed = None
-    if words[:2] == ["EVAL", "diagnose"] and "--run" in words[:-1]:
-        diagnosed = pathlib.Path(words[words.index("--run") + 1])
-        diagnosed = diagnosed if diagnosed.is_dir() else run_dir(a, str(diagnosed))
+    if words[:2] == ["EVAL", "diagnose"]:
+        words, diagnosed = diagnosed_run(a, words)
     rc, _, _ = command_step(a, st, words, run_id=diagnosed.name if diagnosed else "")
     # A diagnosis adds issues to a run: record them, as ids and codes only.
     if diagnosed and rc == 0:

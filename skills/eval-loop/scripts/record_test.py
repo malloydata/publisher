@@ -6579,6 +6579,31 @@ class StepsTest(Base):
         self.assertEqual(self.R("exec", "--", "slow")[0], 3)
         self.assertNotIn(f"opt_workflow_event__st_{wf}_{seq}_e", self.tables())
 
+    def test_a_diagnosis_named_by_its_label_is_stored(self):
+        # A diagnosis is paid for: named by --label (an equals sign or not) it was stored nowhere, silently.
+        self.baseline(task="measure-quality")
+        run = f"q-{self.state()['workflow']}-1a"
+        for flag in (["--label", run], [f"--label={run}"]):
+            with self.subTest(flag=flag):
+                for f in self.out.glob("opt_finding*"):
+                    f.unlink()
+                self.assertEqual(self.R("exec", "--", "EVAL", "diagnose", *flag)[0], 0)
+                # The call is given the folder R stores from, and the set.
+                self.assertEqual(self.fake.calls[-1], ["EVAL", "diagnose", "--set", str(self.set), "--run",
+                                                       str(self.work / "runs" / run)])
+                self.assertEqual({i["run_id"] for i in record.read_rows(self.out, "issue")}, {run})
+
+    def test_a_diagnosis_of_no_run_r_knows_is_refused_before_the_call(self):
+        self.baseline(task="measure-quality")
+        self.fake.calls.clear()
+        for flag, said in (([], "this diagnose names no run"), (["--label", "nope"], "there is no run nope in"),
+                           (["--run", "nope"], "there is no run nope in")):
+            with self.subTest(flag=flag):
+                msg = self.refused("exec", "--", "EVAL", "diagnose", *flag)
+                self.assertIn(said, msg)
+                self.assertIn(f"R exec -- EVAL diagnose --set {self.set} --run <a run's name", msg)
+        self.assertEqual(self.fake.calls, [])
+
     def test_sample_logs_writes_to_the_workdir_by_default(self):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         rows = self.tmp / "q.json"
