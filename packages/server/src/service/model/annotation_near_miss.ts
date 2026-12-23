@@ -75,6 +75,7 @@ import {
    type AnnotationFinding,
    type Placement,
 } from "../core/annotations/annotation_reader";
+import { deprecatedDescriptionFinding } from "../core/annotations/description_note";
 import {
    agentHiddenPlacementFinding,
    deprecatedRouteFinding,
@@ -483,6 +484,45 @@ function bareRouteRewrite(
    return `write \`${spelled}${rest ? ` ${rest.trim()}` : ""}\``;
 }
 
+/**
+ * The exact line to write for a near miss of an owned `#(route)`: the note's
+ * level and block bar, the route spelled right, then what the note said,
+ * taken out of the brackets when it was written inside them
+ * (`#(doc "Revenue")`, `#(docs) Revenue` and `# (doc) Revenue` are all
+ * `#(doc) Revenue`), without its quotes. Any other route, a `#@` directive,
+ * or a note whose shape is not recognised, gets the spelling.
+ */
+function nearMissRewrite(text: string, intended: Intended): string {
+   const plain = `write \`${intended.spelling}\``;
+   // Only a prose route's text carries over as written: another route's
+   // payload may not be the intended route's (`#(dbtt) x` is `#(pipeline)`).
+   if (
+      !intended.spelling.startsWith("#(") ||
+      PUBLISHER_ROUTES[intended.route]?.payload !== "prose"
+   ) {
+      return plain;
+   }
+   const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
+   const shape =
+      /^(##?)(\|?)\s*(?:[([{<]\s*[A-Za-z_][\w-]*\s*(.*?)\s*[)\]}>]|[A-Za-z_][\w-]*)(.*)$/.exec(
+         line,
+      );
+   if (!shape) return plain;
+   const [, level, bar, inside = "", after = ""] = shape;
+   const said = [inside, after.trim()]
+      .filter((part) => part !== "")
+      .map(unquotedProse)
+      .join(" ");
+   const written = `${level}${bar}(${intended.route})${said ? ` ${said}` : ""}`;
+   return `write \`${shown(written)}\``;
+}
+
+/** A `"…"` or `'…'` prose payload without its quotes; anything else as written. */
+function unquotedProse(text: string): string {
+   const quoted = /^(["'])((?:\\.|(?!\1).)*)\1$/.exec(text.trim());
+   return quoted ? quoted[2].replace(/\\(.)/g, "$1") : text.trim();
+}
+
 /** The first line of a note, shortened for a message. */
 function shown(text: string): string {
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
@@ -534,6 +574,13 @@ export function annotationNearMisses(
             })),
          );
          continue;
+      }
+      if (note.placement === "given") {
+         const description = deprecatedDescriptionFinding(note);
+         if (description) {
+            findings.push({ ...description, ...where });
+            continue;
+         }
       }
       const retired = note.output
          ? undefined
@@ -709,7 +756,7 @@ export function annotationNearMisses(
               `nothing (did you mean \`${intended.spelling}\`?)`,
          rewrite: intended.glued
             ? `put a space after \`${intended.spelling}\``
-            : `write \`${intended.spelling}\``,
+            : nearMissRewrite(note.text, intended),
          ...where,
       });
    }

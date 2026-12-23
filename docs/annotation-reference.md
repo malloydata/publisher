@@ -91,7 +91,7 @@ Each key's value type, and which keys a later check refuses, are listed under it
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
 | `#(ingest)` | retired | tag | none |
-| `#(markdown)` | model, source, query, given | prose | none |
+| `#(markdown)` | model | prose | none |
 | `#(materialize)` | source, query, view | tag | closed |
 | `#(pipeline)` | reserved | tag | none |
 | `#(preaggregate)` | retired | tag | none |
@@ -178,7 +178,7 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
 ### `#(doc)`
 
 - **Attaches to:** Anywhere.
-- **Payload:** Free text for a person.
+- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` warn as `description-deprecated`, with the rewrite to `#(doc)`, and are read when there is no `#(doc)` until 0.31.0 fails the load on them. A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read, and warns with the whole line to write.
 - **Keys:** None: the payload is not a tag.
 - **Before `run:`:** `doc-invalid`, which fails the load: nothing reads it there. On a query's output field it describes the field.
 - **Before a statement that declares two or more fields:** `doc-invalid`, which fails the load.
@@ -250,8 +250,8 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 
 ### `#(markdown)`
 
-- **Attaches to:** The model file (`##`), a source, a named query or a given. Anywhere else: `markdown-invalid`, which fails the load.
-- **Payload:** Free text for a person. Markdown, shown as a report's prose.
+- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which fails the load. Anywhere else: `markdown-invalid`, which fails the load.
+- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it fails the load as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description.
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 
@@ -326,9 +326,9 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 
 ### `#(text)`
 
-Retired, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else.
+Retired, an older spelling of `#(markdown)`: any note on it, wherever it is written, is `text-retired`, which fails the load, with the rewrite: write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; on a source, a field, a query or a given, write `(doc)`, the one description; remove the note on a query's output field.
 
-- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells `#(markdown)` where it attaches (the model file (`##`), a source, a named query or a given), and removes the note anywhere else.
+- **Attaches to:** Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells `#(markdown)` where it attaches (the model file (`##`)), and `#(doc)` on any other declaration (removing it on a query's output field).
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
 
 ### `#` (a MOTLY tag)
@@ -341,7 +341,6 @@ Retired, an older spelling of `#(markdown)`: any note on it, wherever it is writ
   - `artifact`, on the model file (`##`) or a named query: A report: `layout` `grid` or `linear`, `title`, `tiles` the list of tiles, `givens` starting values, `autorun`. Keys `autorun`, `givens`, `layout`, `tiles`, `title`; any other is the report lint's `does nothing in Publisher` warning.
   - `control`, on a given: A given's control: `select` or `multiselect`. It takes a value.
   - `dashboard`, on the model file (`##`): A grid report's width, beside the artifact tag: `## dashboard { columns=N }`. On a query or a view, `# dashboard` is Malloy's render tag. Keys `columns`; any other is `dashboard-unknown-key`, which warns.
-  - `description`, on a given: A given's help text. It takes a value.
   - `drill`, on a dimension, a measure, a view or a named query: Report click-through: `to` the report or reports to open, `given` the given the clicked value sets. Keys `given`, `to`; any other is `drill-unknown-key`, which warns.
   - `givens`, on the model file (`##`): Starting values for a report's controls, keyed by given name: `## givens { REGION=f'US' }`. Its keys are the author's own names.
   - `label`, on a given: A given's control label. It takes a value.

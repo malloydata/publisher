@@ -2010,9 +2010,89 @@ given: CATEGORY :: filter<string> is f''`);
       });
       expect(result).toContain(
          `// Why this is scoped: one category at a time.\n#(secure)\n` +
-            `# label="Product category" description="Narrow to one category" control="select"\n` +
+            `#(doc) Narrow to one category\n` +
+            `# label="Product category" control="select"\n` +
             `given: CATEGORY :: filter<string> is f''`,
       );
+   });
+
+   it.each([
+      ["#(description=…)", `#(description="Narrow to one category")`],
+      ["#(description) …", `#(description) Narrow to one category`],
+      ["# description=", `# description="Narrow to one category"`],
+   ])(
+      "writes a deprecated %s as #(doc) when it rewrites the given",
+      async (_name, note) => {
+         const source = FILE(`${note}
+# label="Category"
+given: CATEGORY :: filter<string> is f''`);
+         const result = await spliced(source, (d) => {
+            d.localGivens![0].label = "Product category";
+         });
+         expect(result).toContain(
+            `#(doc) Narrow to one category\n# label="Product category"\ngiven: CATEGORY`,
+         );
+         expect(result).not.toContain("description");
+      },
+   );
+
+   it("drops a deprecated description beside a #(doc), which wins", async () => {
+      const source = FILE(`#(doc) The current text
+# label="Category" description="The old text"
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].label = "Product category";
+      });
+      expect(result).toContain(
+         `#(doc) The current text\n# label="Product category"\ngiven: CATEGORY`,
+      );
+      expect(result).not.toContain("The old text");
+   });
+
+   it("replaces the #(doc) when the description is set", async () => {
+      const source = FILE(`#(secure)
+#(doc) The current text
+# label="Category"
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].description = "The new text";
+      });
+      expect(result).toContain(
+         `#(secure)\n#(doc) The new text\n# label="Category"\ngiven: CATEGORY`,
+      );
+      expect(result).not.toContain("The current text");
+   });
+
+   it("replaces a #|(doc) block whole when the description is set", async () => {
+      const source = FILE(`#|(doc)
+The current text
+|#
+# label="Category"
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].description = "The new text";
+      });
+      expect(result).toContain(
+         `#(doc) The new text\n# label="Category"\ngiven: CATEGORY`,
+      );
+      expect(result).not.toContain("The current text");
+      expect(result).not.toContain("|#");
+   });
+
+   it("leaves a deprecated description alone on a given the edit does not touch", async () => {
+      const source =
+         FILE(`# label="Category" description="Narrow to one category"
+given: CATEGORY :: filter<string> is f''
+
+# label="Brand"
+given: BRAND :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![1].label = "Maker";
+      });
+      expect(result).toContain(
+         `# label="Category" description="Narrow to one category"\ngiven: CATEGORY`,
+      );
+      expect(result).toContain(`# label="Maker"\ngiven: BRAND`);
    });
 
    it("keeps the marker through a redeclaration", async () => {
@@ -2202,7 +2282,9 @@ source: a is one extend {
          d.localGivens![0].description = description;
       });
       const reread = await openDocument(result);
-      expect(reread.localGivens?.[0].description).toBe(description);
+      const given = reread.localGivens?.[0];
+      expect(given?.annotations).toEqual([`#(doc) ${description}`]);
+      expect(given?.description).toBeUndefined();
    });
 
    it("keeps a quote in a tile subtitle", async () => {

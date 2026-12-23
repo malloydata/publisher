@@ -975,9 +975,11 @@ function givenSpec(
       ...(declaration.required ? { required: true } : {}),
       // The `#(…)` app route only, deliberately narrower than the model surface
       // (`malloyGivenToApi` also carries `#<doc>`, `#[doc]`, `#{doc}`). `#(` is
-      // what `GivenInput` reads, and the narrowing is permanent: Credible's app
+      // what `GivenInput` reads (its `#(doc)`, also read into `description`
+      // by `readGivenControlSpec`), and the narrowing is permanent: Credible's app
       // consumes this field from another repo, so widening it reintroduces a
-      // bug this repo cannot see. `(markdown)` is cell prose, not control help.
+      // bug this repo cannot see. `(markdown)` is cell prose, not control help,
+      // and on a given it fails the load (`markdown-misplaced`).
       annotations: declaration.annotations.filter(
          (text) => /^##?\(/.test(text) && !isMarkdownNote(text),
       ),

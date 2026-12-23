@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { renderGivenDefault } from "./utils";
+import { deprecatedDescriptionNote, renderGivenDefault } from "./utils";
 
 describe("renderGivenDefault", () => {
    it("unquotes a single-quoted string literal", () => {
@@ -62,4 +62,24 @@ describe("renderGivenDefault", () => {
       // Defensive: a malformed/already-rendered default isn't mangled.
       expect(renderGivenDefault("string", "WN")).toBe("WN");
    });
+});
+
+describe("deprecatedDescriptionNote", () => {
+   it.each([
+      ['#(description="Pick one")', "Pick one"],
+      ["#(description='Pick one')", "Pick one"],
+      ['#(description="The \\"current\\" one")', 'The "current" one'],
+      ["#(description) Pick one", "Pick one"],
+      ['#(description) "Pick one"', "Pick one"],
+      ['#(description="")', ""],
+   ])("reads %s", (note, text) => {
+      expect(deprecatedDescriptionNote(note)).toBe(text);
+   });
+
+   it.each(["#(doc) Pick one", '# description="Pick one"', "#(secure)"])(
+      "leaves %s alone",
+      (note) => {
+         expect(deprecatedDescriptionNote(note)).toBeUndefined();
+      },
+   );
 });

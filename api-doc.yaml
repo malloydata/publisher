@@ -9667,8 +9667,9 @@ components:
             `given-control-unknown-key`, `drill-unknown-key` and
             `dashboard-unknown-key`: a key on a tag Publisher owns on the
             `#` route that it does not read: on a given, any key that is
-            not a control's (`label`, `description`, `control`,
-            `range_min`, `range_max`, `suggest` and its keys); on
+            not a control's (`label`, `control`, `range_min`,
+            `range_max`, `suggest` and its keys; `description` is
+            `description-deprecated`, which warns until 0.31.0); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
             `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
@@ -9772,7 +9773,8 @@ components:
             on a note where the route does not attach, with the route's
             `-invalid` code (`secure-invalid`, `index-invalid`,
             `classification-invalid`, `carries-invalid`,
-            `markdown-invalid`, `dbmeta-invalid`, `authorize-invalid`,
+            `markdown-invalid`, or `markdown-misplaced` on a source, a
+            query or a given, `dbmeta-invalid`, `authorize-invalid`,
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
             a tag that does not parse, with its `-unparseable` code
@@ -11391,7 +11393,7 @@ components:
             `warnings` rather than represented here by an unusable entry. Plain
             `Given`s, because the presentation a control takes is declared on
             the given itself, so a dashboard and a notebook render the same
-            control for the same given, `#(description=…)` helper text
+            control for the same given, its `#(doc)` helper text
             included.
 
             ONE DELIBERATE DIVERGENCE from `Given` as the model surface sends
@@ -11963,7 +11965,8 @@ components:
 
         It also carries how the given should be presented as an input control
         (`label`, `description`, `control`, `rangeMin`, `rangeMax`, `suggest`),
-        derived from the declaration's own tags. That contract belongs to the
+        derived from the declaration's own tags, `description` from its
+        `#(doc)`. That contract belongs to the
         given rather than to any one surface, which is what lets a notebook and
         an SDK host render the same control without restating it. Each of those
         six is present only when the declaration carries the tag it reads, so a
@@ -12012,12 +12015,11 @@ components:
         description:
           type: string
           description:
-            Helper text from the declaration's `# description=` tag. Distinct
-            from the older `#(description="…")` annotation, which is not derived
-            into this field and instead stays on `annotations` for the client
-            that already parses it. The tag form is also the one that compiles
-            without a `malformed-route` warning, because Malloy reads an
-            annotation's route up to the first whitespace.
+            Helper text from the declaration's `#(doc)`, the one description
+            (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
+            the deprecated `# description="…"` or `#(description="…")`,
+            which warn as `description-deprecated` from 0.30.0 until 0.31.0
+            fails the load on them.
         control:
           type: string
           enum:
@@ -12519,7 +12521,9 @@ components:
             `#|(markdown)` … `|#` blocks), which `text` still contains. Blocks
             join with a blank line, adjacent lines with a newline. Author
             prose, so it is served even when `queryInfo` is withheld. Absent
-            when the cell has none.
+            when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
+            query or a given fails a package's load (`markdown-misplaced`, write
+            `#(doc)`), so a served report's definition cell carries none.
         proseLines:
           type: array
           description:

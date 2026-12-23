@@ -754,6 +754,19 @@ export interface RouteSpec {
     * a key written under one (`refresh.extra=`) is not read.
     */
    valueKeys?: ReadonlySet<string>;
+   /**
+    * The route a misplaced note on this one is rewritten to, when the fix is
+    * not moving it: `#(markdown)` on a source is a description, `#(doc)`. The
+    * finding spells the note's own line with the route replaced
+    * (`misplacedRouteFindings`).
+    */
+   misplacedAs?: string;
+   /**
+    * Where the route attached until 0.30.0. A note there is
+    * `<route>-misplaced`; one anywhere else it does not attach keeps the
+    * `<route>-invalid` it already had (`misplacedCode`).
+    */
+   detachedFrom?: readonly Placement[];
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
    /**
@@ -966,11 +979,6 @@ const OWNED_TAGS: Readonly<Record<string, OwnedTag>> = {
    label: {
       attachesTo: ["given"],
       grammar: "A given's control label.",
-      enforcement: "warn",
-   },
-   description: {
-      attachesTo: ["given"],
-      grammar: "A given's help text.",
       enforcement: "warn",
    },
    control: {
@@ -1469,12 +1477,16 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    doc: {
       payload: "prose",
       attachesTo: EVERY_PLACEMENT,
-      grammar: PROSE_GRAMMAR,
+      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.31.0 fails the load on them. A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
    },
+   // Report prose only, at the model level (a `##|(markdown) name` block).
+   // On a source, a query or a given it is no description: `#(doc)` is.
    markdown: {
       payload: "prose",
-      attachesTo: ["model", "source", "query", "given"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
+      attachesTo: ["model"],
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it fails the load as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description.`,
+      misplacedAs: "doc",
+      detachedFrom: ["source", "query", "given"],
    },
    // The report prose spelling `(markdown)` replaced, read only as a
    // floating `##(text)` note. Retired: a note on it fails the load.
@@ -1484,7 +1496,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
       aliasOf: "markdown",
       replacedBy:
-         "write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; remove the note anywhere else",
+         "write `(markdown)` in place of `(text)`, at the same level, where `#(markdown)` is read; on a source, a field, a query or a given, write `(doc)`, the one description; remove the note on a query's output field",
       deprecation: "fail",
    },
    "@": {

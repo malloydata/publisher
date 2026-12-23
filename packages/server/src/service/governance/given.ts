@@ -25,6 +25,8 @@ import {
 import { BadRequestError } from "../../errors";
 import { marksSecure, routeGroup } from "../core/annotations/annotation_reader";
 import { isReservedRoute } from "../core/annotations/annotations";
+import { deprecatedDescriptionText } from "../core/annotations/description_note";
+import { docOf } from "../core/annotations/doc_note";
 import { gateGivens } from "./gate";
 import { renderGivenType } from "./given_type";
 import { queryGivenUsageIds } from "../model/ir/prepared_query";
@@ -77,10 +79,10 @@ interface GivenSuggestSpec {
 interface GivenControlSpec {
    label?: string;
    /**
-    * Helper text, from a `# description=` tag. The older app-route spelling
-    * `#(description="…")` still works client-side, but warns
-    * `malformed-route` on every compile (Malloy ends a route at the first
-    * whitespace); the plain tag carries no route and compiles clean.
+    * Helper text: the given's `#(doc)`, the one description. With no
+    * `#(doc)`, the deprecated `# description=`, `#(description="…")` or
+    * `#(description) …`, which warn (`description-deprecated`) until 0.31.0
+    * fails the load on them.
     */
    description?: string;
    control?: GivenControlKind;
@@ -120,14 +122,18 @@ function presentText(
 }
 
 /**
- * Read the control contract from a given's raw annotation texts. These are
- * plain `#` tags, which `MalloyGivenApi.annotations` excludes, so the fields
- * are derived server-side rather than re-parsed (and drifting) per client.
+ * Read the control contract from a given's raw annotation texts: its plain
+ * `#` tags, which `MalloyGivenApi.annotations` excludes, and its `#(doc)`,
+ * the helper text. The fields are derived server-side rather than re-parsed
+ * (and drifting) per client.
  */
 export function readGivenControlSpec(
    annotationTexts: readonly string[],
 ): GivenControlSpec {
    const spec: GivenControlSpec = {};
+   const description =
+      docOf(annotationTexts) ?? deprecatedDescriptionText(annotationTexts);
+   if (description !== undefined) spec.description = description;
    const tag = motlyTag(annotationTexts);
    if (!tag) return spec;
 
@@ -136,9 +142,6 @@ export function readGivenControlSpec(
    // fail the whole package's load.
    const label = presentText(tag, "label");
    if (label !== undefined) spec.label = label;
-
-   const description = presentText(tag, "description");
-   if (description !== undefined) spec.description = description;
 
    const control = tagText(tag, "control");
    if (control === "select" || control === "multiselect") {
@@ -202,7 +205,9 @@ export function malloyGivenToApi(given: MalloyGiven): MalloyGivenApi {
       name: given.name,
       type: renderedType,
       annotations: allNotes
-         // `(markdown)` is a notebook cell's own prose, not part of the given.
+         // `(markdown)` is a notebook cell's own prose, not part of the given;
+         // on a given it fails the load (`markdown-misplaced`), so this only
+         // guards a model that never served.
          .filter(
             (note) =>
                !isReservedRoute(note.route) && note.route !== MARKDOWN_ROUTE,

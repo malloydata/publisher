@@ -85,7 +85,13 @@ function attachesLine(route: string, spec: RouteSpec): string {
    const ownWhere = own
       ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
       : "";
+   const detached = spec.detachedFrom ?? [];
    const elsewhere = [
+      ...(detached.length > 0
+         ? [
+              `On ${listed(detached)}: ${code(`${routeCodeWord(route)}-misplaced`)}, ${outcome(spec)}`,
+           ]
+         : []),
       ...(own
          ? [
               `${ownWhere}: ${own.reports}${spec.enforcement === "warn" ? ", which warns" : ""}`,
@@ -356,7 +362,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    // A deprecated route still read with its keys is checked as any other.
    if (spec.replacedBy && (spec.deprecation === "fail" || !spec.keys)) {
       lines.push(
-         `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])}), and removes the note anywhere else` : "what to write instead"}.` : attachesLine(route, spec)}`,
+         `- **Attaches to:** ${spec.deprecation === "fail" ? `Nowhere: it is retired, and fails the load wherever it is written. The rewrite spells ${spec.aliasOf ? `\`#(${spec.aliasOf})\` where it attaches (${listed(PUBLISHER_ROUTES[spec.aliasOf]?.attachesTo ?? [])})${PUBLISHER_ROUTES[spec.aliasOf]?.misplacedAs ? `, and \`#(${PUBLISHER_ROUTES[spec.aliasOf]?.misplacedAs})\` on any other declaration (removing it on a query's output field)` : ", and removes the note anywhere else"}` : "what to write instead"}.` : attachesLine(route, spec)}`,
          `- **Payload:** ${spec.summary ?? spec.grammar}`,
       );
       return lines.join("\n");
