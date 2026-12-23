@@ -235,6 +235,49 @@ const CONNECTION_LEVEL: readonly RegExp[] = [
    /PERMISSION_DENIED\b[\s\S]*\bCAN_USE\b[\s\S]*\bwarehouse\b/i,
 ];
 
+/** Failures of a schema read that the package's own text causes, whatever the table. */
+const READ_TEXT_FAULTS: readonly RegExp[] = [
+   // Publisher's own refusals of what the text asks for.
+   /\bNo connection named "/,
+   /\bis not a connection$/,
+   /\bis a locked-down DuckDB connection\b/,
+   /\bdisabled by configuration\b/,
+];
+
+/** An `.sql()` source's text refused as wrong in itself, by warehouse. */
+const SQL_TEXT_FAULTS: readonly RegExp[] = [
+   // DuckDB; a missing catalog is an attach that did not happen.
+   /\bParser Error:|\bBinder Error:(?! Catalog ")/,
+   // Postgres, MySQL, BigQuery, SQL Server, Databricks.
+   /\bsyntax error\b|\berror in your SQL syntax\b|\bIncorrect syntax near\b|\bPARSE_SYNTAX_ERROR\b/i,
+   // Snowflake, Trino.
+   /\bSQL compilation error\b|\bmismatched input\b/i,
+   /\b(function|operator|type) .+ does not exist\b/i,
+];
+
+/**
+ * Whether a failed schema read, by its message, says the package is wrong:
+ * it names a connection, a table or a column that is not there, or SQL that
+ * does not parse. Everything else is false, a wording not known here
+ * included: a refused login, a missing grant, a database that did not
+ * answer, a timeout or a cancel says nothing of the package.
+ */
+export function isReadTextFault(message: string): boolean {
+   if (isConnectionLevelFailure(message)) return false;
+   if (READ_TEXT_FAULTS.some((re) => re.test(message))) return true;
+   if (/not authori[sz]ed/i.test(message) || PERMISSION_DENIED.test(message)) {
+      return false;
+   }
+   if (isTableAbsent(message) || isContainerGone(message)) return true;
+   if (NOT_ONE_TABLE_WORDS.some((re) => re.test(withoutRelationNames(message))))
+      return false;
+   return (
+      isMissingRelation(message) ||
+      isTypeRejection(message) ||
+      SQL_TEXT_FAULTS.some((re) => re.test(message))
+   );
+}
+
 /**
  * Whether a query failed because a table or column it read is not there,
  * strictly: each warehouse's own missing-relation and missing-column forms,

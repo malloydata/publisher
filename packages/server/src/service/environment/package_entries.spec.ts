@@ -19,6 +19,12 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../test_helpers/temp_storage";
+import {
+   type PostgresRefusal,
+   refusingPostgres,
+} from "../../test_helpers/refusing_postgres";
+import { installSettings } from "../../test_helpers/settings_env";
+import type { ApiConnection } from "../connections/types/types";
 import { parsePackageName } from "../core/identity";
 import { Environment } from "./environment";
 
@@ -49,8 +55,10 @@ function source(version: string | undefined, model = GOOD): string {
    return dir;
 }
 
-async function newEnvironment(): Promise<Environment> {
-   const env = await Environment.create("testEnv", envPath, []);
+async function newEnvironment(
+   connections: ApiConnection[] = [],
+): Promise<Environment> {
+   const env = await Environment.create("testEnv", envPath, connections);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => copyFrom(location),
       contracts: repo as unknown as VersionContractStore,
@@ -164,6 +172,71 @@ describe("a published package's list entry", () => {
       expect(lastCompile?.error?.codes).toEqual(["load-model-refused"]);
    });
 
+   it("is unchanged when its connection moves to another dialect", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      });
+      const postgres = refusingPostgres("statement");
+      try {
+         const duckdb: ApiConnection = {
+            name: "wh",
+            type: "duckdb",
+            duckdbConnection: {
+               setupSQL: "CREATE OR REPLACE TABLE t AS SELECT 1 AS a",
+            },
+         };
+         for (const [version, model] of [
+            ["1.0.0", "source: t is wh.table('main.t')\n"],
+            ["2.0.0", 'source: t is wh.sql("select 1 as a")\n'],
+         ] as const) {
+            await publish(
+               await newEnvironment([duckdb]),
+               source(version, model),
+            );
+            const before = await entry(await newEnvironment());
+            expect(before).toMatchObject({
+               versionId: version,
+               lastCompile: { result: "succeeded" },
+            });
+            const moved = await newEnvironment([postgres.connection("wh")]);
+            // The load fails, or refuses the file: `loadErrors` and
+            // `inputFindings` say so.
+            const loaded = await load(moved).catch(() => undefined);
+            expect(loaded?.getModel("model.malloy")?.getModelDef()).toBe(
+               undefined,
+            );
+            expect(await entry(moved)).toEqual(before);
+         }
+      } finally {
+         postgres.stop();
+         restore();
+      }
+   });
+
+   it("is unchanged when its connection is gone", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      });
+      try {
+         await publish(
+            await newEnvironment([
+               {
+                  name: "wh",
+                  type: "duckdb",
+                  duckdbConnection: { setupSQL: "SELECT 1" },
+               },
+            ]),
+            source("1.0.0", 'source: t is wh.sql("select 1 as a")\n'),
+         );
+         const env = await newEnvironment();
+         const before = await entry(env);
+         await load(env).catch(() => undefined);
+         expect(await entry(env)).toEqual(before);
+      } finally {
+         restore();
+      }
+   });
+
    it("is unchanged by a failed publish of another version", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0"));
@@ -263,7 +336,7 @@ describe("a package with no version", () => {
       await publish(await newEnvironment(), source("1.0.0"));
       const live = source(undefined);
       const env = await newEnvironment();
-      env.setLiveRoot(PKG, live);
+      await env.setLiveRoot(PKG, live);
       await load(env);
       expect(await entry(env)).toEqual({
          name: PKG,
@@ -276,4 +349,42 @@ describe("a package with no version", () => {
          "about 1.0.0",
       );
    });
+});
+
+describe("a database that refuses or does not answer", () => {
+   const TABLE = "source: t is wh.table('public.t')\n";
+   const SQL = 'source: t is wh.sql("select 1 as a")\n';
+   const cases: [PostgresRefusal, string][] = (
+      ["login", "starting", "statement"] as const
+   ).flatMap((refusal) => [
+      [refusal, TABLE] as [PostgresRefusal, string],
+      [refusal, SQL] as [PostgresRefusal, string],
+   ]);
+
+   for (const [refusal, model] of cases) {
+      it(`${refusal}, ${model.trim()}: records nothing`, async () => {
+         const postgres = refusingPostgres(refusal);
+         try {
+            // A first publish is not listed as failed.
+            const env = await newEnvironment([postgres.connection("wh")]);
+            await expect(
+               publish(env, source("1.0.0", model)),
+            ).rejects.toThrow();
+            expect(await env.packageEntries()).toEqual([]);
+            // A package with no version keeps its last result.
+            const location = source(undefined);
+            const install = () =>
+               env.installPackage(PKG, copyFrom(location), {
+                  update: { location },
+               });
+            await install();
+            const before = await entry(env);
+            source(undefined, model);
+            await expect(install()).rejects.toThrow();
+            expect(await entry(env)).toEqual(before);
+         } finally {
+            postgres.stop();
+         }
+      }, 90_000);
+   }
 });

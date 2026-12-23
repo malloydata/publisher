@@ -56,6 +56,7 @@ import {
 } from "../../reports/report";
 import { HackyDataStylesAccumulator } from "../../model/data_styles";
 import { overlayKey } from "../../core/overlay_key";
+import { holdsFailedRead } from "../../core/last_compile";
 import { ModelCompilationError, PackageManifestError } from "../../../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
@@ -384,7 +385,7 @@ class JobInputs {
    readonly reads = new ColumnReads();
    /** Why a model's reads could not be walked; the contract then is not captured. */
    readError?: string;
-   /** A read the load's enforced contract does not hold was fetched live. */
+   /** A read the load's enforced contract does not hold, or refused to answer. */
    readPastContract = false;
 
    /** Add one compiled model's reads; a failure is recorded, never thrown. */
@@ -625,8 +626,12 @@ class ProxyConnection {
             handle,
          );
          if (!stored) continue;
-         if ("refused" in stored) errors[key] = stored.refused;
-         else schemas[key] = stored.schema;
+         if ("refused" in stored) {
+            // No answer from the contract, so the compile says nothing of
+            // the version, as when it reads live.
+            if (this.inputs) this.inputs.readPastContract = true;
+            errors[key] = stored.refused;
+         } else schemas[key] = stored.schema;
       }
       return { schemas, errors };
    }
@@ -853,7 +858,10 @@ class ProxyConnection {
          sentence.selectStr,
       );
       if (!stored) return { error: "No schema returned for the SQL" };
-      if ("refused" in stored) return { error: stored.refused };
+      if ("refused" in stored) {
+         if (this.inputs) this.inputs.readPastContract = true;
+         return { error: stored.refused };
+      }
       return { structDef: stored.schema };
    }
 
@@ -2154,7 +2162,9 @@ async function loadPackage(
    const compiledFromContract =
       job.inputs?.contract !== undefined &&
       job.inputs.mode === "enforce" &&
-      jobInputs?.readPastContract === false;
+      jobInputs?.readPastContract === false &&
+      // Its connection gone, or not to be opened: not the version's fault.
+      !models.some((m) => holdsFailedRead(m.compilationError?.malloyProblems));
 
    const compileEnd = performance.now();
    const schemaFetchDurationMs = schemaWait.waitMs;

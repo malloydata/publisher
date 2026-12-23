@@ -10725,16 +10725,7 @@ components:
           description: The run its last fire created, or the run that held it.
         lastOutcome:
           type: string
-          enum:
-            [
-              fired,
-              committed,
-              failed,
-              cancelled,
-              held,
-              create_failed,
-              host_owned,
-            ]
+          enum: [fired, committed, failed, cancelled, held, create_failed, host_owned]
           description: >-
             How its last fire in this process ended. `fired`: it created
             `lastRunId`, which has not settled yet; `committed`, `failed` or

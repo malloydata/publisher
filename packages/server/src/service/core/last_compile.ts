@@ -11,14 +11,15 @@ import type { components } from "../../api";
 import { withheldFatalText } from "../../duckdb_fatal";
 import {
    answeredMessage,
-   ConnectionAuthError,
-   InputsRefusedError,
-   internalErrorToHttpError,
+   type ErrorKind,
+   errorKind,
    VersionLoadRefusedError,
+   withoutConfiguredConnections,
 } from "../../errors";
 import { findingWording } from "../../finding_wording";
 import { withoutAbsolutePaths } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
+import { isReadTextFault } from "../../relation_errors";
 import { databaseFailureClass } from "../../transient_database_errors";
 import { codedLine, codesOfLines } from "./annotations/annotation_reader";
 
@@ -57,27 +58,73 @@ function boundedCompileError(text: string): string {
    return [kept, ...cutCodes.map((code) => codedLine("Also", code))].join("\n");
 }
 
-/** The statuses a fault in the package's own content answers with. */
-const CONTENT_STATUSES: ReadonlySet<number> = new Set([400, 422, 424]);
+/**
+ * The kinds of error that can say something of the package's own content. An
+ * error of any other kind (a refused login, a database that did not answer,
+ * a timeout, missing files, a refused fetch) never does.
+ */
+const CONTENT_KINDS: ReadonlySet<ErrorKind> = new Set<ErrorKind>([
+   "model_compilation",
+   "malloy",
+   "bad_request",
+   "invalid_argument",
+   "package_manifest",
+   "materialization_eligibility",
+   "extract_declarations_refused",
+   "version_load_refused",
+]);
+
+/** Malloy's codes for a problem that reports a schema read or a connection. */
+const READ_PROBLEM_CODES: ReadonlySet<string> = new Set([
+   "failed-to-fetch-table-schema",
+   "failed-to-fetch-sql-source-schema",
+   "invalid-connection-for-table-source",
+   "invalid-connection-for-sql-source",
+   // An `.sql()` source whose schema read failed, for whatever reason.
+   "invalid-sql-source",
+]);
+
+/** The message of each failed read among a compile's problems. */
+function failedReadsOf(problems: unknown): string[] {
+   if (!Array.isArray(problems)) return [];
+   return (problems as { code?: string; message?: string; severity?: string }[])
+      .filter(
+         (p) =>
+            p.severity !== "warn" &&
+            p.severity !== "debug" &&
+            READ_PROBLEM_CODES.has(p.code ?? ""),
+      )
+      .map((p) => p.message ?? "");
+}
+
+/**
+ * Whether a compile's `problems` hold a read or a connection that failed.
+ * Under a version's contract that is never the version's fault: the
+ * contract answers its reads.
+ */
+export function holdsFailedRead(problems: unknown): boolean {
+   return failedReadsOf(problems).length > 0;
+}
 
 /**
  * What `error`, thrown by a compile or by the checks that follow it, says
  * of the package; undefined when it says nothing: a database that did not
- * answer or refused the login, a timeout, a cancel, memory back-pressure or a fault of this
- * server's, after any of which the earlier result stands. Drift is not the
- * compile's either (`inputFindings` and the 409 report it).
+ * answer or refused the login, a timeout, a cancel, memory back-pressure or a
+ * fault of this server's, after any of which the earlier result stands. A
+ * compile reports a failed schema read as one of its own problems, whatever
+ * failed it, so each is read by its message. Drift is not the compile's
+ * either (`inputFindings` and the 409 report it).
  */
 export function failedCompileOf(error: unknown): FailedCompile | undefined {
    if (!(error instanceof Error)) return undefined;
-   if (error instanceof InputsRefusedError) return undefined;
-   if (error instanceof ConnectionAuthError) return undefined;
+   if (!CONTENT_KINDS.has(errorKind(error))) return undefined;
    if (databaseFailureClass(error) !== undefined) return undefined;
-   const { status } = internalErrorToHttpError(error, { log: false });
-   if (!CONTENT_STATUSES.has(status)) return undefined;
+   const { problems } = error as { problems?: unknown };
+   if (!failedReadsOf(problems).every(isReadTextFault)) return undefined;
    return failedCompile(
       error instanceof VersionLoadRefusedError
          ? findingLines(error.findings)
-         : answeredMessage(error),
+         : withoutConfiguredConnections(answeredMessage(error)),
    );
 }
 
