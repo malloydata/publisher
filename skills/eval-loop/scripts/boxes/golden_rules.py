@@ -578,7 +578,7 @@ def convention_entry_findings(c: Any) -> list[str]:
     entry's name. Whether its `questions` agree with the goldens needs every golden: convention_findings."""
     if not isinstance(c, dict):
         return [f" is {type(c).__name__}, expected an object with "
-                f"{', '.join(CONVENTION_FIELDS)}. Fix: run convert_set.py on the set"]
+                f"{', '.join(CONVENTION_FIELDS)}. Fix: write it as one"]
     if not c.get("id") or not str(c.get("means") or "").strip():
         return [" has no id or no meaning. Fix: give it an `id` and say what the term `means`"]
     src = c.get("source") if isinstance(c.get("source"), dict) else {}
@@ -725,7 +725,7 @@ def rubric_findings(golden: dict[str, Any]) -> list[str]:
     if r is None:
         return []
     if not isinstance(r, dict):
-        return ["its rubric is prose, not parts. Fix: convert_set.py moves it into `notes`; then state the "
+        return ["its rubric is prose, not parts. Fix: move the prose into `notes`, and state the "
                 "readings, traps and tolerance (golden_rules.RUBRIC_PARTS)"]
     out = [f"rubric part {k!r} is not one of {', '.join(RUBRIC_PARTS)}" for k in r if k not in RUBRIC_PARTS]
     readings = r.get("readings") or []
@@ -761,7 +761,7 @@ VERIFIED_BY_AUTHORITY = {
               "policy for an unclear question.",
 }
 NO_AUTHORITY = ("it states no authority, so nothing says what would verify it. Fix: the golden agent states "
-                "`authority` (golden_rules.AUTHORITIES); convert_set.py lists the goldens that lack one")
+                "`authority` (golden_rules.AUTHORITIES)")
 
 
 # A routes line's `settled`: what the golden agent says each term of the question means. It is a list of
@@ -1694,9 +1694,8 @@ def review_act(golden: dict[str, Any] | None) -> str:
 
 
 # ---------------------------------------------------------------- the set's shape
-# What a converted golden still lacks, kept on it as `toSupply` until the
-# golden agent or a person supplies it (eval-import convert_set.py writes it;
-# nothing guesses an authority, a definition or a route).
+# What a golden still lacks, kept on it as `toSupply` until the golden agent or a
+# person supplies it (nothing guesses an authority, a definition or a route).
 TO_SUPPLY = {
     "authority": "who has the authority over the answer (AUTHORITIES)",
     "definitions": "the definitions it rests on, each with where it comes from (DEFINITION_SOURCES)",
@@ -1712,7 +1711,7 @@ def shape_gaps(golden: dict[str, Any]) -> list[str]:
     out = [f"still to supply: {TO_SUPPLY.get(k, k)}" for k in golden.get("toSupply") or []]
     if golden.get("authority") is None and "authority" not in (golden.get("toSupply") or []):
         out.append("it states no authority. Fix: state `authority` (one of "
-                   f"{', '.join(AUTHORITY_OF_NAME)}), or run convert_set.py, which marks it to supply")
+                   f"{', '.join(AUTHORITY_OF_NAME)})")
     return out
 
 

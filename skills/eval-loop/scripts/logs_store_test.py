@@ -82,12 +82,6 @@ class Pages(unittest.TestCase):
         self.assertIn("older than the store. Fix: read its log instead, with --publisher-log",
                       str(cm.exception))
 
-    def test_a_time_and_a_record(self):
-        self.assertEqual(publisher_rest.utc_iso("2026-12-09T06:54:35.870Z"),
-                         "2026-12-09T06:54:35.870000+00:00")
-        self.assertEqual(publisher_rest.json_object('{"outcome": "ok"}'), {"outcome": "ok"})
-        self.assertEqual(publisher_rest.json_object("not json"), {})
-
 
 if __name__ == "__main__":
     unittest.main()

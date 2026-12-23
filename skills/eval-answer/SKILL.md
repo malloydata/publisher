@@ -129,8 +129,8 @@ python3 check_coverage.py --set evals/ecommerce --model model.malloy --version 0
 ```
 
 Use `--model <file-or-dir>` for a local package or `--publisher <url>
---package <pkg>` for a served one. Hand the report to the run with
-`run_baseline.py --coverage <report>`: its verdict beats the case's authored
+--package <pkg>` for a served one. No run starts it. Hand the report to
+`score_retrieval.py --coverage <report>`: its verdict beats the case's authored
 `coverage` label in retrieval attribution, and each retrieval row says whether
 `measured`, `authored` or `none` charged the failure.
 

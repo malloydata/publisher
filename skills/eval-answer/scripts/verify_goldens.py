@@ -125,8 +125,8 @@ EXIT CODES
      of the same rule. So does --promote when every golden with a value rests
      on the model alone.
 
-3 is load-bearing and it is why the codes are enumerated here. `improve.py`'s
-acceptance gate has to tell "your edit may have invalidated a golden" from "the
+3 is load-bearing and it is why the codes are enumerated here. A caller that
+gates an edit on this check has to tell "your edit may have invalidated a golden" from "the
 check never happened", and Python exits 1 on an uncaught traceback -- which
 landed a missing `cases.jsonl` on the golden-finding code and sent someone to
 settle a golden that was fine. A caller must treat anything outside {0, 1} as
@@ -134,8 +134,7 @@ settle a golden that was fine. A caller must treat anything outside {0, 1} as
 
 A set with no truthPackage exits 3, not 0. Checks 2 to 5 still run and still
 report -- on such a set they are the whole of what there is to say -- but no
-golden was re-derived, and 0 told a caller it had been: `improve.py` recorded
-`clean: True` for an audit that never looked. When one of those checks DOES
+golden was re-derived, and 0 told a caller it had been. When one of those checks DOES
 find something, 1 wins over 3: a finding is evidence, and 3 says there is none
 to read, so a caller obeying that would discard it.
 
@@ -1532,7 +1531,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
 
     # A set where no golden holds a value has nothing for a truth server to
     # re-derive, so a missing one is not a check that did not happen. Left as a
-    # skip, a criteria-only set exited 3 and `improve.py` blocked on it with no
+    # skip, a criteria-only set exited 3 and its caller blocked with no
     # opt-out, over a check that does not apply to it -- and the repair offered
     # elsewhere ("name a truthPackage") is not open to a set that has no value
     # to re-derive.
@@ -1619,8 +1618,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # Promoting a golden that holds NO value needs no truth server, so it runs
     # above the value-check loop rather than inside it. It used to sit in the
     # loop, which `skipped` empties, so a criteria-only set could be promoted by
-    # no path -- and, since a set with no truthPackage now exits 3 and
-    # `improve.py` blocks on it, had no route to `verified` at all. Giving it a
+    # no path -- and, since a set with no truthPackage now exits 3,
+    # had no route to `verified` at all. Giving it a
     # truthPackage is not the escape either: a criteria-only set has no value to
     # put in one.
     value_free_reasons: list[str] = []

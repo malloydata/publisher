@@ -27,16 +27,14 @@ different goldens, and the work is a day.
   reproduces stays provisional until the person settles it. A written
   criterion with no number is verified on arrival.
 
-Then `eval.py routine --kind quality --mode improve` climbs on the set. Such a
-set has no `control` or `holdout` cases, so improve mode re-asks every case
-after each edit.
+Then the improve workflow (`workflows/improve-quality.md`) climbs on the set.
 
 ## What you need first
 
 - A Malloy package with a `publisher.json`, in a git repository (git pins the
-  measured model and rolls back an improve step).
-- Python 3.11+ and Node.js 20+. With no built Publisher clone, `serve` runs
-  the published server through npx at the release `[paths]
+  measured model and rolls back a dropped edit).
+- Python 3.11+ and Node.js 24 or newer. With no built Publisher clone, `serve`
+  runs the published server through npx at the release `[paths]
   publisher_version` pins; pin it. A built clone (`bun install && bun run
   build`) is used when there is one.
 - `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` exported, for semantic retrieval.
@@ -159,8 +157,6 @@ repo        = "<path to the model package>"   # relative to this file
 port        = 4811
 mcp_port    = 4812
 
-versioning  = true     # the server's default; false installs edits in place
-
 [truth]                  # only with a truth package; an empty [truth] takes 4881/4882
 environment = "truth"
 package_dir = "<path to the truth package>"
@@ -168,7 +164,7 @@ port        = 4881
 mcp_port    = 4882
 
 [paths]
-publisher_version = "0.12.6"   # the server npx runs when there is no built clone
+publisher_version = "0.29.2"   # the server npx runs when there is no built clone
 publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/server.mjs) to run
                                            # instead; default this clone's, when it is built
 
@@ -176,12 +172,12 @@ publisher_dir = "<clone>/packages/server"  # optional: a built server (dist/serv
 path = "<a shared folder outside the repository>"
 ```
 
-With versioning on, the package is published as the version its
-`publisher.json` names, and `eval.py versions` lines runs up by it. An edit is
-then a version bump and `eval.py publish`, or an experiment
-(`eval.py experiment start`), which needs no bump. `versioning = false`
-installs each publish in place and records the version as "unpublished".
-`[store]` is in `sharing-runs.md`.
+Started without `--watch-env`, the server answers from a published version, and
+an edit reaches it by a version bump and `eval.py publish` (`team-workflow.md`,
+"A record"). Started with it, the server reads your files: saving is enough,
+publishing is refused, and runs record the version as "unpublished".
+`eval.py versions` lines runs up by version. `[store]` is in
+`sharing-runs.md`.
 
 `package` here and `targetPackage` in `set.json` must agree; `check` refuses
 the set until they do.
@@ -247,7 +243,7 @@ text on the golden.
 
 ```bash
 eval.py run --set <set> --label smoke --only <qid>[,<qid>...] --max-turns 40   # a case or two first
-eval.py routine --kind quality --set <set> --label baseline-01   # run, diagnose, package, history
+eval.py routine --kind quality --set <set> --label baseline-01   # run, diagnose, package
 eval.py routine --kind speed --set <set> --label baseline-01-perf   # time its passing queries
 ```
 
@@ -267,8 +263,8 @@ optimizers, each a skill set of one skill and two workflows:
 
 | Optimizer | `*-nightly-run` | `*-nightly-improve` |
 |---|---|---|
-| `quality-optimizer` | `routine --kind quality`: the pass rate | `--mode improve`: one edit for the largest cluster, re-asked and rerun as the acceptance check asks, left on a branch if accepted |
-| `latency-cost-optimizer` | `routine --kind speed`: the queries' time and the build cost | `--mode improve`: one materialization for the costliest source, left on a branch if both replays show it faster |
+| `quality-optimizer` | `routine --kind quality`: the pass rate | `workflows/improve-quality.md`, by its one command `eval.py optimize`: edits decided by the keep rule, the kept ones in one pull request |
+| `latency-cost-optimizer` | `routine --kind speed`: the queries' time and the build cost | `workflows/improve-latency.md`: one materialization, in one pull request if a replay over the built table shows it faster |
 
 Copy `skill_sets/quality-optimizer/`, `skill_sets/latency-cost-optimizer/`,
 the four `workflows/quality-nightly-*/` and `workflows/latency-cost-nightly-*/`

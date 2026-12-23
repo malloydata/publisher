@@ -558,7 +558,7 @@ def try_row(t: dict[str, Any]) -> dict[str, Any]:
             "first_search": t.get("first_search") or "", "fell_short": short.get("searched") or "",
             "fell_short_scope": short.get("scope") or "", "fell_short_returned": ", ".join(short.get("returned") or []),
             "why": t.get("note") or "", "lacks": t.get("lacks") or "",
-            "named_in_docs": ",".join(t.get("named") or []), "converted": bool(t.get("converted"))}
+            "named_in_docs": ",".join(t.get("named") or [])}
 
 
 def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
@@ -577,7 +577,7 @@ def need_rows(sc: values.Scorecard) -> dict[str, list[dict[str, Any]]]:
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
-    """A search verdict's columns beside its status (record.SCHEMA["verdict"]): the reading of the try
+    """A search verdict's columns beside its status (record_schema.SCHEMA["verdict"]): the reading of the try
     that decides it."""
     return {"split": v.get("split"), "search_outcome": v.get("status"), "search_source": v.get("source") or None,
             "search_rank": v.get("rank"), "search_ranked_by": v.get("ranked_by") or None,

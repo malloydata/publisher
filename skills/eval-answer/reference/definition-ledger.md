@@ -182,7 +182,7 @@ passes, a set with no truth package exits 0 with a line saying what validated
 it. A ledger alone verifies no golden: `--promote` still has an agent check
 its value. Otherwise it exits 3 and
 names the cases and definitions that fail. A case that names no entities is
-unvalidated. `improve.py` passes `--definitions` through when it has one.
+unvalidated.
 
 ## Where it goes
 

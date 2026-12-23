@@ -118,7 +118,7 @@ class RoundTrip(unittest.TestCase):
         that made the id again from what it read broke the join: `box.py diagnose` stored a converted
         Scorecard's findings under an id no scorecard row had."""
         import json
-        import record
+        import record_schema
         with tempfile.TemporaryDirectory() as t:
             w, m, _, sc = fixtures.chain(pathlib.Path(t))
             st = Store(pathlib.Path(t) / "record", "p")
@@ -161,7 +161,7 @@ class RoundTrip(unittest.TestCase):
                 rows = st.rows(table, **{col: vid})
                 self.assertTrue(rows, table)
                 batch = sc.id if table == "finding" else vid
-                own = set(record.columns(table)[1:])   # all but the row key the record adds
+                own = set(record_schema.columns(table)[1:])   # all but the row key the record adds
                 st.put(table, batch, [{**{k: v for k, v in x.items() if k in own}, field: new}
                                       for x in (st.rows(table, scorecard_id=sc.id) if table == "finding" else rows)])
             read = {"workload": st.workload(w.id), "subject": st.subject(s.id), "route": st.routes(r.id),
@@ -217,7 +217,7 @@ class OneRule(unittest.TestCase):
     own answers, by the one rule each (PR #2686 review: facts.py and the history model each kept a copy)."""
 
     def test_the_stored_scorecard_and_routes_are_the_store_s(self):
-        import record
+        import record_io
         from boxes import facts
         with tempfile.TemporaryDirectory() as t:
             out = pathlib.Path(t) / "record"
@@ -237,14 +237,14 @@ class OneRule(unittest.TestCase):
                                 ("rt-new", "wl-2", "2030-01-02T00:00:00+00:00")):
                 st.put("routes", rid, [{"routes_id": rid, "target": "p", "workload_id": wl, "subject_id": "sj-1",
                                         "at": at}])
-            got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
+            got = facts.derive(lambda tb: record_io.read_rows(out, tb))["measurement"][("q-1a",)]
             self.assertEqual(got["scorecard_id"], st.run_scorecard_row("q-1a")["scorecard_id"])
             self.assertEqual(got["scorecard_id"], "sc-a")
             self.assertIsNone(got["routes_id"])
             # When the routes Score read are stored, they are the ones, not the newest.
             st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
                                           "routes_id": "rt-old"}])
-            got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
+            got = facts.derive(lambda tb: record_io.read_rows(out, tb))["measurement"][("q-1a",)]
             self.assertEqual(got["routes_id"], "rt-old")
 
 
@@ -279,7 +279,7 @@ class CutOff(unittest.TestCase):
             self.assertEqual(st.routes_of("wl-1", fixtures.SUBJECT.id), r)
 
     def test_a_run_set_aside_and_cut_off_is_copied_whole_by_the_next_try(self):
-        import record
+        import record_io
         with tempfile.TemporaryDirectory() as t:
             st = Store(pathlib.Path(t) / "record", "p")
             label, first = "q-w-1a", "2030-01-01T00:00:00+00:00"
@@ -290,7 +290,7 @@ class CutOff(unittest.TestCase):
             with self.cut_at(st, 2), self.assertRaises(KeyboardInterrupt):
                 st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00")
             self.assertEqual(st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00"), f"{label}-1")
-            self.assertEqual({r["qid"] for r in record.read_rows(st.out, "measurement_item", run_id=f"{label}-1")},
+            self.assertEqual({r["qid"] for r in record_io.read_rows(st.out, "measurement_item", run_id=f"{label}-1")},
                              {"q1", "q2"})
             # A replay's calls are what it measured: they go with it too.
-            self.assertEqual([r["qid"] for r in record.read_rows(st.out, "replay_call", run_id=f"{label}-1")], ["q1"])
+            self.assertEqual([r["qid"] for r in record_io.read_rows(st.out, "replay_call", run_id=f"{label}-1")], ["q1"])

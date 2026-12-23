@@ -67,8 +67,8 @@ A rule with `in_order: true` reads its conditions in order, and the first
 that does not hold decides: failed is dropped, unread is undecided.
 
 ONE PATH. Every caller makes its Decision here: `box.py decide`, `R decide`,
-`R measure --confirm`, `R measure --search`, `eval.py optimize` (through R)
-and the scheduled routine (improve_mode.py). No caller reads a rule's result
+`R measure --confirm`, `R measure --search` and `eval.py optimize` (through
+R). No caller reads a rule's result
 its own way. When there is no Comparison to read (the base is not here, or
 Compare refused the pair), `without_comparison` makes the Decision: it is
 undecided, never kept, and its reason says what is missing. A candidate a
@@ -457,7 +457,7 @@ def reason_code(d: values.Decision) -> str:
 def replay_rule(band: float = decide_rules.LATENCY_BAND,
                 min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
     """The replay's keep rule: decide_rules.latency_keep, the one latency rule
-    (record.confirm_outcome and improve mode read it too), with the run's own
+    (record.confirm_outcome reads it too), with the run's own
     band and floor ([performance] latency_band and min_delta_ms)."""
     return {"name": "replay_keep", "instrument": "replay", "version": decide_rules.LATENCY_RULE_VERSION,
             "conditions": [{"name": "latency_keep", "check": "latency_keep", "band": band,

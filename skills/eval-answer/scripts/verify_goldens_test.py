@@ -186,7 +186,7 @@ class ModelText(unittest.TestCase):
 
 
 class ExitCodes(unittest.TestCase):
-    """The three-way signal improve.py's acceptance gate reads.
+    """The three-way signal a caller reads: drifted, clean, or not checked.
 
     An uncaught traceback exits 1 by default, and 1 is the code meaning "a
     golden drifted" -- so a missing cases.jsonl used to send someone to settle a
@@ -252,7 +252,7 @@ class ExitCodes(unittest.TestCase):
 
     def test_a_set_with_no_truth_package_exits_3_not_0(self):
         # 0 claimed "every golden re-derived, no findings" about a run that
-        # re-derived nothing, and improve.py recorded it as `clean`. No
+        # re-derived nothing. No
         # --publisher here on purpose: nothing is contacted.
         model = self.audit_set("measure:order_items:total_sales")
         p = self.run_it("--set", str(self.tmp), "--model", str(model))
@@ -554,8 +554,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
     The whole `if promote:` block sat inside the value-check loop, which
     `skipped` empties -- including the branch for goldens that hold no value
     and by their own reasoning need no truth server. And a set naming no
-    truthPackage now exits 3, which `improve.py` blocks on with no opt-out. So
-    such a set could not be promoted here and could not pass the gate there,
+    truthPackage now exits 3. So such a set could not be promoted here,
     and the repair offered elsewhere ("name a truthPackage") is exactly what a
     set with no value to re-derive has nothing to put in.
     """
@@ -802,8 +801,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing
-        # one is not a check that did not happen -- and exit 3 would block
-        # `improve.py` over a check that does not apply.
+        # one is not a check that did not happen.
         self.write({"status": "verified", "kind": "criteria", "rubric": "r"})
         self.assertIsNone(verify(self.tmp, None, "samples",
                                  quiet=True)["skipped"])

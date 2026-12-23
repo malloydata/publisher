@@ -38,6 +38,8 @@ DEFINE_USD = 1.0
 # A kept edit, before and after its pull request is recorded.
 KEPT = ("kept", "pr_opened")
 PR_TEXT = "pull-request.md"
+# Who a commit is by when the repository names no one.
+IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
 # The files the agent reads: the model, the package's documents and guides.
 TEXT_FILES = (".malloy", ".malloynb", ".md", ".txt")
 MAX_FILE = 200_000
@@ -135,7 +137,6 @@ class Repo:
             return self.git("write-tree", env=env)
 
     def commit(self, tree: str, parent: str, message: str) -> str:
-        from improve_mode import IDENTITY
         known = self.R.git(self.dir, "config", "user.email")
         return self.git(*(() if known else IDENTITY), "commit-tree", tree, "-p", parent, "-F", "-", text=message)
 
@@ -147,7 +148,8 @@ def terms_of(R, a, st) -> list[dict[str, Any]]:
     own words state an answer is `hidden`: listed without them, and nobody is asked what it means."""
     import ledger
     cases = ledger.read_cases(a.set_dir) if (a.set_dir / "cases.jsonl").is_file() else []
-    terms = propose_rules.undefined_terms(cases, R.run_findings(a, st), R.set_conventions(a), R.fixed_by_kept(st))
+    terms = propose_rules.undefined_terms(cases, R.run_findings(a, st), R.set_conventions(a), R.fixed_by_kept(st),
+                                          R.kept_targets(st, "define"))
     known = known_text(R, a) if terms else ""
     return [{"term": "a term whose words state an answer", "qids": t["qids"], "hidden": True}
             if leaked(a, t["term"], known=known) else t for t in terms]
@@ -208,7 +210,7 @@ def ask(R, a, st, terms: list[dict[str, Any]], files: dict[str, str]) -> list[di
             {"term": t["term"], "questions": [
                 {"qid": q, "question": cases.get(q, {}).get("question"),
                  **({"givens": cases[q]["givens"]} if cases.get(q, {}).get("givens") else {})} for q in t["qids"]],
-             "queries": t["queries"]} for t in terms]}, "definitions") or {}
+             "queries": t["queries"]} for t in terms]}, "definitions", what="definitions") or {}
     return [x for x in got.get("terms") or [] if isinstance(x, dict)]
 
 
@@ -279,8 +281,7 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
             for x in (ask(R, a, st, asked, files) if asked else [])}
     known = known_text(R, a)
     # The call's cost was added to the state on disk: go on from that one.
-    st.clear()
-    st.update(R.State.load(a.out))
+    st.reread()
     out: dict[str, Any] = {"proposed": [], "failed": [], "open": [], "branch": None, "kept_commit": None}
     base, parent = kept, head
     R.owe_model(a, st, side, who, kept, "the model with the kept edits, from before a definition was checked",

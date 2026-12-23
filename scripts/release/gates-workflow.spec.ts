@@ -256,6 +256,7 @@ describe("release-gates.yml runs on release candidates", () => {
     expect(find?.run).toContain('--sha "$SHA"');
   });
 
+  // Many git and bash starts, which a Windows runner is slow at.
   it("refuses a commit that is not a full sha, or not on the ref's history", () => {
     const run =
       gates.jobs.reuse.steps?.find((s) => s.id === "commit")?.run ?? "";
@@ -306,7 +307,7 @@ describe("release-gates.yml runs on release candidates", () => {
     expect(resolve("", "release/0.29")).toBe(`sha=${b}`);
     expect(resolve(b, "release/0.29")).toBe(`sha=${b}`);
     expect(resolve(a, "release/0.29")).toBe("exit 1");
-  });
+  }, 30_000);
 
   it("has every gate check out that commit", () => {
     for (const id of gateIds) {
@@ -460,6 +461,7 @@ esac
     }
   });
 
+  // Three bash starts, which took up to 1.9 s on a Windows runner.
   it("posts a reused gate's roll-up on the commit, under the names a landing reads", () => {
     const step = (gates.jobs.mark.steps ?? []).find(
       (s) => s.name === "Post the reused gates' roll-ups",
@@ -512,7 +514,7 @@ esac
     // A gate that ran posts nothing; nor does one skipped without a reuse.
     expect(go({ REUSED: reused })).toBe("");
     expect(go({ MAIN_THREAD: "skipped", REUSED: reused })).toBe("");
-  });
+  }, 30_000);
 
   it("marks and records that commit, never github.sha", () => {
     const steps = gates.jobs.mark.steps ?? [];

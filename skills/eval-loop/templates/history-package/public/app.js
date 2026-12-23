@@ -42,7 +42,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, markReady, h as kitH, query as rawQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
   queryLine, parse, notScored, delta, isTrue, isBlocked, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, kindStatusWords, runTitle, selectionWords, timelineWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, causeWords, causesBefore, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
   LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceChecks, traceCheckName, traceRows, traceWhy, traceTargetTitle, servedWords, keptOffAim, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchCauseWords, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
@@ -133,6 +133,7 @@ const Q = {
   builtTables: (id) => one('built_tables', 'by_candidate', 'candidate_id', id),
   misses: (id) => one('answers', 'misses', 'run_id', id),
   runIssues: (id) => one('issues', 'by_issue', 'run_id', id),
+  workflowIssues: (id) => one('issues', 'by_issue', 'workflow_run_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
   calls: (id) => one('timing_calls', 'of_query', 'query_id', id),
   toolCalls: (key) => one('tool_calls', 'of_answer', 'answer_key', key),
@@ -870,7 +871,7 @@ function searchHistoryBlock({ overview = false } = {}) {
       if (overview) kickerTo(body, 'quality-search')
       const head = searchHeadline(all, (id) => changeShort(candidateName(id)), arr(sentences))
       put(body, h('h2', { class: 'block__title', 'data-search-head': `${head.first?.working_found ?? ''}>${head.latest?.working_found ?? ''}`, text: head.title }),
-        ...head.lines.map((t) => h('p', { class: 'split-line', text: t })), h('p', { class: 'split-line', text: avoidedLine(avoidedOf(runs)) }))
+        more('Each try of these checks, and how they are counted', ...head.lines.map((t) => h('p', { class: 'split-line', text: t })), h('p', { class: 'split-line', text: avoidedLine(avoidedOf(runs)) })))
       put(body, searchSplitPart(all, split))
       if (all.length > 1) put(body, searchChart(all))
       put(body, h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back')))
@@ -935,7 +936,7 @@ function beforeAnswersParts(r, items, c) {
     unreached ? h('p', { class: 'asked', 'data-gate': 'search_unreached', text: `The run went on to the answer check with a reason: ${lower1(gateWords('search_unreached'))}. The reason is under “More detail”.` }) : null,
     h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back'))]
 }
-/** A change's search check, first on its page: where it stands, the counts before and with it, what moved, and the rule. */
+/** A change's search check, after what the change did: where it stands, the counts before and with it, what moved, and the rule. */
 function candidateSearchBlock(id) {
   return block({
     kicker: 'Its search check', span: 12, period: false, allowEmpty: true, reserve: 200,
@@ -1078,14 +1079,16 @@ function candidateLeadBlock(id) {
         const wroteHeld = Number(arr(writtenHeld)[0]?.questions) || 0
         put(body, unattestedWords(c) ? h('p', { class: 'missing', 'data-unattested': 'yes', text: `${editKindLine(c)}${c.why ? ` The reason given: ${withoutMoney(c.why)}` : ''}` })
           : editKindLine(c) ? h('p', { class: 'asked', 'data-edit-kind': c.edit_kind, text: editKindLine(c) }) : null,
-          wrote.length ? part(wrote.length === 1 ? 'The route written for it' : 'The routes written for it', h('p', { class: 'lead2__say', text: routesWrittenLine(wrote.length) }),
-            h('ul', { class: 'needs', 'data-routes-written': String(wrote.length) }, wrote.map((q) => h('li', {}, link('question', q.qid, questionText(q.qid)),
-              q.routes.map((x) => [h('div', { text: `Starting from ${x.source}, it reads ${readsLine(x)}.` }), x.stateWords ? tone(`${x.stateWords}${x.why ? ` (${x.why})` : ''}.`, 'bad') : null, more('The query', h('pre', { class: 'text', text: x.query }))]))))) : null,
-          heldOutRoutesWords(wroteHeld) ? h('p', { class: 'asked', 'data-routes-held-out': String(wroteHeld), text: heldOutRoutesWords(wroteHeld) }) : null,
           overfitLine(c, questionText, heldOutIn(qs)) ? h('p', { class: 'asked', 'data-overfit': c.overfit, text: overfitLine(c, questionText, heldOutIn(qs)) }) : null,
           waits.length ? part(waits.length === 1 ? 'The question waiting for sign-off' : `The ${waits.length} questions waiting for sign-off`, waitsBox) : null)
         if (waits.length) signoffList(waits, waitsBox)
         const targets = arr(evidence).filter((e) => e.is_target)
+        const aimed = h('div')
+        const aimedTable = (cause) => aimed.replaceChildren(plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
+          { label: 'Why it failed', optional: true, cell: (e) => cause.get(e.qid) || '' },
+          { label: 'Wrong before', cell: (e) => wrongOfTries(e.base_fails, e.base_failed, e.base_attempts) }, { label: 'Wrong with it', cell: (e) => wrongOfTries(e.candidate_fails, e.candidate_failed, e.candidate_attempts) },
+          { label: 'In the score', cell: (e) => MOVED_WORDS[e.moved] || '' }], { open: (e) => ['question', e.qid] }))
+        aimedTable(new Map())
         // A golden an agent repaired between the base's first run and the decision: its two sides were judged under two goldens.
         const repaired = arr(evidence).filter((e) => e.golden_repaired_at)
         put(body, c.base_a != null && c.cand_a != null ? h('p', { class: 'asked', text: `Each try on its own, right over every question: ${c.base_a} and ${c.base_b ?? '?'} before, ${c.cand_a} and ${c.cand_b ?? '?'} with it.` }) : null,
@@ -1093,12 +1096,15 @@ function candidateLeadBlock(id) {
           targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`,
             // Why more tries here than the two full runs (readthrough T-14): the keep rule asks its targets again.
             askedAgainLine(targets) ? h('p', { class: 'lead2__say', text: askedAgainLine(targets) }) : null,
-            plainTable(targets, [{ label: 'Question', cell: (e) => e.question || questionText(e.qid) },
-            { label: 'Wrong before', cell: (e) => wrongOfTries(e.base_fails, e.base_failed, e.base_attempts) }, { label: 'Wrong with it', cell: (e) => wrongOfTries(e.candidate_fails, e.candidate_failed, e.candidate_attempts) },
-            { label: 'In the score', cell: (e) => MOVED_WORDS[e.moved] || '' }], { open: (e) => ['question', e.qid] })) : null,
+            aimed) : null,
           st.lost.length ? part(st.lost.length === 1 ? 'The question it lost' : `The ${st.lost.length} questions it lost`, h('ul', { class: 'story' }, st.lost.map((r) => h('li', {}, link('question', r.qid, r.question || questionText(r.qid)), `: wrong in ${wrongOfTries(r.base_fails, r.base_failed, r.base_attempts)} before, ${wrongOfTries(r.candidate_fails, r.candidate_failed, r.candidate_attempts)} with it.`)))) : null,
+          wrote.length ? part(wrote.length === 1 ? 'The route written for it' : 'The routes written for it', h('p', { class: 'lead2__say', text: routesWrittenLine(wrote.length) }),
+            h('ul', { class: 'needs', 'data-routes-written': String(wrote.length) }, wrote.map((q) => h('li', {}, link('question', q.qid, questionText(q.qid)),
+              q.routes.map((x) => [h('div', { text: `Starting from ${x.source}, it reads ${readsLine(x)}.` }), x.stateWords ? tone(`${x.stateWords}${x.why ? ` (${x.why})` : ''}.`, 'bad') : null, more('The query', h('pre', { class: 'text', text: x.query }))]))))) : null,
+          heldOutRoutesWords(wroteHeld) ? h('p', { class: 'asked', 'data-routes-held-out': String(wroteHeld), text: heldOutRoutesWords(wroteHeld) }) : null,
           editParts(c, mine, undone))
-        return
+        // Why each failed, from the run's diagnosis before this change. Returned, so the page is ready only once it is in.
+        return targets.length && kitQuery(Q.workflowIssues(c.workflow_run_id)).then((issues) => aimedTable(causesBefore(arr(issues), c.tried_at, (id) => names.measurement.get(id)?.started_at)))
       }
       const r = resultOf(c, pairs, tabled, tags)
       if (!r) return put(body, state('No replay with its tables yet.'), editParts(c, mine, undone))
@@ -1429,7 +1435,7 @@ const qualityScorePage = detailPage('quality-score', 'Every measurement and chan
 const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measurement’s answers that were not right went wrong, and who owns each fix.', () => blocks(
       block({
         kicker: 'The answers that were not right', span: 12, period: false, allowEmpty: true, reserve: 160, queries: () => [Q.search, Q.candidates, Q.setAudit, Q.qualityHistory],
-        what: 'Each answer the latest measurement did not get right, try by try, in up to three lists: the ones where a field was never returned, the ones where its calls returned the fields and the answer was still wrong, and the ones search had no field to return for, because the model does not define a term the question rests on. Each says what went wrong, the failure group Diagnose gave it when it gave one, who fixes it, and whether the loop can. The measurement’s number is the questions right on every one of its tries. The loop never targets holdout questions.',
+        what: 'Each answer the latest measurement did not get right, try by try, in up to three lists: the ones where a field was never returned, the ones where its calls returned the fields and the answer was still wrong, and the ones search had no field to return for, because the model does not define a term the question rests on. Each says what went wrong, why, when Diagnose found the cause, who fixes it, and whether the loop can. The measurement’s number is the questions right on every one of its tries. The loop never targets holdout questions.',
         headline: ([rows, cands, , qh]) => { const L = latestTries(rows, cands, qh); if (!L) return NO_QUALITY; const { n, text } = notRightWords(L.points); return n ? `The latest measurement got ${L.said}. ${n === 1 ? 'This is the answer' : `These are the ${n} answers`} it did not get right${L.points.length > 1 ? `, over its ${numberWord(L.points.length)} tries` : ''}: ${text}.` : `${L.said}: every question right.` },
         draw: ([rows, cands, audits, qh], body) => {
           const L = latestTries(rows, cands, qh)
@@ -1449,7 +1455,7 @@ const qualityFailuresPage = detailPage('quality-failures', 'Why the latest measu
             // Search missed what the answer needed, or found it and the answer was still wrong: two different fixes.
             // A question the model defines no term for had nothing to find, which is neither.
             const table = (list) => plainTable(list, [{ label: 'Question', cell: (r) => link('answer', r.a.key, r.a.question || questionText(r.a.qid)) }, ...(L.points.length > 1 ? [{ label: 'Try', cell: (r) => `${r.t} of ${L.points.length}` }] : []), { label: 'Split', cell: (r) => SPLIT_NAME[r.w.split] || r.w.split },
-              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Failure group', optional: true, cell: (r) => r.w.groups.join('; ') }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
+              { label: 'What went wrong', cell: (r) => r.w.what }, { label: 'Why', optional: true, cell: (r) => r.w.cause }, { label: 'Who owns the fix', cell: (r) => r.w.owner },
               { label: 'Can the loop act on it?', cell: (r) => (r.w.split !== 'dev' && noWorkingWords(noWorking[r.a.qid]) ? [r.w.act, ' ', link('quality', null, noWorkingWords(noWorking[r.a.qid]))] : r.w.act) }])
             put(slot, bySearchSide(rowsOf).map((g) => h('section', { class: 'part', 'data-search-side': g.key }, h('h3', { text: `${g.title} (${g.rows.length})` }), table(g.rows))))
           })
@@ -2062,9 +2068,9 @@ function runPage(s) {
           // The answers of that measurement that were not right, each one named: the table above only counts them.
           const wrong = h('div')
           put(body, searchFrom(p), searchFigure(p), wrong)
-          const list = kitQuery(Q.answers(p.run_id)).then((ans) => {
+          const list = Promise.all([kitQuery(Q.answers(p.run_id)), kitQuery(Q.runIssues(p.run_id))]).then(([ans, issues]) => {
             const not = arr(ans).filter((a) => verdictKey(a) !== 'right')
-            if (not.length) put(wrong, part(not.length === 1 ? 'The answer that was not right' : `The ${not.length} answers that were not right`, notRightTable(not)))
+            if (not.length) put(wrong, part(not.length === 1 ? 'The answer that was not right' : `The ${not.length} answers that were not right`, notRightTable(not, issues)))
           }, () => {})
           if (rows.length > 1) {
             put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },
@@ -2244,7 +2250,7 @@ function helped(c) {
   const on = isTrue(c.screened_on_focus) ? ' focus questions' : ''
   return d === 0 ? `No change ${on ? 'on its focus questions' : 'over the whole set'}${c.out_of == null ? '' : ` of ${c.out_of}`}` : `${d > 0 ? 'Helped' : 'Hurt'}: ${delta(d)}${c.out_of == null ? '' : ` of ${c.out_of}${on}`} right on every try`
 }
-// The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
+// The part a question played in the keep rule (record_schema.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
 const ROLE_WORDS = { target: 'Target', get unstable() { return `Set aside, ${unstableAtBaseWords()}` }, regression: 'Regression', held: 'Held for repair', set_aside: setAsideWords(null), other: 'Failed with the candidate' }
 const MOVED_WORDS = { gained: 'Gained', lost: 'Lost', same: 'Same' }
 // A decision row's result in words, with its reason when it was not kept.
@@ -2317,7 +2323,7 @@ function candidatePage(s) {
   const row = (rs) => rs[0][0]
   return [
     head({ crumbs: () => { const wf = names.candidate.get(id)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => candidateName(id), sub: () => { const wf = names.candidate.get(id)?.workflow_run_id; return wf ? runName(wf) : '' } }),
-    blocks(candidateSearchBlock(id), candidateLeadBlock(id)),
+    blocks(candidateLeadBlock(id), candidateSearchBlock(id)),
     detail(blocks(
       block({
         kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id), Q.candidatePairs(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.builtTables(id)],
@@ -2520,16 +2526,16 @@ function measurementPage(s) {
         },
       }),
       block({
-        kicker: 'The answers that were not right', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.answers(id)],
-        what: 'Each answer this measurement did not get right, with what search returned for it. A field was never returned means no call the agent made returned a field a right answer reads; the model’s descriptions are the likely fix. Its calls returned the fields means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
+        kicker: 'The answers that were not right', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.answers(id), Q.issues(id)],
+        what: 'Each answer this measurement did not get right, with the cause Diagnose found and what search returned for it. A field was never returned means no call the agent made returned a field a right answer reads; the model’s descriptions are the likely fix. Its calls returned the fields means the agent had what it needed and built or read the answer wrong. Open one to see the answer beside the right one.',
         headline: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? null : 'Every answer was right.' },
         of: ([rows]) => { const n = rows.filter((a) => verdictKey(a) !== 'right').length; return n ? ` · ${n}` : '' },
-        draw: ([rows], body) => {
+        draw: ([rows, issues], body) => {
           const not = rows.filter((a) => verdictKey(a) !== 'right')
           if (!rows.length) return hide(body)
           if (!not.length) return
           body.closest('.block').dataset.guide = 'not-right'
-          put(body, notRightTable(not))
+          put(body, notRightTable(not, issues))
         },
       }),
     ),
@@ -2582,7 +2588,7 @@ function measurementPage(s) {
 }
 
 // One measurement's answers that were not right, each with its verdict and what search did for it.
-const notRightTable = (not) => plainTable(not, [{ label: 'Question', cell: (a) => answerName(a.key) }, { label: 'Verdict', cell: verdictText }, { label: 'Why', cell: (a) => notRightReason(a) },
+const notRightTable = (not, issues) => plainTable(not, [{ label: 'Question', cell: (a) => answerName(a.key) }, { label: 'Verdict', cell: verdictText }, { label: 'Why', cell: (a) => notRightReason(a, causeWords(arr(issues).filter((i) => i.qid === answerKey(a.key).qid), isHeldOut(answerKey(a.key).qid))) },
   { label: 'Split', cell: (a) => SPLIT_LEAD[a.split] || a.split || '' }], { open: (a) => ['answer', a.key], limit: 15, attrs: (a) => ({ 'data-qid': a.qid }) })
 // What search did for one answer, in the search outcome's words: how its own calls got it the fields of one way to answer.
 const searchShort = (a) => (a.search_outcome ? cap(searchStatusLabel(a.search_outcome)) : a.retrieval_group === 'not_scored' || !a.retrieval_group ? '' : 'Not judged')

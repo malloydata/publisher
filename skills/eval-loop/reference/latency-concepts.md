@@ -4,10 +4,11 @@ Read `../workflows/concepts.md` first; this file uses its words. This file is
 the home of the latency keep rule, its band and its floor.
 
 **The goal is lower latency for every query a person runs, with every answer
-unchanged.** Three numbers say it, each query counted as often as the
-workload runs it: the typical query (p50), the slowest 5% (p95), and the
-share of runs over 1 second (`slow_query_ms`). The simulator lowers the share
-over 1 second first, then the p95, then the p50.
+unchanged.** Three numbers say it, each query counted as often as the workload
+runs it: the typical query (p50), the slowest 5% (p95), and the share of runs
+over 1 second (`slow_query_ms`). With `objective = "latency"` the simulator
+lowers the share over 1 second first, then the p95, then the p50. The default
+objective is `targets` (`query-performance.md`, "2. What counts as slow").
 
 **Build time is a limit, not a cost to net against the time saved.** A table
 is built once a day and serves every run of every query it answers. Never
@@ -118,8 +119,8 @@ rewrite and fall back to live. Propose an extract only when every check above
 holds and it is faster, or equally fast with a lower `scan_ratio`.
 
 **In every mode, never write** `storage=` (retired: a host refuses a version
-that adds it), `#@ persist` anywhere (retired: `persist-retired`), or `#@ preaggregate` (retired: `preaggregate-retired`). Improve mode
-and `simulate --candidate` refuse an edit that adds any of the three.
+that adds it), `#@ persist` anywhere (retired: `persist-retired`), or `#@ preaggregate` (retired: `preaggregate-retired`).
+`simulate --candidate` refuses an edit that adds any of the three.
 
 **When nothing passes, propose nothing.** Say which check failed for each
 option and what would change it.
@@ -237,7 +238,7 @@ is never chosen.
 
 ### The keep rule
 
-One rule decides every latency candidate, in R and in the nightly routine
+One rule decides every latency candidate
 (`decide_rules.latency_keep`). Read in this order; the first that applies
 decides:
 
@@ -276,11 +277,7 @@ the floor and its own noise, which is the range of that same p50 over the
 replays of the unchanged model. A query the change cannot have touched never
 supplies the gain. With every timed query a control there is no gain to
 read. `R candidate` refuses a latency candidate that names no query, so this
-is the standalone boxes' and the routine's case.
+is the standalone boxes' case.
 
-The nightly routine replays twice and keeps a candidate only
-when both replays keep it. Each replay is compared and decided by the function
-`R measure --confirm` uses (`boxes/chain.py`, `confirm_replay`), and each
-decision is stored in the routine's own record
-(`<workdir>/routines/<label>.record`). The simulation's own keep rule is in `boxes.md`,
+The simulation's own keep rule is in `boxes.md`,
 "The replay and the simulation".

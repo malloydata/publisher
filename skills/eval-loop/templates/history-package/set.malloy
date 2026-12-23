@@ -6,7 +6,7 @@
 import "record.malloy"
 
 // A revisioned table keeps every revision, and the set's tables every content at one revision too
-// (record.CONTENT_TABLES), so a reader picks the row it wants here: the newest of a question (the highest
+// (record_io.CONTENT_TABLES), so a reader picks the row it wants here: the newest of a question (the highest
 // revision, then the row written last), the newest of each content (a member names a case or golden by its
 // hash), or the newest of each revision.
 #(doc) Every stored case row, ranked three ways: `newest` of its question, `newest_of_content` of its question and content hash, `newest_of_revision` of its question and revision. 1 is the newest: the highest revision, then the row written last.

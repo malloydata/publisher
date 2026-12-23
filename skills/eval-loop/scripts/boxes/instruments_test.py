@@ -93,15 +93,17 @@ class Registry(unittest.TestCase):
     def test_a_route_checked_against_a_golden_repaired_since_is_not_scored_from(self):
         """The stored routes were read by model version alone, so a repaired golden was scored by the fields
         the old one needed."""
+        import datetime
         import itertools
         import json
         from unittest import mock
         import golden_routes
-        import record
+        import record_io
         from boxes import chain, redo, score_search, values
         # Each write a second apart: written in one second, which Routes is the newest is chance.
-        clock = (f"2030-01-01T00:{n // 60:02d}:{n % 60:02d}Z" for n in itertools.count())
-        with tempfile.TemporaryDirectory() as t, mock.patch.object(record, "now", lambda: next(clock)):
+        start = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
+        clock = (start + datetime.timedelta(seconds=n) for n in itertools.count())
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(record_io, "utcnow", lambda: next(clock)):
             set_dir, st = fixtures.write_set(pathlib.Path(t)), Store(pathlib.Path(t) / "record", "p")
             old = pin.workload(set_dir)
             m = measure_search.measure(old.items, fixtures.SUBJECT, old.id, fixtures.send)

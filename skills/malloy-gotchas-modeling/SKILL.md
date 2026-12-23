@@ -145,11 +145,11 @@ Chain `nullif` for multiple sentinels: `nullif(nullif(score, 'NA'), '')::number`
 ## Boolean Columns: No Quotes
 
 ```malloy
-// WRONG                                     // RIGHT
-count() { where: complaint = 'true' }        count() { where: complaint = true }
+// WRONG                              // RIGHT
+count() { where: complaint = 'true' }  count() { where: complaint }
 ```
 
-Check schema: if `BOOL`, use `true`/`false`. If `STRING`, use `'true'`/`'false'`.
+`BOOL`: the field, or `not` it (keeps nulls). `STRING`: `= 'true'`. SQL Server `bit`: `= 1`.
 
 ## `greatest()` / `least()` Are Null-Poisoning
 

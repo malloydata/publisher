@@ -27,6 +27,7 @@ from boxes import measure_rules, values
 
 import ledger  # noqa: E402
 import publisher_rest  # noqa: E402
+import record_text  # noqa: E402
 
 INSTRUMENT = "replay"
 from boxes.measure_rules import ROWS_KEPT, QUERY_TIMEOUT_S, repeats as configured_repeats  # noqa: E402
@@ -568,7 +569,6 @@ def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
     it, its tags, how many rows its source held, and its error on one line.
     None for what the replay did not record. A retired lake name in
     `served_from` reads as the one in use (rules.EXTRACT)."""
-    import record  # here: record imports the boxes
     import rules  # noqa: E402
     e = event or {}
     sb = e.get("served_by") if isinstance(e.get("served_by"), dict) else {}
@@ -589,7 +589,7 @@ def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
             "max_ms": _float(e.get("max_ms")), "min_ms": _float(e.get("min_ms")), "served_from": served or None,
             "query_bytes": None if bytes_ is None else int(bytes_), "rows_sha": _text(e.get("rows_sha")),
             "rows_stable": not bool(_flag(e.get("unstable_rows"))), "error_line": err,
-            "query_text": record.clip("measurement_item", "query_text",
+            "query_text": record_text.clip("measurement_item", "query_text",
                                       (text.strip() or None) if isinstance(text, str) else None),
             "times_run": _float(e.get("count")), "table_id": _text(sb.get("tableId")), "ran_on": _text(e.get("ran_on")),
             "tags": tag_text, "served_tier": _text(sb.get("tier")), "served_mode": _text(sb.get("mode")),

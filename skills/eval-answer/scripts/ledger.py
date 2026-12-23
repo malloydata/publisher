@@ -233,16 +233,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
         "required": {"issue_ids", "files", "diffSummary", "probes", "edit"},
         "optional": {"qids", "editTier", "disagreement", "compiled",
                      "patchPath", "meaningChanged", "goldenSuspect",
-                     "goldenAudit", "improvedBy", "at",
-                     # What a script found in the diff itself: a case's answer
-                     # stated in it (golden_leak.py), the rejected attempt that
-                     # made this same edit (attempts.py), and the hash the two
-                     # are matched by. `leakOk` and `repeatOk` are the
-                     # conductor's reasons to go on past either one.
-                     "goldenLeak", "duplicateOf", "patchSha", "leakOk", "repeatOk",
-                     # The kind of edit the improver stated (describe, define, curate), the source it named
-                     # for a definition, what its check found, and the reason to go on past that.
-                     "editKind", "attestedBy", "kindStops", "kindOk"},
+                     "improvedBy", "at",
+                     # The kind of edit its author stated (describe, define, curate) and the
+                     # source it named for a definition.
+                     "editKind", "attestedBy"},
     },
     "acceptance_check": {
         "required": {"decision", "baselineRunId", "finalRunIds",
@@ -279,7 +273,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # Who signs off a change to a golden's fixed part: eval.toml
                 # [signoff] as eval-loop's golden_rules.signoff reads it.
                 "signoff",
-                "serverVersion", "improverModel",
+                "serverVersion",
                 # The state of the search index the run answered on, as the
                 # server gave it when the run began (eval-loop's
                 # pin_rules.index_state): its counts and one line.
@@ -362,7 +356,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "judgeCostCopiedFrom",
                 "skillsRoot", "harnessVersion",
                 "judgeSkills",
-                "improverManifest", "doubtedGoldens",
+                "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha", "heldOut",
                 # Which start of the server answered (GET /api/v0/status).
                 "bootId",
@@ -379,7 +373,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # How many answers fell back to search's order, and which
                 # model version's routes a replay read, or why it read none.
                 "rankingFallback", "routesModel", "routeScoring",
-                "reExecution", "coverageReport",
+                "reExecution",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash
                 # of the tree they came from. Two runs can differ ONLY in

@@ -510,9 +510,9 @@ nothing else. It takes:
    `decision_columns`, and
    `detail_out` and `detail_in` (how a verdict is written to
    `verdict.detail_json` and read back; the verdict whole by default).
-5. Its name in `instruments.NAMES` and in `record.BOX_INSTRUMENTS`. Its
-   verdicts go to the one `verdict` table. Give the history model a source
-   for any other table it adds; record_test fails until every stored column
+5. Its name in `instruments.NAMES` and in `record_schema.BOX_INSTRUMENTS`. Its
+   verdicts go to the `verdict` table. Give the history model a source
+   for any other table; record_test fails until every stored column
    reaches the model. Leave its rows out of the quality and latency pages
    until it replaces R's rows for its loop.
 
@@ -522,7 +522,7 @@ nothing else. It takes:
 - The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
   run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
   stay in `run_baseline.py`.
-- `R measure`, `R decide` and the routine's improve mode run on the boxes; `R check` does not yet.
+- `R measure` and `R decide` run on the boxes; `R check` does not yet.
   `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.
 - Diagnose: the search check's, and the answer run's stale routes (`diagnose_answer.py`); an answer's
   causes are eval-diagnose's agent. The model reader is `read_model.py`.
