@@ -718,6 +718,17 @@ Publisher's own user and is not a sandbox: install only sources you trust.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 
+## Secrets in the store
+
+Connection, storage-destination and sync secrets are kept in the store (`publisher.db`, or the
+Postgres store) as plaintext, so anyone who can read the server root, the Postgres schema or a
+backup of either can read them. Encryption at rest with AES-256-GCM ships in the next minor; this
+release already reads values it encrypted, with `store.secretsKey` set, so a rollback from it works:
+see [local-state.md](local-state.md#secrets-at-rest). Keep the server root and its backups as
+private as the credentials in them. Encryption protects secrets from someone who can read the store,
+not from someone who can write it: such a writer can still replace a secret with a plaintext value
+of their own.
+
 ## Known gaps
 
 Ordered by how much they would matter on a deployment that has put a gateway in front of

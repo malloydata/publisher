@@ -614,6 +614,57 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 - **Backups** of the records are the database's own (a dump or snapshot of that schema). `publisher.db` then holds
   only what the models rebuild.
 
+## Secrets at rest
+
+Encrypting the secrets the store holds (passwords, tokens, keys, service-account JSON, every value
+of a connection, storage destination or sync under a secret's name) ships in two releases, so that
+each release's store opens on the release before it:
+
+- **This release reads encrypted secrets, and writes none.** With `store.secretsKey` set (and, while
+  a key rotates, `store.secretsKeyPrevious`), a value a later release encrypted is decrypted when it
+  is read. Every write stores plaintext, and a boot with a key set writes any encrypted value it
+  finds back as plaintext, logging how many, so this release's store also opens on the release
+  before it.
+- **The next minor encrypts** what it writes under `store.secretsKey`. Since this release reads
+  what that one writes, rolling back from it to this one needs only the key, still set.
+
+`store.secretsKey` (`PUBLISHER_STORE_SECRETS_KEY`, or a whole `${VAR}` reference in
+`publisher.config.json`) is 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32`).
+Setting it now, before upgrading to the release that encrypts, changes nothing this release stores.
+Keep the key outside the server root and its backups. If you may roll back past this release, set it
+as the environment variable rather than in `publisher.config.json`: a release before this one does not
+know the key and refuses to start on a config file that names it.
+
+Each encrypted value is a versioned envelope that names its key by an id derived from the key
+(`$pubsec$v1$<key id>$…`), so the key id appears in the store and in errors and the key never does.
+AES-256-GCM binds it to where it is stored: the table, the row's id and the field. A value copied to
+another row or field, by someone who can write the store but not read the key, does not decrypt. A
+rename keeps a row's id, so it changes nothing.
+
+- **A wrong or missing key.** A value no configured key opens is never read as text. Only its
+  connection or storage destination fails: each package that uses the connection reports a
+  `loadErrors` entry naming the connection, the field and `store.secretsKey`, never the value, and
+  the rest of its environment serves. A build, drop, listing or load on such a destination is refused
+  the same way, before anything is sent to its catalog. A sync whose secret no key opens reads as
+  having none; a write that sends it no new secret, for the same source, keeps the stored one. The
+  boot logs one error naming every entry it could not open, and leaves that entry encrypted, every
+  value in it, until its key is set. Set the key it was encrypted with, or write the secret again.
+- **A value that only looks encrypted.** Any value that starts with `$pubsec$`, in any field, is
+  read as an envelope: one that is damaged, or of a format this release does not read, is refused the
+  same way, never sent as a credential, and a write that sends one answers 400. A real credential
+  cannot start with `$pubsec$`.
+- **A field a later release encrypts.** This release decrypts an envelope under any field name, so
+  it reads a field a later release adds to the encrypted set. Once decrypted, such a field is treated
+  as this release treats it: if it is not a secret field here, it appears in plaintext where this
+  release shows that field.
+
+**What is not a secret field.** Encryption covers the values the store keeps under a secret's name
+(`password`, `token`, `privateKey`, `serviceAccountKeyJson`, `secretAccessKey`, `sasUrl`,
+`connectionString`, and the rest). A credential written into another field is stored as written: a
+`setupSQL` statement that carries one inline, or a URL with a user and password or a signed query
+string in a field such as `connectionUri`, `fileUrl` or `bucketUrl`. Use the secret fields for
+credentials.
+
 ## What a backup must include
 
 Stop the server, then copy, as one set:
@@ -624,6 +675,8 @@ Stop the server, then copy, as one set:
   (an entry can be the only tree of a package whose delete failed, which the next start puts back),
   every version folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
+- with `store.secretsKey` set, the key, kept apart from the backup: without it the backup's secrets
+  cannot be read ([secrets at rest](#secrets-at-rest));
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
 - with `store.backend=postgres`: a dump of the store's Postgres schema, taken while the server is stopped. Its records
   name the version folders under `publisher_data/`, so restore the dump and the root together: a root

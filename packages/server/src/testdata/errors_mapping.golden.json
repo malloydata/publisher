@@ -3199,6 +3199,55 @@
       ]
     }
   },
+  "ConnectionSecretUnreadableError": {
+    "class": "ConnectionSecretUnreadableError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "Connection \"warehouse\": its stored secret (password) could not be decrypted with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS). Set the key it was encrypted with, or write the connection's secret again.",
+        "reason": "CONNECTION_SECRET_UNREADABLE",
+        "retry": "none",
+        "scope": "all"
+      },
+      "logged": true,
+      "logs": [
+        [
+          "warn",
+          "Connection secret unreadable"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "Connection \"warehouse\": its stored secret (password) could not be decrypted with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS). Set the key it was encrypted with, or write the connection's secret again. The query for env/pkg/m.malloy never ran.",
+      "suggestions": [
+        "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way until the server's store secrets key is fixed.",
+        "Report that the server cannot decrypt this connection's stored secret: the operator sets the key it was encrypted with, or writes the connection's secret again."
+      ],
+      "reason": "CONNECTION_SECRET_UNREADABLE",
+      "retry": "none",
+      "scope": "all",
+      "logs": [
+        [
+          "warn",
+          "Connection secret unreadable during executeQuery"
+        ]
+      ]
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Connection \"warehouse\": its stored secret (password) could not be decrypted with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS). Set the key it was encrypted with, or write the connection's secret again.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "StorageAccessDeniedError": {
     "class": "StorageAccessDeniedError",
     "http": {

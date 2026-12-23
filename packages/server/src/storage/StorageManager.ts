@@ -22,7 +22,13 @@ import {
    isConnectionFailure,
    recordStoreBackend,
 } from "./postgres/catalog_health";
-import { sweepOrphanSecrets } from "./secrets";
+import { resealSecrets, sweepOrphanSecrets } from "./secrets";
+import {
+   KEY_SETTING,
+   keyring,
+   PREVIOUS_KEY_SETTING,
+   sealsOnWrite,
+} from "./secret_cipher";
 import {
    PostgresCatalogDriver,
    StoreLockUnavailableError,
@@ -398,6 +404,7 @@ export class StorageManager {
             code: errorCodeOf(error),
          }),
       );
+      await reportSecretsAtRest(catalog);
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server
@@ -627,5 +634,44 @@ export class StorageManager {
 
    isInitialized(): boolean {
       return this.connection !== null && this.repository !== null;
+   }
+}
+
+/**
+ * Bring the stored secrets to the form this release writes (resealSecrets),
+ * and say what the store holds: how many were rewritten, a warning while
+ * plaintext secrets remain with no key set (once this release seals), and
+ * one error naming each entry no key opens, whose connection or destination
+ * alone then fails. Counts and names only, never a value. Not fatal.
+ */
+async function reportSecretsAtRest(catalog: CatalogDriver): Promise<void> {
+   try {
+      const ring = keyring();
+      const outcome = await resealSecrets(catalog, ring);
+      if (outcome.resealed > 0) {
+         logger.info(
+            sealsOnWrite() && ring.current
+               ? `Encrypted ${outcome.resealed} stored secret entries under store.secretsKey (key id ${ring.current.id})`
+               : `Decrypted ${outcome.resealed} stored secret entries to plaintext: ${
+                    sealsOnWrite()
+                       ? "store.secretsKey is unset and store.secretsKeyPrevious is set"
+                       : "this release reads encrypted secrets but stores them as plaintext"
+                 }`,
+         );
+      }
+      if (sealsOnWrite() && outcome.plaintext > 0) {
+         logger.warn(
+            `The store holds ${outcome.plaintext} secret entries as plaintext: set ${KEY_SETTING} to encrypt them at rest`,
+         );
+      }
+      if (outcome.unreadable.length > 0) {
+         logger.error(
+            `${outcome.unreadable.length} stored secret entries cannot be decrypted with ${KEY_SETTING} or ${PREVIOUS_KEY_SETTING}; each connection or storage destination named fails until its key is set, and the rest of its environment serves: ${outcome.unreadable.slice(0, 20).join(", ")}${outcome.unreadable.length > 20 ? ", …" : ""}`,
+         );
+      }
+   } catch (error) {
+      logger.warn("Could not check the store's secrets at rest", {
+         code: errorCodeOf(error),
+      });
    }
 }

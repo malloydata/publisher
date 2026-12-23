@@ -108,6 +108,8 @@
   "store": {
     "onUnusable": "refuse",
     "backend": "duckdb",
+    "secretsKey": null,
+    "secretsKeyPrevious": null,
     "postgresUrl": null
   },
   "materialization": {

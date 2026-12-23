@@ -88,6 +88,7 @@ export const MODULE_PUBLIC = {
       "StorageManager",
       "catalog_driver",
       "root_disk_metrics",
+      "sealed_values",
       "mappers/",
    ],
    settings: [

@@ -2887,7 +2887,9 @@ export class EnvironmentStore
             ...extractErrorDataFromError(listsFailed),
          },
       );
-      if (syncPath === "request") throw error;
+      if (syncPath === "request") {
+         throw listsFailed instanceof BadRequestError ? listsFailed : error;
+      }
    }
 
    /**
@@ -4258,7 +4260,8 @@ export class EnvironmentStore
     * One environment request's change, written in one transaction, with the
     * request's syncs when `syncs` is its plan. A failure changes nothing, in the
     * database or (the caller has not applied it yet) in memory, and answers a
-    * ConnectionSaveError the caller can retry.
+    * ConnectionSaveError the caller can retry, or the store's own 400 for a
+    * request it refuses.
     */
    private async persistEnvironmentUpdate(
       environmentName: string,
@@ -4286,6 +4289,9 @@ export class EnvironmentStore
                ...(syncs ? { syncs: syncs.decide } : {}),
             });
       } catch (error) {
+         // The store refused what the request sent (a secret no key opens): a
+         // retry sends the same again.
+         if (error instanceof BadRequestError) throw error;
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,

@@ -14736,6 +14736,14 @@ components:
             expired token), so the query never ran. Whoever configures the
             connection has to fix it; retrying fails the same way.
 
+            CONNECTION_SECRET_UNREADABLE, on a 424, means the server could not
+            decrypt the connection's stored secret with its store secrets keys
+            (store.secretsKey, store.secretsKeyPrevious), so the query never
+            ran. The message names the connection, the field and the settings,
+            never the value. The operator sets the key the secret was
+            encrypted with, or writes the secret again; retrying fails the
+            same way.
+
             CONNECTION_NOT_FOUND, on a 424, means the model names a connection
             the environment does not have, usually one deleted after the
             package was loaded.
@@ -15067,7 +15075,7 @@ components:
                 to a process with `role: serve`.
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
-            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
+            CONNECTION_AUTH_FAILED, CONNECTION_SECRET_UNREADABLE, CONNECTION_NOT_FOUND,
             CONNECTION_REPLACING, DUCKDB_STREAM_STALLED, EXTRACT_CATALOG_UNREADABLE,
             EXTRACT_DECLARATIONS_UNREADABLE,
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,

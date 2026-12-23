@@ -163,6 +163,43 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
       expect(Object.keys(changes[0][1] as object)).toEqual(["connections"]);
    });
 
+   it("answers 400, not a failure to retry, for a secret the store refuses, and changes nothing", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const sealed = {
+         name: "b",
+         type: "postgres",
+         postgresConnection: {
+            host: "127.0.0.1",
+            userName: "u",
+            password: "$pubsec$v1$made-up",
+         },
+      };
+      for (const write of [
+         () =>
+            first.updateEnvironment(ENV, {
+               name: ENV,
+               connections: [pg("a"), sealed],
+            } as never),
+         () =>
+            first.updateEnvironment(ENV, {
+               name: ENV,
+               connections: [{ ...sealed, name: "a" }],
+            } as never),
+      ]) {
+         const error = await write().then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         expect(internalErrorToHttpError(error!).status).toBe(400);
+         expect(error!.message).not.toContain("made-up");
+         expect(await connectionNames(first)).toEqual(["a"]);
+      }
+   });
+
    it("a reload of an unchanged environment leaves its row's revision where it was", async () => {
       const first = await openStore();
       await first.addEnvironment({

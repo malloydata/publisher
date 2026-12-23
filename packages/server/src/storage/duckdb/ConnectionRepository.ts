@@ -11,7 +11,15 @@ import {
    deleteSecret,
    writeSettings,
 } from "../secrets";
-import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
+import { openConfigLeniently, sealConfig } from "../secret_cipher";
+import {
+   newId,
+   Row,
+   rowRevision,
+   rowTimestamps,
+   storedJson,
+   updateRow,
+} from "./rows";
 
 /** An error's message, or the thrown value as text, masked as a log line's is. */
 function messageOf(err: unknown): string {
@@ -80,7 +88,12 @@ export class ConnectionRepository {
                   connection.environmentId,
                   connection.name,
                   connection.type,
-                  JSON.stringify(connection.config),
+                  JSON.stringify(
+                     sealConfig(connection.config, {
+                        table: "connections",
+                        rowId: id,
+                     }),
+                  ),
                   now.toISOString(),
                   now.toISOString(),
                ],
@@ -131,7 +144,12 @@ export class ConnectionRepository {
                type: updates.type,
                config:
                   updates.config !== undefined
-                     ? JSON.stringify(updates.config)
+                     ? JSON.stringify(
+                          sealConfig(updates.config, {
+                             table: "connections",
+                             rowId: id,
+                          }),
+                       )
                      : undefined,
             },
             [],
@@ -183,7 +201,14 @@ function mapToConnection(row: Row): ConnectionRecord {
       environmentId: row.environment_id as string,
       name: row.name as string,
       type: row.type as ConnectionRecord["type"],
-      config: JSON.parse(row.config as string),
+      // Leniently: a value no key opens stays its envelope, so only this
+      // connection fails, when it is used (unreadableSecretField), and the
+      // rest of its environment still lists and loads.
+      config: openConfigLeniently(
+         storedJson(row.config),
+         { table: "connections", rowId: row.id as string },
+         `connection ${row.name as string}`,
+      ).config,
       ...rowTimestamps(row),
       ...rowRevision(row),
    };
