@@ -183,7 +183,7 @@ The API and the storage share one vocabulary. Each row is a record in the catalo
 |---|---|---|---|
 | **environment** | a namespace for packages and connections; the unit of tenancy | `name` | `environments` |
 | **connection** | a warehouse handle the models read | `(environment, name)` | `connections`, with secrets in `secrets` |
-| **sync** | a dlt source with its settings and write-only secrets, held by the environment (`syncs[]`, a sibling of `connections`); its name is the lake schema its streams land in, and `package` names the package that owns it | `(environment, name)` | `syncs`, secrets in `secrets` through `secret_ref`, as a connection's are; as built, keyed by environment id, which migrates with connections ([connections.md](connections.md#syncs-syncs)) |
+| **credential** | a named secret an ingest pulls with, held by the environment (`credentials[]`, a sibling of `connections`), and the hosts it may be sent to; planned, replacing the `syncs` that 0.27.3 shipped ([ingest](ingest-design.md#appendix-m-removing-syncs)) | `(environment, name)` | `credentials`, with secrets in `secrets` |
 | **destination** | where extract builds write (an extract's `into=`); not a connection, and never named by a model | `(environment, name)`, independent of connections' names | `destinations`, with secrets in `secrets` |
 | **package** | a record with pointers (`source`, `description`, `latestVersionId`); it holds no content | `(environment, name)` | `packages` |
 | **version** | an immutable snapshot of a package's content; `latest` is the package's pointer to one; a live (watched) package has the one pseudo-version `live` | `(environment, package, versionId)`, ordered by `seq` | `versions`, and the version's own folder |
@@ -204,13 +204,13 @@ Two things that exist today are not in the model: the **theme** (the Console kee
 
 ### 3.2 The API: `/api/v1`
 
-The spec is [`api-doc.v1.yaml`](../api-doc.v1.yaml); the reference, with every route, is [api-v1-overview.md](api-v1-overview.md), marked planned until v1 ships, when it replaces [api-overview.md](api-overview.md). The 81 decisions it was drafted from are the register in [Decisions](#6-decisions), A1 to A81; this is what they add up to. Decision A82 (2026-12-17) amends the draft: a version's serving state travels in a host's bind, and the host operations are the first slice of `/api/v1`. The spec takes A82 when that slice is built; until then `api-doc.v1.yaml` still shows the `manifestLocation` field A82 removes.
+The spec is [`api-doc.v1.yaml`](../api-doc.v1.yaml); the reference, with every route, is [api-v1-overview.md](api-v1-overview.md), marked planned until v1 ships, when it replaces [api-overview.md](api-overview.md). The 81 decisions it was drafted from are the register in [Decisions](#6-decisions), A1 to A81; this is what they add up to. Decision A82 (2026-12-17) amends the draft: a version's serving state travels in a host's bind, and the host operations are the first slice of `/api/v1`. The spec takes A82 when that slice is built; until then `api-doc.v1.yaml` still shows the `manifestLocation` field A82 removes. It also still shows `syncs` where this page has `credentials`, until the ingest declaration is built.
 
 **Structure.**
 
 ```
 /status                               the server, and every version it holds with its version status
-/environments/{environmentName}      its `connections`, `destinations` and `syncs` lists are fields of the environment
+/environments/{environmentName}      its `connections`, `destinations` and `credentials` lists are fields of the environment
   /connections/{connectionName}       the warehouses models read
     /schemas, /schemas/{schemaName}/tables
                                       what the connection can read
@@ -407,18 +407,22 @@ CREATE TABLE destinations (
   revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
   PRIMARY KEY (environment, name));
 
--- A sync is a dlt source an environment holds; its name is the lake schema its streams land in.
--- As built (migration 0030, kept) it carries `revision`, is written row by row, and is keyed by the environment's id (`environment_id`,
--- `package_name`); its secret is the `secrets` row `syncs/<environment id>/<name>`. The key migrates with connections to the shape below,
--- so a recreated environment still never inherits the old one's secrets.
-CREATE TABLE syncs (
+-- A credential an ingest pulls with (planned; docs/ingest-design.md). It replaces `syncs` (migration 0030), which
+-- 0.30.0 empties and the release after drops.
+CREATE TABLE credentials (
   environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
-  source VARCHAR NOT NULL,                  -- 'builtin:<name>' or '<file>.py:<function>'
-  package VARCHAR NOT NULL,                 -- the package that owns the sync
-  settings JSON NOT NULL,                   -- no credential, and no URL with a query string, userinfo or fragment
+  hosts JSON NOT NULL,                      -- the only hosts its secrets may be sent to, beside auth's accessTokenUrl
+  methods JSON NOT NULL,                    -- the HTTP methods a pull may use; ["GET"] unless set
+  auth JSON NOT NULL,                       -- how the secret is sent: `type` and its non-secret fields
   secret_ref VARCHAR,                       -- -> secrets.ref; write-only on the wire, named on a read by `withheldFields`
   revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
   PRIMARY KEY (environment, name));
+
+-- The package that owns a landing schema (planned). Keyed by the catalog, since two connections can attach one.
+CREATE TABLE schema_claims (
+  environment VARCHAR NOT NULL REFERENCES environments(name), catalog VARCHAR NOT NULL, schema_name VARCHAR NOT NULL,
+  package VARCHAR NOT NULL,
+  PRIMARY KEY (environment, catalog, schema_name));
 
 CREATE TABLE secrets (
   ref VARCHAR PRIMARY KEY, ciphertext BLOB NOT NULL,
@@ -595,7 +599,7 @@ Nothing was mutated, so `WriteRolledBackError` disappears. The write path's refu
 
 #### Settings and resources
 
-Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations` and `syncs`). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
+Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations` and `syncs`, which `credentials` will replace). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
 
 **Resources are created through the API, by whoever owns them.** The server reads no resource declaration at boot. The catalog is populated the way Credible's control plane already populates a worker: `POST /environments` (or, for an orchestrator's whole push, a `PATCH` whose `connections` and `destinations` lists replace the stored ones; decision A27), `POST …/connections`, `POST …/packages`, `PATCH …/packages/{packageName}` with `latestVersionId`, each idempotent (the same content again is a placement). Three drivers:
 
@@ -894,7 +898,7 @@ Everything below lands on `/api/v1`, never on v0; the one exception to the v0 fr
 - [ ] Every v0 operation answers with `Deprecation: true` and a `Link` to the migration guide, and counts in `v0_route`. Today the dashboards and notebooks routes, among others, set no header.
 - [ ] `docs/api-migration.md`: every v0 operation, field and query parameter mapped to its v1 form, or to "removed, use …". Built from #1562's usage matrix. Among them: a package's and a version's `source` object is `location`, a plain string (`PackageSource` is gone); `Binding.origin` is `boundFrom`, and a run's `bind` says `unbound` where it said `not_bound`; Azure's `authType`, S3's `provider` and SQL Server's `authentication` are `authMethod`, which Postgres, Snowflake, Trino, Databricks and BigQuery gain too, SQL Server's `sql` and `azure-service-principal` becoming `password` and `service_principal`; a run created with `status` answers 400; `Given.default` is the encoded value, not the Malloy source literal, so the report builder switches to it; `queryClass` is removed from the query and SQL requests; `QueryResult.columns` is required; `Package.description` holds only the client-set value; a SQL result suffixes a duplicate column name (`id`, `id_2`); and v0's `drop-materialized-table` is v1's `drop-table`, addressed by `tableId` rather than connection and name, and its 409 `MATERIALIZATION_CONFLICT` for an active run is v1's `RUN_ACTIVE`; v0's `materializationId` evidence is the run record v1 finds by `tableId`. The values decision A80 renamed: a refusal reason is v0's snake_case value in UPPER_SNAKE (`RefusalReason`, and `SourceFailure.reason` for v0's `refusalReason`), except v0's `connection_cannot_hold_table`, whose retired `read_only_dialect` v1 does not keep; the path report's `kind: materialized` is `source`, and its `servedBy.tier` (always `database`) and the digest items' `tier` (`database`, or `extract` for an `#(extract)` item since 0.25.0, which `kind` already says) are gone; `realization` is gone from build instructions, manifest entries and plan entries (v0 accepts only `COPY`); an extract instruction's `mode` is `refresh`; `embeddingIndex.reason: credential-withheld` is `DiscoveryIndex.error.reason: CREDENTIAL_WITHHELD`, with `status: ready`; a data file's format is `csv`, `parquet`, `xlsx` or `json`, as the admin API names it. v0's `PACKAGE_IS_VERSIONED` (a write that would change a published version's content in place) and `PACKAGE_NOT_VERSIONED` (a package an earlier release installed in place, asked to take a new `location`) have no v1 reason: in v1 every package's content is a version, a report write makes a new one and a new `location` is a publish; v1's `PACKAGE_IS_LIVE` is the inverse case, a `PATCH` or `DELETE` of a live package's `live` pseudo-version. The v0 reasons are kept until v0 goes, since the CLI and SDK read them. v0's `manifestLocation` (on a publish, a version `PATCH` and a package `PATCH`) and `PUT …/versions/{v}/manifest` are v1's `serving` object on `PUT …/versions/{versionId}` (a placement) and `PATCH …/versions/{versionId}` (a rebind), which carry the entries and the binding record inline, and the input contract as `contractLocation` with `contractHash`, under a `servingGeneration`, instead of naming a manifest file to fetch; v0's `PUT …/versions/{v}/inputs` is the binding record's `handles` in those fields, and its `appliedGeneration` (on `GET …/inputs` and on the `INPUTS_GENERATION_STALE` body) is `servingGeneration`, since v1's binding record has no generation of its own; v1 has no `:load`, since the host sends the `PUT` again (decision A82; [what replaces `manifestLocation`](#what-replaces-manifestlocation)). A load's `strict` is explicit-only: absent means strict. v0 infers a non-strict load when `strict` is absent but `contractLocation`, `manifestLocation` or `bindingRecord` is present; v1 drops that inference, so a host that wants a lenient placement sends `?strict=false`, a query parameter, not a body field (decision A82). The CLI, SDK and Console send neither `strict` nor a placement field, so they stay strict as today.
 - [ ] Materialization v2's requests, below: the path report on `/api/v1` before step 4 ships, and the agent tools' routes once its phase 6 has built the tools.
-- [ ] The pipeline origin kind is in `api-doc.v1.yaml` before step 4 ships ([materialization architecture](materialization-architecture.md#open-decisions), Decision 2, decided 2026-12-17): `StoredKind` gains `pipeline`, and a pipeline's plan entry, instruction, run, manifest entry, status and serve verdict carry `runner` (`dlt` or `dbt`), in the shapes every other kind uses. A value added to an enum after v1 ships breaks a strict generated client, so the kind is in the day-one contract even though no runner builds through it yet: dlt ingest shipped in 0.28.0 (#2687), and dbt waits on the dbt child (S13). Spec only; no route changes.
+- [ ] The pipeline origin kind is in `api-doc.v1.yaml` before step 4 ships ([materialization architecture](materialization-architecture.md#open-decisions), Decision 2, decided 2026-12-17): `StoredKind` gains `pipeline`, and a pipeline's plan entry, instruction, run, manifest entry, status and serve verdict carry `runner` (`dlt` or `dbt`), in the shapes every other kind uses. A value added to an enum after v1 ships breaks a strict generated client, so the kind is in the day-one contract even though no runner builds through it yet: 0.27.3 shipped only an environment's `syncs` declarations (#2687), dlt ingest itself is planned for 0.30.0, and dbt waits on the dbt child (S13). Spec only; no route changes.
 
 - [ ] The host slice ([below](#the-host-slice-of-apiv1), decision A82), built as `api-doc.v1.yaml` specifies it: the version `PUT` with `?strict`, the write-only `serving` object and `VersionStatus.serving` in place of `manifestLocation` and `:load`, `GET …/versions/{versionId}/contract`, 409 `SERVING_GENERATION_STALE` and `SERVING_GENERATION_AHEAD`, and one build identity on every entry. `BUILD_ROUTES` becomes [the runner allowlist](#the-host-slice-of-apiv1), kept by hand: the `x-audience` marks cannot derive it, since the host marks include operations a runner is refused and the runner's `PUT` is `[host, public]`. Its drift test checks only that each route on the list is marked `host` or `[host, public]`.
 
