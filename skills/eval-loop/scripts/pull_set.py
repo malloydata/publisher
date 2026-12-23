@@ -17,7 +17,7 @@
 The questions and goldens live in storage (record.py's `case`, `golden`,
 `review` and `set_meta` tables; eval.toml's [storage] says where), and Malloy
 is the only way in: this reads them through the history package's model
-(`optimization` by default, one per environment; `history.malloy`), over REST,
+(`optimization` by default, one per environment; `index.malloy`), over REST,
 with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN` when it is set. It reads
 each table's own source, rows as stored (`stored_case`, `stored_golden`,
 `stored_review`, `stored_set_meta`: record.stored_source), and makes the set
@@ -82,7 +82,7 @@ import ledger  # noqa: E402
 import set_store  # noqa: E402
 import record  # noqa: E402
 from boxes.collect_rules import may_move  # noqa: E402
-from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
+from record import HISTORY_INDEX, HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
 # Each stored table the set is made from, with its own source in the history model (rows as stored) and the
 # column a page of rows is ordered and cut by.
@@ -314,7 +314,10 @@ def write_routes(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path
         # What a line says beside its routes has no stored column, so a stored one keeps what a folder's says. A
         # folder's own line has its own, or none: an older line's are of other routes.
         beside = {k: x[3][k] for x in sorted(lines, key=lambda x: x[0]) for k in (
-            golden_rules.DATA_HOLDS, golden_rules.DERIVATION) if k in x[3]} if tied[0][2] == "storage" else {}
+            golden_rules.DATA_HOLDS, golden_rules.DERIVATION, golden_rules.STILL_UNDEFINED)
+            if k in x[3]} if tied[0][2] == "storage" else {}
+        if all(x[2] == "storage" for x in lines) and tied[0][3]["missing"]:
+            beside[golden_rules.STILL_UNDEFINED] = "the stored record says so"
         newest.append((last, q, {**beside, **tied[0][3]}))
     if unsettled:
         held = [w for q, w in unsettled if ledger.is_held_out(cases[q])]
@@ -341,6 +344,11 @@ def rest_runner(url: str, environment: str, package: str, model: str,
             body = exc.read().decode(errors="replace")[:300]
             which = f"version {version}" if version else "its latest version"
             source = malloy.split("->", 1)[0].replace("run:", "").strip()
+            if exc.code == 404 and model in body:
+                raise SystemExit(
+                    f"Cannot read the set: {package} ({which}) has no {model}, so it is not a history package this "
+                    f"version of the eval skills built.\nFix: build it again with history_model.py and publish it "
+                    f"under a new version, then pull again.") from None
             raise SystemExit(
                 f"Cannot read {source} from {package}/{model} ({which}): HTTP {exc.code} {body}\n"
                 f"Fix: when that version's model has no {source} source, name the version that has "
@@ -429,7 +437,7 @@ def main(argv: list[str]) -> int:
                     help="the Publisher serving the history package (a host's address, or a local one)")
     ap.add_argument("--environment", default=None, help="the environment the history package is in")
     ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE}")
-    ap.add_argument("--model", default="history.malloy")
+    ap.add_argument("--model", default=HISTORY_INDEX)
     # A version whose search index failed to build is served but never made
     # latest, so the newest history model can sit behind an older latest. Name it.
     ap.add_argument("--version", default=None,

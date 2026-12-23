@@ -310,8 +310,10 @@ class ListPriceDialects(unittest.TestCase):
         self.assertEqual(cm.not_priced_note({"duckdb"}), "not priced (DuckDB: no list price)")
         self.assertIsNone(cm.not_priced_note({"bigquery", "duckdb"}))
         # A dialect nobody could read keeps the old assumption, BigQuery's list.
-        self.assertIsNone(cm.not_priced_note({"duckdb", None}))
-        self.assertIsNone(cm.not_priced_note(None))
+        # A type nobody could read is never assumed to be BigQuery, whose list this is.
+        for unknown in ({"duckdb", None}, {"bigquery", None}, {None}, None):
+            self.assertIn("names the type of every connection", cm.not_priced_note(unknown))
+            self.assertIsNone(cm.with_list_prices({}, unknown).get("usd_per_tib_scanned"))
         o = cm.with_list_prices({"objective": "latency"}, {"duckdb"})
         self.assertEqual((o["price_basis"], o["list_priced"], o.get("usd_per_tib_scanned")),
                          (None, None, None))

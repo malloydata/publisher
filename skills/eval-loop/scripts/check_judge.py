@@ -56,7 +56,7 @@ sys.path.insert(0, str(HERE))
 import run_baseline as rb  # noqa: E402
 from boxes import score_answer  # noqa: E402
 import ledger  # noqa: E402
-from boxes import measure_rules, score_rules  # noqa: E402
+from boxes import decide_rules, measure_rules, score_rules  # noqa: E402
 
 DEFAULT_JUDGE = "sonnet"
 VERDICTS = score_rules.JUDGE_VERDICTS
@@ -207,6 +207,9 @@ def judge_sample(a: argparse.Namespace) -> int:
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     served = rb.served_model_bytes(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.decode() if served else ""
+    # The files the run's judge was shown, else what is served now; nothing is added to a finished run.
+    files = rb.judge_model_files(a, model_src, bool(model_src),
+                                 run if (run / rb.MODEL_FILES).is_file() else None)
     rows = []
     # What the judgements cost, from each judge call's own total; a
     # code-scored answer costs nothing.
@@ -224,6 +227,7 @@ def judge_sample(a: argparse.Namespace) -> int:
               + " or ".join(too_much[1]), file=sys.stderr)
         return 2
     not_judged: list[str] = []
+    held = {q for q, c in cases.items() if ledger.is_held_out(c)}
     for s in todo:
         c = cases[s["qid"]]
         # The cap stops new answers from being judged; one started finishes its repeats.
@@ -235,7 +239,8 @@ def judge_sample(a: argparse.Namespace) -> int:
             art = pathlib.Path(tempfile.mkdtemp(prefix="judgesample-"))
             (art / s["qid"]).mkdir(parents=True, exist_ok=True)
             try:
-                v = score_answer.run_judge(c, s["attempt"], a, art, "", model_src, bool(model_src))
+                v = score_answer.run_judge(c, s["attempt"], a, art, "",
+                                           rb.case_model_src(a, c, s["attempt"], *files), bool(model_src))
                 # The raw vote: before the confidence floor turned it into needs_human.
                 got.append(v.get("judge_votes") or v.get("verdict"))
                 cost += float(v.get("judge_cost_usd") or 0)
@@ -250,12 +255,15 @@ def judge_sample(a: argparse.Namespace) -> int:
                                     for g in judged),
                      # The repeats landed on different outcomes.
                      "mixed": score_rules.mixed(judged)})
-        # A held-out question is named with whether the judge agreed with itself, never with a verdict:
-        # the conductor reads this output, and may not learn how a held-out question was answered.
-        print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
-              + ("held out: its verdicts are not shown" if ledger.is_held_out(c) else
-                 f"recorded {s['recorded']} (confidence {s['confidence']}) got {'/'.join(str(g) for g in got)}")
-              + f"  (judge spend so far ${cost:.2f})")
+        # A held-out question is counted below and never named: the conductor reads this output, and may
+        # not learn how one was answered, nor whether the judge agreed with itself on it.
+        if s["qid"] not in held:
+            print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
+                  f"recorded {s['recorded']} (confidence {s['confidence']}) got {'/'.join(str(g) for g in got)}"
+                  f"  (judge spend so far ${cost:.2f})")
+    again = [r["qid"] for r in rows if r["qid"] in held]
+    if again:
+        print(f"  {decide_rules.names_of(again, held)} judged again too: never named, counted in the totals below")
     errors = sum(r["errors"] for r in rows)
     # An answer every judgement of which failed tells nothing about the judge.
     rows_judged = [r for r in rows if r["errors"] < len(r["got"])]
@@ -278,7 +286,7 @@ def judge_sample(a: argparse.Namespace) -> int:
         a.out.write_text(json.dumps(report, indent=2))
     if not_judged:
         print(f"\nstopped at the cost cap: the judge has cost ${cost:.2f}, at or over --max-cost-usd {cap:g}, "
-              f"so {len(not_judged)} answer(s) were not judged again: {', '.join(not_judged)}. Fix: R judge-check "
+              f"so {len(not_judged)} answer(s) were not judged again: {decide_rules.names_of(not_judged, held)}. Fix: R judge-check "
               f"--again with a larger --max-cost-usd", file=sys.stderr)
         return 1
     if not rows_judged:
@@ -400,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
     JUDGE_MD = ""   # the judge LOADS the skill; this arg only pins it
     served = rb.served_model_bytes(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.decode() if served else ""
+    files = rb.judge_model_files(a, model_src, bool(model_src), None)
     if not model_src:
         print("warning: the served model is unknown (said above), so predictions "
               "cannot be re-executed and the judge sees prose only -- the same "
@@ -444,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
                 # the failure this file's docstring warns about. Now the judge
                 # doctrine is skill:eval-judge, installed for both paths, and
                 # this argument carries nothing.
-                v = score_answer.run_judge(c, att, a, art, JUDGE_MD, model_src,
+                v = score_answer.run_judge(c, att, a, art, JUDGE_MD, rb.case_model_src(a, c, att, *files),
                                  bool(model_src))
                 got.append(v.get("verdict"))
             finally:

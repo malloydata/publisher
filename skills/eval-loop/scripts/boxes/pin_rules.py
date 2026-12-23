@@ -382,11 +382,26 @@ def model_state(publisher: str, environment: str, package: str, version: str | N
                and (version is None or e.get("versionId") in (None, version))]
     stale = [e for e in entries if e.get("stale")]
     out: dict[str, Any] = {"read": True, "stale": bool(stale)}
+    if isinstance(got, dict) and got.get("bootId"):
+        out["bootId"] = got["bootId"]
     if stale:
         e = stale[0]
         out.update({"message": str(e.get("message") or ""), "transient": bool(e.get("transient")),
                     "failedAt": e.get("failedAt"), "codes": e.get("codes") or []})
     return out
+
+
+def other_server(publisher: str, was: str | None, now: str | None) -> str | None:
+    """Why a run stops when the server's `bootId` (GET /api/v0/status, one per start) is not the one it had
+    when the run began, or None. Two servers can listen on one port, one on every address and one on
+    127.0.0.1, and which answers can change between requests. None too when either is unknown: an older
+    server names no `bootId`."""
+    if not was or not now or was == now:
+        return None
+    return (f"another server answered at {publisher}: it began as bootId {was} and now says {now}. Either a "
+            f"second server listens on that port or this one was restarted, so some answers may be from another "
+            f"model. Nothing of this run is recorded as a result. Fix: `lsof -nP -iTCP:<port> -sTCP:LISTEN` "
+            f"lists who listens; leave one, then run again")
 
 
 def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, Any],

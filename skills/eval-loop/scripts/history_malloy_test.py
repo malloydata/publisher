@@ -298,7 +298,7 @@ def setUpModule():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
     # Records whose facts were filled as they were written, never again: stored as they are (no refill).
-    for name, writer in (("cut_off", cut_off), ("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
+    for name, writer in (("silent", silent_run), ("cut_off", cut_off), ("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
         fixtures[name] = history_server.store(fixture(name, writer), TMP / name / "rows", refill=False)
     fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
@@ -1214,7 +1214,47 @@ def scored_changed(d: pathlib.Path) -> None:
         record.write_csv(f, record.columns("scorecard"), rows)
 
 
-FIXTURES = {"set_grew": (set_grew,), "scored_changed": (scored_changed,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
+BLOCKED_WF, ENDED_WF, SILENT_WF = "t_2612140000", "t_2612150000", "t_2612160000"
+CRASH = "R candidate failed: TypeError: TarFile.extractall() got an unexpected keyword argument 'filter' (record.py, line 7)"
+
+
+def blocked_run(d: pathlib.Path) -> None:
+    """An improve-latency run that replayed the workload, stored a simulation's three options, and was then blocked:
+    R candidate ended with a Python error, so no change was opened and nobody ended the run. Days old by now."""
+    w = history_model_test.write
+    wf = BLOCKED_WF
+    step = {"workflow_run_id": wf, "task": "improve-latency", "kind": "improve_latency"}
+    w(d, "workflow", [{"workflow_run_id": wf, "origin": "local", "started_at": "2026-12-14T00:00:00+00:00"}])
+    w(d, "step", [{**step, "seq": 1, "event": "started", "at": "2026-12-14T00:00:00+00:00", "command": False},
+                  {**step, "seq": 2, "event": "started", "at": "2026-12-14T01:00:00+00:00", "command": True, "label": "R candidate"},
+                  {**step, "seq": 2, "event": "ended", "at": "2026-12-14T01:00:00+00:00", "command": True, "label": "R candidate",
+                   "status": "stopped", "reason": "crashed", "why": CRASH}])
+    w(d, "measurement", [{"run_id": f"l-{wf}-1", "workflow_run_id": wf, "kind": "latency", "role": "baseline",
+                          "candidate_id": "", "selection": "all", "status": "complete", "started_at": "2026-12-14T00:10:00+00:00"}])
+    w(d, "timing", [{"run_id": f"l-{wf}-1", "workflow_run_id": wf, "query_id": "slow", "query_text": "run: flights -> by_carrier",
+                     "median_ms": 709.0, "served_from": "live", "rows_sha": "r", "times_run": 40}])
+    w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
+                     "source": src, "covered": n, "faster_queries": n, "p50_before_ms": 709.0, "p50_after_ms": after,
+                     "p95_before_ms": 709.0, "p95_after_ms": after, "simulated_at": "2026-12-14T00:30:00+00:00"}
+                    for o, kind, src, n, after in (("baseline", "", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
+                                                   ("small", "rollup", "flights", 1, 90.0))])
+
+
+def silent_run(d: pathlib.Path, wf: str = SILENT_WF, ended: tuple = ()) -> None:
+    """A run that started a step and was heard of no more. Served as stored, its facts were never filled."""
+    w = history_model_test.write
+    step = {"workflow_run_id": wf, "task": "improve-latency", "kind": "improve_latency", "seq": 1, "command": False}
+    w(d, "workflow", [{"workflow_run_id": wf, "origin": "local", "started_at": "2026-12-15T00:00:00+00:00"}])
+    w(d, "step", [{**step, "event": "started", "at": "2026-12-15T00:00:00+00:00"}, *({**step, **e} for e in ended)])
+
+
+def blocked_then_ended(d: pathlib.Path) -> None:
+    """A run its conductor ended with the reason `blocked`, and why."""
+    silent_run(d, ENDED_WF, ({"event": "ended", "at": "2026-12-15T00:20:00+00:00", "status": "stopped", "reason": "blocked",
+                              "why": "the host refused every replay"},))
+
+
+FIXTURES = {"blocked": (blocked_run,), "blocked_ended": (blocked_then_ended,), "set_grew": (set_grew,), "scored_changed": (scored_changed,), "answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
             "held_out": (held_out_page,), "held_out_alone": (held_out_alone_rests_on_the_judges,),
             "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
@@ -1235,6 +1275,38 @@ class Served(unittest.TestCase):
     def run_view(self, pkg: str, source: str, view: str, where: str = "", target: str = TARGET) -> list[dict]:
         more = f", {where}" if where else ""
         return SERVER.rows(pkg, f"run: {source} -> {view} + {{ where: target = '{target}'{more} }}")
+
+
+class BlockedRun(Served):
+    def needs(self, pkg):
+        return {r["what"]: (r["n"], r["why"], r["ord"]) for r in self.run_view(pkg, "attention", "needs_person", target="t")}
+
+    def kind(self, pkg, wf):
+        (run,) = self.run_view(pkg, "workflows", "run_row", f"workflow_run_id = '{wf}'", "t")
+        (k,) = run["kinds"]
+        return run, (k["status"], k["reason"], k["reason_why"])
+
+    def test_an_error_nothing_got_past_reads_blocked_and_needs_a_person_with_the_error(self):
+        run, kind = self.kind("blocked", BLOCKED_WF)
+        self.assertEqual(kind, ("blocked", "crashed", CRASH))
+        self.assertEqual((run["steps_running"], run["steps_stopped"]), (0, 1))
+        needs = self.needs("blocked")
+        self.assertEqual(needs["blocked"], (1, CRASH, 0))
+        self.assertEqual(needs["stopped"][0], 0)
+
+    def test_a_silent_run_is_lost_even_with_no_facts_stored(self):
+        self.assertEqual(self.kind("silent", SILENT_WF)[1][0], "lost")
+        self.assertEqual(self.needs("silent")["stopped"][0], 1)
+
+    def test_a_run_ended_blocked_says_why(self):
+        self.assertEqual(self.kind("blocked_ended", ENDED_WF)[1], ("stopped", "blocked", "the host refused every replay"))
+        needs = self.needs("blocked_ended")
+        self.assertEqual((needs["blocked"], needs["stopped"][0]), ((1, "the host refused every replay", 0), 0))
+
+    def test_the_options_of_a_run_that_opened_no_change_are_listed(self):
+        got = self.run_view("blocked", "options", "by_option", target="t")
+        self.assertEqual(sorted((o["option"], o["chosen"]) for o in got),
+                         [("baseline", False), ("fastest", False), ("small", False)])
 
 
 class SearchFamily(Served):
@@ -1961,6 +2033,21 @@ class EveryPage(Served):
         # A question: its status at each search check.
         self.assertIn("At each search check", pages["question/q0"]["text"])
 
+    def test_a_blocked_run_and_the_options_it_stored_are_on_the_pages(self):
+        module, exe = page_browser()
+        SERVER.use("blocked")
+        pages = self.read_pages(module, exe, "t", ["overview", "latency", "latency-options", "runs", f"run/{BLOCKED_WF}"], "blocked", every=False)
+        self.assertEqual({n: p["errors"] for n, p in pages.items() if p["errors"]}, {})
+        overview = pages["overview"]
+        self.assertIn(f"Needs a person: Runs blocked by an error (1): {CRASH}.", overview["text"])
+        self.assertIn("attention -> needs_person", overview["queries"][-1])   # the slowest, for one line: sent last
+        for name in ("overview", "latency", "runs", f"run/{BLOCKED_WF}"):
+            self.assertIn(CRASH, pages[name]["text"], name)
+            self.assertNotIn("Still running", pages[name]["text"], name)
+        self.assertNotIn("Nothing needs a person", pages["latency"]["text"])
+        self.assertIn("2 sets of tables", pages["latency"]["text"])
+        self.assertIn("2 sets of tables simulated.", pages["latency-options"]["text"])
+
     def test_the_search_page_counts_a_held_out_question_s_route_that_rests_on_the_judges(self):
         """The Search page lists the working questions' routes that rest on the judges and counts the held-out
         ones. Here only the held-out question has one. The count was asked for only after a working route came
@@ -2681,8 +2768,9 @@ class ReadersOfStoredRows(Served):
     named derived sources. `steps` gave one row a step with no `event` column, so the resume crashed.
     `measurements` left out the search measurements, so the resume lost the run's search phase."""
 
-    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag.
-    VOLATILE = ("rows_dir", "audit_marks", "tag")
+    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag,
+    # and the set's own folder, which is the one the caller passed (a new temporary one here).
+    VOLATILE = ("rows_dir", "audit_marks", "tag", "set_dir")
 
     def fetched(self, name: str, wf: str) -> pathlib.Path:
         """The rows of the queries the resume prints, run through the Publisher and saved as the docs say."""

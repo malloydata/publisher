@@ -52,7 +52,7 @@ PHASE = "probe"
 MODEL = "sonnet"
 TURNS = 12
 # What an item may carry: the question, and what tells one question from another. Anything else is refused.
-ITEM_FIELDS = ("qid", "question", "split")
+ITEM_FIELDS = ("qid", "question", "split", "givens")
 FAILED_IN_SESSION = "the call failed in the probe's own session"
 
 PROMPT = """You are finding the fields a business question needs in a published Malloy semantic model. You are not answering it.
@@ -146,6 +146,7 @@ def probe(items: list[dict[str, Any]], run_dir: pathlib.Path, *, mcp_url: str, e
         qid, fields = next(iter(leaked.items()))
         raise ValueError(f"Refused: the search probe was handed more than a question. Item {qid} carries "
                          f"{', '.join(fields)}. Fix: pass each item's qid and question only.")
+    from boxes.measure_answer import givens_line  # noqa: E402
     spawn = SPAWN or agent_harness.spawn_agent
     denied = mcp_denied(mcp_url) if SPAWN is None else tuple(
         f"mcp__publisher__{t}" for t in ("execute_query", "compile_model", "reload_package"))
@@ -154,7 +155,8 @@ def probe(items: list[dict[str, Any]], run_dir: pathlib.Path, *, mcp_url: str, e
     (run_dir / "transcripts").mkdir(exist_ok=True)
     events, cost, estimated, quiet, outside, failed = [], 0.0, 0.0, [], {}, []
     for n, it in enumerate(items, 1):
-        prompt = PROMPT.format(environment=environment, package=package, question=" ".join(str(it["question"]).split()))
+        prompt = PROMPT.format(environment=environment, package=package, question=" ".join(str(it["question"]).split())) \
+            + givens_line(it)
         r = spawn(prompt, skills=skills, skills_root=agent_harness.skills_roots(), model=model, mcp_url=mcp_url,
                   tools=(TOOL, *BUILTINS), builtins=BUILTINS,
                   blocked=(*agent_harness.NO_EDITS, *agent_harness.NO_SHELL, *denied),

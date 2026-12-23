@@ -273,7 +273,8 @@ Each workflow row names the skills commit it ran with (`harness_commit`, and
 `logs_unreadable`, `no_questions`, `budget_reached`, `turn_limit`, `refused`,
 `check_invalid`, `nothing_to_do`, `blocked` when it fits; any other
 `lowercase_code` of at most 40 characters is stored too. A sentence is
-refused: put it in your reply. A command `R` runs stores its own exit
+refused: put it in `--why "<text>"`, which the app shows beside the reason
+(always give it with `blocked`). A command `R` runs stores its own exit
 (`exit N`). Always end a step: one never ended shows as "no end recorded".
 
 ## Going on from another machine

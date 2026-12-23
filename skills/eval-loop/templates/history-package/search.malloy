@@ -385,7 +385,7 @@ source: search_calls is call extend {
   }
 }
 
-#(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails, or unchecked for a copy), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
+#(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails; a copy's may also be holds_nothing, when its source has no rows for the question, or unchecked), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
 source: question_routes is route_rows extend {
   primary_key: `key`
   where: (query ?? '') != ''

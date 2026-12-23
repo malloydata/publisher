@@ -636,6 +636,60 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
             verify(self.tmp, None, "samples", promote=True)
         self.assertIn("q0: unanswerable, settled by its rubric", out.getvalue())
 
+    def refuse(self, answers, server=True, **golden):
+        """Promote one unanswerable golden; `answers` maps a query to (rows, error)."""
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
+        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", **golden})
+        out, ran = io.StringIO(), []
+
+        def fake(base, env, pkg, model, q, **kw):
+            ran.append(q)
+            return answers[q]
+        with unittest.mock.patch.object(verify_goldens, "try_query", fake), \
+             unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+             contextlib.redirect_stdout(out):
+            r = verify(self.tmp, "http://truth" if server else None, "samples", promote=True, show_values=True)
+        return r["promoted"], ran, out.getvalue()
+
+    RANGE = {"query": "run: range", "result": '[{"first": 1950, "last": 2017}]'}
+    GAP = {"query": "run: y2019", "result": "no rows"}
+
+    def test_a_refusal_s_queries_are_run_and_a_gap_that_holds_promotes(self):
+        promoted, ran, said = self.refuse(
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019": ([{"n": 0}], None)},
+            evidence=[self.RANGE, self.GAP])
+        self.assertEqual((promoted, ran), (["q0"], ["run: range", "run: y2019"]))
+        self.assertIn("2 query(s) ran on the truth package and none contradicts it", said)
+
+    def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
+        promoted, _, said = self.refuse(
+            {"run: range": ([{"first": 1950, "last": 2019}], None), "run: y2019": ([{"n": 162}], None)},
+            evidence=[self.RANGE, self.GAP])
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 2 should find nothing and returned 1 row(s)", said)
+        promoted, _, said = self.refuse({"run: it": ([{"n": 5}], None)}, canonicalQuery="run: it")
+        self.assertEqual(promoted, [])
+        self.assertIn("canonicalQuery should find nothing", said)
+
+    def test_a_refusal_whose_query_fails_is_held_back(self):
+        promoted, _, said = self.refuse({"run: range": ([], "HTTP 400: no such field")}, evidence=[self.RANGE])
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 1 failed on the truth package", said)
+
+    def test_a_refusal_with_no_query_or_no_server_says_nothing_was_run(self):
+        promoted, ran, said = self.refuse({})
+        self.assertEqual((promoted, ran), (["q0"], []))
+        self.assertIn("nothing was run: it carries no query", said)
+        promoted, ran, said = self.refuse({}, server=False, evidence=[self.GAP])
+        self.assertEqual((promoted, ran), (["q0"], []))
+        self.assertIn("nothing was run: it carries 1 query(s) and no truth server", said)
+
+    def test_what_a_recorded_result_says_was_found(self):
+        for said, nothing in (("no rows", True), ("0 rows", True), ("[]", True), ('[{"n": 0}]', True),
+                              ("null", True), ("0", True), ("No matching rows.", True), ("", False),
+                              ("1950 to 2017", False), ('[{"last": 2017}]', False), ("10 rows", False)):
+            self.assertEqual(verify_goldens.expects_nothing(said), nothing, said)
+
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing
         # one is not a check that did not happen -- and exit 3 would block
@@ -768,6 +822,143 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         self.assertFalse(r["ledgerValidated"])
 
 
+class FromTheModel(unittest.TestCase):
+    """A golden that rests on the model's definition needs no raw derivation where none can be run."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = pathlib.Path(t.name)
+        (self.tmp / "set.json").write_text('{"name": "s"}')
+        (self.tmp / "eval.toml").write_text('[model]\npublisher = "http://model"\nenvironment = "e"\npackage = "p"\n')
+        import publisher_rest
+        p = unittest.mock.patch.object(publisher_rest, "package_identity", lambda *a: {"sourceContentSha": "m"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def promote(self, line, *more, publisher=None, **golden):
+        g = {"status": "provisional", "kind": "scalar", "value": {"n": 42}, "authority": "model_definition", **golden}
+        (self.tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "q1", "question": "x", "golden": g}, *more)))
+        import golden_routes
+        (self.tmp / "routes.jsonl").write_text(json.dumps({
+            "qid": "q1", "model": "m", "goldenSha": golden_routes.golden_sha(self.tmp, {"golden": g}),
+            "routes": [{"state": "reproduces"}],
+            "settled": [{"term": "n", "field": "measure:s:n", "alsoFits": []}], **line}) + "\n")
+        return verify(self.tmp, publisher, "samples", quiet=True, promote=True)
+
+    def test_a_route_and_settled_words_verify_it_and_it_is_counted(self):
+        r = self.promote({})
+        self.assertEqual((r["promoted"], r["onModelAlone"], r["allOnModel"]), (["q1"], ["q1"], True))
+        g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
+        self.assertIn("no check on the raw data was made", g["verifiedBy"])
+        # The audit before a run has no raw query to run for it, and does not call that an error.
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+        with unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
+            self.assertEqual(verify(self.tmp, "http://truth", "samples", quiet=True)["drifted"], 0)
+
+    def test_another_version_or_unsettled_words_verify_nothing(self):
+        for line in ({"model": "older"}, {"goldenSha": "of the golden before a repair"}, {"settled": []}, {"routes": [{"state": "fails"}]}, {"action": "rewrite"}):
+            self.assertEqual(self.promote(line)["promoted"], [], line)
+
+    def test_a_model_nothing_shows_to_be_merged_verifies_only_what_the_raw_data_also_gives(self):
+        # Nothing in the line says who made the model: a line checked by hand on an edit has none either.
+        (self.tmp / "model-versions.jsonl").write_text('{"model": "m", "madeBy": "w_c1"}\n')
+        for more in ({}, {"authority": "business_definition", "definitions": [
+                {"term": "n", "source": "attested", "convention": "n"}]}):
+            r = self.promote({"derivation": [{"state": "reproduces"}]}, **more)
+            self.assertEqual(r["promoted"], [])
+            self.assertIn("the eval loop made the model served (w_c1)", r["promotionNotes"][0])
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+        with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 42}], None)), \
+                unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
+            for line, promoted in (({"settled": []}, ["q1"]), ({"model": "older"}, [])):
+                r = self.promote(line, publisher="http://truth", canonicalQuery="run: t -> n")
+                self.assertEqual((r["promoted"], r["onModelAlone"]), (promoted, []), line)
+
+    def test_a_golden_on_the_data_still_waits_for_a_truth_server(self):
+        other = {"qid": "q2", "question": "y", "golden": {"status": "provisional", "kind": "scalar", "value": {"n": 1},
+                                                          "authority": "data"}}
+        r = self.promote({}, other)
+        self.assertEqual((r["promoted"], r["allOnModel"]), (["q1"], False))
+        self.assertIn("no truth package", r["promotionNotes"][0])
+
+    def test_with_a_truth_server_a_raw_value_that_differs_still_blocks_it(self):
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+        for n, promoted in ((41, []), (42, ["q1"])):
+            with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": n}], None)), \
+                    unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]):
+                r = self.promote({}, publisher="http://truth", canonicalQuery="run: t -> n")
+            self.assertEqual((r["promoted"], r["onModelAlone"]), (promoted, []))
+
+    def checked(self, row, live, route=None, **golden):
+        """What is promoted when the golden holds `row`, the raw query returns `live` (None: no truth server) and
+        the model's query, run by golden_routes.check, returns `route` (`live` when left out)."""
+        import golden_routes
+        g = {"status": "provisional", "kind": "rows", "value": [row], "authority": "model_definition",
+             "canonicalQuery": "run: t -> n", **golden}
+        (self.tmp / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "x", "golden": g}) + "\n")
+        (self.tmp / "routes.jsonl").unlink(missing_ok=True)
+        said = {"routes": [{"query": "run: s -> n"}], "settled": [{"term": "n", "field": "measure:s:n", "alsoFits": []}]}
+        if golden:
+            said = {"missing": [{"term": "n", "why": "the model lacks it"}], "derivation": [{"query": "run: s -> n"}]}
+        ran = {"rows": [route or live], "error": None, "path": None}
+        with unittest.mock.patch.object(golden_routes, "SEND", lambda *a: ran), \
+                unittest.mock.patch.object(golden_routes, "ENTITIES", lambda *a: {"s": {"measure:n"}}), \
+                unittest.mock.patch.object(golden_routes, "MODEL_PATHS", lambda *a: ["m.malloy"]), \
+                unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+                unittest.mock.patch.object(verify_goldens, "try_query", return_value=([live], None)):
+            golden_routes.check(self.tmp, {"questions": [{"qid": "q1", **said}]}, golden_routes.Server(self.tmp),
+                                mark=False)
+            return verify(self.tmp, "http://truth" if live else None, "samples", quiet=True, promote=True)
+
+    def test_every_column_the_golden_states_must_be_in_the_live_rows_and_the_route_s(self):
+        ohio, texas = {"state": "Ohio", "n": 7}, {"region": "Texas", "n": 7}
+        business = {"authority": "business_definition", "canonicalQuery": None, "definitions": [
+            {"term": "n", "source": "attested", "convention": "n"}]}
+        for name, live, route, golden, promoted in (
+                ("neither has it", texas, texas, {}, []),
+                ("the live rows lack it", texas, ohio, {}, []),
+                ("the route lacks it", ohio, texas, {}, []),
+                ("the route gives another", ohio, {**texas, "state": "Texas"}, {}, []),
+                ("both have it", ohio, {**texas, **ohio}, {}, ["q1"]),
+                ("the model alone lacks it", None, texas, {}, []),
+                ("the model alone has it", None, ohio, {}, ["q1"]),
+                ("a derivation alone lacks it", None, texas, business, []),
+                ("a derivation alone has it", None, ohio, business, ["q1"])):
+            with self.subTest(name):
+                truth = {"truthPackage": "truth"} if live else {}
+                (self.tmp / "set.json").write_text(json.dumps({"name": "s", **truth, "conventions": [
+                    {"id": "n", "means": "n is counted", "source": {"by": "ops", "when": "2026-12-01"}}]}))
+                r = self.checked(ohio, live, route, **golden)
+                self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+                self.assertNotIn("Texas", " ".join(r["promotionNotes"]))
+
+    def test_a_convention_that_lists_its_questions_does_not_keep_its_golden_from_being_verified(self):
+        """Promotion read the convention with no goldens beside it, so any list of questions looked like one the
+        goldens disagree with. Whether the list agrees is the set's check (golden_rules.convention_findings)."""
+        summer = {"id": "n", "means": "n is counted", "source": {"by": "ops", "when": "2026-12-01"}, "questions": ["q1"]}
+        business = {"authority": "business_definition", "canonicalQuery": None, "definitions": [
+            {"term": "n", "source": "attested", "convention": "n"}]}
+        for convention, promoted, why in ((summer, ["q1"], ""),
+                                          ({**summer, "source": {}}, [], "does not say who or which document")):
+            with self.subTest(source=convention["source"]):
+                (self.tmp / "set.json").write_text(json.dumps({"name": "s", "conventions": [
+                    {"id": "other", "means": "x", "source": {}}, convention]}))
+                r = self.checked({"n": 7}, None, {"n": 7}, **business)
+                self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+                self.assertIn(why, " ".join(r["promotionNotes"]))
+        cases = [json.loads(x) for x in (self.tmp / "cases.jsonl").read_text().splitlines()]
+        golden_rules = verify_goldens.golden_rules
+        self.assertEqual(golden_rules.convention_findings([summer], cases), [])
+        self.assertIn("the goldens resting on it are ['q1']",
+                      golden_rules.convention_findings([{**summer, "questions": ["q2"]}], cases)[0])
+
+    def test_a_route_taken_from_an_answer_is_no_evidence_of_the_golden(self):
+        """Its rows are searched for the golden's figures, and its labels are not compared."""
+        self.assertEqual(self.promote({"routes": [{"state": "reproduces", "origin": "answer"}]})["promoted"], [])
+
+
 class Promotion(unittest.TestCase):
     """`--promote` is the ONLY thing that writes `golden.status`.
 
@@ -869,6 +1060,24 @@ class Promotion(unittest.TestCase):
                      "refreshed 2 golden(s): q-moved, 1 held out", "q-alone"):
             self.assertIn(line, said)
         self.assertIn("q-held-ok", run(show_values=True))   # a person asked to read them
+
+    def test_both_derivations_carry_the_givens_the_truth_model_declares(self):
+        """A server answers 400 to a given it does not know, so a raw truth package is sent only its own."""
+        sent = []
+
+        def fake(*a, givens=None, **k):
+            sent.append((a[-1], givens))
+            return [{"x": 42}], None
+        case = {**self.case(canonicalQuery="run: t -> one", value={"x": 42}, **self.SECOND),
+                "givens": {"STORES": ["north"], "NOT_THERE": 1}}
+        doc = {"givens": [{"name": "STORES"}]}
+        import publisher_rest
+        with unittest.mock.patch.object(verify_goldens, "try_query", fake), \
+                unittest.mock.patch.object(publisher_rest, "model_doc", lambda *a: doc):
+            self.write(case)
+            verify(self.tmp, "http://truth", "samples", promote=True, quiet=True)
+        self.assertEqual(sent, [("run: t -> one", {"STORES": ["north"]}),
+                                ("run: t -> other_route", {"STORES": ["north"]})])
 
     def test_a_verification_note_with_no_query_and_no_rows_does_not_promote(self):
         # It names the axes of a second route nobody ran. It used to count.
@@ -986,6 +1195,12 @@ class Promotion(unittest.TestCase):
         self.assertEqual(r["promoted"], [])
         self.assertEqual(stored["golden"]["status"], "provisional")
         self.assertIn("disagree", r["promotionNotes"][0])
+        # A person is shown both queries and the shape of what each gave, to say which is wrong.
+        import golden_routes
+        said = golden_routes.disagreements(self.tmp)
+        self.assertEqual(said[3:5], ["  the second query: run: t -> other_route", "    gave 1 row: x"])
+        self.assertIn("Which one is wrong?", said[5])
+        self.assertNotIn("40", " ".join(said).replace(str(self.tmp), ""))
 
     def test_the_canonical_query_again_is_no_second_derivation(self):
         """A verifyQuery that is the canonical query, comments and spacing aside, agrees with itself by
@@ -1102,7 +1317,7 @@ class VerifiedOnArrival(Promotion):
 
     def test_an_unanswerable_golden_promotes(self):
         r, stored = self.run_promote(
-            self.case(kind="unanswerable", value=None, rubric="decline"),
+            self.case(kind="unanswerable", value=None, rubric="decline", canonicalQuery=None),
             value_status="skipped")
         self.assertEqual(r["promoted"], ["q1"])
         self.assertEqual(stored["golden"]["verifiedBy"], "authored_criteria")
@@ -1584,6 +1799,8 @@ class VerifyQuotedFigures(unittest.TestCase):
         then parses as empty and every figure reads `unverifiable`) or stops
         granting the curl the prompt tells the agent to use.
         """
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+        from agent_harness import NEEDED_FLAGS as needed
         with tempfile.TemporaryDirectory() as d:
             argv_log = pathlib.Path(d) / "argv.json"
             reply = json.dumps({"query": "run: t -> { aggregate: n is count() }",
@@ -1593,6 +1810,9 @@ class VerifyQuotedFigures(unittest.TestCase):
             fake.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, sys\n"
+                "if sys.argv[1] in ('--help', '--version'):\n"
+                f"    print({' '.join(needed)!r})\n"
+                "    sys.exit(0)\n"
                 f"open({str(argv_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
                 "if 'stream-json' not in sys.argv:\n"
                 "    print('prose, as claude -p prints without the flag')\n"

@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from boxes import measure_rules, values
+from boxes import measure_rules, pin_rules, values
 from boxes.measure_search import key_fields_in
 
 import agent_harness  # noqa: E402
@@ -39,6 +39,7 @@ import ledger  # noqa: E402
 from agent_harness import build_workspace  # noqa: E402
 from check_contamination import check as path_check  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+from publisher_rest import as_givens, package_identity  # noqa: E402
 from mcp_payload import (doc_tokens, entity_hits, entity_ids, search_targets, search_terms,  # noqa: E402
                          target_shapes)
 
@@ -627,26 +628,65 @@ version, even if get_context suggests one.
 """
 
 
+def givens_line(case: dict[str, Any]) -> str:
+    """What an agent asking a question's searches and queries is told of the caller: the case's `givens`,
+    which a real host sets from who is asking. Empty for a question that has none."""
+    g = as_givens(case.get("givens"))
+    return (f"\n\nThis question is asked by a caller with these givens: {json.dumps(g, ensure_ascii=False)}. Pass "
+            f"them as `givens`, unchanged, on every call to a tool that takes them.") if g else ""
+
+
 def server_alive(a: argparse.Namespace) -> bool:
     """Is the thing the answerer is about to talk to actually up?
 
     A dead Publisher returns an empty body that the answerer reads as a bad
     answer and the judge scores as a miss (Publisher's own friction log, item
     7; a past run's server died mid-session and a raw probe caught it,
-    not the harness). So every attempt asks first. Local: the REST root.
+    not the harness). So every attempt asks first. Local: the server's status,
+    whose `bootId` must be the one the run began with (`a.boot_id`): another
+    server on the port stops the run (pin_rules.other_server).
     Platform: any HTTP answer from the MCP URL -- it says 405 to a bare GET,
     which is fine; refusal or timeout is not.
     """
     url = (a.mcp_url if a.target == "platform"
-           else a.publisher.rstrip("/") + "/api/v0/projects")
+           else a.publisher.rstrip("/") + "/api/v0/status")
     try:
-        urllib.request.urlopen(urllib.request.Request(url, method="GET"),
-                               timeout=8)
-        return True
+        with urllib.request.urlopen(urllib.request.Request(url, method="GET"),
+                                    timeout=8) as r:
+            body = r.read() if a.target != "platform" else b""
     except urllib.error.HTTPError as e:
         return e.code < 500
     except Exception:  # noqa: BLE001 -- refused, reset, timed out
         return False
+    try:
+        now = json.loads(body).get("bootId")
+    except (ValueError, AttributeError):
+        now = None
+    other = pin_rules.other_server(a.publisher, getattr(a, "boot_id", None), now)
+    if other:
+        raise SystemExit(f"stopped: {other}")
+    return True
+
+
+class ModelMoved(Exception):
+    """The model changed under the run: the call this was raised before was not made."""
+
+
+def served_moved(a: argparse.Namespace) -> str | None:
+    """Why the server no longer serves what it did when this run began (`a.served_at_start`), or None. Asked
+    before each paid call, so a run that can have no one model to report stops paying. A run R conducts is
+    refused at its end for any new load (record.moved_during), so any new load stops it; another run is stopped
+    by other content only. None when the server does not say, and for a host, which serves a pinned version."""
+    was = getattr(a, "served_at_start", None) or {}
+    if not was or a.target == "platform":
+        return None
+    now = package_identity(a.publisher, a.environment, a.package)
+    keys = ("sourceContentSha", *(("servedRevision",) if getattr(a, "conducted", False) else ()))
+    moved = [k for k in keys if was.get(k) and now.get(k) and now[k] != was[k]]
+    if not moved:
+        return None
+    return (f"the server loaded {a.package} again while the run was answering ("
+            + ("another model" if "sourceContentSha" in moved else "the same model, a new load") + ")")
 
 
 def wait_alive(a: argparse.Namespace, tries: int = 3, pause: float = 10.0) -> bool:
@@ -752,20 +792,6 @@ def _model_path_of(query: str, runs: list[dict[str, Any]]) -> str | None:
     hits = [c for c in runs if _norm(c.get("query") or "") == _norm(query)]
     ok = [c for c in hits if not c.get("error")]
     return next((c.get("modelPath") for c in reversed(ok or hits)), None)
-
-
-def as_givens(raw: Any) -> dict[str, Any] | None:
-    """A call's `givens` argument as a non-empty dict, else None.
-
-    A client may send the object as a JSON string; anything that does not
-    decode to an object is treated as absent rather than guessed at.
-    """
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            return None
-    return raw if isinstance(raw, dict) and raw else None
 
 
 def _givens_of(query: str, runs: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1058,7 +1084,7 @@ def capture_answerer(case: dict[str, Any], a: argparse.Namespace,
                           if version else SCOPE_LINE.format(env=env, pkg=pkg))
         prompt = (PLATFORM_PROMPT if platform else ANSWER_PROMPT).format(
             environment=a.environment, package=a.package,
-            question=case["question"], scope_line=scope_line)
+            question=case["question"], scope_line=scope_line) + givens_line(case)
         t0 = time.time()
         session, prompt = replay_prior(case, a, work, mcp, d, prompt)
         events = agent_harness.claude(
@@ -1405,6 +1431,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         "lead_queries": lead_queries(final_query, results, text),
         "queried_packages": queried,
         "answer_text": text,
+        # The turn ended on a promise to answer (measure_rules.unfinished). Absent when it did not.
+        **({"unfinished": True} if measure_rules.unfinished(answer) else {}),
         "n_get_context": n_get,
         "n_execute": n_exec,
         "n_execute_errors": n_err,
@@ -1465,7 +1493,11 @@ def told(case: dict[str, Any]) -> str:
 
 def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                  art: pathlib.Path) -> dict[str, Any]:
-    """Answer one case and derive its attempt. The composition of the two above."""
+    """Answer one case and derive its attempt. The composition of the two above. Raises ModelMoved, with
+    nothing spawned and no folder made, when the served model is no longer the one the run began on."""
+    moved = None if a.rebuild else served_moved(a)
+    if moved:
+        raise ModelMoved(moved)
     qid = case["qid"]
     d = art / qid
     d.mkdir(parents=True, exist_ok=True)
@@ -1490,11 +1522,11 @@ voided_reason = measure_rules.void_kind
 
 def recovery_reason(attempt: dict[str, Any], run_picks: bool = False) -> str | None:
     """Why an answer is answered once more by the run's recovery pass (recover_voided), or None: it is
-    void (voided_reason), or its search was served unpicked on a server set to pick the fields
+    void (voided_reason), its turn ended before the answer was written (measure_rules.unfinished), or its search was served unpicked on a server set to pick the fields
     (measure_rules.attempt_unpicked; `run_picks`: a model picked for another answer of the run). The
-    second is not void: it has a verdict. It was measured another way than the rest of the run, and one
+    last is not void: it has a verdict. It was measured another way than the rest of the run, and one
     more answer is the cheap way to make the run whole."""
-    return voided_reason(attempt) or ("unpicked" if measure_rules.attempt_unpicked(attempt, run_picks) else None)
+    return voided_reason(attempt) or (measure_rules.UNFINISHED if attempt.get("unfinished") else None) or ("unpicked" if measure_rules.attempt_unpicked(attempt, run_picks) else None)
 
 
 def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
@@ -1508,7 +1540,9 @@ def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
 def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, Any]],
                    a: argparse.Namespace, art: pathlib.Path) -> list[str]:
     """Answer each voided case once more, and return the qids answered again. So is a case whose search
-    was served unpicked (recovery_reason), with the same settings.
+    was served unpicked or whose answer was never written (recovery_reason), with the same settings. The
+    last is answered again whether or not the run asked for `--recover`: one more try is what tells an agent
+    that stopped once from a question it never answers.
 
     A truncated case gets double the turn cap: the cap is a harness setting,
     and the same cap would cut it off at the same place. A contaminated or
@@ -1527,15 +1561,15 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     picks = measure_rules.run_picks(attempts.values())
     todo = [(c, recovery_reason(attempts[c["qid"]], picks)) for c in cases]
     todo = [(c, why) for c, why in todo
-            if why and not (a.out / "voided" / c["qid"]).exists()]
+            if why and (why == measure_rules.UNFINISHED or a.recover) and not (a.out / "voided" / c["qid"]).exists()]
     if not todo:
         return []
     if measure_rules.too_void(len(todo), len(cases)):
-        print(f"  ! {len(todo)} of {len(cases)} cases are voided. That is the harness, "
+        print(f"  ! {len(todo)} of {len(cases)} cases are voided or unfinished. That is the harness, "
               f"not the cases, so none is answered again. Read the reasons below.",
               flush=True)
         return []
-    print(f"recovering {len(todo)} voided case(s), once each", flush=True)
+    print(f"recovering {len(todo)} voided or unfinished case(s), once each", flush=True)
 
     def again(c: dict[str, Any], why: str) -> dict[str, Any] | None:
         qid, first = c["qid"], attempts[c["qid"]]
@@ -1597,7 +1631,7 @@ def _answer_of(f: futures.Future, c: dict[str, Any]) -> dict[str, Any]:
     """One answerer's attempt, or an errored attempt when it raised."""
     try:
         return f.result()
-    except futures.CancelledError:
+    except (futures.CancelledError, ModelMoved):
         raise
     except Exception as e:
         return {"qid": c["qid"], "submitted": False, "final_query": None,
@@ -1621,7 +1655,7 @@ def failures_said(attempts: list[dict[str, Any]]) -> str:
 def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                art: pathlib.Path) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
     """Answer every item, `a.parallel` at a time, stopping early on four
-    strikes or the cost cap. Returns the attempts, whether the run aborted, and
+    strikes, the cost cap or a served model that moved (served_moved). Returns the attempts, whether the run aborted, and
     why. The items carry no golden (refuse_goldens)."""
     refuse_goldens(cases)
     attempts: dict[str, dict[str, Any]] = {}
@@ -1641,6 +1675,12 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                 att = _answer_of(f, c)
             except futures.CancelledError:
                 continue
+            except ModelMoved as moved:
+                aborted, abort_reason = True, "model_moved"
+                ex.shutdown(wait=False, cancel_futures=True)
+                print(f"  !! {moved} -- aborting the run; no more answers are started, and the "
+                      f"ones already paid for are kept", flush=True)
+                break
             attempts[c["qid"]] = att
             strikes = (strikes + 1 if measure_rules.void_kind(att) in ("truncated", "failed")
                        else 0)
@@ -1669,7 +1709,10 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
     # their cost never reached `answererCostUsd`, which a budget reads.
     for f, c in fut.items():
         if c["qid"] not in attempts and f.done() and not f.cancelled():
-            attempts[c["qid"]] = _answer_of(f, c)
+            try:
+                attempts[c["qid"]] = _answer_of(f, c)
+            except ModelMoved:
+                pass
     return attempts, aborted, abort_reason
 
 

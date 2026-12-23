@@ -39,9 +39,9 @@
 // sentences from them. It shows goldens: the app is for the people optimizing. Publisher does not authenticate anyone,
 // so a private history is restricted at the gateway in front of it. (The scripts an agent runs never print a golden.)
 // DOM calls only: no model value passes through innerHTML.
-import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as rawQuery, S, C, store } from './kit/kit.js'
+import { dataApp, block as kitBlock, dataTable, pageHead, blocks, markReady, h as kitH, query as rawQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, listedOf, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, errorText, sourceWords,
-  queryLine, parse, notScored, delta, isTrue, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, kindStatusWords, runTitle, selectionWords, timelineWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
+  queryLine, parse, notScored, delta, isTrue, isBlocked, selectionText, recentLine, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, candidateWords, kindStatusWords, runTitle, selectionWords, timelineWords, TRIGGER_WORDS, droppedAnswers, droppedSlower, reasonWords, resultWords,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
@@ -56,7 +56,7 @@ import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSame
 // Every query's rows, with a change's words added (withWords).
 const kitQuery = (q) => rawQuery(q).then(withWords)
 
-const MODEL = 'history.malloy'
+const MODEL = 'index.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
 // the part after #). The model holds every target's history, so every query is scoped to it. With no target named,
 // start() asks the model which targets there are and opens the most recently run one.
@@ -299,7 +299,7 @@ const b = (text) => ({ b: String(text) })
 const tone = (text, t) => h('span', { class: `tone-${t}`, text })
 // A candidate's status, with why its run stopped when the run left it undecided.
 const candidateStatus = (c) => (waiting.has(c.candidate_id) ? WAITING_LABEL : c.undecided ? `${c.status_label}${c.stop_reason_label ? `: ${c.stop_reason_label}` : ' (its run recorded no reason)'}` : c.status_label)
-const STATUS_TONE = { done: 'quiet', retried: 'quiet', stopped: 'bad', lost: 'bad', running: 'watch', skipped: 'quiet', open: 'watch', kept: 'good', dropped: 'bad',
+const STATUS_TONE = { done: 'quiet', retried: 'quiet', stopped: 'bad', blocked: 'bad', lost: 'bad', running: 'watch', skipped: 'quiet', open: 'watch', kept: 'good', dropped: 'bad',
   predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', undecided: 'watch', VALID: 'good', INVALID: 'bad', unverified: 'watch', waiting: 'watch' }
 // A candidate's status code for its tone: a change waiting for its answer check is not yet kept.
 const statusOf = (c) => (waiting.has(c.candidate_id) ? 'waiting' : c.status)
@@ -815,7 +815,10 @@ function historyBlock(kind, { overview = false } = {}) {
   const quality = kind === 'quality'
   return block({
     kicker: quality ? 'Answers right' : 'Query time', key: `history-${kind}`, span: 12, period: false, allowEmpty: true, reserve: 380, headline: null,
-    queries: () => (quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents, Q.candidates, Q.latencyHistory, Q.runs] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges, Q.candidates, Q.qualityHistory, Q.runs]),
+    // The changes, the other history and the runs are read only by the list of runs under the chart, which the
+    // Overview leaves out: there it does not wait for them.
+    queries: () => [...(quality ? [Q.qualityHistory, Q.qualityNotKept, Q.keptChanges, Q.setEvents] : [Q.latencyHistory, Q.latencyNotKept, Q.keptChanges]),
+      ...(overview ? [] : quality ? [Q.candidates, Q.latencyHistory, Q.runs] : [Q.candidates, Q.qualityHistory, Q.runs])],
     what: quality ? 'The latest full measurement of the model people use, beside the newest earlier one that asked the same questions with the same goldens, and could score the same ones. Measurements of different questions are never compared: where the set changed, or a golden was verified or came into doubt, the line stops and starts again. A full measurement answers every question, twice (two tries). A question counts as right only when both tries got it right: one right on one try and wrong on the other is a failure to fix, never half a point. Working and holdout questions add up to every question. Each point opens its measurement; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line.'
       : 'Before is the first replay of the workload in this record, after the latest, both of the model people use. The typical query and the slowest 5% count each query as often as people ran it. Each point opens its replay; each marked line opens a change the loop kept. A change that was not kept is a hollow dot off the line. The scale is logarithmic.',
     draw: ([rows, notKept, markers, a, b, c, qualityRuns], body) => {
@@ -1113,16 +1116,26 @@ function candidateLeadBlock(id) {
 // is on the questions page now. The Overview's line and the Needs a person blocks both read this.
 const NEEDS_PAGE = { questions: 'quality-questions', set: 'quality-questions' }
 const needsPage = (p) => NEEDS_PAGE[p] || p
-// The Overview's one line for what needs a person: shown only when something does.
-function needsLine() {
-  const el = h('p', { class: 'needs' })
+// What blocked a run, as the run stored it (quoted, so ?check=1 does not read it as the page's own words).
+const blockedWhy = (r) => (r.why ? h('span', { 'data-code': '', text: String(r.why).replace(/\.$/, '') }) : null)
+/** The Overview's one line for what needs a person: shown only when something does. Its query is the page's slowest
+ * and fills one line, so it is sent once every block of `page` has drawn. The page counts as ready once it is in. */
+function needsLine(page) {
+  const el = h('p', { class: 'needs', 'data-pending': '' })
   el.hidden = true
-  kitQuery(Q.attention).then((rows) => {
+  const drawn = (c) => c.dataset.loaded || c.querySelector('.state--error, .state--locked')
+  const seen = new MutationObserver(() => {
+    if (![...page.querySelectorAll('.block')].every(drawn)) return
+    seen.disconnect()
+    fill().finally(() => { el.removeAttribute('data-pending'); markReady() })
+  })
+  seen.observe(page, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-loaded'] })
+  const fill = () => kitQuery(Q.attention).then((rows) => {
     const open = arr(rows).filter((r) => r.n > 0)
     if (!open.length) return
     const pick = { no_golden: [QUESTIONS, 'unusable'], goldens: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
     el.replaceChildren(h('strong', { text: 'Needs a person: ' }), ...open.flatMap((r, i) => [i ? '; ' : '',
-      h('a', { href: store.linkTo(needsPage(r.opens)), text: `${r.label} (${r.n})`, onclick: () => pick[r.what] && picked.set(...pick[r.what]) })]), '.')
+      h('a', { href: store.linkTo(needsPage(r.opens)), text: `${r.label} (${r.n})`, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), ...(r.why ? [': ', blockedWhy(r)] : [])]), '.')
     el.hidden = false
   }, () => {})
   return el
@@ -1154,14 +1167,15 @@ function needsPerson(kicker, loops) {
       const open = arr(rows).filter((r) => r.n > 0 && loops.includes(r.loop))
       if (!open.length) return null
       const pick = { no_golden: [QUESTIONS, 'unusable'], goldens: [QUESTIONS, 'needs_review'], open_candidates: [CANDIDATES, 'undecided'] }
-      put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('span', {}, h('a', { href: store.linkTo(needsPage(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), r.todo ? ` ${r.todo}` : ''), h('span', { text: String(r.n) })))))
+      put(body, h('ul', { class: 'rows' }, open.map((r) => h('li', {}, h('span', {}, h('a', { href: store.linkTo(needsPage(r.opens)), text: r.label, onclick: () => pick[r.what] && picked.set(...pick[r.what]) }), r.why ? [': ', blockedWhy(r), '.'] : '', r.todo ? ` ${r.todo}` : ''), h('span', { text: String(r.n) })))))
     },
   })
 }
 // The Overview: answers right and query time, each first to latest with its chart, then every improve run and what
 // needs a person. The Quality and Latency pages hold the rest.
 function overview() {
-  return [targetPicker(), pageHead('Overview', 'Answers right at the latest check, beside the last check it can be compared with, and query time from the first replay to the latest.'), blocks(historyBlock('quality', { overview: true }), searchHistoryBlock({ overview: true }), historyBlock('latency', { overview: true }), runsBlock()), needsLine()]
+  const page = blocks(historyBlock('quality', { overview: true }), searchHistoryBlock({ overview: true }), historyBlock('latency', { overview: true }), runsBlock())
+  return [targetPicker(), pageHead('Overview', 'Answers right at the latest check, beside the last check it can be compared with, and query time from the first replay to the latest.'), page, needsLine(page)]
 }
 
 // Where a page's questions came from: each stored source, with how many questions it gave.
@@ -1559,7 +1573,9 @@ function latencyCards() {
       const c = leadLatency(cands) || newestOf(cands, 'latency')
       const o = tablesOf(opts, c)
       const k = /p50/.test(c?.predicted_metric || '') ? 'p50' : 'p95'
-      return optionsCard(o, o ? arr(opts).filter((x) => x.simulation_id === o.simulation_id && x.option !== 'baseline').length : 0, c ? secsChange(c[`baseline_${k}_ms`], c[`confirm_${k}_ms`]) : null, k, c ? changeShort(candidateName(c.candidate_id)) : null)
+      // With no change's set to show, the newest simulation's sets still count: a run may have stopped before it chose.
+      const sim = o || arr(opts)[0]
+      return optionsCard(o, sim ? arr(opts).filter((x) => x.simulation_id === sim.simulation_id && x.option !== 'baseline').length : 0, c ? secsChange(c[`baseline_${k}_ms`], c[`confirm_${k}_ms`]) : null, k, c ? changeShort(candidateName(c.candidate_id)) : null)
     } },
     { page: 'latency-tables', queries: [Q.candidates], make: ([cands]) => { const c = leadLatency(cands); return c ? kitQuery(Q.builtTables(c.candidate_id)).then((b) => tablesCard(confirmBuilds(b, c))) : tablesCard([]) } },
     { page: 'latency-queries', queries: [Q.candidates, Q.allPairs, Q.tabled, Q.timingTags], make: ([cands, pairs, tabled, tags]) => queriesCard(resultOf(leadLatency(cands), pairs, tabled, tags)) },
@@ -1707,6 +1723,16 @@ const latencyOptionsPage = detailPage('latency-options', 'The sets of stored tab
           const forecast = (c) => { const o = tablesOf(opts, c); return o ? forecastWords(o) : c.effect_kind === 'predicted' ? effectText(c) : '' }
           const measured = (c) => (c.effect_kind === 'measured' ? `${cap(effectText(c))}. ${baselineLine(c.baseline_basis)}` : c.status === 'predicted' ? 'Not yet: a person publishes it first' : '')
           put(body, plainTable(mine, [{ label: 'Change', cell: (c) => c.title || c.candidate_id }, { label: 'Status', cell: (c) => [status(statusOf(c), candidateStatus(c)), refusedShort(refused(c).length) ? h('p', { class: 'text text--prose', text: refusedShort(refused(c).length) }) : null] }, { label: 'Forecast', cell: forecast }, { label: 'Measured', cell: measured }], { open: (c) => ['candidate', c.candidate_id] }))
+        },
+      }),
+      block({
+        kicker: 'The newest simulation: every set it scored', span: 12, period: false, allowEmpty: true, reserve: 260, queries: () => [Q.options],
+        what: `${OPTION_WHAT} A set is listed as soon as a run stores it, whether or not a change wrote one.`,
+        headline: ([opts]) => { const n = newestOptions(opts).filter((o) => o.option !== 'baseline').length; return n ? `${plural(n, 'set of tables', 'sets of tables')} simulated.` : 'No set of tables has been simulated yet.' },
+        draw: ([opts], body) => {
+          const list = newestOptions(opts)
+          if (!list.length) return hide(body)
+          put(body, h('p', { class: 'lead2__say' }, 'Simulated in ', link('run', list[0].workflow_run_id, runName(list[0].workflow_run_id)), '.'), optionsTable(list))
         },
       }),
       block({
@@ -2002,13 +2028,13 @@ function runPage(s) {
           const ms = arr(d.measurements).filter((m) => m.run_id)
           const evals = ms.filter((m) => m.kind === 'quality')
           const cands = arr(w.candidates).filter((c) => c.candidate_id).sort((x, y) => Number(isKept(y)) - Number(isKept(x)))
-          const stopped = arr(w.kinds).filter((k) => k.status === 'stopped' || k.status === 'lost')
+          const stopped = arr(w.kinds).filter((k) => ['blocked', 'stopped', 'lost'].includes(k.status))
           // In a run that checked search first, each quality change says where it was settled: at the search
           // check, or at its answer check.
           const searched = arr(rs[9]).length > 0
           const settled = (c) => { const at = settledWords(settledAt(c, searched)); return at ? ` (${lower1(at)})` : '' }
           put(body, runCaveat(w.caveat), isTrue(w.facts_pending) ? missing(FACTS_PENDING) : null, arr(rs[7]).filter((e) => e.kind === 'planted').map((e) => part(plantedTitle, editView(e))),
-            stopped.length ? h('p', { class: 'asked' }, stopped.map((k) => `${cap(stopWords(k))}.`).join(' ')) : null,
+            stopped.length ? h('p', { class: 'asked' }, stopped.map((k, i) => [i ? ' ' : '', `${cap(stopWords(k))}.`, isBlocked(k) && k.reason_why ? [' ', blockedWhy({ why: k.reason_why }), '.'] : ''])) : null,
             cands.length ? part(cands.length === 1 ? 'The change it tried' : 'The changes it tried', h('ul', { class: 'story' }, cands.map((c) => h('li', {}, status(statusOf(c), isKept(c) ? 'Kept' : waiting.has(c.candidate_id) ? 'Waiting' : c.undecided || c.status === 'undecided' || c.status === 'open' ? 'Undecided' : 'Not kept'), settled(c), ': ', link('candidate', c.candidate_id, candidateName(c.candidate_id)), '. ',
               firstThenMore(cap(String(candidateWhy(c, candidateStory(c.candidate_id, rs[6])) || c.status_label || '').replace(/^(Not kept|Kept)(?:[:;,] | (?=by ))/, ''))))))) : null,
             w.request ? h('p', { class: 'lead2__say', text: `Asked: ${askedLine(w)}` }) : null,
@@ -2180,7 +2206,7 @@ function runStory(d, w, story) {
   }
   const improved = arr(w.kinds).some((k) => String(k.kind).startsWith('improve_'))
   if (improved && !cands.length) out.push(h('li', {}, 'It was an improve run, and it ', b2('tried no candidate'), '. The timeline below shows how far it got.'))
-  for (const k of arr(w.kinds).filter((x) => x.status === 'stopped' || x.status === 'lost' || (x.status === 'skipped' && x.reason_label))) {
+  for (const k of arr(w.kinds).filter((x) => ['blocked', 'stopped', 'lost'].includes(x.status) || (x.status === 'skipped' && x.reason_label))) {
     out.push(h('li', {}, `${k.kind_label}: `, status(k.status, stopWords(k)), '.', k.status === 'lost' ? ' The run never said this workflow ended: its computer was lost or the run was cut off.' : k.reason_label ? '' : ' The run recorded no reason; its reply or pull request may say.',
       // What the end stored beside its reason, in the script's own words (quoted, so ?check=1 does not read it as the page's).
       k.reason_why ? [' What it found: ', h('span', { 'data-code': '', text: `${k.reason_why}.` })] : null))
@@ -2378,12 +2404,12 @@ function candidatePage(s) {
         kicker: PREDICTED, period: false, allowEmpty: true, reserve: 60, headline: null, queries: () => [Q.options, Q.candidate(id), Q.forecastMeasured(id)],
         what: `Before any table was built, the planner simulated sets of tables and forecast each query’s time with them. ${OPTION_WHAT} The forecast against what was measured sets each query’s forecast beside its After replay. Both open closed: what was built, above, is what ran.`,
         draw: ([opts, cands, fm], body) => {
-          const optionRows = (([rows, [c]]) => { const sim = tablesOf(rows, c)?.simulation_id; return sim ? rows.filter((o) => o.simulation_id === sim).map(optionRow).sort((x, y) => (y.option === 'baseline') - (x.option === 'baseline')) : [] })([opts, cands])
+          const optionRows = (([rows, [c]]) => { const sim = tablesOf(rows, c)?.simulation_id; return sim ? rows.filter((o) => o.simulation_id === sim) : [] })([opts, cands])
           const forecastRows = (([rows]) => rows.map((f) => ({ ...f, replay: measurementName(f.candidate_run_id), forecast: secsChange(f.forecast_before_ms, f.forecast_ms) ?? '', measured: secsChange(f.base_ms, f.candidate_ms) ?? '',
           missed: f.miss_ms == null ? '' : `${Number(f.miss_ms) >= 0 ? '+' : '−'}${secs(Math.abs(f.miss_ms))}`, coverage: `${isTrue(f.forecast_covered) ? 'Covered' : 'Not covered'} · ${isTrue(f.answered_by_table) ? `answered by ${servedFromWords('database')}` : `answered ${servedFromWords(null)}`}` })))([fm])
           if (!optionRows.length && !forecastRows.length) return hide(body)
           const cols = (list) => list.map((c) => ({ label: c.label, cell: (r) => (c.format ? c.format(r[c.key]) : r[c.key]), num: c.align === 'right' }))
-          put(body, optionRows.length ? more(`Every set of tables the simulator scored (${optionRows.length})`, plainTable(optionRows, cols(OPTION_COLUMNS), { open: (r) => ['option', r.key] })) : null,
+          put(body, optionRows.length ? more(`Every set of tables the simulator scored (${optionRows.length})`, optionsTable(optionRows)) : null,
             forecastRows.length ? more(`The forecast against what was measured (${forecastRows.length} queries)`, h('p', { class: 'lead2__say', text: 'For the tables this candidate proposed: the simulator’s forecast for each query beside what its After replay measured. Missed by is the measured time less the forecast; a large miss on a query a table answered means the forecast’s price of reading that table is wrong for this host. Covered is the forecast’s word that a stored table answers it; answered is whether one did. Largest miss first.' }),
               plainTable(forecastRows, cols([{ key: 'query_id', label: 'Query' }, { key: 'option', label: 'Tables' }, { key: 'replay', label: 'After' }, { key: 'forecast', label: 'Forecast, before → with it' }, { key: 'measured', label: 'Measured, before → with it' },
           { key: 'missed', label: 'Missed by' }, { key: 'coverage', label: 'Forecast · what happened' }]), { open: (r) => ['query', r.query_id] })) : null)
@@ -3016,21 +3042,28 @@ function replayBytes(m) {
 const CHANGE_FACTS_PENDING = 'This change was decided again after its facts were filled: another run recorded an event of it on a machine that holds that run only. Until its facts are filled again, its status and effect here may be out of date. python3 fill_facts.py over the whole record fills them.'
 // A hosted run's own facts are written as it goes; those that need the target's other runs are not (record.write_facts).
 const FACTS_PENDING = 'Some of this run’s facts are not filled yet: it was recorded on a machine that holds its own run only, or filling them failed. Until they are, a number or state worked out from other rows (each kept change’s number, the current search check, the recently asked window) may be missing or out of date. python3 fill_facts.py over the whole record fills them.'
-/** What became of a simulated option, and why it was or was not chosen. */
-function optionOutcome(o) {
+/** What became of a simulated option, and why it was or was not chosen. `beside`: the other options of its simulation;
+ * when they are given and none of them was chosen, nothing was chosen over it. */
+function optionOutcome(o, beside = null) {
   if (isTrue(o.chosen)) return `Chosen by a change: ${writerStatus(o) || 'a change wrote it'}.`
   if (o.infeasible_because) return `Not chosen: ${plainReason(o.infeasible_because).replace(/^./, (c) => c.toLowerCase())}.`
   if (o.feasible === 'false' || o.feasible === 'no') return 'Not chosen: it could not be built.'
   if (o.option === 'baseline') return 'The model as it is, with no table: what every set of tables is compared with.'
   if (o.faster_queries === 0) return 'Not chosen: it is not predicted to make any query faster by more than the noise.'
+  if (beside && !beside.some((x) => isTrue(x.chosen))) return 'No change has written it.'
   return 'Not chosen: another set of tables was predicted faster, or as fast with fewer tables.'
 }
 const optionName = (key) => String(key ?? '').split('|').slice(1).join('|') || String(key ?? '')
-const optionRow = (o) => ({ ...o, builds: spaced(o.kind), over: spaced(o.source), p50: secsChange(o.p50_before_ms, o.p50_after_ms) || '', p95: secsChange(o.p95_before_ms, o.p95_after_ms) || '',
-  slow: shareChange(o.slow_share_before, o.slow_share_after) || '', build: buildWords(o) || '', cost: buildCost(o) || '', refreshed: o.option === 'baseline' ? '' : cadence(o) || '', size: sizeWords(o.stored_bytes) || '', outcome: optionOutcome(o) })
+const optionRow = (o, _, beside) => ({ ...o, builds: spaced(o.kind), over: spaced(o.source), p50: secsChange(o.p50_before_ms, o.p50_after_ms) || '', p95: secsChange(o.p95_before_ms, o.p95_after_ms) || '',
+  slow: shareChange(o.slow_share_before, o.slow_share_after) || '', build: buildWords(o) || '', cost: buildCost(o) || '', refreshed: o.option === 'baseline' ? '' : cadence(o) || '', size: sizeWords(o.stored_bytes) || '', outcome: optionOutcome(o, beside) })
 const OPTION_COLUMNS = [{ key: 'key', label: 'Tables', format: optionName }, { key: 'builds', label: 'What it stores or builds' }, { key: 'over', label: 'Over these sources' }, { key: 'covered', label: 'Queries a table answers', align: 'right' },
   { key: 'p50', label: 'Typical query (p50), before → after' }, { key: 'p95', label: 'Slowest 5% (p95), before → after' }, { key: 'slow', label: 'Runs over 1 second, before → after' },
   { key: 'build', label: 'Build time, against the budget' }, { key: 'cost', label: 'Build cost, one refresh (time, bytes read)' }, { key: 'refreshed', label: 'Refreshed' }, { key: 'size', label: 'Stored size' }, { key: 'outcome', label: 'Chosen or not, and why' }]
+/** One simulation's option rows as a table, the model as it is first: each row opens the option's page. */
+const optionsTable = (rows) => plainTable(rows.map(optionRow).sort((x, y) => (y.option === 'baseline') - (x.option === 'baseline')),
+  OPTION_COLUMNS.map((c) => ({ label: c.label, cell: (r) => (c.format ? c.format(r[c.key]) : r[c.key]), num: c.align === 'right' })), { open: (r) => ['option', r.key] })
+/** The newest simulation's option rows (`by_option` lists the newest first). */
+const newestOptions = (opts) => arr(opts).filter((o) => o.simulation_id === arr(opts)[0].simulation_id)
 const OPTION_WHAT = `Every set of tables the simulator scored in the same simulation. A stored copy keeps a source as it is and reads it from a table; a rollup stores a measure already added up by a few fields. The times are forecasts for the whole workload, before and after. Build time is one refresh, and a day of refreshes against the budget. Chosen means this candidate wrote it. ${FORECAST_METHOD}`
 /** Every fact of one option: what it builds, what it is predicted to do, and what a refresh costs. */
 const optionFacts = (o) => facts([['Tables', optionWords(o.option)], ['Its id', o.option], ['What it stores or builds', spaced(o.kind)], ['Over these sources', spaced(o.source)], ['Rolled up by', spaced(o.grain)], ['Measures kept', spaced(o.measures)],
@@ -3165,7 +3198,7 @@ function queryPage(s) {
               { label: 'Typical query of the workload (p50), before → after', cell: (o) => o.p50 }, { label: 'Build time, against the budget', cell: (o) => o.build }, { label: 'Refreshed', cell: (o) => o.refreshed }, { label: 'Chosen or not, and why', cell: (o) => o.outcome }], { open: (o) => ['option', o.key], limit: 10 }))))
           }
           const mark = (o) => (isTrue(o.chosen) && o.candidate_id ? [`${shortChange(o.candidate_id)}’s tables`, ' ', tone('✓ chosen', 'good')] : h('span', { title: o.option, text: optionWords(o.option) }))
-          const outcome = (o) => optionOutcome({ ...o, infeasible_because: o.option_infeasible_because })
+          const outcome = (o) => optionOutcome({ ...o, infeasible_because: o.option_infeasible_because }, mine)
           const covering = mine.filter((o) => isTrue(o.covered)).sort((a, z) => a.predicted_ms - z.predicted_ms)
           const not = mine.filter((o) => !isTrue(o.covered))
           const builds = (o) => `${spaced(o.option_kind)}${o.option_source ? ` over ${spaced(o.option_source)}` : ''}`
@@ -3413,7 +3446,7 @@ function draw() {
     entities: Object.fromEntries(Object.entries(ENTITIES).map(([key, [field, label, name]]) => [key, { field, label, name }])),
     defaults: { period: 'all', compare: 'none' },
     glossary: GLOSSARY.map((g) => ({ term: g.term, match: [g.term.toLowerCase(), ...(g.match || [])], plain: g.plain })),
-    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
+    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each run recorded with record.py, in this environment’s storage, read through this package’s index.malloy.' } },
     pages: [
       // How it works is first, so it is the page #/ opens: the story before any number.
       page(HOW_IT_WORKS, 'How it works', howPage), page('overview', 'Overview', overview), page('quality', 'Quality', qualityPage, { lists: 'question' }), page('latency', 'Latency', latencyPage, { lists: 'query' }),

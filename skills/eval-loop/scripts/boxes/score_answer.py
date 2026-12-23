@@ -461,8 +461,7 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
               ctx: dict[str, Any]) -> values.Scorecard:
     from boxes import pin
     return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"),
-                 st.routes(ctx["routes_id"]) if ctx.get("routes_id") else
-                 pin.routes_for(st, ctx.get("set"), w, m.subject_id),
+                 pin.routes_for(st, ctx.get("set"), w, m.subject_id, named=ctx.get("routes_id")),
                  joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 
@@ -676,9 +675,40 @@ MODEL THE ANSWERER QUERIED (source, including docs):
 {model}"""
 
 
+# How much model text a judge is shown. It is the largest part of the prompt, it is paid for on every
+# judgement, and no two questions share it (it follows the question, so nothing of it is read from a cache).
+# A package longer than JUDGE_WHOLE_CHARS is shown as the sources this question is about, up to
+# JUDGE_MODEL_CHARS, which also keeps the prompt under Linux's cap on one argument.
+JUDGE_WHOLE_CHARS = 20_000
+JUDGE_MODEL_CHARS = 100_000
+
+
+def model_for_judge(files: dict[str, str], entry: str, about: str, partial: str | None = None,
+                    cap: int = JUDGE_MODEL_CHARS, whole: int = JUDGE_WHOLE_CHARS) -> str:
+    """The model text for one judgement: every file of the package (publisher_rest.served_model_files) when
+    they fit in `whole`. Else the sources `about` names (the question, the golden and the answer's queries;
+    those of the case's own file, `entry`, when it names none), with every source they join or are built on
+    while they fit in `cap` (model_parts.choose). What is left out is named, so the judge never reads its
+    absence as a gap in the model."""
+    import model_parts
+    if sum(map(len, files.values())) <= whole:
+        text, out = "\n\n".join(f"-- {p}\n{t}" for p, t in sorted(files.items())), []
+    else:
+        found = model_parts.pieces(files)
+        wanted = model_parts.named_in(found, about) or [n for p in found if p.file == entry for n in p.names]
+        shown = model_parts.choose(found, wanted, cap) or model_parts.split(found, cap)[0]
+        text = model_parts.render(found, shown)
+        out = model_parts.dropped(found, model_parts.declared(found), shown)
+    missing = "; ".join(x for x in (
+        f"{len(out)} source(s) this question does not name were left out: {', '.join(out[:40])}"
+        f"{', ...' if len(out) > 40 else ''}" if out else "", partial or "") if x)
+    return text + (f"\n\n(Not the whole model: {missing}. A definition you do not see here may be there: "
+                   f"never call it missing.)" if missing and text else "")
+
+
 # Phrases that only appear when the judge has talked itself into agreeing with
 # the answer. If one shows up under a no_match, the verdict contradicts its own
-# reasoning: score_rules.rejudge_reason asks two more judges, and in their
+# reasoning: score_rules.rejudge_reason asks again, and in the
 # tally this vote counts as unsure. Standing alone (--judge-once, or a rebuild
 # of a run that saved one vote) it reads as unsure.
 AGREEMENT = (
@@ -760,7 +790,7 @@ def parse_verdict(text: str) -> dict[str, Any]:
             "raw_verdict": raw, "contradicted": contradicted,
             # How a wrong answer was wrong, and how an unclear question was handled: the judge's words,
             # read by score_rules.try_outcome. Anything else is dropped.
-            **({"wrong_tag": tag} if tag in score_rules.WRONG_TAGS else {}),
+            **({"wrong_tag": tag} if tag in score_rules.WRONG_TAGS and tag != measure_rules.UNFINISHED else {}),
             **({"policy": policy} if policy in score_rules.POLICY_REPLIES else {}),
             "column_pairing": v.get("column_pairing"),
             "judge_doubt": gs, "judge_doubt_note": v.get("judge_doubt_note"),
@@ -1158,7 +1188,8 @@ def code_score(case: dict[str, Any], att: dict[str, Any],
 # says when, and score_rules.JUDGE_VOTES how many votes in all. Judging every
 # answer three times triples the judge's cost for the answers it was sure of;
 # judging only the unsure ones misses a sure verdict that flips, which the
-# previous-run comparison catches.
+# previous-run comparison catches. A vote that can no longer change the verdict is
+# not asked for (`votes_settled`).
 JUDGE_VOTES = score_rules.JUDGE_VOTES
 
 
@@ -1167,7 +1198,7 @@ VOTE_ONLY_KEYS = ("raw_verdict", "contradicted")
 
 
 def wants_rejudge(first: dict[str, Any], previous: str | None) -> str | None:
-    """score_rules.rejudge_reason: why a first vote needs two more, or None."""
+    """score_rules.rejudge_reason: why a first vote is not enough, or None."""
     return score_rules.rejudge_reason(first, previous)
 
 
@@ -1201,6 +1232,16 @@ def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
     out.pop("judge_cost_estimated_usd", None)
     guess = sum((v.get("judge_cost_estimated_usd") or 0) for v in votes)
     return {**out, "judge_cost_estimated_usd": guess} if guess else out
+
+
+def votes_settled(votes: list[dict[str, Any]]) -> bool:
+    """Whether the votes still to come cannot change what `tally_votes` says: more than half of all
+    JUDGE_VOTES already agree, and one of those was sure enough to stand."""
+    said = ["needs_human" if v.get("contradicted") else v.get("raw_verdict") for v in votes]
+    best = max(set(said), key=said.count)
+    sure = any(not isinstance(v.get("confidence"), int) or v["confidence"] > score_rules.UNSURE_CONFIDENCE
+               for v, s in zip(votes, said) if s == best)
+    return best is not None and said.count(best) * 2 > JUDGE_VOTES and (sure or best == "needs_human")
 
 
 def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
@@ -1295,6 +1336,13 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     hits = veto_hits(case, att)
     if hits:
         return vetoed(hits)
+
+    # The answerer promised an answer and stopped, on its second attempt too. Not right, so it stays in the
+    # pass rate, under a tag of its own; no judge is paid to read that nothing was written.
+    if att.get("unfinished"):
+        return {"verdict": "no_match", "wrong_tag": measure_rules.UNFINISHED, "confidence": None, "scorer": "code",
+                "reason": f"{measure_rules.UNFINISHED}: the turn ended before the answer was written",
+                "judge_votes": None, "judge_agree": None}
 
     if a.rebuild and not a.rejudge:
         saved = votes_of(reply_texts(art / case["qid"]) if replies is None else replies)
@@ -1395,7 +1443,11 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
         if not why:
             return {**first, "scorer": "llm",
                     "judge_votes": first.get("raw_verdict"), "judge_agree": None}
-        votes = [first] + [one_vote(n) for n in range(2, JUDGE_VOTES + 1)]
+        votes = [first]
+        for n in range(2, JUDGE_VOTES + 1):
+            if votes_settled(votes):
+                break
+            votes.append(one_vote(n))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return {**tally_votes(votes), "scorer": "llm", "rejudge_reason": why}

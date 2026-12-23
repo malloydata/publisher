@@ -13,6 +13,11 @@ over two different case sets is not a flip table. To compare a targeted run with
 the same cases of a stored full run, name them: `--set <set> --slice <name>` (or
 `--tag`) limits both runs to that slice's qids first.
 
+The agent that conducts a run reads this output, so a held-out question (split
+holdout or test) is counted in every number and never named, and its queries are
+not shown. Which ones are held out is read from `--set`, else from each run's
+own run.json (`heldOut`). With neither, no case is named: pass `--set`.
+
 A case counts only where both runs scored the same question against the same
 golden: its `question_sha` and `golden_revision` must match. One that differs
 is set aside and listed, never counted as a flip. So editing one case's key
@@ -41,7 +46,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import ledger  # noqa: E402
@@ -55,6 +60,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from boxes.score_rules import FAIL, PASS, UNSURE, outcome, passed  # noqa: E402,F401
 from boxes.score_rules import counts  # noqa: E402
 from boxes import compare_rules  # noqa: E402
+
+
+def held_out(args: argparse.Namespace) -> frozenset[str] | None:
+    """The held-out questions of the runs compared, or None when neither the set nor the runs say."""
+    if args.set_dir:
+        return frozenset(c["qid"] for c in ledger.read_cases(args.set_dir) if ledger.is_held_out(c))
+    said = [config(r).get("heldOut") for r in (args.a, args.b, getattr(args, "b2", None)) if r]
+    return None if None in said else frozenset(q for qs in said for q in qs)
+
+
+def namer(held: frozenset[str] | None) -> Callable[..., list[str]]:
+    """Which questions a line may name: `names(qids, each)` words each working one, then counts the rest."""
+    def names(qids: Iterable[str], each: Callable[[str], str] = str) -> list[str]:
+        qids = list(qids)
+        shown = [] if held is None else [q for q in qids if q not in held]
+        n = len(qids) - len(shown)
+        return [each(q) for q in shown] + ([f"{n} not named: pass --set to name the working ones" if held is None
+                                            else f"{n} held out"] if n else [])
+    return names
 
 
 def verdicts(run: Path) -> dict[str, dict[str, Any]]:
@@ -213,7 +237,7 @@ def pin_report(ca: dict, cb: dict) -> list[str]:
 
 
 def completeness_note(ca: dict, cb: dict, la: str, lb: str,
-                      A: dict, B: dict) -> int:
+                      A: dict, B: dict, names: Callable[..., list[str]] = namer(frozenset())) -> int:
     """Say which cases one arm excluded and the other scored. Never refuses.
 
     This REPLACED a refusal, and the refusal was wrong. It rested on the claim
@@ -254,7 +278,7 @@ def completeness_note(ca: dict, cb: dict, la: str, lb: str,
             tally[why_q] = tally.get(why_q, 0) + 1
         why = ", ".join(f"{n} {k}" for k, n in sorted(tally.items()))
         print(f"\n  ! {label} left {len(excluded)} case(s) unscored that "
-              f"the other arm scored ({why}): {', '.join(excluded)}")
+              f"the other arm scored ({why}): {', '.join(names(excluded))}")
         print("    They are out of the flips above, so the comparison holds.")
         if tally.get("truncated"):
             print("    An attempt truncates BECAUSE it ran long, so the "
@@ -422,7 +446,8 @@ def calibration_block(ca: dict, cb: dict, la: str, lb: str, pa: int, pb: int,
 
 
 def targeted_report(args: argparse.Namespace, A: dict, B: dict,
-                    la: str, lb: str, C: dict | None = None) -> None:
+                    la: str, lb: str, C: dict | None = None,
+                    names: Callable[..., list[str]] = namer(frozenset())) -> None:
     """Judge a targeted fix on the cases it aimed at, not on the set total.
 
     The set-total flip count is the right instrument for a broad change and the
@@ -435,17 +460,18 @@ def targeted_report(args: argparse.Namespace, A: dict, B: dict,
     """
     raw = args.targets
     path = Path(raw)
-    names = (path.read_text().split() if path.exists()
+    given = (path.read_text().split() if path.exists()
              else [t.strip() for t in raw.split(",")])
-    targets = [t for t in names if t]
+    targets = [t for t in given if t]
 
     unknown = [t for t in targets if t not in A]
     if unknown:
-        print(f"\nnot in the run: {', '.join(unknown)}")
+        print(f"\nnot in the run: {', '.join(names(unknown))}")
     targets = [t for t in targets if t in A]
 
     print(f"\ntargeted cases ({len(targets)})\n{'-' * 22}")
     fixed = still = broke = 0
+    marks: dict[str, str] = {}
     for q in targets:
         was, now = A[q]["passed"], B[q]["passed"]
         if was is False and now:
@@ -459,7 +485,9 @@ def targeted_report(args: argparse.Namespace, A: dict, B: dict,
             mark = "BROKE"
         else:
             mark = "was already passing"
-        print(f"  {mark:<20} {q}  ({A[q]['verdict']} -> {B[q]['verdict']})")
+        marks[q] = f"{mark:<20} {q}  ({A[q]['verdict']} -> {B[q]['verdict']})"
+    for line in names(targets, marks.get):
+        print(f"  {line}")
     print(f"\n  {fixed} fixed, {still} still failing, {broke} broken")
 
     other = [q for q in A if q not in targets]
@@ -469,9 +497,9 @@ def targeted_report(args: argparse.Namespace, A: dict, B: dict,
 
     print(f"\nuntargeted cases ({len(other)})\n{'-' * 22}")
     print(f"  {o_flips} flipped  ({len(o_better)} better, {len(o_worse)} worse)")
-    for q in o_worse:
+    for q in names(o_worse):
         print(f"    worse:  {q}")
-    for q in o_better:
+    for q in names(o_better):
         print(f"    better: {q}")
 
     band = args.noise_band
@@ -513,19 +541,19 @@ def targeted_report(args: argparse.Namespace, A: dict, B: dict,
               f"\n{'-' * 22}")
         if repro_worse:
             print(f"  {len(repro_worse)} REGRESSED IN BOTH post arms -- not noise:")
-            for q in repro_worse:
+            for q in names(repro_worse):
                 print(f"    {q}")
         else:
             print("  no untargeted case broke in both post arms")
         if repro_better:
             print(f"  {len(repro_better)} improved in both arms (an unclaimed win):")
-            for q in repro_better:
+            for q in names(repro_better):
                 print(f"    {q}")
         one_armed = sorted((set(o_worse) | set(o_better))
                            - set(repro_worse) - set(repro_better))
         if one_armed:
             print(f"  {len(one_armed)} flipped in one arm only, so noise: "
-                  f"{', '.join(one_armed)}")
+                  f"{', '.join(names(one_armed))}")
         if repro_worse:
             print("\n  DO NOT ACCEPT on the band alone. The targets are fixed,"
                   "\n  but the change also causes a reproducible regression."
@@ -589,7 +617,11 @@ def retrieval_report(args: argparse.Namespace, la: str, lb: str, phases: list[An
         cases = [json.loads(x) for x in
                  (args.set_dir / "cases.jsonl").read_text().splitlines() if x.strip()]
         qids = slices.resolve(args.set_dir, cases, args.slice, args.tag)["qids"]
-    print("\n".join(fmt_compare(compare(A, B, qids), la, lb)))
+    c, names = compare(A, B, qids), namer(held_out(args))
+    for m in ("recall", "best_pick", "not_found"):
+        for way in ("lost", "gained"):
+            c[m][way] = [(names([k[0]])[0], *k[1:]) for k in c[m][way]]
+    print("\n".join(fmt_compare(c, la, lb)))
     return 0
 
 
@@ -667,7 +699,8 @@ def main() -> int:
                         "The flips are then not a measurement of the change; "
                         "say so wherever the number is quoted.")
     p.add_argument("--set", dest="set_dir", type=Path, default=None,
-                   help="the set directory; needed with --slice or --tag")
+                   help="the set directory; needed with --slice or --tag, and for runs that do not "
+                        "record which questions are held out")
     slices.add_arguments(p)
     p.add_argument("--latency-band", type=float, default=None,
                    help="for two query replays: a change under this fraction is noise")
@@ -688,6 +721,7 @@ def main() -> int:
         return retrieval_report(a_args, la, lb, phases)
     A, B = verdicts(a_args.a), verdicts(a_args.b)
     B2 = verdicts(a_args.b2) if a_args.b2 else None
+    names = namer(held_out(a_args))
     picked = None
     if a_args.slice or a_args.tag:
         if not a_args.set_dir:
@@ -700,8 +734,10 @@ def main() -> int:
         missing = restrict(runs, picked["qids"])
         if missing:
             print(f"a run did not score every case of the slice ({len(missing)}):")
-            for m in missing[:10]:
-                print(f"  {m}")
+            for label in runs:
+                gone = [m.split(": ", 1)[1] for m in missing if m.startswith(f"{label}: ")]
+                if gone:
+                    print(f"  {label}: {', '.join(names(gone[:10]))}")
             return 1
         print(f"limited to {picked['name'] or 'tags ' + ', '.join(picked['tags'])}: "
               f"{len(picked['qids'])} case(s)")
@@ -709,8 +745,8 @@ def main() -> int:
     moved = incomparable(A, B)
     if moved:
         print(f"set aside, the case changed between the runs ({len(moved)}):")
-        for q, why in moved.items():
-            print(f"  {q}: {why}")
+        for line in names(moved, lambda q: f"{q}: {moved[q]}"):
+            print(f"  {line}")
         for D in (A, B) + ((B2,) if B2 is not None else ()):
             for q in moved:
                 D.pop(q, None)
@@ -719,7 +755,7 @@ def main() -> int:
     if only_a or only_b:
         print(f"the runs do not cover the same cases: "
               f"{len(only_a)} only in {la}, {len(only_b)} only in {lb}")
-        for q in (only_a + only_b)[:10]:
+        for q in names((only_a + only_b)[:10]):
             print(f"  {q}")
         return 1
 
@@ -781,13 +817,12 @@ def main() -> int:
               "  these say what it IS.\n")
         # The verdicts and the query diff, never the judge's reason: it quotes
         # the golden, and the conductor reads this console.
-        for q in a_only + b_only:
-            print(f"  {q}\n     {la}: {A[q]['verdict']}  ->  "
-                  f"{lb}: {B[q]['verdict']}")
-            print(query_diff(A[q], B[q], la, lb))
+        for line in names(a_only + b_only, lambda q: f"{q}\n     {la}: {A[q]['verdict']}  ->  {lb}: "
+                                                     f"{B[q]['verdict']}\n{query_diff(A[q], B[q], la, lb)}"):
+            print(f"  {line}")
 
     if a_args.targets:
-        targeted_report(a_args, A, B, la, lb, B2)
+        targeted_report(a_args, A, B, la, lb, B2, names)
 
     cfg_a, cfg_b = config(a_args.a), config(a_args.b)
     for line in pin_report(cfg_a, cfg_b):
@@ -797,7 +832,7 @@ def main() -> int:
                               a_args.allow_retrieval_mismatch),
                retrieval_pins_gate(cfg_a, cfg_b, la, lb,
                                    a_args.allow_retrieval_mismatch))
-    completeness_note(cfg_a, cfg_b, la, lb, A, B)
+    completeness_note(cfg_a, cfg_b, la, lb, A, B, names)
 
     ca, cb = cost(a_args.a), cost(a_args.b)
     print(f"\ncost\n----")
