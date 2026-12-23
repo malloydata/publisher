@@ -30,7 +30,6 @@ import {
    primaryKeyOf,
    holdsZonedQuery,
    joinsZonedQuery,
-   overZonedQuery,
    ownStageZone,
    queryStageZone,
    queryTimezoneOf,
@@ -68,7 +67,13 @@ import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { type ModelConnectionInput } from "../../model/model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
-import { cutZonesOf, joinsCutDays, oneZone, queryCutZone } from "./cut_zones";
+import {
+   cutZonesOf,
+   joinsCutDays,
+   oneZone,
+   overZonedCut,
+   queryCutZone,
+} from "./cut_zones";
 import { fieldPathsIn } from "../reads/gate_paths";
 import { detachedNode, SourceMap } from "../text/source_map";
 import type { MaterializePlan } from "../domain/table_plans";
@@ -3139,7 +3144,7 @@ function ownZonedTruncations(
    const queryShaped = (def as { query?: unknown } | undefined)?.query;
    if (
       queryShaped === undefined ||
-      (!(queryTimezoneOf(def) ?? chainZone) && !overZonedQuery(def))
+      (!(queryTimezoneOf(def) ?? chainZone) && !overZonedCut(def))
    ) {
       return { leftOut: [], restated: truncated };
    }

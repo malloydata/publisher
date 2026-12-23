@@ -198,19 +198,30 @@ export function queryStageZone(
    return joinsZonedQuery(def) ? undefined : ownStageZone(def);
 }
 
-/**
- * Whether a query-shaped source runs over another query that computes in a
- * zone: it may pass through a truncation cut there, though it sets no zone
- * itself.
- */
-export function overZonedQuery(def: unknown): boolean {
-   const base = (def as { query?: { structRef?: unknown } } | undefined)?.query
-      ?.structRef as { query?: unknown } | null | undefined;
-   return base?.query !== undefined && anyTimezone(base);
-}
-
 /** {@link queryStageZone}, whatever a joined source's query computed in. */
 export function ownStageZone(
+   def: unknown,
+): { zone: string | undefined } | undefined {
+   const base = queryBaseOf(def) as
+      | { query?: unknown; type?: unknown }
+      | undefined;
+   return base?.query !== undefined || base?.type === "query_source"
+      ? undefined
+      : stagesZone(def);
+}
+
+/** The source a query-shaped source's query runs on, where written inline. */
+export function queryBaseOf(def: unknown): object | undefined {
+   const base = (def as { query?: { structRef?: unknown } } | undefined)?.query
+      ?.structRef;
+   return base !== null && typeof base === "object" ? base : undefined;
+}
+
+/**
+ * The one zone a query-shaped source's own stages run in, whatever its base
+ * is: {@link ownStageZone}, but for the truncations a query-shaped base cut.
+ */
+export function stagesZone(
    def: unknown,
 ): { zone: string | undefined } | undefined {
    const query = (
@@ -222,18 +233,8 @@ export function ownStageZone(
       const z = (x as { queryTimezone?: unknown } | null)?.queryTimezone;
       return typeof z === "string" && z !== "" ? z : undefined;
    };
-   const base = query?.structRef as
-      | { query?: unknown; type?: unknown }
-      | null
-      | undefined;
-   if (
-      base === null ||
-      typeof base !== "object" ||
-      base.query !== undefined ||
-      base.type === "query_source"
-   ) {
-      return undefined;
-   }
+   const base = queryBaseOf(def);
+   if (base === undefined) return undefined;
    const own = stages.map(zoneOf);
    const zones = own.filter((z) => z !== undefined) as (string | undefined)[];
    if (own.some((z) => z === undefined)) zones.push(zoneOf(base));

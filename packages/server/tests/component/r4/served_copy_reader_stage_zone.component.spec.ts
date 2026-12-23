@@ -211,6 +211,27 @@ source: rolled_join is raw extend {
   measure: n is count()
 }
 
+source: passed_paris is visits -> {
+  timezone: 'Europe/Paris'
+  group_by: id, visit_day
+} -> { timezone: 'Europe/Paris'; group_by: id, visit_day } extend { primary_key: id }
+source: passed_unzoned is visits -> { group_by: id, visit_day } extend { primary_key: id }
+#(materialize) name="inlined_passed_t" inline=["passed_paris"]
+source: inlined_passed is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: passed_paris on id = passed_paris.id
+}
+#(materialize) name="inlined_unzoned_t" inline=["passed_unzoned"]
+source: inlined_unzoned is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: passed_unzoned on id = passed_unzoned.id
+}
+#(materialize) name="joined_passed_t"
+source: joined_passed is raw extend {
+  timezone: 'Europe/Paris'
+  join_one: passed_paris on id = passed_paris.id
+} -> { timezone: 'Europe/Paris'; group_by: id, visit_day is passed_paris.visit_day }
+
 #(materialize) name="paired_t" inline=["visits"]
 source: paired is raw extend {
   primary_key: id
@@ -243,6 +264,26 @@ const ALL = "-> { select: * }";
 const CASES: [string, string, Outcome][] = [
    ["the issue's reader", `run: by_day ${ALL}`, "live"],
    ["a reader's select", `run: by_day_selected ${ALL}`, "live"],
+   [
+      "an inlined day passed on in the zone it was cut in",
+      "run: inlined_passed -> { timezone: 'Europe/Paris'; group_by: id, passed_paris.visit_day }",
+      "table",
+   ],
+   [
+      "an inlined day passed on in one zone, read in another",
+      "run: inlined_passed -> { timezone: 'UTC'; group_by: id, passed_paris.visit_day }",
+      "live",
+   ],
+   [
+      "an inlined day passed on in another zone than it was cut in",
+      "run: inlined_unzoned -> { timezone: 'Europe/Paris'; group_by: id, passed_unzoned.visit_day }",
+      "live",
+   ],
+   [
+      "a joined day passed on in the zone it was cut in",
+      "run: joined_passed -> { timezone: 'Europe/Paris'; group_by: id, visit_day }",
+      "table",
+   ],
    [
       "a stored query that passes on another query's day",
       "run: passed_day -> { select: * }",

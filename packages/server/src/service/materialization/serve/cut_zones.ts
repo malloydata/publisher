@@ -10,9 +10,10 @@
 
 import {
    anyTimezone,
-   ownStageZone,
+   queryBaseOf,
    reachedJoins,
    sameZone,
+   stagesZone,
 } from "../../model/ir/compiled_model";
 import { activeName } from "../../model/ir/fields";
 import { fieldPathsIn } from "../reads/gate_paths";
@@ -73,10 +74,24 @@ export function queryCutZone(source: unknown): CutZone {
    const { query } = source as Source;
    if (query === undefined) return undefined;
    if (!anyTimezone(query)) return { zone: undefined };
+   const base = queryBaseOf(source);
    return oneZone([
-      ownStageZone(source),
+      stagesZone(source),
+      ...(base && cutsDays(base) ? [queryCutZone(base)] : []),
       ...reachedJoins(query).flatMap(joinCutZones),
    ]);
+}
+
+/**
+ * Whether a query-shaped source runs over another query whose days were cut
+ * in a zone other than UTC, or not in one: it may pass one on, though it sets
+ * no zone itself.
+ */
+export function overZonedCut(source: unknown): boolean {
+   const base = queryBaseOf(source);
+   if (!base || !cutsDays(base)) return false;
+   const cut = queryCutZone(base);
+   return cut === undefined || !sameZone(cut.zone, undefined);
 }
 
 /** Whether a query-shaped source's query reaches a join that holds a cut day. */
@@ -93,9 +108,14 @@ function joinCutZones(source: unknown): CutZone[] {
    const from = source as Source;
    const fields = fieldsOf(from);
    return [
-      ...(fields.some((f) => isCut(from, f)) ? [queryCutZone(from)] : []),
+      ...(cutsDays(from) ? [queryCutZone(from)] : []),
       ...fields.filter((f) => f.join !== undefined).flatMap(joinCutZones),
    ];
+}
+
+/** Whether a query-shaped source's own query outputs a truncation. */
+function cutsDays(source: Source): boolean {
+   return fieldsOf(source).some((f) => isCut(source, f));
 }
 
 /** Whether `field` is a truncation `source`'s own query outputs. */
