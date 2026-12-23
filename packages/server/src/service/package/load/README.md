@@ -63,6 +63,10 @@ exports nothing: `build.ts` bundles it as its own entry,
   package's invalid annotations refuse, decided in the worker so the main
   thread never hydrates a package only to refuse it. Its text matches the
   main thread's load gate.
+- **Binding check** ([`run_binding_check.ts`](./run_binding_check.ts)). The
+  job that holds a version's inputs to its contract. A load returns what each
+  input is bound to (`reads`); the job reads those on the main thread and
+  compiles no model, so it holds no worker.
 - **Binding check reads** ([`check_reads.ts`](./check_reads.ts),
   [`answered_elsewhere.ts`](./answered_elsewhere.ts)). The read bounds of the
   input binding check: what a read cut short by the deadline leaves unknown,

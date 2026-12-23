@@ -30,17 +30,22 @@ export function contractConfig(
    config: MalloyConfig,
    contract: VersionContract,
 ): MalloyConfig {
-   const schemas = new ContractSchemas(contract);
+   const answer = contractAnswers(contract);
    const answering = new MalloyConfig({ connections: {} });
    answering.wrapConnections(() => ({
       lookupConnection: async (name?: string) =>
-         answeringFrom(
-            schemas,
-            await config.connections.lookupConnection(name),
-         ),
+         answer(await config.connections.lookupConnection(name)),
    }));
    carryExtractBinder(config, answering);
    return answering;
+}
+
+/** A connection as a compile against `contract` reads it: what {@link contractConfig} wraps each in. */
+export function contractAnswers(
+   contract: VersionContract,
+): (connection: Connection) => Connection {
+   const schemas = new ContractSchemas(contract);
+   return (connection) => answeringFrom(schemas, connection);
 }
 
 type TableAnswer = {

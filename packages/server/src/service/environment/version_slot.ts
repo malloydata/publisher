@@ -187,6 +187,10 @@ interface VersionSlotInputs<C extends object = object> {
    recheck?: {
       /** The re-check a second joins. */
       running?: Promise<C>;
+      /** The running one is a background check, which never loads the version. */
+      background?: true;
+      /** Something asked for a check since the running one read. */
+      again?: true;
       /** The verdicts of the copy it replaces, kept by the load. */
       previous?: { verdicts: ReadonlyMap<string, InputVerdict> | undefined };
       /** A query's warehouse rejection started it. */

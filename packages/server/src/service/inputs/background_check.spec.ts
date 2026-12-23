@@ -1,0 +1,393 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * When a published version's inputs are checked (docs/inputs.md, §4): in
+ * the background once it serves, on a reload and after a connection edit;
+ * and what the store keeps of the check, which the next load starts from.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import type { EnvironmentStore } from "../server_root/environment_store";
+import { PackageController } from "../../controller/package.controller";
+import type {
+   ResourceRepository,
+   VersionContractStore,
+} from "../../storage/DatabaseInterface";
+import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import { inputChecksSettled } from "../../test_helpers/input_checks";
+import { testRetrieval } from "../../test_helpers/test_retrieval";
+import { pollUntil } from "../../test_helpers/poll";
+import {
+   usePackageLoadPool,
+   writePackageFiles,
+} from "../../test_helpers/temp_package";
+import {
+   disposeTempStorage,
+   openTempStorage,
+} from "../../test_helpers/temp_storage";
+import { parsePackageName, VersionRef } from "../core/identity";
+import { Environment } from "../environment/environment";
+import { Package } from "../package/package";
+import { getPackageLoadPool } from "../package/load/package_load_pool";
+import * as bindingCheck from "../package/load/run_binding_check";
+import { decodeCheckState } from "./check_state";
+
+usePackageLoadPool();
+
+const ENV_ID = "env-1";
+const PKG = "sales";
+const V = "1.0.0";
+const AS_PUBLISHED = "id,label,extra\n1,a,x\n";
+const COLUMN_GONE = "id,label\n1,a\n";
+
+let root: string;
+let envPath: string;
+let db: DuckDBConnection;
+let repo: ResourceRepository;
+let store: VersionContractStore;
+const opened: Environment[] = [];
+
+beforeEach(async () => {
+   ({ root, envPath, db, repo } = await openTempStorage("background-check-", {
+      id: ENV_ID,
+      name: "testEnv",
+   }));
+   store = repo as VersionContractStore;
+});
+
+afterEach(async () => {
+   for (const env of opened.splice(0)) await env.closeAllConnections();
+   await disposeTempStorage({ db, root });
+});
+
+/** A server's environment over the same store: a second one is a restart. */
+async function server(): Promise<Environment> {
+   const env = await Environment.create("testEnv", envPath, []);
+   env.bindVersions(repo, ENV_ID, {
+      downloaderFor: (_packageName, location) => async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      contracts: store,
+   });
+   opened.push(env);
+   return env;
+}
+
+/** Publish the version, its table as the contract says, and stop that server. */
+async function published(): Promise<void> {
+   const dir = path.join(root, "source");
+   writePackageFiles(
+      dir,
+      {
+         "data/t.csv": AS_PUBLISHED,
+         "model.malloy": "source: t is duckdb.table('data/t.csv')\n",
+      },
+      { manifest: { name: PKG, version: V } },
+   );
+   const env = await server();
+   await env.getVersionService()!.publish(
+      PKG,
+      async (stagingPath) => {
+         await fs.promises.cp(dir, stagingPath, { recursive: true });
+      },
+      { sourceLocation: dir, promotion: "on-publish" },
+   );
+   await inputChecksSettled(env, PKG, V);
+   await env.closeAllConnections();
+}
+
+/** Write the table the version reads. */
+function table(text: string): void {
+   fs.writeFileSync(path.join(envPath, PKG, V, "data", "t.csv"), text);
+}
+
+/** The version as its first request finds it: loaded, whatever its check has found. */
+function load(env: Environment): Promise<Package> {
+   return env.getPackage(parsePackageName(PKG), false, {
+      versionId: VersionRef.parse(V),
+   });
+}
+
+async function stored() {
+   const row = await store.getVersionInputChecks(ENV_ID, PKG, V);
+   return row && decodeCheckState(row.checkState);
+}
+
+/** Holds every check of inputs until `release`. */
+function heldChecks() {
+   const original = bindingCheck.runBindingCheck;
+   let release!: () => void;
+   const gate = new Promise<void>((resolve) => (release = resolve));
+   const spy = spyOn(bindingCheck, "runBindingCheck").mockImplementation(
+      async (job) => {
+         await gate;
+         return original(job);
+      },
+   );
+   return { spy, release };
+}
+
+/** A check that could read none of the version's inputs. */
+function unfinishedChecks() {
+   const original = bindingCheck.runBindingCheck;
+   return spyOn(bindingCheck, "runBindingCheck").mockImplementation((job) =>
+      original({ ...job, deadline: performance.now() - 1 }),
+   );
+}
+
+describe("a published version loaded after a restart", () => {
+   it("serves before its check ends, refuses new drift once it does, and from the first answer after the next restart", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         expect(loaded.refusedInputCount()).toBe(0);
+         expect(loaded.getInputFindings()).toEqual([]);
+         release();
+         await inputChecksSettled(env, PKG, V);
+         // The same copy: the check loaded nothing.
+         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(loaded);
+         expect(loaded.refusedInputCount()).toBe(1);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+      expect((await stored())?.verdicts?.map((v) => v.verdict)).toEqual([
+         "refused",
+      ]);
+      await env.closeAllConnections();
+
+      const held = heldChecks();
+      try {
+         const restarted = await load(await server());
+         expect(restarted.refusedInputCount()).toBe(1);
+         expect(restarted.getInputFindings().map((f) => f.code)).toContain(
+            "load-type-field-missing",
+         );
+      } finally {
+         held.release();
+         held.spy.mockRestore();
+      }
+   });
+
+   it("heals what the stored check refused once a check passes, and stores that", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const first = await server();
+      await load(first);
+      await inputChecksSettled(first, PKG, V);
+      await first.closeAllConnections();
+      table(AS_PUBLISHED);
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect(loaded.refusedInputCount()).toBe(0);
+      expect((await stored())?.findings).toEqual([]);
+   });
+
+   it("keeps the stored refusal when its check cannot finish, and checks again until one does", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const first = await server();
+      await load(first);
+      await inputChecksSettled(first, PKG, V);
+      await first.closeAllConnections();
+      table(AS_PUBLISHED);
+
+      const env = await server();
+      Object.assign(env as unknown as Record<string, number>, {
+         refusedRecheckBaseMs: 50,
+         refusedRecheckMaxMs: 50,
+      });
+      const unfinished = unfinishedChecks();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      try {
+         expect(loaded.refusedInputCount()).toBe(1);
+         expect(loaded.getInputFindings().map((f) => f.code)).toContain(
+            "load-check-incomplete",
+         );
+         expect((await stored())?.verdicts?.map((v) => v.verdict)).toEqual([
+            "refused",
+         ]);
+      } finally {
+         unfinished.mockRestore();
+      }
+      // The timer's check reads the table, back as published.
+      expect(
+         await pollUntil(() => loaded.refusedInputCount() === 0, 20_000),
+      ).toBe(true);
+   }, 60_000);
+
+   it("retries a check that never finished though nothing is refused", async () => {
+      await published();
+      const env = await server();
+      Object.assign(env as unknown as Record<string, number>, {
+         refusedRecheckBaseMs: 50,
+         refusedRecheckMaxMs: 50,
+      });
+      const unfinished = unfinishedChecks();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      expect(loaded.inputCheckUnfinished()).toBe(true);
+      unfinished.mockRestore();
+      expect(
+         await pollUntil(() => !loaded.inputCheckUnfinished(), 20_000),
+      ).toBe(true);
+   }, 60_000);
+
+   it("starts from no check of other content, and none it cannot read", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const first = await server();
+      await load(first);
+      await inputChecksSettled(first, PKG, V);
+      await first.closeAllConnections();
+      const row = (await store.getVersionInputChecks(ENV_ID, PKG, V))!;
+      for (const damaged of [
+         { ...row, contentHash: "other" },
+         { ...row, checkState: "{" },
+      ]) {
+         const read = spyOn(store, "getVersionInputChecks").mockResolvedValue(
+            damaged,
+         );
+         const held = heldChecks();
+         try {
+            const env = await server();
+            expect((await load(env)).refusedInputCount()).toBe(0);
+            held.release();
+            await inputChecksSettled(env, PKG, V);
+            await env.closeAllConnections();
+         } finally {
+            held.release();
+            held.spy.mockRestore();
+            read.mockRestore();
+         }
+      }
+   });
+
+   it("loads and checks when the store of checks fails", async () => {
+      await published();
+      table(COLUMN_GONE);
+      const failing = [
+         spyOn(store, "getVersionInputChecks").mockRejectedValue(
+            new Error("store down"),
+         ),
+         spyOn(store, "putVersionInputChecks").mockRejectedValue(
+            new Error("store down"),
+         ),
+      ];
+      try {
+         const env = await server();
+         const loaded = await load(env);
+         await inputChecksSettled(env, PKG, V);
+         expect(loaded.refusedInputCount()).toBe(1);
+      } finally {
+         for (const spy of failing) spy.mockRestore();
+      }
+   });
+});
+
+describe("a loaded version", () => {
+   it("is checked after an edit of a connection it reads, and not of another", async () => {
+      await published();
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      table(COLUMN_GONE);
+      const edited = (name: string) =>
+         (
+            env as unknown as {
+               refreshBuildPlans(changed: ReadonlySet<string>): void;
+            }
+         ).refreshBuildPlans(new Set([name]));
+      edited("elsewhere");
+      await inputChecksSettled(env, PKG, V);
+      expect(loaded.refusedInputCount()).toBe(0);
+      edited("duckdb");
+      await inputChecksSettled(env, PKG, V);
+      expect(loaded.refusedInputCount()).toBe(1);
+   });
+
+   it("is checked again when a connection changes under a running check", async () => {
+      await published();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         expect(await pollUntil(() => spy.mock.calls.length === 1)).toBe(true);
+         (
+            env as unknown as {
+               refreshBuildPlans(changed: ReadonlySet<string>): void;
+            }
+         ).refreshBuildPlans(new Set(["duckdb"]));
+         table(COLUMN_GONE);
+         release();
+         await inputChecksSettled(env, PKG, V);
+         expect(spy.mock.calls.length).toBe(2);
+         expect(loaded.refusedInputCount()).toBe(1);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("is loaded again for a reload that waited on a background check, when only a load settles it", async () => {
+      await published();
+      const env = await server();
+      const { spy, release } = heldChecks();
+      try {
+         const loaded = await load(env);
+         expect(await pollUntil(() => spy.mock.calls.length === 1)).toBe(true);
+         spyOn(loaded, "checkNeedsLoad").mockReturnValue(true);
+         const reloaded = env.recheckVersion(PKG, V, "reload");
+         release();
+         expect(await reloaded).not.toBe(loaded);
+         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(
+            await reloaded,
+         );
+         await inputChecksSettled(env, PKG, V);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   });
+
+   it("is checked by a reload, which answers after the check, compiles nothing and takes no new column", async () => {
+      await published();
+      const env = await server();
+      const loaded = await load(env);
+      await inputChecksSettled(env, PKG, V);
+      const environments = {
+         publisherConfigIsFrozen: false,
+         getEnvironment: async () => env,
+      } as unknown as EnvironmentStore;
+      const controller = new PackageController(
+         environments,
+         testRetrieval(environments),
+      );
+      const reload = () =>
+         controller.reloadPackage("testEnv", PKG, "rest", VersionRef.parse(V));
+      const compiles = spyOn(getPackageLoadPool(), "loadPackage");
+      try {
+         table("id,label,extra,added\n1,a,x,y\n");
+         expect((await reload()).mode).toBe("unchanged");
+         expect(loaded.refusedInputCount()).toBe(0);
+         const t = loaded.getModel("model.malloy")?.getModelDef()?.contents
+            .t as { fields: { name: string }[] } | undefined;
+         expect(t?.fields.map((f) => f.name)).toEqual(["id", "label", "extra"]);
+         table(COLUMN_GONE);
+         expect((await reload()).mode).toBe("unchanged");
+         expect(loaded.refusedInputCount()).toBe(1);
+         expect(compiles).not.toHaveBeenCalled();
+         expect(env.getVersionService()!.cache.peek(PKG, V)).toBe(loaded);
+      } finally {
+         compiles.mockRestore();
+      }
+   });
+});

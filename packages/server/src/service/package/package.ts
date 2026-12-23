@@ -6,9 +6,12 @@ import type { LastCompile, ReadOutcome } from "../../storage/DatabaseInterface";
 import type { FetchedManifest } from "../materialization";
 import { rawTableFacts } from "./raw_table_facts";
 import { readableManifestLocation } from "../package_sources/https_fetch";
-import { recordInputCheckIncomplete } from "../inputs/inputs_metrics";
+import {
+   recordInputCheckDuration,
+   recordInputCheckIncomplete,
+} from "../inputs/inputs_metrics";
 import { inputKey } from "../model/ir/column_reads";
-import { coverVerdict } from "../inputs/verdict";
+import { coverVerdict, type InputCheckState } from "../inputs/verdict";
 import { settings } from "../../settings";
 import {
    bindingRecordPassedOver,
@@ -22,11 +25,21 @@ import {
    inputTypeUnchecked,
    nothingServable,
    inputCheckMode,
+   type CheckRead,
+   type FindingDraft,
    type LoadFinding,
 } from "../inputs/binding_check";
-import { contractConfig } from "../inputs/contract_config";
+import { contractAnswers, contractConfig } from "../inputs/contract_config";
+import {
+   contractIdentity,
+   ownVerdictOf,
+   verdictMap,
+} from "../inputs/check_state";
 import type { LoadInputsResult } from "./load/protocol";
-import { checkFileOf } from "../inputs/check_file";
+import {
+   runBindingCheck,
+   type BindingCheckResult,
+} from "./load/run_binding_check";
 import {
    refusedSourcesOf,
    verdictsOf,
@@ -80,6 +93,7 @@ import {
    ExtractBinder,
    extractBinderOf,
    type ExtractEnvironment,
+   type OriginCheck,
 } from "../extracts/extract_binding";
 import {
    plannedExtractGenerationBound,
@@ -782,11 +796,6 @@ export function importedFileOf(
    return undefined;
 }
 
-/**
- * What a load of a published version is told to compile against its stored
- * contract (docs/inputs.md, §8): the contract, the check's mode, and the
- * declared check file.
- */
 /** The handle keys of the inputs a check read, as {@link verdictsOf} takes them. */
 function checkedInputsOf(
    checked: readonly { connectionName: string; handle: string }[] | undefined,
@@ -796,18 +805,35 @@ function checkedInputsOf(
       : undefined;
 }
 
-function contractLoadRequest(
-   contract: VersionContract,
-): NonNullable<LoadPackageRequest["inputs"]> {
-   const checkFile = checkFileOf(contract);
-   return {
-      contract,
-      contractLargeColumns: settings.get("contractLargeColumns"),
-      ...(checkFile ? { checkFile } : {}),
-   };
+/**
+ * Whether a load checks its version's inputs before it answers: one held to a
+ * contract, unless the version was accepted before (`check: later`). Such a
+ * load still does when it adds the native types its contract lacks, since a
+ * table that changed adds none.
+ */
+function checksOnLoad(inputs: PackageLoadInputs | undefined): boolean {
+   if (!inputs?.contract) return false;
+   return (
+      inputs.check !== "later" ||
+      (inputs.completes === true &&
+         tablesLackingNativeTypes(inputs.contract).some(
+            (t) => !namesExtractAddress(t.table),
+         ))
+   );
 }
 
-/** See {@link Package.reloadAllModels}. */
+/** What {@link Package.readInputCheck} read. */
+export interface InputCheck {
+   /** The reads it was made for, by identity. */
+   reads: readonly CheckRead[];
+   /** Absent for a version with no contract. */
+   inputs?: BindingCheckResult;
+   /** Absent when no extract was described. */
+   extracts?: OriginCheck;
+   /** When it started, a `performance.now()` instant. */
+   started: number;
+}
+
 /** A reload's extract tier, as {@link BindingLifecycle.bindCompiled} takes it. */
 function extractsOf(options: ReloadAllModelsOptions): {
    extracts?: Record<string, ManifestEntry>;
@@ -926,15 +952,26 @@ export class Package implements LoadGatedPackage {
    private capturedContract = false;
    /** Whether this load read readings the contract it was handed lacked ({@link completeInputContract}). */
    private completedContract = false;
-   /**
-    * Whether a binding check has run on this copy: on its load when it was
-    * handed its contract, or on a later manifest bind when it captured it.
-    */
+   /** Whether a check's findings hold here: this copy's own, or the last one's it started from. */
    private inputsChecked = false;
    /** The inputs this copy's last check read, by handle key; undefined when it did not say. */
    private checkedInputs: ReadonlySet<string> | undefined;
-   /** The binding check's findings at this load. */
+   /**
+    * What the serving models read of each input: what a check reads. A new
+    * array each time the models are replaced, so a check started before is
+    * told from one of the models served now.
+    */
+   private inputReads: readonly CheckRead[] = [];
+   /** What is reported of the version's inputs: {@link standingFindings}, then {@link checkFindings}. */
    private inputFindings: LoadFinding[] = [];
+   /** What the load itself found (a refused model file, a contract it could not read), which no check re-reads. */
+   private standingFindings: LoadFinding[] = [];
+   /** What the last check found. */
+   private checkFindings: LoadFinding[] = [];
+   /** When the last check ended; undefined before the first. */
+   private inputsCheckedAt: string | undefined;
+   /** Whether a check has read what the models installed now are bound to. */
+   private inputsCheckedNow = false;
    /**
     * The `load-contract-unreadable` finding for the inputs of a handed
     * contract this release could not decode, which compile live: kept
@@ -948,10 +985,8 @@ export class Package implements LoadGatedPackage {
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
    private inputRecheck: (() => void) | undefined;
-   /** What a manifest bind's check tells of the verdicts it reached. */
-   private inputVerdictsChanged:
-      | ((verdicts: ReadonlyMap<string, InputVerdict> | undefined) => void)
-      | undefined;
+   /** Told when a bind installed new models, whose inputs are then checked. */
+   private inputReadsReplaced: (() => void) | undefined;
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -1762,10 +1797,7 @@ export class Package implements LoadGatedPackage {
             extracts
                ? {
                     packageName,
-                    environment: withContractExtractSchemas(
-                       extracts,
-                       inputs?.contract,
-                    ),
+                    environment: withVersionExtracts(extracts, inputs),
                  }
                : undefined,
          );
@@ -2404,7 +2436,7 @@ export class Package implements LoadGatedPackage {
                  }
                : inputs?.contract
                  ? // Compiled against its stored contract (docs/inputs.md, §8).
-                   { inputs: contractLoadRequest(inputs.contract) }
+                   { inputs: { contract: inputs.contract } }
                  : {}),
             adoptExtracts: true,
          }),
@@ -2620,40 +2652,28 @@ export class Package implements LoadGatedPackage {
       pkg.inputs = inputs?.contract
          ? { contract: inputs.contract }
          : outcome.inputs;
+      pkg.inputReads = outcome.inputs?.reads ?? [];
       pkg.capturedContract = outcome.inputs?.contract !== undefined;
-      pkg.inputsChecked = !pkg.capturedContract;
       pkg.compile = failedRead
          ? { result: "unread", finishedAt: detectedAt }
          : modelRefusals.length > 0
            ? failedCompile(findingLines(modelRefusals))
            : { result: "succeeded", finishedAt: detectedAt };
       pkg.compiledFromContract = outcome.compiledFromContract === true;
-      pkg.checkedInputs = checkedInputsOf(outcome.inputs?.checked);
       // The binding check's findings (docs/inputs.md, §4), and each model
       // file the load refused: reported on the load's answer and /status.
       pkg.findingPhase = inputs?.phase ?? "load";
-      pkg.inputFindings = [
-         ...modelRefusals,
-         ...(outcome.inputs?.findings ?? []).map((draft) =>
-            finishFinding(
-               draft,
-               {
-                  environment: environmentName,
-                  package: packageName,
-                  versionId,
-               },
-               detectedAt,
-               pkg.findingPhase,
-            ),
-         ),
-      ];
+      pkg.standingFindings = [...modelRefusals];
+      pkg.checkFindings = (outcome.inputs?.findings ?? []).map((draft) =>
+         pkg.finished(draft, detectedAt),
+      );
       // A contract that could not be read (docs/inputs.md, decided
       // 2026-12-12): the version compiles live and nothing is checked.
       if (inputs?.uncheckedTypes?.length) {
          // The contract was refused for a declared type the check cannot
          // declare: say which, not only that it is unreadable.
          for (const unchecked of inputs.uncheckedTypes) {
-            pkg.inputFindings.push(
+            pkg.standingFindings.push(
                finishFinding(
                   inputTypeUnchecked(unchecked),
                   {
@@ -2667,7 +2687,7 @@ export class Package implements LoadGatedPackage {
             );
          }
       } else if (inputs?.contractAbsent !== undefined) {
-         pkg.inputFindings.push(
+         pkg.standingFindings.push(
             finishFinding(
                contractAbsent(inputs.contractAbsent),
                {
@@ -2695,9 +2715,9 @@ export class Package implements LoadGatedPackage {
             detectedAt,
             pkg.findingPhase,
          );
-         pkg.inputFindings.push(pkg.skippedInputsFinding);
+         pkg.standingFindings.push(pkg.skippedInputsFinding);
       } else if (inputs?.unreadable !== undefined) {
-         pkg.inputFindings.push(
+         pkg.standingFindings.push(
             finishFinding(
                contractUnreadable(inputs.unreadable),
                {
@@ -2710,17 +2730,13 @@ export class Package implements LoadGatedPackage {
             ),
          );
       }
-      recordInputCheckIncomplete(incompleteInputCount(pkg.inputFindings));
-      pkg.applyInputVerdicts(inputs?.previousVerdicts, detectedAt);
-      // An `info` finding (a column the table gained) is no mismatch.
-      const mismatches = pkg.inputFindings.filter((f) => f.severity !== "info");
-      if (mismatches.length > 0) {
-         logger.warn("A published version's inputs do not match its contract", {
-            packageName,
-            versionId,
-            mode: inputCheckMode(),
-            codes: [...new Set(mismatches.map((f) => f.code))],
-         });
+      if (checksOnLoad(inputs)) {
+         enterLoadPhase("checking the version's inputs");
+         const check = await pkg.readInputCheck({ extracts: false });
+         pkg.installCheckState(inputs?.lastCheck, inputs?.previousVerdicts);
+         pkg.applyInputCheck(check, new Date(), pkg.findingPhase, "load");
+      } else {
+         pkg.installCheckState(inputs?.lastCheck, inputs?.previousVerdicts);
       }
       if (outcome.inputs?.captureError !== undefined) {
          logger.warn("A published version's input contract was not captured", {
@@ -3038,30 +3054,249 @@ export class Package implements LoadGatedPackage {
       );
    }
 
+   /** `draft` as this copy reports it. */
+   private finished(draft: FindingDraft, at: Date): LoadFinding {
+      return finishFinding(
+         draft,
+         {
+            environment: this.environmentName,
+            package: this.packageName,
+            versionId: this.getVersionId(),
+         },
+         at,
+         this.findingPhase,
+      );
+   }
+
    /**
-    * Set each input's verdict from this copy's findings (docs/inputs.md, §3):
-    * under enforce, an input whose check fails is refused, and its sources
-    * with it. Under observe nothing is refused. `previous` is the verdicts
-    * the copy this one replaces held, which a check that did not finish
-    * keeps.
+    * Start from what the version's last check found (docs/inputs.md, §4), so
+    * drift it found is refused from the first answer. With none, from
+    * `previous`, the verdicts an earlier copy held.
     */
-   private applyInputVerdicts(
+   private installCheckState(
+      last: InputCheckState | undefined,
+      previous: ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      const contract = this.inputs?.contract;
+      const at = new Date(last?.checkedAt ?? Date.now());
+      if (contract && last && last.contract === contractIdentity(contract)) {
+         this.checkFindings = last.findings;
+         this.checkedInputs = last.checked && new Set(last.checked);
+         this.inputsChecked = last.checked !== undefined;
+         this.inputsCheckedAt = last.checkedAt;
+         this.installInputFindings(
+            previous,
+            at,
+            last.verdicts && verdictMap(last.verdicts),
+         );
+         return;
+      }
+      // Nothing checked against this contract: each input keeps the verdict
+      // it had, when it had one.
+      if (contract && previous) {
+         this.inputsChecked = true;
+         this.checkedInputs = new Set();
+      }
+      this.installInputFindings(previous, at);
+   }
+
+   /**
+    * What the version's inputs, and its extracts' origins unless
+    * `extracts` is false, hold now (docs/inputs.md, §4). Compiles no model
+    * and changes nothing: {@link applyInputCheck} installs it. Never throws
+    * for what it could not read.
+    */
+   public async readInputCheck(
+      options: { extracts?: boolean } = {},
+   ): Promise<InputCheck> {
+      const reads = this.inputReads;
+      const contract = this.inputs?.contract;
+      const binder = extractBinderOf(this.malloyConfig);
+      const started = performance.now();
+      const [inputs, extracts] = await withPackageSandboxUse(
+         { upkeep: true },
+         () =>
+            Promise.all([
+               contract
+                  ? runBindingCheck({
+                       packageName: this.packageName,
+                       contract,
+                       reads,
+                       connections: this.malloyConfig.connections,
+                       nativeTypes: (tables) =>
+                          this.readUpstreamSchemasNow(tables),
+                       ...(binder
+                          ? {
+                               extractTarget: async (name, path) => {
+                                  const schema =
+                                     await binder.boundGenerationSchema(
+                                        name,
+                                        path,
+                                     );
+                                  return schema && { schema };
+                               },
+                            }
+                          : {}),
+                       contractLargeColumns: settings.get(
+                          "contractLargeColumns",
+                       ),
+                       deadline:
+                          started + settings.get("packageLoad.jobTimeoutMs"),
+                    })
+                  : undefined,
+               options.extracts === false
+                  ? undefined
+                  : binder?.describeOrigins(),
+            ]),
+      );
+      return { reads, inputs, extracts, started };
+   }
+
+   /**
+    * Install what `check` found, in one step: its findings replace the last
+    * check's and its verdicts follow them, and an input it did not finish
+    * keeps the verdict it had. False, and nothing is installed, when the
+    * models it read for are no longer the ones served.
+    */
+   public applyInputCheck(
+      check: InputCheck,
+      at: Date,
+      phase: "load" | "query",
+      trigger: "load" | "recheck",
+   ): boolean {
+      if (check.reads !== this.inputReads) return false;
+      this.findingPhase = phase;
+      this.inputsCheckedNow = true;
+      if (check.extracts) {
+         extractBinderOf(this.malloyConfig)?.holdOriginFindings(check.extracts);
+      }
+      this.inputsCheckedAt = at.toISOString();
+      if (check.inputs) {
+         this.checkFindings = check.inputs.findings.map((draft) =>
+            this.finished(draft, at),
+         );
+         this.checkedInputs = checkedInputsOf(check.inputs.checked);
+         this.inputsChecked = true;
+         this.installInputFindings(undefined, at);
+         recordInputCheckDuration(
+            trigger,
+            (performance.now() - check.started) / 1000,
+         );
+         recordInputCheckIncomplete(incompleteInputCount(this.checkFindings));
+      }
+      // An `info` finding (a column the table gained) is no mismatch.
+      const mismatches = this.checkFindings.filter(
+         (f) => f.severity !== "info",
+      );
+      if (mismatches.length > 0) {
+         logger.warn("A published version's inputs do not match its contract", {
+            packageName: this.packageName,
+            versionId: this.getVersionId(),
+            mode: inputCheckMode(),
+            codes: [...new Set(mismatches.map((f) => f.code))],
+         });
+      }
+      return true;
+   }
+
+   /**
+    * What this copy's last check found, for the store to keep and the next
+    * load to start from; undefined before the first check. Never a refusal
+    * only a host's binding record set.
+    */
+   public inputCheckState(): InputCheckState | undefined {
+      if (this.inputsCheckedAt === undefined) return undefined;
+      const contract = this.inputs?.contract;
+      return {
+         checkedAt: this.inputsCheckedAt,
+         findings: this.checkFindings,
+         extracts:
+            extractBinderOf(this.malloyConfig)?.originFindingsByAddress() ?? {},
+         ...(contract && this.inputsChecked
+            ? {
+                 contract: contractIdentity(contract),
+                 checked: [
+                    ...(this.checkedInputs ??
+                       contract.inputs.map((i) =>
+                          inputKey(i.connectionName, i.handle),
+                       )),
+                 ],
+              }
+            : {}),
+         ...(this.inputVerdicts
+            ? { verdicts: [...this.inputVerdicts.values()].map(ownVerdictOf) }
+            : {}),
+      };
+   }
+
+   /** Whether a check has read what this copy's models, and its extracts, are bound to, so none need start. */
+   public inputsAreChecked(): boolean {
+      return (
+         this.inputsCheckedNow &&
+         extractBinderOf(this.malloyConfig)?.originsUnchecked() !== true
+      );
+   }
+
+   /** The connections a check of this copy reads. */
+   public checkedConnections(): ReadonlySet<string> {
+      return new Set([
+         ...this.inputReads.map((r) => r.connectionName),
+         ...(extractBinderOf(this.malloyConfig)?.originConnections() ?? []),
+      ]);
+   }
+
+   /**
+    * Whether checking this copy again needs it loaded again first: it
+    * compiled some of its inputs live, or with a model file refused or an
+    * extract's origin unread, which no check of its inputs settles.
+    */
+   public checkNeedsLoad(): boolean {
+      return (
+         !this.inputs?.contract ||
+         this.leftContractInputsOut() ||
+         this.upstreamTypesUnread.length > 0 ||
+         this.refusedModelCount() > 0 ||
+         extractBinderOf(this.malloyConfig)?.shapesUndecided() === true
+      );
+   }
+
+   /** Whether the last check could not read all it checks: it is run again until it does. */
+   public inputCheckUnfinished(): boolean {
+      return (
+         this.checkFindings.some((f) => f.code === "load-check-incomplete") ||
+         extractBinderOf(this.malloyConfig)?.originsUnread() === true
+      );
+   }
+
+   /**
+    * Report the load's findings and the last check's, and set each input's
+    * verdict from them (docs/inputs.md, §3): under enforce, an input whose
+    * check fails is refused, and its sources with it. Under observe nothing
+    * is refused. `previous` is the verdicts an earlier copy held, which an
+    * input not finished keeps; `held`, verdicts already reached, taken as
+    * they are.
+    */
+   private installInputFindings(
       previous: ReadonlyMap<string, InputVerdict> | undefined,
       at: Date,
+      held?: ReadonlyMap<string, InputVerdict>,
    ): void {
+      this.inputFindings = [...this.standingFindings, ...this.checkFindings];
       const contract = this.inputs?.contract;
       if (!contract || !this.inputsChecked || inputCheckMode() !== "enforce") {
          this.inputVerdicts = undefined;
          this.noteNothingServable(at);
          return;
       }
-      this.inputVerdicts = verdictsOf(
-         contract,
-         this.inputFindings,
-         previous ?? this.inputVerdicts,
-         at,
-         this.checkedInputs,
-      );
+      this.inputVerdicts = held
+         ? new Map(held)
+         : verdictsOf(
+              contract,
+              this.checkFindings,
+              previous ?? this.inputVerdicts,
+              at,
+              this.checkedInputs,
+           );
       // A refusal a check that did not finish carried over keeps the
       // finding that explains it, which `degraded` names by id.
       const reported = new Set(this.inputFindings.map((f) => f.id));
@@ -3330,13 +3565,9 @@ export class Package implements LoadGatedPackage {
       );
    }
 
-   /** What a manifest bind's check calls with the verdicts it reached. */
-   public setInputVerdictsListener(
-      listener: (
-         verdicts: ReadonlyMap<string, InputVerdict> | undefined,
-      ) => void,
-   ): void {
-      this.inputVerdictsChanged = listener;
+   /** What a manifest bind that installed new models calls, to have their inputs checked. */
+   public setInputReadsListener(listener: () => void): void {
+      this.inputReadsReplaced = listener;
    }
 
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -4358,7 +4589,7 @@ export class Package implements LoadGatedPackage {
                ...(refreshSchemas ? { refreshSchemas: true } : {}),
                // A published version plans what its contract holds, whatever
                // its connections hold by now.
-               ...(contract ? { inputs: { contract, unchecked: true } } : {}),
+               ...(contract ? { inputs: { contract } } : {}),
             }),
          );
          return outcome.buildPlan;
@@ -5813,10 +6044,10 @@ export class Package implements LoadGatedPackage {
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
                adoptExtracts: true,
                // A published version compiles against its contract on a
-               // bind as on a load, and its inputs are checked again
-               // (docs/inputs.md, §4, "On every load").
+               // bind as on a load; its inputs are checked once the
+               // new models serve (docs/inputs.md, §4, "After each load").
                ...(this.getVersionId() !== undefined && this.inputs?.contract
-                  ? { inputs: contractLoadRequest(this.inputs.contract) }
+                  ? { inputs: { contract: this.inputs.contract } }
                   : {}),
             }),
          );
@@ -5915,46 +6146,30 @@ export class Package implements LoadGatedPackage {
                : undefined;
          // Moves the identity as soon as the new models are installed.
          this.adoptOutcomeMetadata(outcome);
-         // The bind's check of the version's inputs: its findings replace the
-         // last check's, and its verdicts follow them; a check that did not
-         // finish keeps each verdict it had.
-         if (outcome.inputs?.findings !== undefined) {
-            const at = new Date();
-            // A bind's check is a load's, whatever check made this copy.
-            this.findingPhase = "load";
-            // A model file still refused (kept by keepLastGoodModels) keeps
-            // its finding; the worker's check reports none for it.
-            const stillRefused = [...this.models.values()].flatMap((m) => {
-               const error = m.getCompilationError();
-               return error instanceof ModelRefusedError ? [error.finding] : [];
-            });
-            this.inputFindings = [
-               ...stillRefused,
-               // The inputs the contract left out still compile live: the
-               // bind's check never covered them either.
+         // The new models start from what the last check found; their own
+         // starts once they serve.
+         this.inputsCheckedNow = false;
+         if (this.inputs?.contract) {
+            this.inputReads = outcome.inputs?.reads ?? [];
+            this.standingFindings = [
+               // A model file still refused (kept by keepLastGoodModels)
+               // keeps its finding.
+               ...[...this.models.values()].flatMap((m) => {
+                  const error = m.getCompilationError();
+                  return error instanceof ModelRefusedError
+                     ? [error.finding]
+                     : [];
+               }),
+               // The inputs the contract left out still compile live.
                ...(this.skippedInputsFinding
                   ? [this.skippedInputsFinding]
                   : []),
-               ...outcome.inputs.findings.map((draft) =>
-                  finishFinding(
-                     draft,
-                     {
-                        environment: this.environmentName,
-                        package: this.packageName,
-                        versionId: this.getVersionId(),
-                     },
-                     at,
-                     this.findingPhase,
-                  ),
-               ),
             ];
-            recordInputCheckIncomplete(
-               incompleteInputCount(this.inputFindings),
+            this.installInputFindings(
+               undefined,
+               new Date(),
+               this.inputVerdicts,
             );
-            this.inputsChecked = true;
-            this.checkedInputs = checkedInputsOf(outcome.inputs.checked);
-            this.applyInputVerdicts(undefined, at);
-            this.inputVerdictsChanged?.(this.inputVerdicts);
          }
          // A version's binding is serving state on its registry row, which a
          // reload keeps; its publisher.json is immutable content. Only a package
@@ -5985,6 +6200,7 @@ export class Package implements LoadGatedPackage {
          models: "installed",
          staged: { models: nextModels, install },
       });
+      this.inputReadsReplaced?.();
       this.reloadedFor = this.reloadKey(compiledFor, requested, {
          from: requested,
          quoted: entries,
@@ -7930,16 +8146,26 @@ export class Package implements LoadGatedPackage {
 }
 
 /**
- * `extracts` answering an undescribable target's readers from `contract`
- * (docs/inputs.md, §5, F-58): under enforce, a published version's readers
- * of an extract whose origin cannot be described compile against the schema
- * its contract captured, so only they are refused.
+ * `extracts` as a load of a published version reads them. Its extracts'
+ * queries compile against its contract, and, under enforce, so do the readers
+ * of one whose origin cannot be described (docs/inputs.md, §5, F-58), so only
+ * they are refused. A version accepted before describes nothing as it loads:
+ * it starts from what its last check found.
  */
-function withContractExtractSchemas(
+function withVersionExtracts(
    extracts: ExtractEnvironment,
-   contract: VersionContract | undefined,
+   inputs: PackageLoadInputs | undefined,
 ): ExtractEnvironment {
-   if (!contract || inputCheckMode() !== "enforce") return extracts;
+   if (!inputs) return extracts;
+   const { contract } = inputs;
+   const version: ExtractEnvironment = {
+      ...extracts,
+      ...(contract ? { answered: contractAnswers(contract) } : {}),
+      ...(inputs.check === "later"
+         ? { lastOriginFindings: inputs.lastCheck?.extracts ?? {} }
+         : {}),
+   };
+   if (!contract || inputCheckMode() !== "enforce") return version;
    const byPath = new Map<string, TableSourceDef>();
    for (const input of contract.inputs) {
       if (input.kind !== "table" || input.schema === undefined) continue;
@@ -7948,9 +8174,9 @@ function withContractExtractSchemas(
          input.schema as TableSourceDef,
       );
    }
-   if (byPath.size === 0) return extracts;
+   if (byPath.size === 0) return version;
    return {
-      ...extracts,
+      ...version,
       contractSchemaOf: (connectionName, qualified) =>
          byPath.get(JSON.stringify([connectionName, qualified.toLowerCase()])),
    };

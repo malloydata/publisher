@@ -36,7 +36,7 @@ import {
    type InputKind,
    type InputRead,
 } from "../model/ir/column_reads";
-import type { InputVerdict } from "./verdict";
+import type { InputCheckState, InputVerdict } from "./verdict";
 import { columnNamed } from "../materialization/domain/column_diff";
 import {
    isFailedRead,
@@ -1135,6 +1135,15 @@ export interface PackageLoadInputs {
    /** False: capture none (a host's version with no contract). */
    capture?: boolean;
    /**
+    * `later`: the load of a version this server already accepted. It checks
+    * no input and describes no extract; its caller starts the check once the
+    * copy serves (docs/inputs.md, §4). Absent, a load held to a contract
+    * checks its inputs before it answers.
+    */
+   check?: "later";
+   /** What the version's last check found: what the copy starts from. */
+   lastCheck?: InputCheckState;
+   /**
     * Why the version's contract could not be read (a recorded location, a
     * stored contract, the store itself): the load compiles live, checks
     * nothing, captures none, and reports `load-contract-unreadable`.
@@ -1155,7 +1164,8 @@ export interface PackageLoadInputs {
    skippedInputs?: SkippedContractInput[];
    /**
     * The verdicts of the copy this load replaces: a handle whose check does
-    * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12).
+    * not finish keeps its verdict (docs/inputs.md, decided 2026-12-12), and
+    * so does one not checked yet, with no {@link lastCheck}.
     */
    previousVerdicts?: ReadonlyMap<string, InputVerdict>;
    /**

@@ -32,7 +32,10 @@ import { DUCKLAKE } from "../connections/types/ducklake";
 import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization";
 import * as lockdown from "../duckdb/duckdb_lockdown";
-import { ExtractBoundConnection } from "../extracts/extract_binding";
+import {
+   ExtractBinder,
+   ExtractBoundConnection,
+} from "../extracts/extract_binding";
 import { Package } from "../package/package";
 import { setInputCheckModeForTests } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
@@ -66,6 +69,7 @@ const extracting = writeTempPackage(
    {
       "lake.malloy": `#(extract) into="lake.orders_x"
 query: orders_extract is duckdb.sql("SELECT 1 AS id") -> { select: id }
+source: orders_x is lake.table('orders_x')
 ${SOURCES}`,
    },
    { name: "lakeshop" },
@@ -367,10 +371,10 @@ describe("a package that extracts into a managed DuckLake connection with a stor
       const pkg = await load({ contract }).finally(() => read.mockRestore());
       expect(compiled.mock.calls).toEqual([]);
       compiled.mockRestore();
-      // The check read the ordinary tables again; the target was asked for
-      // once, on its own, so the binder knows whether its origin refuses it.
+      // The check read the ordinary tables again, and never the target: its
+      // generation, once bound, is what the check reads.
       expect(checked).toContain("orders");
-      expect(checked.filter((t) => t === "orders_x")).toHaveLength(1);
+      expect(checked).not.toContain("orders_x");
       // The target is awaiting its build: the check leaves it alone, so no
       // finding names it and its verdict stays the one it had.
       expect(
@@ -388,6 +392,62 @@ describe("a package that extracts into a managed DuckLake connection with a stor
          ),
       ).toMatchObject({ verdict: "bound", reason: "runtime-default" });
       expect(pkg.refusedInputCount()).toBe(0);
+   });
+
+   it("starts from the extract findings the last check found, and describes no origin before it serves", async () => {
+      setInputCheckModeForTests("enforce");
+      const read = "run: orders_x -> { aggregate: n is count() }";
+      const describeOrigins = ExtractBinder.prototype.describeOrigins;
+      // Each origin holds a column its copy would compare otherwise.
+      const describes = spyOn(
+         ExtractBinder.prototype,
+         "describeOrigins",
+      ).mockImplementation(async function (this: ExtractBinder) {
+         const found = await describeOrigins.call(this);
+         return (
+            found && {
+               findings: new Map(
+                  [...found.findings.keys()].map((address) => [
+                     address,
+                     [
+                        {
+                           code: "extract-collation-unacknowledged",
+                           message: "lake.orders_x: name",
+                        },
+                     ],
+                  ]),
+               ),
+            }
+         );
+      });
+      try {
+         const first = await load({ contract, check: "later" });
+         expect(describes).not.toHaveBeenCalled();
+         expect(first.inputsAreChecked()).toBe(false);
+         expect(await refusalOf(first, read)).toBe("load-table-unbuilt");
+         first.applyInputCheck(
+            await first.readInputCheck(),
+            new Date(),
+            "load",
+            "recheck",
+         );
+         expect(first.inputsAreChecked()).toBe(true);
+         expect(await refusalOf(first, read)).toBe(
+            "extract-collation-unacknowledged",
+         );
+         describes.mockClear();
+         const next = await load({
+            contract,
+            check: "later",
+            lastCheck: first.inputCheckState()!,
+         });
+         expect(describes).not.toHaveBeenCalled();
+         expect(await refusalOf(next, read)).toBe(
+            "extract-collation-unacknowledged",
+         );
+      } finally {
+         describes.mockRestore();
+      }
    });
 
    it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {
