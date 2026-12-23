@@ -1027,10 +1027,13 @@ export async function runDuckdb(x: LoadContext): Promise<Check[]> {
                sleep(z.loadS * 1000),
             );
             const under = await sampleMemory(s, await c.metrics());
-            const passes = async (): Promise<number> =>
-               promSum(await c.metrics(), "publisher_memory_releases_total") ??
-               0;
-            const count = await passes();
+            // The server's own flush while queries run is counted there too.
+            const governors = (await c.metrics())
+               .split("\n")
+               .filter((line) => !line.includes('action="periodic_flush"'))
+               .join("\n");
+            const count =
+               promSum(governors, "publisher_memory_releases_total") ?? 0;
             await sleep(30_000);
             const after = await sampleMemory(s, await c.metrics());
             checks.add(
