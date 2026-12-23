@@ -141,3 +141,14 @@ export const DEFAULT_EMBEDDING_MIN_SIMILARITY = 0.2;
 
 /** Default for `packageLoad.schemaCacheBytes`: 16 MiB of serialized schema per worker. */
 export const DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES = 16 * 1024 * 1024;
+
+/** One bearer token as RFC 6750 spells it, at least 16 characters. */
+const BEARER_TOKEN = "[A-Za-z0-9\\-._~+/]{16,}=*";
+
+/**
+ * The whole value of `auth.bearerTokens` (listener_auth.ts): one token, or
+ * several separated by commas.
+ */
+export const BEARER_TOKENS_PATTERN = new RegExp(
+   `^${BEARER_TOKEN}(?:\\s*,\\s*${BEARER_TOKEN})*$`,
+);

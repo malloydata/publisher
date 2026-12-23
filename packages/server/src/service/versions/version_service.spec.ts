@@ -37,7 +37,6 @@ async function addPackage(repo: ResourceRepository, name: string) {
    await repo.createPackage({
       environmentId: ENV_ID,
       name,
-      manifestPath: `/env/${name}`,
    });
 }
 

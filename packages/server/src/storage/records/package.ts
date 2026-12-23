@@ -9,7 +9,6 @@ export interface PackageRecord {
    name: string;
    /** Null when cleared; absent when never set. */
    description?: string | null;
-   manifestPath: string;
    createdAt: Date;
    updatedAt: Date;
    /** Each update adds 1; v1's ETag, and the If-Match a write names. */

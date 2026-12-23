@@ -91,6 +91,7 @@ describe("the capability table's evidence", () => {
       // A row's facts (DialectFacts) are no capability, and ask no evidence.
       const facts: (keyof DialectFacts)[] = [
          "displayName",
+         "inPlaceFence",
          "nativeQueryTag",
          "orphanStatements",
          "readOnly",
@@ -107,6 +108,7 @@ describe("the capability table's evidence", () => {
          nativeQueryTag: false,
          orphanStatements: undefined,
          stampsWithCreate: false,
+         inPlaceFence: undefined,
          displayName: undefined,
       };
       expect(capabilitiesOf("no_such_dialect")).toEqual(unknown);

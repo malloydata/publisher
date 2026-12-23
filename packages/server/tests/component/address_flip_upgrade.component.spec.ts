@@ -362,7 +362,7 @@ describe("a package built by 0.27, upgraded to the text address", () => {
       expect(error).toBeInstanceOf(SourceRefusedError);
       expect((error as SourceRefusedError).sourceName).toBe("strict");
       expect((error as Error).message).toContain(
-         "No stored table of a source is built yet",
+         "Source strict is refused: no stored table of it is built yet.",
       );
    }, 30_000);
 

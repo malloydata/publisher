@@ -31,7 +31,7 @@ const EXPECTED = [
    "src/service/governance/authorize.ts: throw new BadRequestError(",
    "src/service/governance/given.ts: throw new BadRequestError(",
    // Request-path and connection-shape checks: in the graph, not called by it.
-   ...Array(13).fill("src/path_safety.ts"),
+   ...Array(12).fill("src/path_safety.ts"),
    ...Array(13).fill("src/service/connections/gcs_s3_utils.ts"),
    // The wire's own reconstruction.
    "src/service/package/load/error_wire.ts: const badRequest = new BadRequestError(serialized.message);",

@@ -69,7 +69,6 @@ export interface Version {
    demotedAt: Date | null;
    /** The description from the version's own publisher.json. */
    description: string | null;
-   gitCommitSha: string | null;
    /**
     * The branch or tag a GitHub `/tree/<ref>` location was cloned at: the
     * ref it names, or the default branch the clone fell back to when that
