@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -305,6 +306,11 @@ class Confirm(Base):
         self.assertEqual(sorted(self.confirm(*qids, calls=1)), ["rev"])
         self.assertEqual(sorted(self.confirm(*qids, calls=1)), ["held"])
         self.assertEqual(len(self.prompts), 3)
+
+    def test_the_calls_go_to_the_goldens_in_order_however_long_each_takes_to_look_at(self):
+        slow = lambda *a, **kw: (time.sleep(0.1 if cg.bare_query(a[4]) == Q else 0), self.answers[cg.bare_query(a[4])])[1]
+        with mock.patch.object(gr, "SEND", slow):
+            self.assertEqual(list(cg.confirm(self.set, self.server, ["rev", "months"], parallel=2, calls=1)), ["rev"])
 
     def test_a_damaged_record_is_refused_by_name_and_never_read_as_none(self):
         self.confirm()

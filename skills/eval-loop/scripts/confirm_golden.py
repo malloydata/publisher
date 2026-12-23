@@ -550,12 +550,17 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
     usd = call.get("max_usd", golden_rules.CONFIRM_USD)
     paying: dict[str, dict[str, Any]] = {}   # each golden an agent was asked about, as it is on disk until the reply
     writing, stop = threading.Lock(), threading.Event()
+    looked = [threading.Event() for _ in chosen]   # each golden's: it took its call, or needs none
 
     def one(n: int, q: str) -> dict[str, Any] | None:
         if stop.is_set() or n >= parallel and minutes is not None and time.monotonic() - started > minutes * 60:
+            looked[n].set()
             return None
 
         def asking(out: dict[str, Any]) -> None:
+            if calls is not None:   # they go to the goldens in order, not to the first thread here
+                for earlier in looked[:n]:
+                    earlier.wait()
             if stop.is_set():
                 raise concurrent.futures.CancelledError
             with writing:
@@ -564,10 +569,13 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
                 paying[q] = {**out, "outcome": "unknown", "costUsd": usd, "costEstimatedUsd": usd,
                              "error": "stopped before the agent's reply was read"}
                 keep(set_dir, q, paying[q])
+            looked[n].set()
         try:
             return confirm_one(cases[q], set_dir, sides, conventions, asking, again=again, by=by, stop=stop, **call)
         except NoCallLeft:
             return None
+        finally:
+            looked[n].set()
 
     def take(f: concurrent.futures.Future, q: str) -> None:
         # Stored one by one: a stop keeps the calls already paid for.
