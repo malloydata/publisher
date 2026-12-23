@@ -102,11 +102,12 @@ export class ContractSchemas {
     * derived from the connection, never from the contract alone. An extract's
     * target is held at that extract's own address and nowhere else, so a
     * contract that names another table for it leaves the read to the extract
-    * binder. Any other table: on a connection with a storage destination, where it moves the table to (`destinationTablePath`); on
-    * any other DuckLake connection, under its own catalog
-    * (`<connection>.<path>`). Only when the contract holds the table there as
-    * read for `path` (named, as Malloy names every table read,
-    * `<connection>:<path>`). Undefined when it does not hold the read.
+    * binder. Any other table: on a connection with a storage destination,
+    * where it moves the table to (`destinationTablePath`); on any other
+    * DuckLake connection, under its own catalog (`<connection>.<path>`). Only
+    * when the contract holds the table there as read for `path` (named, as
+    * Malloy names every table read, `<connection>:<path>`). Undefined when it
+    * does not hold the read.
     */
    heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
       const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];

@@ -394,6 +394,39 @@ describe("a contract's upstream readings", () => {
       expect(decode("x")).toBeUndefined();
    });
 
+   it("keep any type a catalog gives, which no column takes unless it is safe in SQL", () => {
+      const columns = [
+         "STRUCT<update STRING>",
+         `STRUCT<${"a_member INT64, ".repeat(100)}z INT64>`,
+         "DOUBLE",
+      ].map((nativeType, i) => ({ name: `c${i}`, nativeType }));
+      const { upstreamSchemas } = decodeContract(
+         JSON.parse(
+            JSON.stringify({ ...base, upstreamSchemas: { [T]: { columns } } }),
+         ),
+      );
+      expect(upstreamSchemas).toEqual({ [T]: { columns } });
+      const contract = withNativeTypes({
+         ...base,
+         inputs: [
+            {
+               connectionName: "lake",
+               kind: "table",
+               handle: "t",
+               origin: "inferred",
+               columns: columns.map(({ name }) => ({ name, type: "string" })),
+            },
+         ],
+         upstreamSchemas,
+      });
+      expect(contract.inputs[0].columns.map((c) => c.nativeType)).toEqual([
+         undefined,
+         undefined,
+         "DOUBLE",
+      ]);
+      expect(tablesLackingNativeTypes(contract)).toEqual([]);
+   });
+
    it("answer a plan, which reads only what they lack", async () => {
       const asked: unknown[] = [];
       const read = async (

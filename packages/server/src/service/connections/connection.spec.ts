@@ -4174,6 +4174,40 @@ describe("redactLookupFailure", () => {
       );
    });
 
+   it("masks them in the stack and in every cause, and keeps the causes", () => {
+      const password = "hunter2-not-a-shape";
+      const config = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: { host: "db.internal", userName: "u", password },
+      };
+      const failure = (message: string, cause?: unknown) => {
+         const e = new Error(`${message}: ${password}`, { cause });
+         // Read once, as a logger would: it keeps the message it was read with.
+         expect(e.stack).toContain(password);
+         return e;
+      };
+      const root = failure("driver", `login failed for u:${password}`);
+      const middle = failure("pool", root);
+      const error = failure("open", middle);
+
+      expect(redactLookupFailure(error, config)).toBe(error);
+      expect(error.cause).toBe(middle);
+      expect(middle.cause).toBe(root);
+      expect(root.cause).toBe("login failed for u:***");
+      expect(root.message).toBe("driver: ***");
+      for (const e of [error, middle, root]) {
+         expect(`${e.message}\n${e.stack}`).not.toContain(password);
+      }
+
+      // A cause that leads back to its own error ends the walk.
+      const loop = failure("loop");
+      loop.cause = loop;
+      expect((redactLookupFailure(loop, config) as Error).message).toBe(
+         "loop: ***",
+      );
+   });
+
    it("leaves an error with no configured connection as it is", () => {
       const error = new Error("hunter2-not-a-shape");
       expect((redactLookupFailure(error, undefined) as Error).message).toBe(

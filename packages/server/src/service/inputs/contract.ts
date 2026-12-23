@@ -849,7 +849,14 @@ export function decodeContract(raw: unknown): VersionContract {
    return contract;
 }
 
-/** `value` as a reading a catalog gave, or undefined when it is not one. */
+/**
+ * `value` as a reading a catalog gave, or undefined when it is not one. Its
+ * native types are any text, not held to `rawTypeRefusal` as a column's is:
+ * they are hashed, compared and reported, never pasted into SQL, and a type a
+ * catalog really gives can fail that check (a struct past its length limit,
+ * or with a member named `update`). Leaving such a table out would have every
+ * load read it live.
+ */
 function readingOf(value: unknown): UpstreamSchemaReading | undefined {
    if (!isRecord(value)) return undefined;
    if (value.unread !== undefined) {

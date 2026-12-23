@@ -3431,15 +3431,33 @@ async function testDuckDBConnection(
  * `error` with its message redacted as a connection-test failure is
  * (`redactTestFailure`): the credential values `config` carries, then secret
  * shapes. Opening a connection fails with the driver's text, which an author
- * now reads at the model line, so it gets the test path's treatment. The
- * error object is kept, so its type and cause still classify it; hosts and
- * ports stay readable, as in the test path, since they tell a wrong host from
- * a wrong password.
+ * now reads at the model line, so it gets the test path's treatment. So do its
+ * stack and each cause, which a log prints with it. The error objects are
+ * kept, so their types and causes still classify the failure; hosts and ports
+ * stay readable, as in the test path, since they tell a wrong host from a
+ * wrong password.
  */
 export function redactLookupFailure(error: unknown, config: unknown): unknown {
    if (!(error instanceof Error) || config === undefined) return error;
-   const redacted = redactTestFailure(error.message, config);
-   if (redacted !== error.message) error.message = redacted;
+   const seen = new Set<object>();
+   let current: unknown = error;
+   while (current && typeof current === "object" && !seen.has(current)) {
+      seen.add(current);
+      for (const key of ["message", "stack", "cause"]) {
+         const text = (current as Record<string, unknown>)[key];
+         if (typeof text !== "string") continue;
+         const redacted = redactTestFailure(text, config);
+         if (redacted === text) continue;
+         // Defined, not assigned: some errors' message is only a getter.
+         Object.defineProperty(current, key, {
+            value: redacted,
+            configurable: true,
+            writable: true,
+            enumerable: false,
+         });
+      }
+      current = (current as { cause?: unknown }).cause;
+   }
    return error;
 }
 
